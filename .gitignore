@@ -27,9 +27,6 @@ native/win-x64/*.dll
 .idea/
 __MACOSX/
 .DS_Store
-# A private build may supply its own matching PNG and ICO here.
-/src/Togata.App/Assets/Eri.png
-/src/Togata.App/Assets/Togata.ico
 *.local.props
 *.local.targets
 *.wpftmp.csproj

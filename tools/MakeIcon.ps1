@@ -1,4 +1,4 @@
-param([string]$Source = (Join-Path $PSScriptRoot '..\src\Togata.App\Assets\Project\Togata.png'))
+param([string]$Source = (Join-Path $PSScriptRoot '..\src\Togata.App\Assets\Eri.png'))
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing.Common
 $Source = (Resolve-Path -LiteralPath $Source).Path

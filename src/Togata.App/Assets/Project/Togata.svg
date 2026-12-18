@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="name">
-  <title id="name">Togata</title>
-  <path fill="#F6F2E8" d="M72 3 H184 C229 3 253 27 253 72 V184 C253 229 229 253 184 253 H72 C27 253 3 229 3 184 V72 C3 27 27 3 72 3 Z"/>
-  <path fill="#181817" d="M114 43 H158 L148 87 H200 L191 124 H140 L131 162 C128 175 135 181 148 178 L181 170 L172 207 Q149 214 126 214 C94 214 79 197 85 168 L95 124 H55 L64 87 H103 Z"/>
-  <path fill="#FA5739" d="M211 56 A20 20 0 1 1 171 56 A20 20 0 1 1 211 56 Z"/>
-</svg>
