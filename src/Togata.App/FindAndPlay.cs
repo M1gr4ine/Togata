@@ -1,0 +1,340 @@
+using System.Diagnostics;
+using System.Windows.Media.Animation;
+using System.Windows.Automation;
+using Microsoft.Win32;
+
+namespace Togata.App;
+
+public partial class MainWindow
+{
+    private void SearchFocused(object sender, KeyboardFocusChangedEventArgs e) => SearchBox.BorderBrush=BrushOf("Accent");
+    private void SearchBlur(object sender, KeyboardFocusChangedEventArgs e) => SearchBox.BorderBrush=BrushOf("Line");
+
+    private void OpenSearch()
+    {
+        if(!Searching) SearchLanding();
+        if(!App.BackgroundCheck) {Search.Focus();Search.SelectAll();}
+    }
+    private void SearchLanding()
+    {
+        Navigate(Page.Results);
+        _query="";
+        _results.Clear();
+        ListTitle.Text="搜索电影";
+        ListSubtitle.Text=P.Remember && P.Queries.Count>0?"最近的搜索和精选影片":"可在片名后加上年份，区分不同版本的同名电影。";
+        foreach(var q in P.Queries.Take(6)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
+        ListActions.Children.Add(ActionButton("打开文件或链接",OpenPanel,"Link"));
+        var featured=HasFeatures?_desk.Features.Take(12):_desk.Films.Take(10);
+        RenderMovies(featured.ToList(),false);
+    }
+    private void SetQuery(string value)
+    {
+        _changing=true;
+        Search.Text=value;
+        Search.CaretIndex=value.Length;
+        _changing=false;
+    }
+    private void TermChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ClearSearch==null) return;
+        bool clear=string.IsNullOrWhiteSpace(Search.Text);
+        SearchHint.Visibility=SearchShortcut.Visibility=clear ? Visibility.Visible : Visibility.Collapsed;
+        ClearSearch.Visibility=clear ? Visibility.Collapsed : Visibility.Visible;
+        if (_changing || !_started) return;
+        _delay.Stop();
+        StopSearch();
+        if (clear)
+        {
+            if (Searching) { SearchLanding(); if (!App.BackgroundCheck) Search.Focus(); }
+            return;
+        }
+        if (FilmSearch.LooksLikeAddress(Search.Text)) return;
+        _delay.Start();
+    }
+    private void SearchKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key!=Key.Enter) return;
+        e.Handled=true;
+        Submit(Search.Text);
+    }
+    private void SearchClick(object sender,RoutedEventArgs e)
+    {
+        if (Search.Text.Trim().Length==0) OpenSearch();
+        else Submit(Search.Text);
+    }
+    private void ClearQuery(object sender,RoutedEventArgs e)
+    {
+        Navigate(Page.Discover);
+        if (Material && !App.BackgroundCheck) Search.Focus();
+    }
+    private void Submit(string value)
+    {
+        _delay.Stop();
+        var q=value.Trim();
+        if (q.Length==0) { if (!App.BackgroundCheck) Search.Focus(); return; }
+        if (FilmSearch.LooksLikeAddress(q))
+        {
+            OpenArgument(q.Trim('"','“','”'));
+            return;
+        }
+        if (!FilmSearch.IsSearchTerm(q)) { Toast("请输入 1 到 120 字的片名。"); return; }
+        SetQuery(q);
+        P.AddQuery(q);
+        _desk.Save();
+        if (_query==q && Searching && _queryBusy) { FocusBrowse(); return; }
+        BeginSearch(q,true);
+    }
+
+    private void StopSearch()
+    {
+        _find?.Cancel();
+        _find?.Dispose();
+        _find=null;
+        _queryBusy=false;
+        if (ProgressLine==null) return;
+        ProgressSlide.BeginAnimation(TranslateTransform.XProperty,null);
+        ProgressLine.Visibility=Visibility.Collapsed;
+    }
+
+    private async void BeginSearch(string text, bool explicitSubmit)
+    {
+        Navigate(Page.Results);
+        _query=text;
+        _results.Clear();
+        var matches=FilmSearch.Matcher(text);
+        var titleKey=Display.Key(FilmSearch.SplitTitle(text).Title);
+        _results.AddRange(BrowseMovies.Where(matches));
+        if(HasFeatures)
+            _results.AddRange(_desk.Features.Where(matches)
+                .OrderByDescending(f=>Display.Key(f.Title)==titleKey).Take(30));
+        _searchCount=_desk.ActiveRules.Length+(P.UseArchive?1:0);
+        _searchDone=0;
+        _queryBusy=_searchCount>0;
+        if (explicitSubmit) FocusBrowse();
+        ListTitle.Text="“"+text+"”";
+        ListActions.Children.Add(ActionButton("重新搜索",()=>{ _desk.Finder.Reset(); Submit(text); },"Link"));
+        ListActions.Children.Add(ActionButton("片源与设置",()=>Navigate(Page.Options),"Link"));
+        foreach(var q in P.Queries.Where(x=>x!=text).Take(5)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
+        if (_queryBusy)
+        {
+            ProgressLine.Visibility=Visibility.Visible;
+            ProgressSlide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-230, UsableWidth,
+                TimeSpan.FromSeconds(1.3)) {RepeatBehavior=RepeatBehavior.Forever});
+        }
+        RenderResults();
+        if (!_queryBusy) return;
+        var rules=_desk.ActiveRules;
+        _find=new CancellationTokenSource();
+        var token=_find.Token;
+        var clock=Stopwatch.StartNew();
+        var diagnostics = new List<string>();
+        try
+        {
+            await foreach (var update in _desk.Finder.SearchAsync(text,rules,P.UseArchive,token))
+            {
+                if (token.IsCancellationRequested || !Searching) return;
+                if (update.Movie!=null)
+                {
+                    _results.Add(update.Movie);
+                    App.Log($"search route={update.Name} size={update.Movie.Sources[0].Width}x{update.Movie.Sources[0].Height} after={clock.ElapsedMilliseconds}");
+                    RenderResults();
+                }
+                if (update.Completed)
+                {
+                    _searchDone++;
+                    _desk.Status[update.Name]=update.Issue ?? (update.Verified>0 ? $"可用 {update.Verified} 条" : "未匹配");
+                    diagnostics.Add(update.Name+"    "+_desk.Status[update.Name]);
+                    ListSubtitle.ToolTip=string.Join(Environment.NewLine,diagnostics);
+                    UpdateCount();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            App.Log("query error " + e.GetType().Name);
+            if (!token.IsCancellationRequested) Toast("有片源暂时不可用，已保留查到的影片。");
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested && Searching)
+            {
+                StopSearch();
+                RenderResults();
+                if (explicitSubmit && _results.Count>0) P.AddQuery(text);
+            }
+        }
+    }
+
+    private void RenderResults()
+    {
+        var sorted=Catalog.Merge(_results,_query);
+        RenderMovies(sorted,_queryBusy);
+        UpdateCount();
+        if (sorted.Count==0) return;
+        if (InPlayer) { Player.MergeAvailable(sorted); return; }
+        if (_detail!=null)
+        {
+            var replacement=sorted.FirstOrDefault(f=>f.Identity==_detail.Identity);
+            if (replacement!=null && !replacement.Indexed && (_detail.Indexed || replacement.Sources.Length>_detail.Sources.Length)) Details(replacement,true);
+        }
+        else if (Environment.TickCount64-_lastHover>1500 && Shade.Visibility!=Visibility.Visible)
+        {
+            var best=sorted[0];
+            if (!best.Indexed && Display.Key(best.Title)==Display.Key(FilmSearch.SplitTitle(_query).Title)) _desk.Warm(best,80);
+        }
+    }
+    private void UpdateCount()
+    {
+        var movies=Movies.Children.OfType<FilmTile>().Select(t=>t.Movie).ToArray();
+        int count=movies.Where(f=>!f.Indexed).Sum(f=>_desk.Sources(f).Count);
+        var status=_queryBusy ? $"正检查片源  {_searchDone}/{_searchCount}" : _searchCount>0 ? $"已查 {_searchCount} 个片源" : "当前仅搜索片库";
+        int unverified=movies.Count(f=>f.Indexed);
+        ListSubtitle.Text=Display.Join($"{movies.Length} 部电影", count>0?$"{count} 条可选线路":"",
+            !_queryBusy && unverified>0?$"{unverified} 部仅有资料，点开再查":"",status);
+    }
+
+    internal void OpenArgument(string source)
+    {
+        try
+        {
+            if (!Links.Web(source,out _) && !Path.IsPathRooted(source) && !source.Contains(':'))
+                source=Path.GetFullPath(source);
+            if (!Links.Web(source,out _) && !Links.IsMovieFile(source)) throw new InvalidDataException("请使用电影文件或 HTTP(S) 视频直链。");
+            Play(Film.FromFileOrUrl(source));
+        }
+        catch (Exception e) when(e is IOException or InvalidDataException or ArgumentException or UnauthorizedAccessException)
+        { Toast(e.Message); }
+    }
+
+    private void OpenPanel()
+    {
+        ShowDrawer("打开影片");
+        AddHeading("本机电影");
+        DrawerBody.Children.Add(Paragraph("把文件拖入窗口也能播放。添加到片库的文件保留在原位。"));
+        var files=new WrapPanel();
+        files.Children.Add(ActionButton("选择文件",()=>PickMovies(false),"Strong"));
+        var add=ActionButton("添加到片库",()=>PickMovies(true),"Secondary");
+        add.Margin=new(9,0,0,0);
+        files.Children.Add(add);
+        DrawerBody.Children.Add(files);
+        Divider();
+        AddHeading("网络直链");
+        var field=Input("视频直链","https://…  MP4、MKV 或 M3U8");
+        var b=ActionButton("打开链接",()=>OpenArgument(field.Text.Trim()),"Strong");
+        b.HorizontalAlignment=HorizontalAlignment.Left;
+        DrawerBody.Children.Add(b);
+        field.KeyDown+=(_,e)=>{if(e.Key==Key.Enter){ e.Handled=true; OpenArgument(field.Text.Trim()); }};
+        DrawerBody.Children.Add(Paragraph("仅打开你信任且有权观看的直链。启用历史后，地址和进度保存在本机。"));
+        Divider();
+        AddHeading("片单");
+        DrawerBody.Children.Add(Paragraph("可导入包含电影名称与视频地址的 M3U 或 JSON 片单。"));
+        var import=ActionButton("导入片单文件",()=>ImportJson(false),"Secondary");
+        import.HorizontalAlignment=HorizontalAlignment.Left;
+        DrawerBody.Children.Add(import);
+    }
+
+    private void PickMovies(bool add)
+    {
+        var picker=new OpenFileDialog { Title=add?"选择加入片库的影片":"打开影片", Multiselect=add,
+            Filter="视频文件|*.mkv;*.mp4;*.webm;*.mov;*.avi;*.m4v;*.ts;*.m2ts;*.flv;*.wmv;*.mpeg;*.mpg;*.ogv;*.vob;*.av1|所有文件|*.*" };
+        if (picker.ShowDialog(this)!=true) return;
+        if (!add) { OpenArgument(picker.FileName); return; }
+        try { AddImports(picker.FileNames.Where(Links.IsMovieFile).Select(s=>Film.FromFileOrUrl(s)).ToList()); }
+        catch(Exception e) { Toast("文件导入失败。"+e.Message); }
+    }
+    private void FilesDropped(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] list || list.Length==0) return;
+        var value=list[0];
+        if (InPlayer && Path.GetExtension(value).ToLowerInvariant() is ".xml" or ".json")
+        { Player.ReadCommentFile(value); return; }
+        if (InPlayer && Path.GetExtension(value).ToLowerInvariant() is ".srt" or ".ass" or ".ssa" or ".vtt")
+        { Player.AddSubtitle(value); return; }
+        if (list.Length>1)
+        {
+            try
+            {
+                var items=list.Where(s=>Links.IsMovieFile(s) && File.Exists(s)).Take(2000).Select(s=>Film.FromFileOrUrl(s)).ToList();
+                if (InPlayer) LeaveMovie();
+                AddImports(items);
+            }
+            catch(Exception ex) { Toast(ex.Message); }
+        }
+        else OpenArgument(value);
+    }
+
+    private void AddImports(IReadOnlyList<Film> list)
+    {
+        if(list.Count==0){ Toast("没有找到可导入的电影。"); return; }
+        int count=P.Imports.Count;
+        P.Imports=list.Concat(P.Imports).DistinctBy(f=>f.Id).ToList();
+        _desk.Save();
+        ShowCollection("本机与片单");
+        Toast($"已新增 {P.Imports.Count-count} 部影片");
+    }
+
+    internal void Play(Film movie,MovieSource? selected=null,bool fromStart=false,long clickStart=0,double? startAt=null)
+    {
+        if (_leaving) return;
+        _delay.Stop();
+        if (movie.Indexed) { Resolve(movie,0,true,false,fromStart,startAt); return; }
+        var available=_desk.Sources(movie);
+        if (available.Count==0 || selected!=null && !available.Contains(selected))
+        {
+            Toast("这部影片的片源已停用，请重新搜索或到片源设置启用。");
+            return;
+        }
+        if (selected==null && !Catalog.SameCut(movie.DurationSeconds,available[0].DurationSeconds))
+        {
+            Details(movie);
+            Toast("线路片长与影片不符，请在详情中手动选择版本。");
+            return;
+        }
+        if (clickStart==0)
+        {
+            clickStart=Stopwatch.GetTimestamp();
+            if (_verified?.Identity==movie.Identity && _matching!=null)
+            {
+                _choose.Stop();
+                _startedHere=true;
+                _taking=_detailsRequested=false;
+                Resolving.Visibility=Visibility.Collapsed;
+            }
+            else AbortMatch();
+        }
+        HideDrawer();
+        Notice.Visibility=Visibility.Collapsed;
+        _toast.Stop();
+        Browse.Visibility=Visibility.Hidden;
+        Player.Visibility=Visibility.Visible;
+        if (!App.BackgroundCheck) Keyboard.Focus(Player);
+        Title=movie.Title+"   ·   Togata";
+        Player.Open(movie,selected,fromStart,clickStart,startAt);
+        _=Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>
+        {
+            if (InPlayer && !_leaving && IsActive && !App.BackgroundCheck) Keyboard.Focus(Player);
+        }));
+    }
+
+    private void LeaveMovie()
+    {
+        if (!InPlayer || _leaving) return;
+        Fullscreen(false);
+        Player.StopMovie();
+        AbortMatch();
+        Player.Visibility=Visibility.Hidden;
+        Browse.Visibility=Visibility.Visible;
+        Title="Togata";
+        FocusBrowse();
+        switch(_page)
+        {
+            case Page.Discover: UpdateHeroActions(); BuildShelves();
+                if(HeroMovie.Indexed) FocusIndex(HeroMovie,1150); else _desk.Warm(HeroMovie,800);
+                break;
+            case Page.Results: RenderResults(); break;
+            case Page.Library: case Page.Saved: case Page.History: BuildList(); break;
+        }
+        LayoutPage();
+    }
+}

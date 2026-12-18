@@ -1,0 +1,49 @@
+<UserControl x:Class="Togata.App.FilmTile" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Togata.App" Focusable="False" Foreground="{DynamicResource Bright}"
+             MouseEnter="Entered" MouseLeave="LeftTile" PreviewMouseRightButtonUp="RightClick" UseLayoutRounding="True">
+  <Grid x:Name="Tile" Margin="0,0,16,19">
+    <Button x:Name="Hit" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Padding="0" BorderThickness="0" Click="PlayClick">
+      <Button.Template>
+        <ControlTemplate TargetType="Button">
+          <Border Background="Transparent"><ContentPresenter/></Border>
+        </ControlTemplate>
+      </Button.Template>
+      <StackPanel>
+        <Grid x:Name="ImageArea" Height="206" ClipToBounds="True">
+          <Border CornerRadius="{DynamicResource ArtRadius}" Background="{DynamicResource Raised}"/>
+          <TextBlock x:Name="Fallback" FontFamily="{DynamicResource Ink}" FontSize="21" TextAlignment="Center" TextWrapping="Wrap" MaxHeight="97" Foreground="{DynamicResource Subtle}" Margin="14"/>
+          <Border x:Name="Picture" CornerRadius="{DynamicResource ArtRadius}" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <Border x:Name="InkBorder" IsHitTestVisible="False"/>
+          <Border x:Name="Tint" CornerRadius="{DynamicResource ArtRadius}" Background="#45000000" Visibility="Collapsed"/>
+          <Border x:Name="Resolution" Background="#CA131416" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="4" Margin="9" Padding="6,3">
+            <TextBlock Foreground="#F8F8F8" x:Name="ResText" FontSize="12" FontFamily="{StaticResource Display}" FontWeight="SemiBold" Margin="0,1,0,0"/>
+          </Border>
+          <Border x:Name="PlayMark" Visibility="Collapsed" Width="45" Height="45" CornerRadius="24" Background="#F4FAF8F3">
+            <Path Data="M1,1 L1,17 L15,9 Z" Fill="#17191B" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="3,0,0,0"/>
+          </Border>
+          <Border x:Name="SavedMark" HorizontalAlignment="Right" VerticalAlignment="Top" Background="#CE17191A" CornerRadius="4" Padding="5" Margin="9" Visibility="Collapsed">
+            <local:LineIcon Kind="marked" Foreground="#F7F1E4" Width="15" Height="15"/>
+          </Border>
+          <Border x:Name="TimeFlag" HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="#D8161718" CornerRadius="4" Margin="9,9,9,13" Padding="6,3" Visibility="Collapsed">
+            <TextBlock Foreground="#F8F8F8" x:Name="FlagLabel" FontSize="12"/>
+          </Border>
+          <Grid x:Name="Meter" Height="3" Margin="6,0,6,3" Background="#77D5D7D9" VerticalAlignment="Bottom" Visibility="Collapsed">
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="Fill"/><ColumnDefinition x:Name="Rest"/></Grid.ColumnDefinitions>
+            <Border Background="{DynamicResource Accent}"/>
+          </Grid>
+          <Border x:Name="FocusRing" CornerRadius="{DynamicResource ArtRadius}" BorderBrush="{DynamicResource Accent}" BorderThickness="1.5" Visibility="Collapsed"/>
+        </Grid>
+        <Border x:Name="TextMat" Padding="0,8,1,0">
+          <StackPanel>
+            <TextBlock x:Name="NameLabel" FontSize="15" FontWeight="SemiBold" Height="24" Foreground="{DynamicResource Bright}"/>
+            <TextBlock x:Name="Metadata" Foreground="{DynamicResource Subtle}" FontSize="12.5" Margin="0,1,0,0" Height="21"/>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </Button>
+    <Button x:Name="Info" Style="{StaticResource Flat}" Height="34" Width="34" Opacity="0" VerticalAlignment="Top" HorizontalAlignment="Right"
+            Margin="0,10,10,0" Foreground="#FFFFFF" Click="InfoClick" ToolTip="详情、线路与想看">
+      <Border Background="#BA191918" CornerRadius="18" Width="34" Height="34"><local:LineIcon Kind="more" Width="21" Height="21"/></Border>
+    </Button>
+  </Grid>
+</UserControl>
