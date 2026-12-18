@@ -11,7 +11,10 @@ public partial class PlayerPane
     private bool _full, _volumeReady;
     private long _lastMove;
     private Point _pointer;
-    private readonly DispatcherTimer _singleClick=new() { Interval=TimeSpan.FromMilliseconds(230) };
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
+    private readonly DispatcherTimer _singleClick=new();
+    private int _interaction;
     private string? _target;
     private readonly Dictionary<string,TextBlock> _stats=new();
     private const string StatsTitle="播放信息";
@@ -67,7 +70,7 @@ public partial class PlayerPane
     {
         Sheet.IsOpen=false;
         SheetScroll.MaxHeight=Math.Clamp(ActualHeight-208,130,410);
-        Volume.Width=ActualWidth<1020 ? 65 : 92;
+        ArrangePlayer(ActualWidth);
     }
 
     private void UpdateWindowButton()
@@ -80,20 +83,24 @@ public partial class PlayerPane
         AutomationProperties.SetName(Maximize,action);
     }
 
-    private void SetPlayButton(bool showPlay)
-    {
-        if (showPlay==(PlayMark.Visibility==Visibility.Visible)) return;
-        PlayMark.Visibility=showPlay?Visibility.Visible:Visibility.Collapsed;
-        PauseMark.Visibility=showPlay?Visibility.Collapsed:Visibility.Visible;
-        Toggle.ToolTip=showPlay?"播放 (空格)":"暂停 (空格)";
-    }
-
     public void HandleKey(KeyEventArgs e)
     {
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) return;
         if (Sheet.IsOpen && e.Key==Key.Escape) { Sheet.IsOpen=false; e.Handled=true; return; }
         if (Keyboard.FocusedElement is TextBox) return;
-        if (e.IsRepeat && e.Key is Key.F or Key.M or Key.S or Key.I or Key.D or Key.Space or Key.K) { e.Handled=true; return; }
+        if (Keyboard.Modifiers==ModifierKeys.Control && e.Key is Key.D1 or Key.D2)
+        {
+            if(!e.IsRepeat && !_scrub.Dragging && !Volume.IsMouseCaptured) ChangeLook(e.Key==Key.D2?"material":"editorial");
+            e.Handled=true;
+            return;
+        }
+        if (Sheet.IsOpen && e.Key is Key.Up or Key.Down)
+        {
+            FocusMenuOption();
+            e.Handled=true;
+            return;
+        }
+        if (e.IsRepeat && e.Key is Key.F or Key.M or Key.S or Key.I or Key.D or Key.C or Key.F11 or Key.Space or Key.K) { e.Handled=true; return; }
         switch (e.Key)
         {
             case Key.Space: case Key.K: PauseOrResume(); break;
@@ -104,7 +111,8 @@ public partial class PlayerPane
             case Key.F: case Key.F11: _owner.Fullscreen(!Full); break;
             case Key.M: FlipMute(); break;
             case Key.D: ToggleComments(); break;
-            case Key.I: StatsClick(StatsButton,e); break;
+            case Key.I: StatsClick(LiveBadge,e); break;
+            case Key.C when _playing: SubClick(SubButton,e); break;
             case Key.S: SaveFrame(this,e); break;
             case Key.Home when Busy: SeekTo(0); break;
             case Key.OemComma: AdjustSpeed(-0.25); break;
@@ -136,7 +144,7 @@ public partial class PlayerPane
         bool saved=P.IsSaved(_movie);
         HeartMark.Fill=saved ? (Brush)FindResource("Accent") : null;
         Heart.Foreground=(Brush)FindResource(saved?"Accent":"Bright");
-        string action=saved?"移出想看":"想看";
+        string action=saved?"移出想看":"加入想看";
         Heart.ToolTip=action;
         AutomationProperties.SetName(Heart,action);
     }
@@ -151,16 +159,23 @@ public partial class PlayerPane
     private void SurfaceClick(object sender,MouseButtonEventArgs e)
     {
         if (!_playing) return;
+        ++_interaction;
         if (e.ClickCount==2)
         {
             _singleClick.Stop();
             _owner.Fullscreen(!Full);
         }
-        else if (e.ClickCount==1) _singleClick.Start();
+        else if (e.ClickCount==1)
+        {
+            _singleClick.Stop();
+            _singleClick.Interval=TimeSpan.FromMilliseconds(GetDoubleClickTime());
+            _singleClick.Start();
+        }
         e.Handled=true;
     }
     private void PauseOrResume()
     {
+        _singleClick.Stop();
         if (_failed || _finished) { ReplayClick(this,new RoutedEventArgs()); return; }
         if (!Busy) return;
         _pauseRequested=!_pauseRequested;
@@ -179,11 +194,12 @@ public partial class PlayerPane
     private void ReplayClick(object sender,RoutedEventArgs e)
     {
         if (_movie==null) return;
-        var route=_finished ? _source : _desk.Sources(_movie).FirstOrDefault();
+        var route=_source ?? _desk.Sources(_movie).FirstOrDefault();
         if (route==null) return;
         _pauseRequested=false;
         _click=Stopwatch.GetTimestamp();
         _tried.Clear();
+        ClearNotice();
         Start(route,false);
     }
     private readonly PlayerScrub _scrub=new();
@@ -204,6 +220,7 @@ public partial class PlayerPane
 
     private void SeekTo(double target)
     {
+        ++_interaction;
         if (!Position.IsEnabled)
         {
             if (_playing) _engine!.Seek(target,true);
@@ -219,8 +236,10 @@ public partial class PlayerPane
     {
         if (!Busy || !Position.IsEnabled || !SeekArea.CaptureMouse()) return;
         e.Handled=true;
+        ++_interaction;
+        _singleClick.Stop();
         _scrub.Begin();
-        SeekArea.ToolTip=null;
+        ShowSeekHint(e,TargetAt(e));
         ShowPosition(TargetAt(e),Position.Maximum);
         Reveal();
     }
@@ -230,9 +249,23 @@ public partial class PlayerPane
         if (!Busy || !Position.IsEnabled) return;
         double target=TargetAt(e);
         if (_scrub.Dragging) ShowPosition(target,Position.Maximum);
-        else SeekArea.ToolTip=Display.Time(target);
+        ShowSeekHint(e,target);
     }
-
+    private void ShowSeekHint(MouseEventArgs e,double target)
+    {
+        double width=SeekArea.ActualWidth;
+        double x=Math.Clamp(e.GetPosition(SeekArea).X,0,width);
+        string text=Display.Time(target);
+        if (SeekTime.Text!=text) SeekTime.Text=text;
+        var margin=text.Length<=5?62:88;
+        Canvas.SetLeft(SeekReadout,Math.Round(Math.Clamp(x+margin+18<width?x+13:x-margin-13,0,Math.Max(0,width-margin))));
+        SeekReadout.Visibility=Visibility.Visible;
+    }
+    private void HideSeekHint()=>SeekReadout.Visibility=Visibility.Collapsed;
+    private void SeekLeave(object sender,MouseEventArgs e)
+    {
+        if (!_scrub.Dragging) HideSeekHint();
+    }
     private void FinishSeek(object sender,MouseButtonEventArgs e)
     {
         if (!_scrub.Dragging) return;
@@ -240,11 +273,13 @@ public partial class PlayerPane
         // End the drag before releasing capture: LostMouseCapture is synchronous.
         bool queued=_scrub.Release(TargetAt(e),Position.Maximum,SeekNow);
         SeekArea.ReleaseMouseCapture();
+        HideSeekHint();
         if (queued || _scrub.AtEnd) SendSeek();
     }
 
     private void LostSeek(object sender,MouseEventArgs e)
     {
+        HideSeekHint();
         if (!_scrub.Dragging || SeekArea.IsMouseCaptured) return;
         if (e.LeftButton==MouseButtonState.Released && _scrub.Release(TargetAt(e),Position.Maximum,SeekNow))
         {
@@ -289,11 +324,14 @@ public partial class PlayerPane
 
     private void ShowPosition(double time,double duration)
     {
-        if (Position.IsEnabled!=(duration>0)) Position.IsEnabled=duration>0;
-        double maximum=duration>0?duration:1;
-        if (Position.Maximum!=maximum) Position.Maximum=maximum;
-        Position.Value=Math.Clamp(time,0,Position.Maximum);
-        SetClock(time,duration);
+        if (Position.IsEnabled!=(duration>0))
+        {
+            UpdateTransport(_playing,duration>0);
+            CaptureButton.IsEnabled=_playing && !_capturing;
+        }
+        // Keep buffer position tied to the decoder even while the user
+        // previews a different timestamp.
+        RenderPosition(time,duration,_state.Position+Math.Max(0,_state.CacheSeconds));
     }
 
     private void InitVolume()
@@ -301,22 +339,13 @@ public partial class PlayerPane
         _singleClick.Tick+=(_,_)=>{_singleClick.Stop(); PauseOrResume();};
         Volume.Value=P.Volume;
         _volumeReady=true;
+        Volume.LevelPicked+=()=>{if(P.Muted && P.Volume>0) FlipMute();};
         VolumeIcon();
     }
-    private void VolumeIcon()
-    {
-        bool silent=P.Muted || P.Volume<1;
-        Silence.Visibility=silent?Visibility.Visible:Visibility.Collapsed;
-        Quiet.Visibility=silent?Visibility.Collapsed:Visibility.Visible;
-        Medium.Visibility=!silent && P.Volume>=35?Visibility.Visible:Visibility.Collapsed;
-        Loud.Visibility=!silent && P.Volume>=70?Visibility.Visible:Visibility.Collapsed;
-        AutomationProperties.SetName(Mute,P.Muted?"取消静音":"静音");
-        Volume.ToolTip=$"音量 {P.Volume:0}%";
-        Mute.ToolTip=P.Muted?"取消静音 (M)":"静音 (M)";
-    }
+    private void VolumeIcon()=>IndicateVolume(P.Muted,P.Volume);
     private void FlipMute()
     {
-        if (P.Muted && P.Volume<1) Volume.Value=35;
+        if (P.Volume<1) Volume.Value=35;
         else
         {
             P.Muted=!P.Muted;
@@ -338,11 +367,12 @@ public partial class PlayerPane
     private void ChangeVolume(double amount)
     {
         Volume.Value=Math.Clamp(Volume.Value+amount,0,100);
+        if(P.Muted && P.Volume>0) FlipMute();
         InfoMessage($"音量  {Volume.Value:0}%");
     }
     private void VolumeWheel(object sender,MouseWheelEventArgs e)
     {
-        if (Sheet.IsOpen || !_playing) return;
+        if (Sheet.IsOpen || !_playing || _scrub.Dragging) return;
         ChangeVolume(Math.Sign(e.Delta)*5);
         e.Handled=true;
     }
@@ -351,13 +381,14 @@ public partial class PlayerPane
     {
         _speed=value;
         _engine?.SetSpeed(value);
-        SpeedButton.Content=$"{value:0.##}×";
+        ShowRate(value);
         Reveal();
     }
     private async void SaveFrame(object sender,RoutedEventArgs e)
     {
         if (!_playing || _movie==null || _engine==null || _capturing) return;
         _capturing=true;
+        CaptureButton.IsEnabled=false;
         int version=_version;
         try
         {
@@ -383,20 +414,58 @@ public partial class PlayerPane
         }
         catch(Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         { InfoMessage("无法保存截图，请检查数据文件夹权限。"); }
-        finally { _capturing=false; }
+        finally { _capturing=false; CaptureButton.IsEnabled=_playing; }
     }
     private bool _capturing;
 
-    // Align the menu to the right edge of its tool, clear of the seek bar.
-    private static CustomPopupPlacement[] PlaceMenu(Size popup,Size target,Point offset) =>
-        [new(new Point(target.Width-popup.Width,-popup.Height-target.Height*.8),PopupPrimaryAxis.Horizontal)];
-
+    private Button? _dismissedAnchor;
+    private long _dismissedAt;
     private void CloseMenu(object sender,RoutedEventArgs e) => Sheet.IsOpen=false;
+    private void FocusMenuOption()
+    {
+        var rows=SheetList.Children.OfType<Button>();
+        (_rateFocus??rows.FirstOrDefault(b=>b.Tag as string=="active")??rows.FirstOrDefault()??MenuClose).Focus();
+    }
+    private void MenuKey(object sender,KeyEventArgs e)
+    {
+        if(e.Key==Key.Escape) { Sheet.IsOpen=false;e.Handled=true;return; }
+        if(e.OriginalSource is TextBox || e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right)) return;
+        var direction=e.Key switch
+        {
+            Key.Down=>FocusNavigationDirection.Down, Key.Up=>FocusNavigationDirection.Up,
+            Key.Left=>FocusNavigationDirection.Left, _=>FocusNavigationDirection.Right
+        };
+        if(Keyboard.FocusedElement is UIElement selected)
+            selected.MoveFocus(new TraversalRequest(direction));
+        e.Handled=true;
+    }
+
+    private void UnmarkMenu()
+    {
+        if(_menuAnchor is not { } button) return;
+        _menuAnchor=null;
+        _rateFocus=null;
+        button.Tag=null;
+        if(button==SubButton) IndicateCaption(_playing && _captionOn);
+        if(button==SpeedButton) ShowRate(_speed);
+        CommentArrow.RenderTransform=RouteArrow.RenderTransform=Transform.Identity;
+    }
 
     private bool Menu(string title,Button anchor)
     {
+        ++_interaction;
+        _singleClick.Stop();
         if (Sheet.IsOpen && _target==title) { Sheet.IsOpen=false; return false; }
+        // Popup.StaysOpen=false dismisses the menu on pointer down. The click
+        // arrives later on the same button and would otherwise reopen it.
+        if (_dismissedAnchor==anchor && Now-_dismissedAt<500)
+        {
+            _dismissedAnchor=null;
+            return false;
+        }
+        _dismissedAnchor=null;
         Sheet.IsOpen=false;
+        UnmarkMenu();
         _target=title;
         _stats.Clear();
         SheetHeading.Text=title;
@@ -405,41 +474,36 @@ public partial class PlayerPane
         bool hidden=Bottom.Visibility!=Visibility.Visible;
         Reveal();
         if (hidden) UpdateLayout();
+        _menuAnchor=anchor;
+        anchor.Tag="menu";
+        if(anchor==LineButton) RouteArrow.RenderTransform=new RotateTransform(180);
+        if(anchor==CommentsMore) CommentArrow.RenderTransform=new RotateTransform(180);
         Sheet.PlacementTarget=anchor;
+        bool keyboard=anchor.IsKeyboardFocused && KeyboardNavigation.GetIsTabStop(anchor) &&
+                      InputManager.Current.MostRecentInputDevice is KeyboardDevice;
         Sheet.IsOpen=true;
+        if(keyboard && !App.BackgroundCheck)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>
+            {
+                if(!Sheet.IsOpen || _menuAnchor!=anchor || !_owner.IsActive) return;
+                FocusMenuOption();
+            }));
         return true;
     }
     private void SheetClosed(object? sender,EventArgs e)
     {
         if (Sheet.IsOpen) return;
+        if(_menuAnchor is {} anchor && Mouse.LeftButton==MouseButtonState.Pressed &&
+            new Rect(anchor.RenderSize).Contains(Mouse.GetPosition(anchor)))
+        {
+            _dismissedAnchor=anchor;
+            _dismissedAt=Now;
+        }
         _stats.Clear();
         _target=null;
+        UnmarkMenu();
         Reveal();
         if (_movie!=null && !_closing && !App.BackgroundCheck && _owner.IsActive) Focus();
-    }
-    private void Option(string name,Action click,bool active=false,string? detail=null)
-    {
-        var row=new DockPanel();
-        if (active)
-        {
-            var mark=new System.Windows.Shapes.Path
-            {
-                Style=(Style)FindResource("Stroke"),Stroke=(Brush)FindResource("Accent"),
-                Data=Geometry.Parse("M6,12 L10,16 L18,8"),VerticalAlignment=VerticalAlignment.Center
-            };
-            DockPanel.SetDock(mark,Dock.Right);
-            row.Children.Add(mark);
-        }
-        var label=new StackPanel { MaxWidth=344,HorizontalAlignment=HorizontalAlignment.Left };
-        label.Children.Add(new TextBlock {Text=name,TextWrapping=TextWrapping.Wrap});
-        if (!string.IsNullOrEmpty(detail))
-            label.Children.Add(new TextBlock {Text=detail,FontSize=12,Foreground=(Brush)FindResource("Subtle"),
-                Margin=new Thickness(0,3,0,0),TextWrapping=TextWrapping.Wrap});
-        row.Children.Add(label);
-        var button=new Button { Content=row,Style=(Style)FindResource("SheetOption") };
-        AutomationProperties.SetName(button,Display.Join(name,detail,active?"已选中":null));
-        button.Click+=(_,_)=> { Sheet.IsOpen=false; click(); };
-        SheetList.Children.Add(button);
     }
     private void Caption(string text)
     {
@@ -454,26 +518,31 @@ public partial class PlayerPane
         Option("弹幕与时间",CommentMenu);
         Option("载入字幕",PickSubtitle);
         Option("保存当前画面    S",()=>SaveFrame(this,e));
-        Option("播放信息    I",()=>StatsClick(StatsButton,e));
+        Option("播放信息    I",()=>StatsClick(LiveBadge,e));
         Option(Full?"退出全屏    F":"全屏    F",()=>_owner.Fullscreen(!Full));
     }
     private void SourcesClick(object sender,RoutedEventArgs e)
     {
         if (_movie==null || !Menu("播放线路",LineButton)) return;
+        RenderLines();
+    }
+    private void RenderLines()
+    {
+        if (_movie==null) return;
+        SheetList.Children.Clear();
         foreach(var s in _desk.Sources(_movie))
         {
             bool active=s.Url==_source?.Url;
             string size=s.Width>0&&s.Height>0 ? $"{s.Width} × {s.Height}" : s.Quality;
             string metric=s.StartupMs>0 ? Display.Elapsed(s.StartupMs) : "";
-            string cut=Catalog.SameCut(_movie.DurationSeconds,s.DurationSeconds)?"":"片长差异 · "+Display.Runtime(s.DurationSeconds);
+            string cut=SameEdition(s)?"":"从头播放 · "+Display.Runtime(s.DurationSeconds);
             Option(s.Label.Length==0?"视频源":s.Label,()=>
             {
                 if (active && _playing) return;
                 _click=Stopwatch.GetTimestamp();
                 Commit();
                 _tried.Clear();
-                if (!Catalog.SameCut(_source?.DurationSeconds>0?_source.DurationSeconds:_movie.DurationSeconds,s.DurationSeconds))
-                    _resume=0;
+                ClearNotice();
                 Start(s,false);
             },active,Display.Join(size,s.Format,cut,metric));
         }
@@ -482,7 +551,7 @@ public partial class PlayerPane
     private void SpeedClick(object sender,RoutedEventArgs e)
     {
         if (!Menu("播放速度",SpeedButton)) return;
-        foreach(double v in new[]{0.5,0.75,1,1.25,1.5,1.75,2,2.5,3}) Option(v==1?"原速":v.ToString("0.##")+"×",()=>Speed(v),v==_speed);
+        RateMenu(_speed,Speed);
     }
     private static string TrackTitle(MediaTrack t) => Display.Join($"#{t.Id}",t.Language,t.Title.Length>0 ? t.Title : t.IsExternal ? "外挂字幕" : "");
     private void TracksClick(object sender,RoutedEventArgs e)
@@ -605,7 +674,7 @@ public partial class PlayerPane
 
     private void StatsClick(object sender,RoutedEventArgs e)
     {
-        if (!Menu(StatsTitle,StatsButton)) return;
+        if (!Menu(StatsTitle,LiveBadge)) return;
         RefreshStats();
     }
 
@@ -631,7 +700,7 @@ public partial class PlayerPane
         Stat("线路",Display.Join(_transport,_source?.Label));
         Stat("起播",Display.Elapsed(_clickMs));
         Stat("内核",Display.Elapsed(_loadMs));
-        if (first) Caption("起播耗时从点击播放算到输出第一帧。");
+        if (first) Caption("起播耗时从点击播放算到内核报告播放开始，屏幕出画可能稍晚。");
     }
 
     private void Stat(string name,string text)

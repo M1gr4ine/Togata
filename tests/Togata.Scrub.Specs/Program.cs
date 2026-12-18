@@ -93,3 +93,16 @@ scrub.Queue(10,200,28110);
 scrub.Take(200,28111);
 Check(!scrub.Reconcile(10,false,28300) && scrub.Complete(10,220,28332),
     "new target cannot reuse previous restart evidence");
+
+var switching=new PlayerScrub();
+Check(switching.CarryOver(33.25,true,180)==33.25 &&
+    switching.CarryOver(33.25,false,250)==0,"same cut resumes, different edition starts over");
+switching.Queue(127,180,100);
+Check(switching.CarryOver(22,true,180)==127 && switching.CarryOver(22,true,0)==127,
+    "line change before first frame carries the last seek instead of the previous clock");
+switching.Take(180,200);
+Check(switching.CarryOver(22,true,127)==0 && switching.CarryOver(22,false,180)==0 &&
+    switching.CarryOver(22,true,179)==127,"sent seek kept only on compatible in-bounds cuts");
+switching.Reset();
+Check(switching.CarryOver(double.NaN,true,300)==0 && switching.CarryOver(-4,true,100)==0 &&
+    switching.CarryOver(0,true,100)==0,"invalid route positions never reach the player");

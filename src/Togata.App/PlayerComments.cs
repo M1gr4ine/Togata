@@ -10,7 +10,7 @@ public partial class PlayerPane
     private IReadOnlyList<TimedComment>? _commentRows;
     private string _commentLabel="";
     private double _commentDuration,_commentOffset,_captionOffset;
-    private int _shownComments;
+    private int _shownComments,_commentAdjustment;
     private bool _wantComments,_commentBusy;
     private double CommentDuration => _state.Duration>0?_state.Duration:_movie?.DurationSeconds??0;
     private CommentProvider Comments=>new(_desk.Http);
@@ -75,9 +75,7 @@ public partial class PlayerPane
     private void UpdateCommentButton()
     {
         bool on=_wantComments && _shownComments>0;
-        CommentGlyph.Text=_commentBusy?"···":"弹";
-        CommentButton.Foreground=(Brush)FindResource(on||_commentBusy?"Accent":"Bright");
-        CommentMark.Background=on?new SolidColorBrush(Color.FromArgb(37,255,121,92)):Brushes.Transparent;
+        IndicateComments(on,_commentBusy);
         string action=_commentBusy?"取消读取":on?"关闭弹幕":"开启弹幕";
         CommentButton.ToolTip=Display.Join(action+" (D)",on?$"{_shownComments:N0} 条":"");
         AutomationProperties.SetName(CommentButton,action);
@@ -86,7 +84,16 @@ public partial class PlayerPane
     private void ToggleComments()
     {
         if (!_playing || _movie==null || _engine==null) { InfoMessage("开播后可选弹幕");return; }
-        if (_commentBusy || _wantComments && _shownComments>0)
+        if (_commentBusy)
+        {
+            // A cancelled query or reflow must not disable the previous
+            // track, or change the preference for the next film.
+            CancelCommentLoad();
+            _wantComments=_shownComments>0;
+            UpdateCommentButton();
+            return;
+        }
+        if (_wantComments && _shownComments>0)
         {
             CancelCommentLoad();
             _engine.SetTimedComments(null);
@@ -131,46 +138,55 @@ public partial class PlayerPane
         if (_movie==null || !_playing || _engine==null || _attempt==null) return;
         var token=BeginCommentLoad();
         double duration=CommentDuration, aspect=_state.Width>0 && _state.Height>0 ? _state.Width/(double)_state.Height : 16d/9;
-        var density=P.CommentDensity;
-        var opacity=P.CommentOpacity;
-        var blocked=P.CommentFilter;
+        var adjustment=_commentAdjustment;
         try
         {
-            var (rows,script)=await Task.Run(async ()=>
-            {
-                var result=await read(token).ConfigureAwait(false);
-                if (result.Count==0) throw new InvalidDataException("这条来源暂时没有弹幕，可换一个版本");
-                return (result,TimedComments.Compose(result,duration,aspect,density,opacity,blocked,token));
-            },token);
-            if(token.IsCancellationRequested) return;
-            if(script.Count==0)
-            {
-                if (reuse)
-                {
-                    _engine.SetTimedComments(null);
-                    _shownComments=0;
-                }
-                throw new InvalidDataException("当前片段没有可显示的弹幕，请检查屏蔽词和版本");
-            }
-            var offset=reuse?_commentOffset:0;
-            bool installed=await _engine.InstallTimedCommentsAsync(script.Content,offset,token);
+            var rows=await Task.Run(()=>read(token),token);
             if (token.IsCancellationRequested) return;
-            if(!installed)
+            if (rows.Count==0) throw new InvalidDataException("这条来源暂时没有弹幕，可换一个版本");
+            // Keep the fetched rows while density and opacity change. Coalesce
+            // rapid edits, and do not let a stale composition win the race.
+            (int density,int opacity,string blocked) Settings()=>(P.CommentDensity,P.CommentOpacity,P.CommentFilter);
+            (int density,int opacity,string blocked) settings;
+            int count;
+            do
             {
-                _shownComments=0;
-                throw new InvalidDataException("这条弹幕无法显示，请换一个版本");
-            }
-            _commentOffset=offset;
+                settings=Settings();
+                var script=await Task.Run(()=>TimedComments.Compose(rows,duration,aspect,
+                    settings.density,settings.opacity,settings.blocked,token),token);
+                if(token.IsCancellationRequested) return;
+                count=script.Count;
+                if(settings!=Settings()) continue;
+                if(count==0)
+                {
+                    if (reuse)
+                    {
+                        _engine.SetTimedComments(null);
+                        _shownComments=0;
+                    }
+                    throw new InvalidDataException("当前片段没有可显示的弹幕，请检查屏蔽词和版本");
+                }
+                double offset=reuse||adjustment!=_commentAdjustment?_commentOffset:0;
+                bool installed=await _engine.InstallTimedCommentsAsync(script.Content,offset,token);
+                if (token.IsCancellationRequested) return;
+                if(!installed)
+                {
+                    _shownComments=0;
+                    throw new InvalidDataException("这条弹幕无法显示，请换一个版本");
+                }
+                if (adjustment!=_commentAdjustment) _engine.SetCommentDelay(_commentOffset);
+                else _commentOffset=offset;
+            } while(settings!=Settings());
             _commentRows=rows;
             _commentLabel=label;
             _commentDuration=duration;
             _wantComments=true;
-            _shownComments=script.Count;
+            _shownComments=count;
             if(user && label!="本地弹幕" && !P.ShowComments) {P.ShowComments=true;_desk.Save();}
-            App.Log($"comments ready received={rows.Count} scheduled={script.Count} density={density} offset={_commentOffset:F1}");
+            App.Log($"comments ready received={rows.Count} scheduled={count} density={settings.density} offset={_commentOffset:F1}");
             _commentBusy=false;
             UpdateCommentButton();
-            if(user) InfoMessage(Display.Join(label,$"{script.Count:N0} 条弹幕"));
+            if(user) InfoMessage(Display.Join(label,$"{count:N0} 条弹幕"));
         }
         catch (Exception ex)
         {
@@ -220,10 +236,10 @@ public partial class PlayerPane
                 set(index);_desk.Save();
                 if(_wantComments && _commentRows!=null && !_commentBusy) ApplyComments(false);
                 for (int j=0;j<options.Children.Count;j++)
-                    ((Button)options.Children[j]).Foreground=(Brush)FindResource(index==j?"Accent":"Bright");
+                    ((Button)options.Children[j]).Tag=index==j?"active":null;
                 selected=index;
             });
-            if(selected==i) control.Foreground=(Brush)FindResource("Accent");
+            if(selected==i) control.Tag="active";
             options.Children.Add(control);
         }
         line.Children.Add(options);SheetList.Children.Add(line);
@@ -248,7 +264,7 @@ public partial class PlayerPane
                 delta==0?label+"时间归零":label+(delta>0?"延后":"提前")+Math.Abs(delta)+" 秒",()=>
             {
                 var value=delta==0?0:Math.Clamp(Current()+delta,-600,600);
-                if(comment) _engine?.SetCommentDelay(_commentOffset=value);
+                if(comment) { ++_commentAdjustment;_engine?.SetCommentDelay(_commentOffset=value); }
                 else _engine?.SetCaptionDelay(_captionOffset=value);
                 CaptionTime();
             }));
@@ -260,7 +276,7 @@ public partial class PlayerPane
         Caption(caption);
         var row=new DockPanel{Margin=new(8,3,2,9),MinWidth=330};
         var field=new TextBox{Text=initial,MaxLength=2048,Padding=new(8,6,8,6),MinWidth=211,Height=36,
-            Foreground=(Brush)FindResource("Bright"),Background=new SolidColorBrush(Color.FromRgb(52,49,46)),
+            Foreground=(Brush)FindResource("Bright"),Background=(Brush)FindResource("Deck"),
             BorderThickness=new(1),BorderBrush=(Brush)FindResource("Line"),CaretBrush=Brushes.White,
             VerticalContentAlignment=VerticalAlignment.Center};
         void Submit()
@@ -285,6 +301,10 @@ public partial class PlayerPane
             if(field.IsVisible && _owner.IsActive && !App.BackgroundCheck) { field.Focus();field.SelectAll(); }
         }));
     }
+    private bool CanPresentComments(int request) =>
+        request==_interaction && _owner.IsActive && _playing && !Sheet.IsOpen && !_scrub.Dragging &&
+        !Volume.IsMouseCaptured && !App.BackgroundCheck;
+
     private void InputVideo()
     {
         if(App.BackgroundCheck || !Menu("B 站弹幕",CommentsMore)) return;
@@ -293,13 +313,14 @@ public partial class PlayerPane
     }
     private async void ResolveCommentLink(string input)
     {
+        int request=_interaction;
         var token=BeginCommentLoad();
         try
         {
             var video=await Comments.ResolveVideoAsync(input,token);
             if(token.IsCancellationRequested) return;
             _commentBusy=false; UpdateCommentButton();
-            if(!Menu("确认视频",CommentsMore)) return;
+            if(!CanPresentComments(request) || !Menu("确认视频",CommentsMore)) return;
             Caption(Display.Join(video.Name,video.Bvid,Display.Time(video.Duration)));
             if(!video.SameLength(CommentDuration))
                 Caption("当前电影长 "+Display.Time(CommentDuration)+"。剪辑可能不同，可在弹幕设置里调整时间。");
@@ -316,6 +337,7 @@ public partial class PlayerPane
             if(Menu("搜索弹幕",CommentsMore)) InputBox("只发送输入的片名，不发送本地文件路径。","","搜索",FindEpisode);
             return;
         }
+        int request=_interaction;
         var token=BeginCommentLoad();
         string endpoint=P.CommentService;
         try
@@ -323,7 +345,7 @@ public partial class PlayerPane
             var hits=await Comments.SearchAsync(endpoint,term,token);
             if(token.IsCancellationRequested) return;
             _commentBusy=false; UpdateCommentButton();
-            if(!Menu("选择版本",CommentsMore)) return;
+            if(!CanPresentComments(request) || !Menu("选择版本",CommentsMore)) return;
             InputBox("在 "+new Uri(endpoint).IdnHost+" 搜索电影",term,"搜索",FindEpisode);
             if(hits.Count==0) Caption("没有找到结果，请试试原名。");
             foreach(var episode in hits)

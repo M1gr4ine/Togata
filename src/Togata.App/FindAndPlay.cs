@@ -327,6 +327,8 @@ public partial class MainWindow
         Browse.Visibility=Visibility.Visible;
         Title="Togata";
         FocusBrowse();
+        // A shortcut may have changed the player while this page was hidden.
+        if(P.Appearance!=Look) { UseLook(P.Appearance,true);return; }
         switch(_page)
         {
             case Page.Discover: UpdateHeroActions(); BuildShelves();

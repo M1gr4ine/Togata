@@ -41,6 +41,14 @@ internal sealed class PlayerScrub
     private static double Clamp(double target,double duration) =>
         Math.Clamp(target,0,Math.Max(0,duration-0.15));
 
+    public double CarryOver(double position,bool sameEdition,double nextDuration)
+    {
+        double last=Pending?.Target??position;
+        if (!sameEdition || !double.IsFinite(last) || last<=0 ||
+            nextDuration>0 && last>=nextDuration) return 0;
+        return last;
+    }
+
     public void Begin() => Dragging=true;
     public void CancelDrag() => Dragging=false;
 

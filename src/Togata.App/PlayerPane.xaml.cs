@@ -44,7 +44,12 @@ public partial class PlayerPane : UserControl
         SizeChanged+=(_,_)=>ResizeControls();
         owner.StateChanged+=(_,_)=>UpdateWindowButton();
         owner.LocationChanged+=(_,_)=>Sheet.IsOpen=false;
-        owner.Deactivated+=(_,_)=>Sheet.IsOpen=false;
+        owner.Deactivated+=(_,_)=>
+        {
+            ++_interaction;
+            _singleClick.Stop();
+            Sheet.IsOpen=false;
+        };
         UpdateWindowButton();
     }
 
@@ -92,6 +97,7 @@ public partial class PlayerPane : UserControl
     {
         if (_movie!=null) StopMovie();
         _movie=film;
+        ApplyPlayerLook(P.Appearance);
         _tried.Clear();
         _click=start;
         _pauseRequested=false;
@@ -123,6 +129,11 @@ public partial class PlayerPane : UserControl
     private async void Start(MovieSource route, bool direct,double? knownDuration=null)
     {
         if (_closing || _movie==null) return;
+        // A user can choose a line after dragging but before the first frame.
+        // Preserve that last intent before releasing the old stream.
+        if(_source!=null)
+            _resume=_scrub.CarryOver(_resume,SameEdition(route),
+                _source.Url==route.Url && _state.Duration>0?_state.Duration:route.DurationSeconds);
         ReleaseRoute();
         var v=_version;
         _attempt=new CancellationTokenSource();
@@ -139,9 +150,21 @@ public partial class PlayerPane : UserControl
         _transport=route.Local ? "本机文件" : "直连";
         ShowStill(_resume>=3 ? "从 "+Display.Time(_resume)+" 继续" : "正在开场",Display.Join(route.Label,route.Quality),false);
         PlayState.Text=_pauseRequested?"就绪后暂停":"正在载入";
-        LiveBadge.Content=route.Quality;
+        LiveBadge.Content=route.Quality.Length==0?"播放信息":route.Quality;
         LiveBadge.ToolTip="实际画质和起播耗时 (I)";
-        SourceLabel.Text=Display.Join(_movie.Year>0 ? _movie.Year.ToString() : null,route.Label);
+        string credit=_movie.Origin switch
+        {
+            Origin.Community=>route.Label.Split('·',2)[0].Trim(),
+            Origin.Studio when _movie.Credit.Contains("Blender",StringComparison.OrdinalIgnoreCase)=>"Blender Studio",
+            Origin.Personal=>route.Local?"本地视频":"视频链接",
+            _=>route.Label.Split('·',2)[0].Trim()
+        };
+        SourceLabel.Text=Display.Join(_movie.Year>0?_movie.Year.ToString():null,credit);
+        SourceLabel.ToolTip=route.Label;
+        _captionOn=false;
+        IndicateCaption(false);
+        UpdateCommentButton();
+        UpdateTransport(false,knownDuration>0 || route.DurationSeconds>0 || _movie.DurationSeconds>0);
         RefreshLines();
         SetPlayButton(_pauseRequested);
         ShowPosition(_resume,knownDuration ?? (route.DurationSeconds>0 ? route.DurationSeconds : _movie.DurationSeconds));
@@ -210,6 +233,8 @@ public partial class PlayerPane : UserControl
         Surface.Visibility=Visibility.Visible;
         var s=_engine.State;
         App.Log($"playing path={_transport} click={_clickMs:F1} load={_loadMs:F1} parsed={timing.FileLoadedMs:F1} video={s.Width}x{s.Height} hw={s.HardwareDecoder} codec={s.VideoCodec} pos={s.Position:F2} duration={s.Duration:F1} drop={s.DroppedFrames}");
+        UpdateTransport(true,s.Duration>0 || Position.IsEnabled);
+        CaptureButton.IsEnabled=!_capturing;
         UpdateState(s);
         _engine.SetCaptionDelay(_captionOffset);
         PreparePlaylistCaptions((_hls?.Captions??[]).Select(t=>(t.Id,t.Language,t.Name,t.IsCc,t.Forced,t.IsDefault)));
@@ -272,6 +297,8 @@ public partial class PlayerPane : UserControl
             s.IsBuffering ? "缓冲中" : s.IsPaused ? "已暂停" : "";
         if (PlayState.Text!=status) PlayState.Text=status;
         SetPlayButton(s.IsPaused);
+        bool selected=s.Tracks.Any(t=>t.Type=="sub" && t.IsSelected);
+        if(selected!=_captionOn) IndicateCaption(_captionOn=selected);
         if (s.Width!=old.Width || s.Height!=old.Height || s.HardwareDecoder!=old.HardwareDecoder)
         {
             LiveBadge.Content=Display.Join(Display.Resolution(s.Width,s.Height), Hardware(s) ? "硬解" : "软解");
@@ -282,21 +309,7 @@ public partial class PlayerPane : UserControl
     }
 
     private static bool Hardware(PlayerState s) => s.HardwareDecoder is not ("" or "no" or "none");
-    private int _clockSecond=-1, _durationSecond=-1;
-    private void SetClock(double time,double duration)
-    {
-        if (_clockSecond!=(int)time)
-        {
-            _clockSecond=(int)time;
-            ClockNow.Text=Display.Time(time);
-        }
-        if (_durationSecond!=(int)duration)
-        {
-            _durationSecond=(int)duration;
-            ClockEnd.Text=duration>0 ? Display.Time(duration) : "—";
-        }
-    }
-
+    private bool _captionOn;
     private void Commit(bool finished=false)
     {
         if (_movie==null || !_playing || !P.Remember || _finished || (!finished && _scrub.HoldsPosition)) return;
@@ -387,7 +400,12 @@ public partial class PlayerPane : UserControl
         {
             SetPlayButton(true);
             PlayState.Text="";
-            Position.IsEnabled=false;
+            UpdateTransport(false,false);
+            IndicateCaption(false);
+            IndicateComments(false,false);
+            string primary=_finished?"再看一遍":"重试";
+            Toggle.ToolTip=primary+"  ·  空格";
+            System.Windows.Automation.AutomationProperties.SetName(Toggle,primary);
             RefreshLines();
         }
     }
@@ -399,6 +417,7 @@ public partial class PlayerPane : UserControl
         if (more==null || more.Sources.All(s=>_movie.Sources.Any(old=>old.Url==s.Url))) return;
         _movie=Catalog.Merge([_movie,more]).Single();
         RefreshLines();
+        if (Sheet.IsOpen && _menuAnchor==LineButton) RenderLines();
         var best=CompatibleRoute();
         if (best==null) return;
         if (_failed) Start(best,false);
@@ -408,17 +427,24 @@ public partial class PlayerPane : UserControl
     private MovieSource? CompatibleRoute()
     {
         if (_movie==null) return null;
-        int duration=_source?.DurationSeconds>0 ? _source.DurationSeconds : _movie.DurationSeconds;
-        return _desk.Sources(_movie).FirstOrDefault(s=>!_tried.Contains(s.Url) && Catalog.SameCut(duration,s.DurationSeconds));
+        return _desk.Sources(_movie).FirstOrDefault(s=>!_tried.Contains(s.Url) && SameEdition(s));
+    }
+
+    private bool SameEdition(MovieSource route)
+    {
+        if (route.Url==_source?.Url) return true;
+        int duration=_state.Duration>0 ? (int)Math.Round(_state.Duration)
+            : _source?.DurationSeconds>0 ? _source.DurationSeconds : _movie?.DurationSeconds??0;
+        return Catalog.SameCut(duration,route.DurationSeconds);
     }
 
     private void RefreshLines()
     {
         if (_movie==null) return;
         int n=_desk.Sources(_movie).Count;
-        LineButton.Content=n>1?"线路 "+n:"线路";
+        ShowRoutes(n);
         OtherSources.Visibility=n>1?Visibility.Visible:Visibility.Collapsed;
-        SpeedButton.Content=$"{_speed:0.##}×";
+        ShowRate(_speed);
     }
 
     private void ReleaseRoute()
@@ -427,6 +453,7 @@ public partial class PlayerPane : UserControl
         _attempt?.Cancel();
         CancelCaptionRead();
         CancelCommentLoad();
+        _shownComments=0;
         _attempt?.Dispose();
         _attempt=null;
         if (_address.Length!=0 && _engine!=null) _engine.Stop();
@@ -437,10 +464,27 @@ public partial class PlayerPane : UserControl
         _progressive=null;
         HoldScreen(false);
         _scrub.Reset();
+        _dismissedAnchor=null;
         if (SeekArea.IsMouseCaptured) SeekArea.ReleaseMouseCapture();
-        SeekArea.ToolTip=null;
+        if (Volume.IsMouseCaptured) Volume.ReleaseMouseCapture();
+        HideSeekHint();
         _singleClick.Stop();
         Sheet.IsOpen=false;
+    }
+
+    internal void ChangeLook(string look)
+    {
+        if (_movie==null || P.Appearance==look) return;
+        ++_interaction;
+        Sheet.IsOpen=false;
+        P.Appearance=look;
+        ApplyPlayerLook(look);
+        IndicateCaption(_playing && _captionOn);
+        UpdateCommentButton();
+        VolumeIcon();
+        RefreshHeart();
+        _desk.Save();
+        Reveal();
     }
 
     public void StopMovie()
@@ -475,6 +519,12 @@ public partial class PlayerPane : UserControl
         }
         catch (Exception e) { App.Log("shutdown " + e.GetType().Name); }
         _lifetime.Dispose();
+    }
+
+    private void ClearNotice()
+    {
+        _noticeUntil=0;
+        Feedback.Visibility=Visibility.Collapsed;
     }
 
     public void InfoMessage(string text)

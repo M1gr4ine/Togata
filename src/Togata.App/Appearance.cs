@@ -14,7 +14,7 @@ public partial class MainWindow
         new("material","Material 3","#FFF8F5","#F9EDE7","#F4E2DA","#E4CCC1","#904832","#261C17","#685049","#806C63","#904832","#FFFFFF","#2483432A","#F6FFF8F5","Segoe UI Variable Display, Microsoft YaHei UI",23,20)
     ];
     // Ship the original OFL typeface with the app. Only large display text
-    // uses it. Body copy, captions and the player keep the system UI fonts.
+    // uses it. Body text and captions keep the system UI fonts.
     private static readonly FontFamily EditorialFace=new(
         new Uri(System.IO.Path.Combine(App.ContentPath,"fonts")+System.IO.Path.DirectorySeparatorChar),Styles[0].PageFont);
     private static FontFamily DisplayFace(Skin skin)=>skin.Key=="editorial"?EditorialFace:new FontFamily(skin.PageFont);
