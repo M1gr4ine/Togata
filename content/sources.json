@@ -1,0 +1,30 @@
+[
+  {
+    "name": "非凡资源",
+    "url": "https://api.ffzyapi.com/api.php/provide/vod"
+  },
+  {
+    "name": "魔都资源",
+    "url": "https://www.mdzyapi.com/api.php/provide/vod"
+  },
+  {
+    "name": "优质资源",
+    "url": "https://api.yyzy-tv.vip/inc/apijson.php"
+  },
+  {
+    "name": "360资源",
+    "url": "https://360zyzz.com/api.php/provide/vod"
+  },
+  {
+    "name": "如意资源",
+    "url": "https://cj.rycjapi.com/api.php/provide/vod"
+  },
+  {
+    "name": "电影天堂",
+    "url": "https://api.dyttcj.com/api.php/provide/vod"
+  },
+  {
+    "name": "U酷影视",
+    "url": "https://api.ukuapi88.com/api.php/provide/vod"
+  }
+]

@@ -1,0 +1,700 @@
+[
+  {
+    "id": "archive:sherlock-jr_202506",
+    "title": "福尔摩斯二世",
+    "originalTitle": "Sherlock Jr.",
+    "director": "巴斯特·基顿",
+    "description": "电影院放映员自学侦探术，却成了怀表失窃案的头号嫌犯。放映机转动，他在梦里走进银幕，终于有机会大显身手。",
+    "poster": "images/classics/sherlock-jr.jpg",
+    "website": "https://archive.org/details/sherlock-jr_202506",
+    "year": 1924,
+    "durationSeconds": 2674,
+    "genres": [
+      "喜剧",
+      "奇幻",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/sherlock-jr_202506/Sherlock%20Jr.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 1080,
+        "bytes": 1256535996,
+        "width": 1440
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1134
+  },
+  {
+    "id": "archive:spring_in_a_small_town",
+    "title": "小城之春",
+    "originalTitle": "Spring in a Small Town",
+    "director": "费穆",
+    "description": "玉纹每天在残破的城墙上散步。丈夫的老朋友忽然到访，一段被她藏起多年的往事，也跟着走进这座安静的小院。",
+    "poster": "images/classics/spring-in-a-small-town.jpg",
+    "website": "https://archive.org/details/spring_in_a_small_town",
+    "year": 1948,
+    "durationSeconds": 5596,
+    "genres": [
+      "剧情",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/spring_in_a_small_town/spring_in_a_small_town.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 581942947
+      },
+      {
+        "url": "https://archive.org/download/spring_in_a_small_town/spring_in_a_small_town_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 406462825
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 2535
+  },
+  {
+    "id": "archive:the-general-1926_202506",
+    "title": "将军号",
+    "originalTitle": "The General",
+    "director": "巴斯特·基顿、克莱德·布鲁克曼",
+    "description": "火车司机约翰尼心心念念的两样东西都被带走了。一件是他的机车，另一位就坐在车上。他独自沿铁轨追了出去。",
+    "poster": "images/classics/the-general.jpg",
+    "website": "https://archive.org/details/the-general-1926_202506",
+    "year": 1926,
+    "durationSeconds": 4552,
+    "genres": [
+      "动作",
+      "喜剧",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-general-1926_202506/The%20General%20%281926%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 2160,
+        "bytes": 6541454324,
+        "width": 2880
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 3054
+  },
+  {
+    "id": "archive:street_angel",
+    "title": "马路天使",
+    "originalTitle": "Street Angel",
+    "director": "袁牧之",
+    "description": "上海弄堂里，歌女小红和吹鼓手小陈隔窗说笑。茶楼里一位有钱客人看中了小红，邻里间的小天地随之起了风波。",
+    "poster": "images/classics/street-angel.jpg",
+    "website": "https://archive.org/details/street_angel",
+    "year": 1937,
+    "durationSeconds": 5429,
+    "genres": [
+      "剧情",
+      "爱情",
+      "音乐"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/street_angel/street_angel.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 565167881
+      },
+      {
+        "url": "https://archive.org/download/street_angel/street_angel_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 394608216
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 2215
+  },
+  {
+    "id": "archive:Night.Of.The.Living.Dead_1080p",
+    "title": "活死人之夜",
+    "originalTitle": "Night of the Living Dead",
+    "director": "乔治·A·罗梅罗",
+    "description": "在宾夕法尼亚州的一座偏僻农舍里，七个陌生人堵上门窗。屋外，死者正缓缓逼近。屋内，谁也说服不了谁。",
+    "poster": "images/classics/night-of-the-living-dead.jpg",
+    "website": "https://archive.org/details/Night.Of.The.Living.Dead_1080p",
+    "year": 1968,
+    "durationSeconds": 5753,
+    "genres": [
+      "恐怖",
+      "惊悚"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/Night.Of.The.Living.Dead_1080p/NightOfTheLivingDead_PS3.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 1080,
+        "bytes": 1862510336,
+        "width": 1920
+      },
+      {
+        "url": "https://archive.org/download/Night.Of.The.Living.Dead_1080p/NightOfTheLivingDead_DVD9.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 597335829
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 2514
+  },
+  {
+    "id": "archive:princess_iron_fan",
+    "title": "铁扇公主",
+    "originalTitle": "Princess Iron Fan",
+    "director": "万籁鸣、万古蟾",
+    "description": "火焰山挡住取经路，孙悟空得向铁扇公主借一把芭蕉扇。公主不肯松口，他便动起了七十二变的脑筋。",
+    "poster": "images/classics/princess-iron-fan.jpg",
+    "website": "https://archive.org/details/princess_iron_fan",
+    "year": 1941,
+    "durationSeconds": 4367,
+    "genres": [
+      "动画",
+      "奇幻",
+      "冒险"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/princess_iron_fan/princess_iron_fan.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 454587837
+      },
+      {
+        "url": "https://archive.org/download/princess_iron_fan/princess_iron_fan_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 317201970
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 843
+  },
+  {
+    "id": "archive:safety-last-final_202506",
+    "title": "安全至下",
+    "originalTitle": "Safety Last!",
+    "director": "弗雷德·C·纽迈尔、山姆·泰勒",
+    "description": "为了让心上人相信自己在大城市出人头地，百货店小职员策划了一场徒手攀楼的宣传活动。可该上场的朋友迟迟无法脱身。",
+    "poster": "images/classics/safety-last.jpg",
+    "website": "https://archive.org/details/safety-last-final_202506",
+    "year": 1923,
+    "durationSeconds": 4433,
+    "genres": [
+      "喜剧",
+      "冒险",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/safety-last-final_202506/Safety%20Last%21%20Final.mkv",
+        "label": "Internet Archive · MKV",
+        "codec": "",
+        "height": 1080,
+        "bytes": 6007357870,
+        "width": 1488
+      },
+      {
+        "url": "https://archive.org/download/safety-last-final_202506/Safety%20Last%21%20Final.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 450550280
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 3555
+  },
+  {
+    "id": "archive:song_at_midnight",
+    "title": "夜半歌声",
+    "originalTitle": "Song at Midnight",
+    "director": "马徐维邦",
+    "description": "巡演剧团住进废弃多年的戏院。年轻演员独自练唱时，黑暗中传来一个陌生的声音，逐句教他唱完这支曲子。",
+    "poster": "images/classics/song-at-midnight.jpg",
+    "website": "https://archive.org/details/song_at_midnight",
+    "year": 1937,
+    "durationSeconds": 7087,
+    "genres": [
+      "恐怖",
+      "爱情",
+      "音乐"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/song_at_midnight/song_at_midnight.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 736313406
+      },
+      {
+        "url": "https://archive.org/download/song_at_midnight/song_at_midnight_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 514595915
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 2686
+  },
+  {
+    "id": "archive:nosferatu.-1922.-blu-ray.-1080p",
+    "title": "诺斯费拉图",
+    "originalTitle": "Nosferatu",
+    "director": "F·W·茂瑙",
+    "description": "一名房产经纪人远赴古堡，替神秘伯爵在家乡置办新宅。等他察觉危险时，一艘运着棺木的船已驶向故乡。",
+    "poster": "images/classics/nosferatu.jpg",
+    "website": "https://archive.org/details/nosferatu.-1922.-blu-ray.-1080p",
+    "year": 1922,
+    "durationSeconds": 5712,
+    "genres": [
+      "恐怖",
+      "奇幻",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/nosferatu.-1922.-blu-ray.-1080p/Nosferatu.1922.BluRay.1080p.DTS-HD.MA.5.1.AVC.REMUX-FraMeSToR.mkv",
+        "label": "Internet Archive · MKV",
+        "codec": "",
+        "height": 1080,
+        "bytes": 27946519057,
+        "width": 1920
+      },
+      {
+        "url": "https://archive.org/download/nosferatu.-1922.-blu-ray.-1080p/Nosferatu.1922.BluRay.1080p.DTS-HD.MA.5.1.AVC.REMUX-FraMeSToR.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 579745111
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 3998
+  },
+  {
+    "id": "archive:shizijietou",
+    "title": "十字街头",
+    "originalTitle": "Crossroads",
+    "director": "沈西苓",
+    "description": "大学毕业后，几个年轻人在上海四处找工作。老赵与隔壁的女邻居隔着一层木板互不相让，却不知道彼此早已在街头相识。",
+    "poster": "images/classics/crossroads.jpg",
+    "website": "https://archive.org/details/shizijietou",
+    "year": 1937,
+    "durationSeconds": 6328,
+    "genres": [
+      "剧情",
+      "喜剧",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/shizijietou/crossroads.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 657854781
+      },
+      {
+        "url": "https://archive.org/download/shizijietou/crossroads_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 459838569
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 3417
+  },
+  {
+    "id": "archive:HisGirlFriday",
+    "title": "女友礼拜五",
+    "originalTitle": "His Girl Friday",
+    "director": "霍华德·霍克斯",
+    "description": "王牌记者希尔迪打算再婚，告别报社。身兼前夫的主编拿出一宗即将执行死刑的案子，邀她再抢一次头条。",
+    "poster": "images/classics/his-girl-friday.jpg",
+    "website": "https://archive.org/details/HisGirlFriday",
+    "year": 1940,
+    "durationSeconds": 5292,
+    "genres": [
+      "喜剧",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/HisGirlFriday/MoviePowderPresentsHisGirlFriday.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 551669835
+      },
+      {
+        "url": "https://archive.org/download/HisGirlFriday/MoviePowderPresentsHisGirlFriday_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 384258272
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 2244
+  },
+  {
+    "id": "archive:this_life_of_mine",
+    "title": "我这一辈子",
+    "originalTitle": "This Life of Mine",
+    "director": "石挥",
+    "description": "风雪中的北京街头，一名老巡警想起自己刚穿上制服的年月。几次改朝换代过去，他仍在同样的街巷里奔走。改编自老舍同名小说。",
+    "poster": "images/classics/this-life-of-mine.jpg",
+    "website": "https://archive.org/details/this_life_of_mine",
+    "year": 1950,
+    "durationSeconds": 6507,
+    "genres": [
+      "剧情",
+      "历史"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/this_life_of_mine/this_life_of_mine.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 675671570
+      },
+      {
+        "url": "https://archive.org/download/this_life_of_mine/this_life_of_mine_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 466424746
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 1445
+  },
+  {
+    "id": "archive:steamboat-bill-jr.-1928_202505",
+    "title": "船长二世",
+    "originalTitle": "Steamboat Bill, Jr.",
+    "director": "查尔斯·赖斯纳、巴斯特·基顿",
+    "description": "老船长盼来久别的儿子，却发现这位城里学生居然爱上了对手的女儿。河面上，一场风暴正要打乱所有人的计划。",
+    "poster": "images/classics/steamboat-bill-jr.jpg",
+    "website": "https://archive.org/details/steamboat-bill-jr.-1928_202505",
+    "year": 1928,
+    "durationSeconds": 4148,
+    "genres": [
+      "喜剧",
+      "动作",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/steamboat-bill-jr.-1928_202505/Steamboat%20Bill%2C%20Jr.%20%281928%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 480,
+        "bytes": 430340837
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2783
+  },
+  {
+    "id": "archive:the_white_haired_girl",
+    "title": "白毛女",
+    "originalTitle": "The White-Haired Girl",
+    "director": "王滨、水华",
+    "description": "除夕夜，一根红头绳让喜儿短暂忘了家里的窘迫。逼债的人很快敲开了门，此后她的人生被彻底改变。",
+    "poster": "images/classics/the-white-haired-girl.jpg",
+    "website": "https://archive.org/details/the_white_haired_girl",
+    "year": 1950,
+    "durationSeconds": 6366,
+    "genres": [
+      "剧情",
+      "历史"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the_white_haired_girl/the_white_haired_girl.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 663178946
+      },
+      {
+        "url": "https://archive.org/download/the_white_haired_girl/the_white_haired_girl_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 462578731
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 2597
+  },
+  {
+    "id": "archive:carnival-of-souls-1962_202312",
+    "title": "灵魂狂欢节",
+    "originalTitle": "Carnival of Souls",
+    "director": "赫克·哈维",
+    "description": "一辆汽车冲下桥，玛丽独自爬上河岸。她换了城市，在教堂弹管风琴，却总被湖边一座废弃的游乐场吸引。",
+    "poster": "images/classics/carnival-of-souls.jpg",
+    "website": "https://archive.org/details/carnival-of-souls-1962_202312",
+    "year": 1962,
+    "durationSeconds": 4694,
+    "genres": [
+      "悬疑",
+      "恐怖"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/carnival-of-souls-1962_202312/Carnival%20of%20Souls%20%281962%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 480,
+        "bytes": 455205450
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2051
+  },
+  {
+    "id": "archive:the_big_road",
+    "title": "大路",
+    "originalTitle": "The Big Road",
+    "director": "孙瑜",
+    "description": "六个年轻人来到工地，和一群工友合力筑路。饭铺里传来的笑声、劳动的号子，与越来越近的战事交织在一起。",
+    "poster": "images/classics/the-big-road.jpg",
+    "website": "https://archive.org/details/the_big_road",
+    "year": 1934,
+    "durationSeconds": 6211,
+    "genres": [
+      "剧情",
+      "战争"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the_big_road/the_big_road.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 646391431
+      },
+      {
+        "url": "https://archive.org/download/the_big_road/the_big_road_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 451217610
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 4801
+  },
+  {
+    "id": "archive:the-most-dangerous-game-1932_202310",
+    "title": "最危险的游戏",
+    "originalTitle": "The Most Dangerous Game",
+    "director": "欧内斯特·B·舍德萨克、欧文·皮切尔",
+    "description": "一场海难让著名猎手流落孤岛。热情的伯爵邀他进城堡做客，并在晚餐后透露了自己最钟爱的猎物。",
+    "poster": "images/classics/the-most-dangerous-game.jpg",
+    "website": "https://archive.org/details/the-most-dangerous-game-1932_202310",
+    "year": 1932,
+    "durationSeconds": 3743,
+    "genres": [
+      "冒险",
+      "惊悚"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-most-dangerous-game-1932_202310/The%20Most%20Dangerous%20Game%20%281932%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 480,
+        "bytes": 388968484
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1310
+  },
+  {
+    "id": "archive:love-and-duty-1931_202507",
+    "title": "恋爱与义务",
+    "originalTitle": "Love and Duty",
+    "director": "卜万苍",
+    "description": "杨乃凡听从安排嫁人成家，数年后重遇旧日恋人。离开家庭的决定，牵动了两代人的命运。",
+    "poster": "images/classics/love-and-duty.jpg",
+    "website": "https://archive.org/details/love-and-duty-1931_202507",
+    "year": 1931,
+    "durationSeconds": 9125,
+    "genres": [
+      "剧情",
+      "爱情",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/love-and-duty-1931_202507/Love%20and%20Duty%20%281931%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 913469082
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 4398
+  },
+  {
+    "id": "archive:the-little-shop-of-horrors-1960_202310",
+    "title": "恐怖小店",
+    "originalTitle": "The Little Shop of Horrors",
+    "director": "罗杰·科曼",
+    "description": "生意惨淡的花店靠一株奇花招来大批顾客。店员西摩很快发现，给它浇水施肥远远填不饱它的胃口。",
+    "poster": "images/classics/the-little-shop-of-horrors.jpg",
+    "website": "https://archive.org/details/the-little-shop-of-horrors-1960_202310",
+    "year": 1960,
+    "durationSeconds": 4309,
+    "genres": [
+      "喜剧",
+      "恐怖"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-little-shop-of-horrors-1960_202310/The%20Little%20Shop%20of%20Horrors%20%281960%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 480,
+        "bytes": 448193798
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2202
+  },
+  {
+    "id": "archive:red-heroine-1929",
+    "title": "红侠",
+    "originalTitle": "Red Heroine",
+    "director": "文逸民",
+    "description": "乱世中，一个被掳走的村姑获救后随师父学艺。多年后，她以红侠的身份重返故乡，寻访失散的亲人。",
+    "poster": "images/classics/red-heroine.jpg",
+    "website": "https://archive.org/details/red-heroine-1929",
+    "year": 1929,
+    "durationSeconds": 5684,
+    "genres": [
+      "武侠",
+      "奇幻",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/red-heroine-1929/Red%20Heroine%20%281929%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "height": 480,
+        "bytes": 578592950
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 4144
+  },
+  {
+    "id": "archive:house-on-haunted-hill-1959_202312",
+    "title": "猛鬼屋",
+    "originalTitle": "House on Haunted Hill",
+    "director": "威廉·卡斯尔",
+    "description": "富翁邀请五位陌生客人在闹鬼的宅邸过夜。每个撑到天亮的人都能带走一万美元，前提是午夜前决定留下。",
+    "poster": "images/classics/house-on-haunted-hill.jpg",
+    "website": "https://archive.org/details/house-on-haunted-hill-1959_202312",
+    "year": 1959,
+    "durationSeconds": 4495,
+    "genres": [
+      "悬疑",
+      "恐怖"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/house-on-haunted-hill-1959_202312/House%20on%20Haunted%20Hill%20%281959%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 480,
+        "bytes": 435512851
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1906
+  },
+  {
+    "id": "archive:song_of_the_fishermen",
+    "title": "渔光曲",
+    "originalTitle": "Song of the Fishermen",
+    "director": "蔡楚生",
+    "description": "渔家兄妹随母亲来到上海谋生，儿时的渔歌在陌生的街头重新响起。此处收录馆藏的约 56 分钟版本。",
+    "poster": "images/classics/song-of-the-fishermen.jpg",
+    "website": "https://archive.org/details/song_of_the_fishermen",
+    "year": 1934,
+    "durationSeconds": 3361,
+    "genres": [
+      "剧情",
+      "音乐"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/song_of_the_fishermen/song_of_the_fishermen_512kb.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 240,
+        "bytes": 244481346
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Dedication / Certification · http://creativecommons.org/licenses/publicdomain/",
+    "stillAtSeconds": 1523
+  },
+  {
+    "id": "archive:the-last-man-on-earth-1964_202312",
+    "title": "地球最后一人",
+    "originalTitle": "The Last Man on Earth",
+    "director": "乌巴尔多·拉戈纳、西德尼·萨尔科夫",
+    "description": "瘟疫过后，摩根医生白天在空城搜寻补给，入夜便把自己锁在家中。日复一日的独居生活，因一个陌生身影而改变。",
+    "poster": "images/classics/the-last-man-on-earth.jpg",
+    "website": "https://archive.org/details/the-last-man-on-earth-1964_202312",
+    "year": 1964,
+    "durationSeconds": 5223,
+    "genres": [
+      "科幻",
+      "恐怖"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-last-man-on-earth-1964_202312/The%20Last%20Man%20on%20Earth%20%281964%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "",
+        "height": 480,
+        "bytes": 505893180
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1980
+  }
+]

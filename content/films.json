@@ -1,0 +1,936 @@
+[
+  {
+    "id": "charge",
+    "title": "充能",
+    "originalTitle": "Charge",
+    "year": 2022,
+    "durationSeconds": 263,
+    "genres": [
+      "科幻",
+      "动作",
+      "动画"
+    ],
+    "director": "Hjalti Hjálmarsson",
+    "description": "能源枯竭的城市里，一位老人潜入电池厂。他只想带走一块电池，守卫机器却封死了所有退路。",
+    "poster": "images/charge-poster.jpg",
+    "backdrop": "images/charge.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/charge/",
+    "sources": [
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/020223f7-9721-4288-afab-71594f8d2411-1608.mp4",
+        "height": 1608,
+        "width": 3840,
+        "codec": "H.264",
+        "bytes": 191560304
+      },
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/charge-blender-open-movie-1608p/Charge%20-%20Blender%20Open%20Movie%201608p.mp4",
+        "height": 1608,
+        "width": 3840,
+        "codec": "H.264",
+        "bytes": 191560304,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 高清",
+        "url": "https://video.blender.org/object-storage/web_videos/01d4421b-55f7-4349-bb6c-b8aa3053ffe4-1080.mp4",
+        "height": 1080,
+        "width": 2580,
+        "codec": "H.264",
+        "bytes": 100635721
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/70528f27-fd51-479f-8146-abb5a7a81fff-720.mp4",
+        "height": 720,
+        "width": 1720,
+        "codec": "H.264",
+        "bytes": 54603117
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文 · 声音提示",
+        "url": "subtitles/charge.zh.vtt"
+      },
+      {
+        "label": "English · Sound cues",
+        "url": "subtitles/charge.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "spring",
+    "title": "春",
+    "originalTitle": "Spring",
+    "year": 2019,
+    "durationSeconds": 464,
+    "genres": [
+      "奇幻",
+      "冒险",
+      "动画"
+    ],
+    "director": "Andy Goralczyk",
+    "description": "牧羊女孩和小狗赶在天亮前上了山。要让冰封的山谷迎来春天，她得先叫醒云雾中沉睡的巨灵。",
+    "poster": "images/spring-poster.jpg",
+    "backdrop": "images/spring.jpg",
+    "credit": "© Blender Foundation | cloud.blender.org/spring · CC BY 4.0",
+    "website": "https://studio.blender.org/projects/spring/",
+    "sources": [
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/spring_202507/Spring.webm",
+        "height": 858,
+        "width": 2048,
+        "codec": "VP9",
+        "bytes": 81781205,
+        "audioCodec": "Opus",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/3d95fb3d-c866-42c8-9db1-fe82f48ccb95-804.mp4",
+        "height": 804,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 110388897
+      },
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/springopenmovie/springopenmovie.ia.mp4",
+        "height": 804,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 90190341,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/3d95fb3d-c866-42c8-9db1-fe82f48ccb95-720.mp4",
+        "height": 720,
+        "width": 1718,
+        "codec": "H.264",
+        "bytes": 97446257
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文 · 声音提示",
+        "url": "subtitles/spring.zh.vtt"
+      },
+      {
+        "label": "English · Sound cues",
+        "url": "subtitles/spring.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "singularity",
+    "title": "奇点",
+    "originalTitle": "Singularity",
+    "year": 2026,
+    "durationSeconds": 391,
+    "genres": [
+      "科幻",
+      "冒险",
+      "动画"
+    ],
+    "director": "Andy Goralczyk",
+    "description": "一场宇宙异变吞没了冰雪家园。独自漂流的小兽循着微光，闯入一群发光生物栖居的星海。",
+    "poster": "images/singularity-poster.jpg",
+    "backdrop": "images/singularity.jpg",
+    "credit": "Blender Foundation | studio.blender.org · CC BY-SA",
+    "website": "https://studio.blender.org/projects/singularity/",
+    "sources": [
+      {
+        "label": "互联网档案馆 · HDR",
+        "url": "https://archive.org/download/singularity-blender-open-movie-full-movie.webm-utm-sourcechatgpt.com/SINGULARITY_-_Blender_Open_Movie-full_movie.webm_utm_source%3Dchatgpt.com.webm",
+        "height": 1608,
+        "width": 3840,
+        "codec": "AV1",
+        "bytes": 728573461,
+        "audioCodec": "Opus",
+        "fps": 24.0,
+        "bitDepth": 10,
+        "hdr": "PQ"
+      },
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/f91fd74e-a81f-48ec-b92b-c9504ac46e31-1080.mp4",
+        "height": 1080,
+        "width": 2578,
+        "codec": "H.264",
+        "bytes": 236934618
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "sprite-fright",
+    "title": "精灵惊魂",
+    "originalTitle": "Sprite Fright",
+    "year": 2021,
+    "durationSeconds": 630,
+    "genres": [
+      "喜剧",
+      "惊悚",
+      "动画"
+    ],
+    "director": "Matthew Luhn / Hjalti Hjálmarsson",
+    "description": "几个年轻人闯入英国林地，和一群蘑菇精灵打了个照面。等他们发现森林有自己的规矩，天已经黑了。",
+    "poster": "images/sprite-fright-poster.jpg",
+    "backdrop": "images/sprite-fright.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY 1.0",
+    "website": "https://studio.blender.org/projects/sprite-fright/",
+    "sources": [
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/sprite-fright-blender-open-movie/Sprite%20Fright%20-%20Blender%20Open%20Movie.mkv",
+        "height": 858,
+        "width": 2048,
+        "codec": "VP9",
+        "bytes": 151407141,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/a69d68a5-a0e0-4a80-9d66-49f093c97aaf-804.mp4",
+        "height": 804,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 110581245
+      },
+      {
+        "url": "https://archive.org/download/sprite-fright/Sprite%20Fright%20-%20Open%20Movie%20by%20Blender%20Studio-804p.mp4",
+        "bytes": 110581245,
+        "height": 804,
+        "width": 1920,
+        "label": "互联网档案馆",
+        "codec": "H.264"
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/a69d68a5-a0e0-4a80-9d66-49f093c97aaf-720.mp4",
+        "height": 720,
+        "width": 1718,
+        "codec": "H.264",
+        "bytes": 102392846
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文",
+        "url": "subtitles/sprite-fright.zh.vtt"
+      },
+      {
+        "label": "English",
+        "url": "subtitles/sprite-fright.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "dailydweebs",
+    "title": "迪克西的日常",
+    "originalTitle": "The Daily Dweebs",
+    "year": 2017,
+    "durationSeconds": 60,
+    "genres": [
+      "喜剧",
+      "动画"
+    ],
+    "director": "Hjalti Hjálmarsson",
+    "description": "美国郊外的后院里，小狗迪克西瞪大眼睛，尾巴一刻也停不下来。短短一分钟，它的心情几经起落。",
+    "poster": "images/dailydweebs-poster.jpg",
+    "backdrop": "images/dailydweebs.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/dailydweebs/",
+    "sources": [
+      {
+        "label": "随附原片",
+        "url": "videos/dailydweebs.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 12925261
+      },
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/youtube-RJnKaAtBPhA/RJnKaAtBPhA.webm",
+        "height": 4320,
+        "width": 7680,
+        "codec": "AV1",
+        "bytes": 74476221,
+        "audioCodec": "Opus",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/7b2eff2a-35f2-4403-9d88-d0dd6e4b5ba1-1080.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 12925261
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/7b2eff2a-35f2-4403-9d88-d0dd6e4b5ba1-720.mp4",
+        "height": 720,
+        "width": 1280,
+        "codec": "H.264",
+        "bytes": 6763799
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文 · CC",
+        "url": "subtitles/dailydweebs.zh.vtt"
+      },
+      {
+        "label": "English CC",
+        "url": "subtitles/dailydweebs.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "wing-it",
+    "title": "一飞冲天",
+    "originalTitle": "Wing It!",
+    "year": 2023,
+    "durationSeconds": 238,
+    "genres": [
+      "喜剧",
+      "科幻",
+      "动画"
+    ],
+    "director": "Rik Schutte",
+    "description": "一位凡事都按图纸办的工程师，碰上了一心想当飞行员的冒失鬼。等他们坐进同一艘飞船，地面已远在脚下。",
+    "poster": "images/wing-it-poster.jpg",
+    "backdrop": "images/wing-it.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/wing-it/",
+    "sources": [
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/9178581e-4d24-4a67-adf2-a30eadfaf32f-1080.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 226484097
+      },
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/wing_it/wing_it.ia.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 65577790,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/1be4c93c-1fd2-498d-adc7-50126823033e-480.mp4",
+        "height": 480,
+        "width": 854,
+        "codec": "H.264",
+        "bytes": 23049214
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "big-buck-bunny",
+    "title": "大雄兔",
+    "originalTitle": "Big Buck Bunny",
+    "year": 2008,
+    "durationSeconds": 634,
+    "genres": [
+      "喜剧",
+      "动画"
+    ],
+    "director": "Sacha Goedegebure",
+    "description": "大兔子只想在花丛中享受一个安静的早晨。三只捣蛋鬼偏要拿蝴蝶寻开心，终于惹恼了森林里最温和的邻居。",
+    "poster": "images/big-buck-bunny-poster.jpg",
+    "backdrop": "images/big-buck-bunny.jpg",
+    "credit": "© Blender Foundation 2008 | Janus B. Kristensen 2013 · CC BY 3.0",
+    "website": "https://studio.blender.org/projects/big-buck-bunny/",
+    "sources": [
+      {
+        "url": "https://archive.org/download/big-buck-bunny-2008-4k-60fps/bbb_sunflower_2160p_60fps_normal.ia.mp4",
+        "bytes": 645068428,
+        "height": 2160,
+        "width": 3840,
+        "label": "互联网档案馆",
+        "codec": "H.264"
+      },
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/6402b77c-b61f-4a06-96ca-c8420a2becf4-1080.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 276266905
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/6402b77c-b61f-4a06-96ca-c8420a2becf4-720.mp4",
+        "height": 720,
+        "width": 1280,
+        "codec": "H.264",
+        "bytes": 153020278
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文 · 声音提示",
+        "url": "subtitles/big-buck-bunny.zh.vtt"
+      },
+      {
+        "label": "English · Sound cues",
+        "url": "subtitles/big-buck-bunny.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "tears-of-steel",
+    "title": "钢铁之泪",
+    "originalTitle": "Tears of Steel",
+    "year": 2012,
+    "durationSeconds": 734,
+    "genres": [
+      "科幻",
+      "真人",
+      "动作"
+    ],
+    "director": "Ian Hubert",
+    "description": "机器人逼近阿姆斯特丹。一群科学家和战士在教堂里重现多年前的一场告别，试图给那段记忆换一个结局。",
+    "poster": "images/tears-of-steel-poster.jpg",
+    "backdrop": "images/tears-of-steel.jpg",
+    "credit": "(CC) Blender Foundation | mango.blender.org · CC BY 3.0",
+    "website": "https://studio.blender.org/projects/tears-of-steel/",
+    "sources": [
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/8533ea43-4271-4a57-9694-e9d0b35e1aa1-800.mp4",
+        "height": 800,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 247686928
+      },
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/tears-of-steel_202610/Tears%20of%20Steel.ia.mp4",
+        "height": 800,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 192872611,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/8533ea43-4271-4a57-9694-e9d0b35e1aa1-720.mp4",
+        "height": 720,
+        "width": 1728,
+        "codec": "H.264",
+        "bytes": 225159290
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文",
+        "url": "subtitles/tears-of-steel.zh.vtt"
+      },
+      {
+        "label": "English",
+        "url": "subtitles/tears-of-steel.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "sintel",
+    "title": "辛特尔",
+    "originalTitle": "Sintel",
+    "year": 2010,
+    "durationSeconds": 888,
+    "genres": [
+      "奇幻",
+      "冒险",
+      "动画"
+    ],
+    "director": "Colin Levy",
+    "description": "辛特尔曾在街巷里救下一只受伤的幼龙。为了找回被掳走的伙伴，她独自走过荒漠，翻越雪山。",
+    "poster": "images/sintel-poster.jpg",
+    "backdrop": "images/sintel.jpg",
+    "credit": "© copyright Blender Foundation | durian.blender.org · CC BY 3.0",
+    "website": "https://studio.blender.org/projects/sintel/",
+    "sources": [
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/sintel_cc_by_2010/sintel-2048-stereo.ia.mp4",
+        "height": 872,
+        "width": 2048,
+        "codec": "H.264",
+        "bytes": 282690045,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/0eb052d0-fd51-43e6-aa33-ecdbf77a5d40-818.mp4",
+        "height": 818,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 239096915
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/0eb052d0-fd51-43e6-aa33-ecdbf77a5d40-720.mp4",
+        "height": 720,
+        "width": 1688,
+        "codec": "H.264",
+        "bytes": 199888486
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文",
+        "url": "subtitles/sintel.zh.vtt"
+      },
+      {
+        "label": "English",
+        "url": "subtitles/sintel.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "cosmos-laundromat",
+    "title": "宇宙洗衣店 · 第一轮",
+    "originalTitle": "Cosmos Laundromat: First Cycle",
+    "year": 2015,
+    "durationSeconds": 730,
+    "genres": [
+      "奇幻",
+      "黑色幽默",
+      "动画"
+    ],
+    "director": "Mathieu Auvray",
+    "description": "孤岛上的绵羊弗兰克对生活失去了兴致。陌生推销员送来一个计时器，许诺让它换一种活法。",
+    "poster": "images/cosmos-laundromat-poster.jpg",
+    "backdrop": "images/cosmos-laundromat.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/cosmos-laundromat/",
+    "sources": [
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/f507dfdc-e73e-45a4-9778-d758cbe1ce96-804.mp4",
+        "height": 804,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 229615260
+      },
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/cosmos-laundromat-first-cycle_202601/Cosmos%20Laundromat%20-%20First%20Cycle.ia.mp4",
+        "height": 804,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 220087570,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/f507dfdc-e73e-45a4-9778-d758cbe1ce96-720.mp4",
+        "height": 720,
+        "width": 1718,
+        "codec": "H.264",
+        "bytes": 201297066
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文 · CC",
+        "url": "subtitles/cosmos-laundromat.zh.vtt"
+      },
+      {
+        "label": "English CC",
+        "url": "subtitles/cosmos-laundromat.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "coffee-run",
+    "title": "咖啡疾走",
+    "originalTitle": "Coffee Run",
+    "year": 2020,
+    "durationSeconds": 184,
+    "genres": [
+      "爱情",
+      "动画"
+    ],
+    "director": "Hjalti Hjálmarsson",
+    "description": "咖啡因让她迈开脚步。街景在身后退去，曾经两个人的约会、争吵和告别又迎面跑了过来。",
+    "poster": "images/coffee-run-poster.jpg",
+    "backdrop": "images/coffee-run.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/coffee-run/",
+    "sources": [
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/ff8fe61b-026f-4f07-b66b-2a790d6f6ab1-804.mp4",
+        "height": 804,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 42603365
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/ff8fe61b-026f-4f07-b66b-2a790d6f6ab1-720.mp4",
+        "height": 720,
+        "width": 1718,
+        "codec": "H.264",
+        "bytes": 38989727
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "caminandes-3",
+    "title": "安第斯奇遇 · 最后一颗浆果",
+    "originalTitle": "Caminandes: Llamigos",
+    "year": 2016,
+    "durationSeconds": 150,
+    "genres": [
+      "喜剧",
+      "冒险",
+      "动画"
+    ],
+    "director": "Pablo Vazquez",
+    "description": "冬天的巴塔哥尼亚，雪地里只剩一颗鲜红的浆果。美洲驼科罗伸长脖子，一只小企鹅也瞄准了它。",
+    "poster": "images/caminandes-3-poster.jpg",
+    "backdrop": "images/caminandes-3.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/caminandes-3/",
+    "sources": [
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/23f3ef79-15dc-44c5-aa45-cf92e78a4509-1080.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 50940366
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/23f3ef79-15dc-44c5-aa45-cf92e78a4509-720.mp4",
+        "height": 720,
+        "width": 1280,
+        "codec": "H.264",
+        "bytes": 29113055
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "glass-half",
+    "title": "半杯之争",
+    "originalTitle": "Glass Half",
+    "year": 2015,
+    "durationSeconds": 193,
+    "genres": [
+      "喜剧",
+      "动画"
+    ],
+    "director": "Beorn Leonard",
+    "description": "画廊里，两位业余评论家看什么都意见相左。争得面红耳赤之际，他们终于发现一件能让双方点头的作品。",
+    "poster": "images/glass-half-poster.jpg",
+    "backdrop": "images/glass-half.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/glass-half/",
+    "sources": [
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/64222c8a-c4c7-4b3b-9850-7fb2078edcf6-1080.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 41836933
+      },
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/GlassHalf1080p/Glass%20Half-1080p.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 65761189,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/64222c8a-c4c7-4b3b-9850-7fb2078edcf6-720.mp4",
+        "height": 720,
+        "width": 1280,
+        "codec": "H.264",
+        "bytes": 26959910
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文 · 声音提示",
+        "url": "subtitles/glass-half.zh.vtt"
+      },
+      {
+        "label": "English · Sound cues",
+        "url": "subtitles/glass-half.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "caminandes-2",
+    "title": "安第斯奇遇 · 围栏那边",
+    "originalTitle": "Caminandes: Gran Dillama",
+    "year": 2013,
+    "durationSeconds": 146,
+    "genres": [
+      "喜剧",
+      "冒险",
+      "动画"
+    ],
+    "director": "Pablo Vazquez",
+    "description": "围栏那边的草似乎格外鲜嫩。为了尝上一口，固执的美洲驼科罗决定和眼前这道障碍较量到底。",
+    "poster": "images/caminandes-2-poster.jpg",
+    "backdrop": "images/caminandes-2.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/caminandes-2/",
+    "sources": [
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/fb70d459-48d2-4db5-adba-813c84f9200a-1080.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 47376339
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/fb70d459-48d2-4db5-adba-813c84f9200a-720.mp4",
+        "height": 720,
+        "width": 1280,
+        "codec": "H.264",
+        "bytes": 26712755
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "hero",
+    "title": "英雄",
+    "originalTitle": "Hero",
+    "year": 2018,
+    "durationSeconds": 237,
+    "genres": [
+      "动作",
+      "奇幻",
+      "动画"
+    ],
+    "director": "Daniel Martínez Lara",
+    "description": "手绘的线条勾出一场空中冒险。镜头追着飞行器穿行，二维角色在立体空间里腾挪转身。",
+    "poster": "images/hero-poster.jpg",
+    "backdrop": "images/hero.jpg",
+    "credit": "(CC) Blender Foundation | studio.blender.org · CC BY",
+    "website": "https://studio.blender.org/projects/hero/",
+    "sources": [
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/hero_20260106/hero.ia.mp4",
+        "height": 858,
+        "width": 2048,
+        "codec": "H.264",
+        "bytes": 53008532,
+        "audioCodec": "AAC",
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/6c79205c-bd3a-42b5-a8a2-ce7a2a166154-536.mp4",
+        "height": 536,
+        "width": 1280,
+        "codec": "H.264",
+        "bytes": 19490682
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "elephants-dream",
+    "title": "大象之梦",
+    "originalTitle": "Elephants Dream",
+    "year": 2006,
+    "durationSeconds": 654,
+    "genres": [
+      "科幻",
+      "奇幻",
+      "动画"
+    ],
+    "director": "Bassam Kurdali",
+    "description": "普鲁格带着年轻的埃莫穿过一台庞大机器。每打开一道门，两人眼里的世界就多出一分差异。",
+    "poster": "images/elephants-dream-poster.jpg",
+    "backdrop": "images/elephants-dream.jpg",
+    "credit": "© 2006 Blender Foundation / Netherlands Media Art Institute / www.elephantsdream.org · CC BY 2.5",
+    "website": "https://studio.blender.org/projects/elephants-dream/",
+    "sources": [
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/ed-1080p-h-264_265_266-aac/ED_1080p_h264_aac.ia.mp4",
+        "height": 1080,
+        "width": 1920,
+        "codec": "H.264",
+        "bytes": 518401456,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "label": "Blender 官方",
+        "url": "https://video.blender.org/object-storage/web_videos/cccc3e60-0291-4ecc-aa56-39b2e2c7d0d5-720.mp4",
+        "height": 720,
+        "width": 1280,
+        "codec": "H.264",
+        "bytes": 117134159
+      },
+      {
+        "label": "Blender 流畅",
+        "url": "https://video.blender.org/object-storage/web_videos/cccc3e60-0291-4ecc-aa56-39b2e2c7d0d5-480.mp4",
+        "height": 480,
+        "width": 852,
+        "codec": "H.264",
+        "bytes": 69682629
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文",
+        "url": "subtitles/elephants-dream.zh.vtt"
+      },
+      {
+        "label": "English",
+        "url": "subtitles/elephants-dream.en.vtt"
+      }
+    ]
+  },
+  {
+    "id": "sol-levante",
+    "title": "旭日",
+    "originalTitle": "Sol Levante",
+    "year": 2020,
+    "durationSeconds": 263,
+    "genres": [
+      "奇幻",
+      "冒险",
+      "动画"
+    ],
+    "director": "齋藤瑛 / Akira Saitoh",
+    "description": "传说穿过这片古老的土地，就能抵达实现心愿的圣地。一名年轻战士与使魔结伴前行，却惊动了沉睡的守护者。",
+    "poster": "images/uhd/sol-levante-poster.jpg",
+    "backdrop": "images/uhd/sol-levante.jpg",
+    "credit": "© 2020 Netflix / Production I.G | Sol Levante · CC BY 4.0",
+    "website": "https://opencontent.netflix.com/",
+    "sources": [
+      {
+        "label": "互联网档案馆 · HDR",
+        "url": "https://archive.org/download/Sol-Levante-Netflix-HDR10/Sol%20Levante%20%28Short%202020%29%20Netflix%204K%20HDR10%20-%20x265.mkv",
+        "height": 2160,
+        "width": 3840,
+        "codec": "H.265",
+        "bytes": 2355236822,
+        "audioCodec": "AC-3",
+        "fps": 24.0,
+        "bitDepth": 10,
+        "hdr": "PQ"
+      },
+      {
+        "label": "互联网档案馆 · 流畅",
+        "url": "https://archive.org/download/Sol-Levante-Netflix-HDR10/Sol%20Levante%20%28Short%202020%29%20Netflix%204K%20HDR10%20-%20x265.mp4",
+        "height": 480,
+        "width": 854,
+        "codec": "H.264",
+        "bytes": 24369273,
+        "audioCodec": "AAC",
+        "fps": 24.0,
+        "bitDepth": 8
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "meridian",
+    "title": "子午线",
+    "originalTitle": "Meridian",
+    "year": 2016,
+    "durationSeconds": 719,
+    "genres": [
+      "悬疑",
+      "犯罪",
+      "真人"
+    ],
+    "director": "Curtis Clark",
+    "description": "1947 年，洛杉矶海边接连有人失踪。负责追查此案的警探也失去了音讯。警长沿着最后一条线索，走进海边的洞穴。",
+    "poster": "images/uhd/meridian-poster.jpg",
+    "backdrop": "images/uhd/meridian.jpg",
+    "credit": "© 2016 Netflix | Meridian · CC BY 4.0",
+    "website": "https://opencontent.netflix.com/",
+    "sources": [
+      {
+        "label": "互联网档案馆",
+        "url": "https://archive.org/download/meridian-netflix-2016/Meridian_3840x2160_5994fps_SDR.mp4",
+        "height": 2160,
+        "width": 3840,
+        "codec": "H.264",
+        "bytes": 1299914020,
+        "audioCodec": "AAC",
+        "fps": 59.94,
+        "bitDepth": 8
+      },
+      {
+        "label": "互联网档案馆 · 流畅",
+        "url": "https://archive.org/download/meridian-netflix-2016/Meridian_3840x2160_5994fps_SDR.ia.mp4",
+        "height": 480,
+        "width": 854,
+        "codec": "H.264",
+        "bytes": 67519690,
+        "audioCodec": "AAC",
+        "fps": 59.94,
+        "bitDepth": 8
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文 · CC",
+        "url": "subtitles/meridian.zh.vtt"
+      },
+      {
+        "label": "English CC",
+        "url": "subtitles/meridian.en.vtt"
+      }
+    ]
+  }
+]
