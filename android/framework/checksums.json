@@ -1,0 +1,236 @@
+[
+  {
+    "published": "sha256:9aa87154e4b464edd7bd4f7f8870402599a2d90c14c660ed6907d42c7410e05f",
+    "sha256": "9aa87154e4b464edd7bd4f7f8870402599a2d90c14c660ed6907d42c7410e05f",
+    "size": 96651178,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/8.1.0-robolectric-4611349-i7/android-all-instrumented-8.1.0-robolectric-4611349-i7.jar"
+  },
+  {
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-12650502-i7/android-all-instrumented-15-robolectric-12650502-i7.jar",
+    "sha256": "33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f",
+    "published": "sha256:33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f",
+    "size": 199527464
+  },
+  {
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/nativeruntime-dist-compat/1.0.16/nativeruntime-dist-compat-1.0.16.jar",
+    "sha256": "2f4e879b00eed634d0e43353ecff80db4d5ce24b3b213d1e6053cb21b0ced10f",
+    "published": "sha256:2f4e879b00eed634d0e43353ecff80db4d5ce24b3b213d1e6053cb21b0ced10f",
+    "size": 157996126
+  },
+  {
+    "published": "sha256:e0a73d45bceb94a5a0352b66e2120ad4a4b222fe406079130893b6c79d4441d1",
+    "sha256": "e0a73d45bceb94a5a0352b66e2120ad4a4b222fe406079130893b6c79d4441d1",
+    "size": 170182,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/robolectric/4.14.1/robolectric-4.14.1.jar"
+  },
+  {
+    "published": "sha256:463a5ad1386c31010bc9af00bfe19a1b758d8c2dedd8c19e5c75d29ab8abb9ba",
+    "sha256": "463a5ad1386c31010bc9af00bfe19a1b758d8c2dedd8c19e5c75d29ab8abb9ba",
+    "size": 51131,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/annotations/4.14.1/annotations-4.14.1.jar"
+  },
+  {
+    "published": "sha256:2cee817aadce3552706b09450ad1ea7ff5981924072d2adfe40ddad57d5fa123",
+    "sha256": "2cee817aadce3552706b09450ad1ea7ff5981924072d2adfe40ddad57d5fa123",
+    "size": 14367,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/junit/4.14.1/junit-4.14.1.jar"
+  },
+  {
+    "published": "sha256:ad8b74238d59bce6631e29190c105dd0c4701e836a2631060678407f621c7b7a",
+    "sha256": "ad8b74238d59bce6631e29190c105dd0c4701e836a2631060678407f621c7b7a",
+    "size": 10324,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/pluginapi/4.14.1/pluginapi-4.14.1.jar"
+  },
+  {
+    "published": "sha256:54eb274a47dec9e74cc9b45b9e4335bb5d83857c63b2a49dd8d1993e6321f2c5",
+    "sha256": "54eb274a47dec9e74cc9b45b9e4335bb5d83857c63b2a49dd8d1993e6321f2c5",
+    "size": 407614,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/resources/4.14.1/resources-4.14.1.jar"
+  },
+  {
+    "published": "sha256:de361f3de8c08d4488cf156683830f2bd43db1da85a5b136ad6d065b868d3bab",
+    "sha256": "de361f3de8c08d4488cf156683830f2bd43db1da85a5b136ad6d065b868d3bab",
+    "size": 135838,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/sandbox/4.14.1/sandbox-4.14.1.jar"
+  },
+  {
+    "published": "sha256:6884eec32c9c9b23d74250e30a5ba9c5ece48784f808feba98f119b215ab59d8",
+    "sha256": "6884eec32c9c9b23d74250e30a5ba9c5ece48784f808feba98f119b215ab59d8",
+    "size": 55492,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/utils/4.14.1/utils-4.14.1.jar"
+  },
+  {
+    "published": "sha256:eb8f52cdc24f59ae4cf13369c5bf990354c19c386e3e8f9f5d5cee04d836557b",
+    "sha256": "eb8f52cdc24f59ae4cf13369c5bf990354c19c386e3e8f9f5d5cee04d836557b",
+    "size": 26578,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/utils-reflector/4.14.1/utils-reflector-4.14.1.jar"
+  },
+  {
+    "published": "sha256:6c8dbc979db0780755e712acab9eeb9396811b2d4dc31a92a5b259f9876205ec",
+    "sha256": "6c8dbc979db0780755e712acab9eeb9396811b2d4dc31a92a5b259f9876205ec",
+    "size": 15222,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/plugins-maven-dependency-resolver/4.14.1/plugins-maven-dependency-resolver-4.14.1.jar"
+  },
+  {
+    "published": "sha256:f3cf7785eecf9b2e80fbb4caac4c42f63eeea3506e289581c04696a56a494622",
+    "sha256": "f3cf7785eecf9b2e80fbb4caac4c42f63eeea3506e289581c04696a56a494622",
+    "size": 4766936,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/shadows-framework/4.14.1/shadows-framework-4.14.1.jar"
+  },
+  {
+    "published": "sha256:c07b66d315aec3272a7c64aa5f154b4194be2cc6030a733d16f2ee87330232a8",
+    "sha256": "c07b66d315aec3272a7c64aa5f154b4194be2cc6030a733d16f2ee87330232a8",
+    "size": 53484,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/nativeruntime/4.14.1/nativeruntime-4.14.1.jar"
+  },
+  {
+    "published": "sha256:fd158863cee488475206ba1d23ff4c7d29be412eccd21b12d9416b0030aa582d",
+    "sha256": "fd158863cee488475206ba1d23ff4c7d29be412eccd21b12d9416b0030aa582d",
+    "size": 15882,
+    "url": "https://repo.maven.apache.org/maven2/org/robolectric/shadowapi/4.14.1/shadowapi-4.14.1.jar"
+  },
+  {
+    "published": "sha256:8cadd43ac5eb6d09de05faecca38b917a040bb9139c7edeb4cc81c740b713281",
+    "sha256": "8cadd43ac5eb6d09de05faecca38b917a040bb9139c7edeb4cc81c740b713281",
+    "size": 126093,
+    "url": "https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"
+  },
+  {
+    "published": "sha256:9929881f59eb6b840e86d54570c77b59ce721d104e6dfd7a40978991c2d3b41f",
+    "sha256": "9929881f59eb6b840e86d54570c77b59ce721d104e6dfd7a40978991c2d3b41f",
+    "size": 51939,
+    "url": "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-tree/9.7.1/asm-tree-9.7.1.jar"
+  },
+  {
+    "published": "sha256:9a579b54d292ad9be171d4313fd4739c635592c2b5ac3a459bbd1049cddec6a0",
+    "sha256": "9a579b54d292ad9be171d4313fd4739c635592c2b5ac3a459bbd1049cddec6a0",
+    "size": 73459,
+    "url": "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-commons/9.7.1/asm-commons-9.7.1.jar"
+  },
+  {
+    "published": "sha256:f885be71b5c90556f5f1ad1c4f9276b29b96057c497d46666fe4ddbec3cb43c6",
+    "sha256": "f885be71b5c90556f5f1ad1c4f9276b29b96057c497d46666fe4ddbec3cb43c6",
+    "size": 94519,
+    "url": "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-util/9.7.1/asm-util-9.7.1.jar"
+  },
+  {
+    "published": "sha256:85b29371884ba31bb76edf22323c2c24e172c3267a67152eba3d1ccc2e041ef2",
+    "sha256": "85b29371884ba31bb76edf22323c2c24e172c3267a67152eba3d1ccc2e041ef2",
+    "size": 35126,
+    "url": "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-analysis/9.7.1/asm-analysis-9.7.1.jar"
+  },
+  {
+    "published": "sha1:8ac9e16d933b6fb43bc7f576336b8f4d7eb5ba12",
+    "sha256": "8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3",
+    "size": 384581,
+    "url": "https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar"
+  },
+  {
+    "published": "sha1:42a25dc3219429f0e5d060061f71acb49bf010a0",
+    "sha256": "66fdef91e9739348df7a096aa384a5685f4e875584cce89386a7a47251c4d8e9",
+    "size": 45024,
+    "url": "https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar"
+  },
+  {
+    "published": "sha1:6975da39a7040257bd51d21a231b76c915872d38",
+    "sha256": "91c77044a50c481636c32d916fd89c9118a72195390452c81065080f957de7ff",
+    "size": 2497,
+    "url": "https://repo.maven.apache.org/maven2/javax/inject/javax.inject/1/javax.inject-1.jar"
+  },
+  {
+    "published": "sha1:934c04d3cfef185a8008e7bf34331b79730a9d43",
+    "sha256": "e04ba5195bcd555dc95650f7cc614d151e4bcd52d29a10b8aa2197f3ab89ab9b",
+    "size": 26586,
+    "url": "https://repo.maven.apache.org/maven2/javax/annotation/javax.annotation-api/1.3.2/javax.annotation-api-1.3.2.jar"
+  },
+  {
+    "published": "sha256:add5915e6acfc6ab5836e1fd8a5e21c6488536a8c1f21f386eeb3bf280b702d7",
+    "sha256": "add5915e6acfc6ab5836e1fd8a5e21c6488536a8c1f21f386eeb3bf280b702d7",
+    "size": 8324412,
+    "url": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/1.78.1/bcprov-jdk18on-1.78.1.jar"
+  },
+  {
+    "published": "sha1:d858f142ea189c62771c505a6548d8606ac098fe",
+    "sha256": "eaf537d98e033d0f0451cd1b8cc74e02d7b55ec882da63c88060d806ba89c348",
+    "size": 4534256,
+    "url": "https://repo.maven.apache.org/maven2/org/conscrypt/conscrypt-openjdk-uber/2.5.2/conscrypt-openjdk-uber-2.5.2.jar"
+  },
+  {
+    "published": "sha1:852f8b363da0111e819460021ca693cacca3e8db",
+    "sha256": "4bf0e2c5af8e4525c96e8fde17a4f7307f97f8478f11c4c8e35a0e3298ae4e90",
+    "size": 3079289,
+    "url": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.3.1-jre/guava-33.3.1-jre.jar"
+  },
+  {
+    "published": "sha1:936b36210e27320f920536f695cf1af210c44586",
+    "sha256": "63a76fe66b652360bd4c2c107e6f0258daa7d4bb492008ba8c26fcd230ff9146",
+    "size": 342152,
+    "url": "https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/2.3/snakeyaml-2.3.jar"
+  },
+  {
+    "published": "sha1:5da02ca88c55bab58071a33e3f5fb6cfcf5df270",
+    "sha256": "e5a7c649c54c412049908247ca5e25fe6921d746849c6017a84dc6044237a4b4",
+    "size": 123774,
+    "url": "https://repo.maven.apache.org/maven2/com/google/testparameterinjector/test-parameter-injector/1.18/test-parameter-injector-1.18.jar"
+  },
+  {
+    "published": "sha1:d6234e08ff4e1607ff5321da2579571f05ff778d",
+    "sha256": "243a64470fda0e86a6fddeb0af4c7aa9426ce84e68cbfe18d75ee5da4b7e0b92",
+    "size": 132506,
+    "url": "https://repo.maven.apache.org/maven2/com/almworks/sqlite4java/sqlite4java/1.0.392/sqlite4java-1.0.392.jar"
+  },
+  {
+    "published": "sha1:e8f8dcc2967f5ec2cfae185172293adfa5599b78",
+    "sha256": "543e43a91d1499e331c711a756f833d6fb8cc019f9c9913c0bdf4d53009932d5",
+    "size": 14312248,
+    "url": "https://repo.maven.apache.org/maven2/com/ibm/icu/icu4j/75.1/icu4j-75.1.jar"
+  },
+  {
+    "published": "sha1:f0d047931d07cfbc6fa4079854f181ff62891d6f",
+    "sha256": "5a055ce4255333b3346e1a8703da5bf8ff049532286fdcd31712d624abe111dd",
+    "size": 7491,
+    "url": "https://repo.maven.apache.org/maven2/com/google/auto/value/auto-value-annotations/1.11.0/auto-value-annotations-1.11.0.jar"
+  },
+  {
+    "published": "sha1:d74b3474300d060bfb83f961bb0ec118c502ec76",
+    "sha256": "99f8b53c75a50617d4f9bf45512eda82e7d8e9eb377471d822d3d4c4e034c510",
+    "size": 8275,
+    "url": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotation/2.34.0/error_prone_annotation-2.34.0.jar"
+  },
+  {
+    "published": "sha1:50746f95b7ce9cd90af8915415989643d5b445e3",
+    "sha256": "2a799487cfdcd248cb65f40c5ae5183389e1a3876735ed84c6ca3f2080de49e5",
+    "size": 19399,
+    "url": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.34.0/error_prone_annotations-2.34.0.jar"
+  },
+  {
+    "published": "sha1:25ea2e8b0c338a877313bd4672d3fe056ea78f0d",
+    "sha256": "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",
+    "size": 19936,
+    "url": "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar"
+  },
+  {
+    "published": "sha256:3fbc2e98f05854c3df16df9abaa955b91b15b3ecac33623208ed6424640ef0f6",
+    "sha256": "3fbc2e98f05854c3df16df9abaa955b91b15b3ecac33623208ed6424640ef0f6",
+    "size": 231525,
+    "url": "https://repo.maven.apache.org/maven2/org/checkerframework/checker-qual/3.43.0/checker-qual-3.43.0.jar"
+  },
+  {
+    "published": "sha1:7399e65dd7e9ff3404f4535b2f017093bdb134c7",
+    "sha256": "88241573467ddca44ffd4d74aa04c2bbfd11bf7c17e0c342c94c9de7a70a7c64",
+    "size": 12467,
+    "url": "https://repo.maven.apache.org/maven2/com/google/j2objc/j2objc-annotations/3.0.0/j2objc-annotations-3.0.0.jar"
+  },
+  {
+    "published": "sha1:84b6b1761cca2b9d0b214bf466b735ed3031bf8c",
+    "sha256": "868cc120d10d024b886fa157e1e1eaee0e6a8e5d55e7f765ef41d8fc0fea775b",
+    "size": 102970,
+    "url": "https://dl.google.com/dl/android/maven2/androidx/test/monitor/1.7.2/monitor-1.7.2.aar"
+  },
+  {
+    "published": "sha1:dc4fe0890e742bc4c9645a53ab07aa1d07a06686",
+    "sha256": "bc63a8780f1c707724e389f530cb2e1a6847da97f6a8114604c002aba2fd86ca",
+    "size": 5064,
+    "url": "https://dl.google.com/dl/android/maven2/androidx/test/espresso/espresso-idling-resource/3.6.1/espresso-idling-resource-3.6.1.aar"
+  }
+]

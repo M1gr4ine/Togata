@@ -1,0 +1,349 @@
+package app.togata;
+
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import java.util.concurrent.*;
+import org.json.*;
+import static app.togata.Style.*;
+
+/** Category pages load only metadata. Source validation is reserved for an explicit tap. */
+final class Discovery {
+    final MainActivity a;
+    final List<Film> featured=new ArrayList<>();
+    final String[] genres={"科幻","动作","喜剧","剧情","悬疑","爱情","动画","犯罪","恐怖","战争","纪录","惊悚","家庭","历史","灾难"};
+    final Map<String,Page> pages=new LinkedHashMap<>();
+    final ExecutorService lists=Executors.newFixedThreadPool(4);
+    final List<Future<?>> resolving=new ArrayList<>();
+    final List<Future<?>> browsing=new ArrayList<>();
+    int section;
+    String genre=genres[0],region="",decade="";
+    int number=1,resolveId;
+    FrameLayout curtain;
+    TextView loading;
+    Film best;
+    LinearLayout grid;
+    int completed;
+    boolean homeRequest;
+    boolean loadingTitles=true;
+    final Page curated=new Page();
+    Comments.Shelves shelves;
+    static class Page {
+        Map<String,Film> map=new LinkedHashMap<>();
+        int total,done,failed,max,limit=30;
+        boolean settled(){return total==done;}
+    }
+    Discovery(MainActivity a){
+        this.a=a;
+        lists.submit(()->{
+            LinkedHashMap<String,Film> selected=new LinkedHashMap<>();
+            try{
+                JSONArray array=new JSONArray(a.asset("discover.json"));
+                for(int i=0;i<array.length();i++){
+                    JSONObject o=array.optJSONObject(i);
+                    if(o==null||o.optString("title").trim().isEmpty()||o.optInt("year")<1880)continue;
+                    Film f=new Film(o.put("pending",true).put("sources",new JSONArray()));
+                    selected.putIfAbsent(f.key(),f);
+                }
+            }catch(JSONException ignored){}
+            JSONArray feeds;
+            try{feeds=new JSONArray(a.asset("comments.json"));}catch(JSONException invalid){feeds=new JSONArray();}
+            Comments.Shelves prepared=new Comments.Shelves(a.catalog,selected.values(),feeds);
+            a.ui.post(()->{
+                if(a.isDestroyed())return;
+                shelves=prepared;loadingTitles=false;curated.map=selected;featured.addAll(selected.values());
+                if(a.tab==0&&a.page==null&&curtain==null&&a.body.getScrollY()==0&&enabled())a.show(0);
+            });
+        });
+    }
+    boolean enabled(){return a.library.prefs.getBoolean("online",true);}
+    String queryTitle(MovieQuery terms,String original){
+        return enabled()?terms.lookup(original,a.catalog,featured):original;
+    }
+    String key(){return genre+"/"+number;}
+    void homeFeed(){
+        if(loadingTitles||!enabled()||!featured.isEmpty()||homeRequest)return;
+        homeRequest=true;
+        lists.submit(()->{
+            for(int i=0;i<Math.min(3,a.providers.length())&&enabled();i++){
+                try{
+                    Find.Listing incoming=new Find(a.providers.optJSONObject(i),"").browse("科幻",1);
+                    if(incoming.films.isEmpty())continue;
+                    a.ui.post(()->{
+                        if(a.isDestroyed()||!enabled())return;
+                        featured.addAll(incoming.films);
+                        for(Film f:featured)curated.map.put(f.key(),f);
+                        if(a.tab==0&&a.page==null&&curtain==null&&a.body.getScrollY()==0)a.show(0);
+                    });
+                    return;
+                }catch(Exception ignored){}
+            }
+            a.ui.post(()->homeRequest=false);
+        });
+    }
+    void view(){
+        if(!enabled()){
+            LinearLayout local=a.add(a.items,a.pad(a.col(),a.margin(),6,a.margin(),14),F,W);
+            for(boolean indexed:new boolean[]{false,true}){
+                TextView entry=a.add(local,a.iconText("next",indexed?"弹幕索引":"随片字幕",a.PAPER,16,true,()->shelf(indexed)),F,54);
+                entry.setGravity(LEFT|VC);a.rule(local,0);
+            }
+            a.add(a.items,a.pad(a.text("已关闭社区搜索。开启后可浏览在线长片。",16,a.PAPER,false),18,12,18,20),F,W);
+            LinearLayout row=a.add(a.items,a.pad(a.row(),18,0,18,0),F,W);
+            a.add(row,a.button("","开启社区搜索",a.design.light()?WHITE:BLACK,a.RED,()->{a.library.prefs.edit().putBoolean("online",true).apply();a.show(4);}),W,48);
+            return;
+        }
+
+        grid=a.add(a.items,a.col(),F,W);
+        if(genre.equals("精选")){
+            draw(curated);return;
+        }
+        Page page=pages.get(key());
+        if(page==null)load();else draw(page);
+    }
+    private void load(){
+        int generation=++section;
+        String target=genre;int pageNumber=number;String slot=key();
+        Page page=new Page();page.total=a.providers.length();
+        if(pages.size()>=8)pages.remove(pages.keySet().iterator().next());
+        pages.put(slot,page);draw(page);
+        for(int i=0;i<page.total;i++){
+            JSONObject rule=a.providers.optJSONObject(i);
+            browsing.add(lists.submit(()->{
+                if(a.isDestroyed()||!enabled())return;
+                Find.Listing result=null;
+                try{result=new Find(rule,"").browse(target,pageNumber);}catch(Exception ignored){}
+                Find.Listing incoming=result;
+                a.ui.post(()->{
+                    if(a.isDestroyed()||generation!=section)return;
+                    page.done++;
+                    if(incoming==null)page.failed++;
+                    else{
+                        page.max=Math.max(page.max,incoming.pages);
+                        for(Film f:incoming.films)page.map.merge(f.key(),f,Film::merge);
+                    }
+                    if(a.tab==4&&pages.get(key())==page&&(page.settled()||page.done==1||page.map.size()<24))draw(page);
+                });
+            }));
+        }
+    }
+    void leaveList(){
+        ++section;
+        for(Future<?> task:browsing)task.cancel(true);
+        browsing.clear();
+        pages.values().removeIf(p->!p.settled());
+    }
+    boolean needsReload(){return enabled()&&!genre.equals("精选")&&!pages.containsKey(key());}
+    private static String region(Film f){
+        String name=f.data.optString("region").split("[,，/、 ]",2)[0];
+        if(name.matches("中国大陆|中国内地|内地|大陆"))return "大陆";
+        if(name.equals("中国香港"))return "香港";
+        if(name.equals("中国台湾"))return "台湾";
+        return name;
+    }
+    private static String decade(Film f){return (f.year/10*10)+" 年代";}
+    private void choose(Page p,boolean byRegion){
+        TreeSet<String> values=new TreeSet<>();
+        for(Film f:p.map.values()){
+            String v=byRegion?region(f):decade(f);if(!v.isEmpty())values.add(v);
+        }
+        List<String> names=new ArrayList<>(values);if(!byRegion)Collections.reverse(names);
+        String selected=byRegion?region:decade;
+        if(!selected.isEmpty()&&!names.contains(selected))names.add(selected);
+        names.add(0,byRegion?"全部地区":"全部年代");
+        a.choices(byRegion?"按地区筛选":"按年代筛选",names.toArray(new String[0]),Math.max(0,names.indexOf(selected)),n->{
+            String chosen=n==0?"":names.get(n);if(byRegion)region=chosen;else decade=chosen;
+            if(genre.equals("精选"))number=1;
+            p.limit=30;draw(p);a.body.scrollTo(0,0);
+        });
+    }
+    private void step(int n){number=n;a.show(4);}
+    private void shelf(boolean indexed){
+        if(shelves==null){a.notice("正在整理本地片单，请稍后再试");return;}
+        List<Film> films=indexed?shelves.indexed:shelves.captions;
+        if(films.isEmpty()){a.notice("这份片单暂无影片");return;}
+        String[] titles=new String[films.size()];
+        for(int i=0;i<titles.length;i++){
+            Film f=films.get(i);
+            String status=indexed?(!enabled()&&f.pending()?"需社区搜索":""):
+                f.subtitles.get(Captions.preferred(f.subtitles)).label;
+            titles[i]=Film.join(f.title,""+f.year,status);
+        }
+        String heading=Film.join(indexed?"弹幕索引":"随片字幕",films.size()+" 部");
+        String note=indexed?"仅收录对应版本的索引。实际弹幕取决于来源，可能为空。":"字幕已随应用提供。声音提示适用于无对白的片段。";
+        Sheet.options(a,heading,titles,-1,n->a.open(films.get(n)),note);
+    }
+    private void filters(Page page){
+        Sheet sheet=new Sheet(a,"筛选电影");
+        sheet.row("随片字幕",shelves==null?"":shelves.captions.size()+" 部",()->shelf(false));
+        sheet.row("弹幕索引",shelves==null?"":shelves.indexed.size()+" 部",()->shelf(true));
+        a.rule(sheet.content,20);
+        sheet.row("地区",region.isEmpty()?"全部":region,()->choose(page,true));
+        sheet.row("年代",decade.isEmpty()?"全部":decade,()->choose(page,false));
+        if(!region.isEmpty()||!decade.isEmpty())sheet.row("清除筛选","",()->{
+            region=decade="";if(genre.equals("精选"))number=1;
+            page.limit=30;draw(page);a.body.scrollTo(0,0);
+        });
+        sheet.show();
+    }
+    private void genres(){
+        List<String> titles=new ArrayList<>(Arrays.asList(genres));
+        if(!featured.isEmpty())titles.add(0,"精选");
+        a.choices("电影类型",titles.toArray(new String[0]),titles.indexOf(genre),n->{
+            if(!genre.equals(titles.get(n))){
+                genre=titles.get(n);number=1;region=decade="";a.show(4);
+            }
+        });
+    }
+    private void draw(Page p){
+        grid.removeAllViews();
+        List<Film> visible=new ArrayList<>();
+        for(Film f:p.map.values())if((region.isEmpty()||region.equals(region(f)))&&(decade.isEmpty()||decade.equals(decade(f))))visible.add(f);
+        if(genre.equals("精选")){
+            p.max=Math.max(1,(visible.size()+29)/30);
+            number=Math.min(number,p.max);
+            visible=visible.subList((number-1)*30,Math.min(number*30,visible.size()));
+        }else visible.sort(Comparator.comparing((Film f)->f.poster.isEmpty()).thenComparingInt(f->-f.sources.size()));
+        int edge=a.margin();
+        LinearLayout bar=a.add(grid,a.pad(a.row(),a.material?edge:edge-4,0,a.material?edge:4,0),F,W);
+        LinearLayout filters=a.add(bar,a.row(),F,W);
+        if(a.material){filters.setBackground(a.panel(28));a.pad(filters,8,0,2,0);}
+        TextView type=a.add(filters,a.iconText("down",genre,a.PAPER,17,true,this::genres),W,52);
+        type.setContentDescription("类型，"+genre);
+        a.gap(filters,10);
+        boolean filtered=!region.isEmpty()||!decade.isEmpty();
+        TextView refine=a.add(filters,a.iconText("filter","筛选",filtered?a.RED:a.DIM,14,false,()->filters(p)),0,52,1);
+        refine.setGravity(LEFT|VC);refine.setContentDescription("筛选电影，随片字幕、弹幕索引、地区和年代");
+        if(a.width()<350||a.getResources().getConfiguration().fontScale>1.12f)refine.setText("");
+        ImageView prev=a.add(filters,a.tap(a.icon("prev",a.PAPER,17,"上一页"),()->step(number-1)),48,48);
+        prev.setEnabled(number>1);prev.setAlpha(prev.isEnabled()?1:.3f);
+        TextView page=a.add(filters,a.tap(a.figure(a.single(number+" / "+(p.max>0?p.max:"…"),12,a.DIM,false)),()->jump(p)),W,48);
+        page.setMinWidth(a.dp(48));page.setMaxWidth(a.dp(74));page.setGravity(MID);
+        page.setContentDescription("跳页，当前第 "+number+" 页");
+        ImageView next=a.add(filters,a.tap(a.icon("next",a.PAPER,17,"下一页"),()->step(number+1)),48,48);
+        next.setEnabled(number<p.max);next.setAlpha(next.isEnabled()?1:.3f);
+        if(!p.settled()){
+            ProgressBar progress=a.add(grid,new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal),F,2);
+            progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(a.RED));
+        }
+        String state=p.settled()?"本页 "+visible.size()+" 部":"正在载入  "+p.done+" / "+p.total;
+        a.add(grid,a.pad(a.text(Film.join(region,decade,state),13,filtered?a.RED:a.DIM,false),edge,10,edge,17),F,W);
+        int cols=LayoutSpec.columns(a.width()),gap=LayoutSpec.gutter(a.width());
+        int w=LayoutSpec.poster(a.width()),h=Math.round(w*1.45f);
+        LinearLayout row=null;
+        for(int i=0;i<Math.min(visible.size(),p.limit);i++){
+            if(i%cols==0)row=a.add(grid,a.pad(a.row(),edge,0,edge,22),F,W);
+            else a.gap(row,gap);
+            a.posterTile(row,visible.get(i),w,h,false);
+        }
+        if(visible.size()>p.limit){
+            LinearLayout expand=a.add(grid,a.pad(a.row(),16,0,16,16),F,W);
+            a.add(expand,a.button("","展开本页其余 "+(visible.size()-p.limit)+" 部",a.PAPER,a.SURFACE,()->{
+                int scroll=a.body.getScrollY();p.limit+=30;draw(p);a.body.post(()->a.body.scrollTo(0,scroll));
+            }),F,48);
+        }
+        if(p.settled()&&visible.isEmpty()){
+            String reason=p.failed>0&&p.failed==p.total?"片库暂时无法连接":"这页没有符合条件的电影";
+            a.add(grid,a.pad(a.text(reason,15,a.PAPER,false),17,14,17,12),F,W);
+        }
+        if(p.settled()&&(p.max>1||p.failed>0)){
+            LinearLayout foot=a.add(grid,a.pad(a.row(),16,8,16,24),F,W);
+            a.add(foot,a.button("",p.failed>0?"重试本页":"随机一页",a.PAPER,a.SURFACE,()->{
+                if(p.failed>0){load();a.body.scrollTo(0,0);}
+                else if(p.max>1)step(1+new Random().nextInt(p.max));
+            }),0,48,1);
+            if(p.max>number){a.gap(foot,10);a.add(foot,a.button("next","下一页",a.design.light()?WHITE:BLACK,a.RED,()->step(number+1)),0,48,1);}
+        }
+    }
+    private void jump(Page p){
+        if(p.max<=1)return;
+        String[] options=new String[Math.min(20000,p.max)];
+        for(int i=0;i<options.length;i++)options[i]="第 "+(i+1)+" 页";
+        a.choices(genre+"电影",options,number-1,pos->step(pos+1));
+    }
+    void cancel(){
+        resolveId++;
+        for(Future<?> job:resolving)job.cancel(true);resolving.clear();
+        if(curtain!=null){a.root.removeView(curtain);a.content.setVisibility(View.VISIBLE);}
+        curtain=null;
+    }
+    void supplement(Film target){
+        if(!enabled()||!a.foreground)return;
+        cancel();
+        int id=resolveId;
+        for(int i=0;i<a.providers.length();i++){
+            JSONObject rule=a.providers.optJSONObject(i);
+            resolving.add(a.searches.submit(()->{
+                if(!enabled())return;
+                try{
+                    new Find(rule,target.title+" "+target.year).resolve(target,f->a.ui.post(()->{
+                        if(id==resolveId&&a.foreground&&enabled())a.engine.addVerified(f);
+                    }));
+                }catch(Exception ignored){}
+            }));
+        }
+    }
+    void resolve(Film target){
+        if(!enabled()){a.notice("请在放映设置中开启社区搜索");return;}
+        cancel();a.engine.release();
+        int id=resolveId;
+        best=null;completed=0;a.content.setVisibility(View.INVISIBLE);
+        curtain=a.put(a.root,a.frame(),F,F,MID);curtain.setBackgroundColor(a.BG);curtain.setClickable(true);
+        LinearLayout stack=a.put(curtain,a.col(),F,W,MID,18,0,18,0);stack.setGravity(MID);
+        int posterH=Math.min(248,Math.round(a.height()*.34f));
+        a.add(stack,a.poster(target),Math.round(posterH*.71f),posterH);
+        a.gap(stack,18);a.add(stack,a.display(a.single(target.title,23,a.PAPER,true)),W,W);
+        a.gap(stack,6);a.add(stack,a.single(target.meta(),13,a.DIM,false),W,W);
+        a.gap(stack,21);
+        ProgressBar progress=a.add(stack,new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal),152,6);
+        progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(a.RED));
+        loading=a.add(stack,a.single("正在检查播放线路",13,a.PAPER,false),W,45);
+        a.add(stack,a.button("","取消",a.PAPER,a.SURFACE,this::cancel),W,48);
+        Set<String> known=new HashSet<>();
+        for(Source s:target.sources)known.add(s.data.optString("provider"));
+        List<JSONObject> ordered=new ArrayList<>();
+        for(int i=0;i<a.providers.length();i++)ordered.add(a.providers.optJSONObject(i));
+        ordered.sort(Comparator.comparingInt(rule->known.contains(rule.optString("name"))?0:1));
+        int count=ordered.size();
+        String terms=target.title+" "+target.year;
+        for(int i=0;i<count;i++){
+            JSONObject rule=ordered.get(i);
+            resolving.add(a.searches.submit(()->{
+                try{
+                    new Find(rule,terms).resolve(target,f->a.ui.post(()->{
+                        if(id!=resolveId||a.isDestroyed())return;
+                        if(curtain==null){a.engine.addVerified(f);return;}
+                        boolean first=best==null;
+                        best=first?f.displayAs(target):best.merge(f);
+                        if(first)a.ui.postDelayed(()->start(id),400);
+                    }));
+                }catch(Exception ignored){}
+                finally{a.ui.post(()->{
+                    if(id!=resolveId||curtain==null||a.isDestroyed())return;
+                    loading.setText("正在检查播放线路  "+(++completed)+" / "+count);
+                    if(completed>=count){
+                        if(best!=null)start(id);
+                        else none(target);
+                    }
+                });}
+            }));
+        }
+        a.ui.postDelayed(()->{
+            if(id==resolveId&&curtain!=null){if(best!=null)start(id);else none(target);}
+        },20000);
+    }
+    private void start(int id){
+        if(id!=resolveId||best==null||curtain==null)return;
+        if(!a.foreground){cancel();return;}
+        a.root.removeView(curtain);curtain=null;a.content.setVisibility(View.VISIBLE);a.open(best);
+    }
+    private void none(Film f){
+        cancel();
+        Sheet sheet=new Sheet(a,f.title);
+        sheet.body("暂时没有通过检查的播放线路。");
+        sheet.row("重试","",()->resolve(f));
+        sheet.row("按片名查找","",()->{a.query=f.title;a.show(3);a.search();});sheet.show();
+    }
+}
