@@ -19,7 +19,7 @@ try {
         $env:DOTNET_ROOT=Split-Path $sdk -Parent
         $env:DOTNET_CLI_HOME=Join-Path $root '.tools/dotnet-home'
     } else {
-        $sdk=(Get-Command dotnet -CommandType Application).Source
+        $sdk=(Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
     }
     $packages=Join-Path $root '.tools/packages'
     $env:NUGET_PACKAGES=$packages
@@ -79,6 +79,7 @@ try {
                 Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $notices $name)
             }
         }
+        Copy-Item -LiteralPath LICENSE -Destination (Join-Path $dest 'licenses/Togata-MIT.txt')
         if (Test-Path -LiteralPath docs/使用说明.md) {
             $guide=Get-Content -LiteralPath docs/使用说明.md -Raw -Encoding utf8
             $guide.Replace('(../content/','(content/').Replace('(../native/win-x64/licenses/','(licenses/') |

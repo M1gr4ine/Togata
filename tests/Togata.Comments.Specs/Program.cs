@@ -56,6 +56,35 @@ foreach(var bad in new[]{"https://127.0.0.1","https://localhost","https://site.o
     catch(InvalidDataException) { Assert(true,"reject unsafe service address"); }
 }
 Assert(CommentProvider.ApiRoot("https://example.com/private/api/v2/").AbsoluteUri=="https://example.com/private/api/v2/","v2 service prefix");
+using (var transport=new CommentFixture())
+using (var client=new HttpClient(transport))
+{
+    var service=new CommentProvider(client);
+    const string endpoint="https://movies.example.org/cinema/";
+    var results=await service.SearchAsync(endpoint,"小城之春 & A",default);
+    Assert(results.Count==1 && results[0].Number==4900000123 && results[0].Title=="小城之春","v2 episode with long string ID");
+    var entries=await service.ReadEpisodeAsync(endpoint,results[0].Number,default);
+    Assert(entries.Count==1 && entries[0].Seconds==18.25,"associated v2 pool parsed");
+    Assert(transport.Calls.Count==2 && transport.Calls[0].AbsoluteUri==
+        "https://movies.example.org/cinema/api/v2/search/episodes?anime="+Uri.EscapeDataString("小城之春 & A") &&
+        transport.Calls[1].PathAndQuery=="/cinema/api/v2/comment/4900000123?withRelated=true&chConvert=0",
+        "service prefix and associated pools, send title only");
+    foreach(var term in new[]{@"C:\Films\private.mp4","https://media.example.org/video?sig=private","file:///E:/Film.mkv","../hidden",""})
+    {
+        try { await service.SearchAsync(endpoint,term,default);throw new Exception("private name leaked"); }
+        catch(InvalidDataException){ Assert(true,"no requests for file paths or direct video links"); }
+    }
+    Assert(transport.Calls.Count==2,"no hidden remote fallback");
+    var multi=await service.ResolveVideoAsync("https://www.bilibili.com/video/BV1QG4y1u7Qi/?p=2&token=test",default);
+    Assert(multi.Cid==8222222222 && multi.Page==2 && transport.Calls.Last().Query=="?bvid=BV1QG4y1u7Qi","resolve page and drop URL tracking parameters");
+    var episode=await service.ResolveVideoAsync("ep345",default);
+    Assert(episode.Cid==7000000001 && episode.Duration==263,"match exact episode and convert milliseconds");
+    Assert((await service.ReadBiliAsync(episode.Cid,default)).Count==0,"empty public pool");
+    int before=transport.Calls.Count;
+    try { await service.ReadBiliAsync(99,default);throw new Exception("expected denial"); }
+    catch(InvalidDataException){ Assert(transport.Calls.Count==before+1,"respect denied requests without retries"); }
+}
+
 if(args.Contains("--bili"))
 {
     using var http=Network.CreateClient();
@@ -135,4 +164,58 @@ if (args.Contains("--native"))
     player.Load(film,2,true);
     await Until(()=>!player.State.IsLoading && !player.State.HasComments && Math.Abs(player.State.Position-2)<.08,"new route has no stale overlay");
 }
+if(args.Contains("--demo"))
+{
+    // Bundled CC-BY film and newly written example messages. No request to a
+    // third-party service is made and no viewer's messages are redistributed.
+    using var until=new CancellationTokenSource(TimeSpan.FromSeconds(25));
+    var path=Path.GetFullPath("artifacts/comments/dailydweebs-demo.png");
+    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    if(File.Exists(path)) path=Path.ChangeExtension(path,Guid.NewGuid().ToString("N")+".png");
+    await using var player=new MpvPlayer(0,headless:true);
+    player.SetMuted(true);
+    player.Load(Path.GetFullPath("content/videos/dailydweebs.mp4"),10.875,true);
+    while(!player.State.IsPaused || player.State.IsLoading || player.State.Width==0)
+        await Task.Delay(10,until.Token);
+    Assert(player.State.IsPaused && player.State.Width==1920 && Math.Abs(player.State.Position-10.875)<.1,"offline clip positioned at caption");
+    player.AddSubtitle(Path.GetFullPath("content/subtitles/dailydweebs.zh.vtt"));
+    while(!player.State.Tracks.Any(t=>t.Type=="sub" && t.IsSelected)) await Task.Delay(10,until.Token);
+    var scriptDemo=TimedComments.Compose([
+        new(6.4,"小家伙，慢点吃",1,0xfff8eb),
+        new(7.1,"听见那声亲亲了吗",1,0xffd392),
+        new(8.7,"今天也要开心！",1,0xffffff),
+        new(9.2,"我家那只也这样",1,0xccffef)
+    ],61,16d/9,1,94);
+    Assert(await player.InstallTimedCommentsAsync(scriptDemo.Content,0,until.Token),"offline comments on secondary track");
+    while(!player.State.HasComments) await Task.Delay(10,until.Token);
+    await Task.Delay(180,until.Token);
+    player.Screenshot(path);
+    while(!File.Exists(path) || new FileInfo(path).Length<1024) await Task.Delay(20,until.Token);
+    await Task.Delay(240,until.Token);
+    Console.WriteLine("demo "+Path.GetFileName(path));
+}
 Console.WriteLine($"{n} checks passed");
+
+sealed class CommentFixture:HttpMessageHandler
+{
+    public readonly List<Uri> Calls=[];
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message,CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var uri=message.RequestUri??throw new Exception("missing URI");
+        if (message.Method!=HttpMethod.Get || message.Headers.Authorization!=null || message.Headers.Contains("Cookie"))
+            throw new Exception("unexpected request");
+        Calls.Add(uri);
+        string body=uri.AbsolutePath switch
+        {
+            "/cinema/api/v2/search/episodes" => """{"animes":[{"animeTitle":"小城之春","episodes":[{"episodeTitle":"正片","episodeId":"4900000123"},{"episodeId":-1}]}]}""",
+            "/cinema/api/v2/comment/4900000123" => """{"comments":[{"p":"18.25,1,16777215,unneeded","m":"测试"}]}""",
+            "/x/web-interface/view" => """{"code":0,"data":{"title":"第一章","pages":[{"page":1,"cid":22222,"duration":20},{"page":2,"cid":8222222222,"duration":263}]}}""",
+            "/pgc/view/web/season" => """{"code":0,"result":{"title":"第一章","episodes":[{"id":123,"cid":1111,"duration":15000},{"id":345,"cid":7000000001,"duration":262728}]}}""",
+            "/x/v1/dm/list.so" => "<i></i>",
+            _=>throw new Exception("unexpected query")
+        };
+        return Task.FromResult(new HttpResponseMessage(uri.Query=="?oid=99"?System.Net.HttpStatusCode.PreconditionFailed:System.Net.HttpStatusCode.OK)
+            {Content=new StringContent(body,Encoding.UTF8)});
+    }
+}
