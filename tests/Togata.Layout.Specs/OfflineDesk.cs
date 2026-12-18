@@ -1,0 +1,97 @@
+global using System.IO;
+global using System.Windows;
+global using System.Windows.Controls;
+global using System.Windows.Input;
+global using System.Windows.Media;
+global using System.Windows.Media.Imaging;
+global using System.Windows.Automation;
+global using Togata.Core;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Togata.App;
+
+// The application assembly, its entry point and its service constructors are
+// intentionally absent. Only the in-memory model and the compiled view are used.
+internal static class App
+{
+    internal static string ContentPath => Path.Combine(AppContext.BaseDirectory, "content");
+}
+
+internal sealed class MovieDesk
+{
+    public Profile Profile { get; } = new() { Online = false, Warmup = false, Remember = false, UseArchive = false };
+    public Artwork Pictures { get; } = new();
+    public List<Film> Films { get; }
+    public IReadOnlyList<Film> Features => [];
+
+    public MovieDesk()
+    {
+        var file = Path.Combine(App.ContentPath, "films.json");
+        Films = JsonSerializer.Deserialize<List<Film>>(File.ReadAllBytes(file), JsonSerializerOptions.Web) ?? [];
+        if (Films.Count != 16 || Films.Any(f => f.Indexed || f.Origin != Origin.Studio ||
+            !f.Credit.Contains("CC BY") || f.Sources.Length == 0 || f.Sources.Any(s => s.Url.Length != 0) ||
+            f.Website.Length != 0 || f.Subtitles.Length != 0 || f.Poster != $"images/{f.Id}-poster.jpg" ||
+            f.Backdrop != $"images/{f.Id}.jpg"))
+            throw new InvalidDataException("Unexpected fixture");
+    }
+
+    public List<MovieSource> Sources(Film film) => MovieSource.RankFor(film.Sources, Profile.Quality).ToList();
+}
+
+internal sealed class Artwork
+{
+    public Task<BitmapSource?> Get(string relative, int width) => Task.FromResult<BitmapSource?>(Read(relative, width));
+    internal BitmapSource Read(string relative, int width)
+    {
+        if (!Regex.IsMatch(relative, @"\Aimages/[a-z0-9-]+\.jpg\z")) throw new InvalidDataException("Unknown still");
+        var image = new BitmapImage();
+        using var stream = File.OpenRead(Path.Combine(App.ContentPath, relative));
+        image.BeginInit();
+        image.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.DecodePixelWidth = width;
+        image.StreamSource = stream;
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+}
+
+public partial class FilmTile
+{
+    // Detached visuals have no Loaded notification. Get() completes synchronously.
+    internal void BindOfflinePicture() => LoadPicture();
+    internal Border Still => Picture;
+}
+
+// This class is a detached UserControl. Its name lets us compile FilmTile and
+// Appearance against the same owner type without constructing a WPF Window.
+public partial class MainWindow : UserControl
+{
+    private enum Page { Discover, Library, Saved, History, Results, Options }
+    private readonly MovieDesk _desk = new();
+    private Profile P => _desk.Profile;
+    private readonly Page _page = Page.Discover;
+    private readonly List<Film> _focus = [];
+    private readonly List<(WrapPanel Panel, bool Wide, Film[] Films)> _shelves = [];
+    private int _heroIndex;
+    private Film HeroMovie => _focus[_heroIndex];
+    private bool HasFeatures => _desk.Features.Count > 0;
+    private bool HasOnline => P.Online;
+    internal bool Searching => false;
+    private Brush BrushOf(string key) => (Brush)Browse.FindResource(key);
+
+    // Event targets preserved for the source controls. No interactive code is linked.
+    private static void Navigate(Page page) => throw new NotSupportedException();
+    private static void OpenPanel() => throw new NotSupportedException();
+    private static void HideDrawer() => throw new NotSupportedException();
+    private static void ShowLooks() => throw new NotSupportedException();
+    private static void OpenSearch() => throw new NotSupportedException();
+    private static void ShowDraw() => throw new NotSupportedException();
+    private static void ChooseChannel(string channel) => throw new NotSupportedException();
+    private static void ShowCollection(string filter) => throw new NotSupportedException();
+    public void FocusFilm(Film film) => throw new NotSupportedException();
+    public void Details(Film film) => throw new NotSupportedException();
+    public void Play(Film film) => throw new NotSupportedException();
+}

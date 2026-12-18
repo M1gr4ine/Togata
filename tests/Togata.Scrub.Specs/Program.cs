@@ -1,0 +1,95 @@
+using Togata.App;
+
+void Check(bool condition,string label)
+{
+    if (!condition) throw new Exception(label);
+    Console.WriteLine("ok "+label);
+}
+
+var scrub=new PlayerScrub();
+Check(PlayerScrub.At(-100,1012,200)==0 && PlayerScrub.At(1100,1012,200)==199.85 &&
+    PlayerScrub.At(506,1012,200)==100,"pointer outside rail, tail protection and midpoint");
+scrub.Begin();
+double preview=0;
+for (int x=6;x<=906;x++)
+{
+    preview=PlayerScrub.At(x,1012,200);
+    if (!scrub.HoldsPosition || scrub.Take(200,x)!=null)
+        throw new Exception("dragging issued an engine seek");
+}
+Check(preview==180 && scrub.Release(PlayerScrub.At(906,1012,200),200,910),"preview commits final pointer");
+Check(!scrub.Release(12,200,911) && scrub.Take(200,912) is {Target:180} &&
+      scrub.Take(200,913)==null,"mouse up and capture loss issue one command");
+scrub.Begin();
+Check(scrub.Complete(180,15,930) && scrub.HoldsPosition,"restart cannot move a newer drag");
+scrub.Release(60,200,940);
+scrub.Take(200,941);
+scrub.Queue(75,200,960);
+scrub.Take(200,961);
+Check(!scrub.Complete(60,5,970) && !scrub.Complete(75,30,971) && scrub.Pending is {Target:75},
+    "ignore old destination and older command with same destination");
+Check(scrub.Complete(75.04,25,990) && !scrub.HoldsPosition,"matching restart with frame rounding releases rail");
+scrub.Queue(170,200,1000);
+scrub.Queue(185,200,1050);
+Check(!scrub.Expire(10000) && scrub.Take(125,11000) is {Target:124.85,ReleasedMs:1050},
+    "only last pre-load target sent, limited to actual film duration");
+Check(!scrub.Expire(18999) && scrub.Expire(19000) && !scrub.HoldsPosition &&
+    !scrub.Complete(124.85,8100,19100),"bounded timeout and late reply");
+scrub.Begin();
+scrub.CancelDrag();
+Check(!scrub.Release(20,200,20000) && !scrub.HoldsPosition,"cancelled capture has no side effects");
+scrub.Queue(20,200,21000);
+scrub.Begin();
+scrub.Reset();
+Check(scrub.Take(200,21001)==null && !scrub.HoldsPosition,"changing film drops pending and active drag");
+Check(!scrub.Queue(double.NaN,200,21002) && !scrub.Queue(20,0,21003),"invalid timeline blocked");
+
+scrub.Begin();
+scrub.EndReached();
+Check(scrub.HoldsPosition && !scrub.ResolveEnd(200,false,out _),"EOF keeps active pointer capture");
+scrub.Release(42,200,22000);
+Check(scrub.Take(200,22001)==null && scrub.ResolveEnd(200,false,out var replay) &&
+    replay is {Target:42} && !scrub.HoldsPosition,"release after EOF opens at final position");
+Check(!scrub.ResolveEnd(200,false,out _),"duplicate release cannot reopen again");
+scrub.EndReached();
+Check(scrub.ResolveEnd(200,false,out var again) && again==null,"EOF on reopened film cannot loop");
+
+scrub.Queue(172,200,23000);
+scrub.Take(200,23001);
+scrub.Begin();
+scrub.EndReached();
+scrub.CancelDrag();
+Check(scrub.ResolveEnd(200,false,out var cancelled) && cancelled==null,
+    "capture cancellation at EOF does not resurrect superseded intent");
+scrub.Begin();
+scrub.EndReached();
+scrub.Reset();
+Check(!scrub.Release(16,200,24000) && !scrub.ResolveEnd(200,false,out _) && !scrub.HoldsPosition,
+    "stop or route replacement invalidates deferred EOF");
+
+scrub.Queue(55,200,25000);
+scrub.Take(200,25001);
+scrub.EndReached();
+Check(scrub.ResolveEnd(200,false,out var sent) && sent is {Target:55},"EOF before acknowledgment retains sent intent");
+foreach (bool paused in new[]{true,false})
+{
+    scrub.Queue(200,200,26000);
+    scrub.Take(200,26001);
+    scrub.EndReached();
+    Check(scrub.ResolveEnd(200,paused,out var tail) && (tail!=null)==paused,
+        $"intent at last frame honours paused={paused}");
+}
+
+scrub.Queue(55,200,27000);
+scrub.Take(200,27001);
+Check(!scrub.Reconcile(55,false,27150) && !scrub.Complete(30,100,27200) &&
+      !scrub.Reconcile(55,false,27220) && !scrub.Reconcile(55,true,27350) &&
+      !scrub.Reconcile(30,false,27360) && scrub.Reconcile(55.04,false,27400) &&
+      !scrub.HoldsPosition,"late target after stale restart needs corroborating non-buffering snapshot");
+scrub.Queue(20,200,28000);
+scrub.Take(200,28001);
+scrub.Complete(10,80,28100);
+scrub.Queue(10,200,28110);
+scrub.Take(200,28111);
+Check(!scrub.Reconcile(10,false,28300) && scrub.Complete(10,220,28332),
+    "new target cannot reuse previous restart evidence");
