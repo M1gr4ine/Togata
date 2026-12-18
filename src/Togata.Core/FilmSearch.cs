@@ -1,0 +1,275 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Threading.Channels;
+using Togata.Providers;
+
+namespace Togata.Core;
+
+public sealed record CheckResult(int Width, int Height, double DurationSeconds, int LatencyMs);
+
+public sealed record SearchUpdate(string Name, Film? Movie = null, bool Completed = false,
+    string? Issue = null, int Matched = 0, int Verified = 0);
+
+public sealed class FilmSearch(HttpClient client, Func<string, CancellationToken, Task<CheckResult>> checkHls)
+{
+    private readonly SemaphoreSlim _probeSlots = new(7);
+    private readonly SemaphoreSlim _searchSlots = new(5);
+    private readonly ConcurrentDictionary<string, (DateTimeOffset Time, IReadOnlyList<ProviderFilm> Films)> _cache = new();
+    private readonly ConcurrentDictionary<string, (long Expires, MovieSource Source)> _validated = new();
+
+    // Apply the same guard at the edit box, history and provider boundaries.
+    public static bool LooksLikeAddress(string input)
+    {
+        var value=input.Trim().Trim('"','“','”');
+        return Path.IsPathRooted(value) || value.Contains('\\') || value.Contains("://") || value.StartsWith('/')
+            || value.StartsWith("./") || value.StartsWith("../") || value.StartsWith("~/")
+            || value.StartsWith("www.",StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("magnet:",StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("file:",StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("http:",StringComparison.OrdinalIgnoreCase) || value.StartsWith("https:",StringComparison.OrdinalIgnoreCase)
+            || value.Contains('?') && value.Contains('=')
+            || value.Length>=2 && char.IsAsciiLetter(value[0]) && value[1]==':' && value.Length>2 && value[2]=='/';
+    }
+
+    public static bool IsSearchTerm(string text) => text.Length is >0 and <=120 && !text.Any(char.IsControl)
+        && !LooksLikeAddress(text) && Display.Key(text).Length>0;
+
+    public static (string Title, int Year) SplitTitle(string input)
+    {
+        var q=input.Trim();
+        var raw=q.TrimEnd(')','）',']','】','年').TrimEnd();
+        if (raw.Length>5 && (char.IsWhiteSpace(raw[^5]) || "([（【".Contains(raw[^5]))
+            && int.TryParse(raw.AsSpan(raw.Length-4),out int year) && year>=1880 && year<=DateTime.UtcNow.Year+1)
+        {
+            var title=raw[..^4].TrimEnd().TrimEnd('(','[','（','【').TrimEnd();
+            if (title.Length>0) return (title, year);
+        }
+        return (q,0);
+    }
+
+    public static bool Matches(Film movie, string query)
+    {
+        return Matcher(query)(movie);
+    }
+    public static Func<Film,bool> Matcher(string query)
+    {
+        var (title,year)=SplitTitle(query);
+        var q=Display.Key(title);
+        var number=q.Any(char.IsDigit);
+        return movie=>q.Length>0 && (year==0 || movie.Year==year) &&
+            (movie.SearchKey.Contains(q,StringComparison.Ordinal) || number && movie.TitleAndYear.Contains(q,StringComparison.Ordinal));
+    }
+
+    public async IAsyncEnumerable<SearchUpdate> SearchAsync(string text, IReadOnlyList<SourceRule> rules,
+        bool archive, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default,
+        Film? exactFilm = null)
+    {
+        string q = text.Trim();
+        if (!IsSearchTerm(q)) yield break;
+        using var work = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var events = Channel.CreateUnbounded<SearchUpdate>(new(){SingleReader = true});
+        var jobs = rules.DistinctBy(x => x.Id).Take(40).Select(rule => Run(rule, q, events.Writer, work.Token,exactFilm)).ToList();
+        if (archive) jobs.Add(Run(null, q, events.Writer, work.Token,exactFilm));
+        async Task CompleteAsync()
+        {
+            try { await Task.WhenAll(jobs).ConfigureAwait(false); events.Writer.TryComplete(); }
+            catch (Exception e) { events.Writer.TryComplete(e); }
+        }
+        _ = CompleteAsync();
+        try
+        {
+            await foreach (var e in events.Reader.ReadAllAsync(token).ConfigureAwait(false)) yield return e;
+        }
+        finally { await work.CancelAsync().ConfigureAwait(false); }
+    }
+
+    private async Task Run(SourceRule? rule, string query, ChannelWriter<SearchUpdate> output, CancellationToken cancel,Film? exactFilm)
+    {
+        string name = rule?.Name ?? "互联网档案馆";
+        string id = rule?.Id ?? nameof(Origin.Classics);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timeout.CancelAfter(TimeSpan.FromSeconds(17));
+        var token = timeout.Token;
+        int matched = 0, valid = 0;
+        string? issue = null;
+        try
+        {
+            var (title,year) = SplitTitle(query);
+            var cacheKey = id + ":" + title;
+            if (!_cache.TryGetValue(cacheKey, out var cached) || DateTimeOffset.UtcNow - cached.Time > TimeSpan.FromMinutes(3))
+            {
+                await _searchSlots.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    IReadOnlyList<ProviderFilm> result = rule == null
+                        ? await new OpenFilmProvider(client).SearchAsync(title, token).ConfigureAwait(false)
+                        : await new MacCmsProvider(client, rule.Url).SearchAsync(title, token).ConfigureAwait(false);
+                    if (_cache.Count >= 64) _cache.Clear();
+                    cached = (DateTimeOffset.UtcNow, result);
+                    _cache[cacheKey] = cached;
+                }
+                finally { _searchSlots.Release(); }
+            }
+            var matches=Matcher(query);
+            var movies = cached.Films.Select(item => Film.FromProvider(item,
+                rule == null ? Origin.Classics : Origin.Community, id, name))
+                .Where(f => f.Sources.Length!=0 && (exactFilm!=null ? CinemaIndex.SameTitle(f,exactFilm) :
+                    (year==0 || f.Year==year) && (rule==null || matches(f))))
+                .OrderByDescending(f => Display.Key(f.Title) == Display.Key(title))
+                .ThenByDescending(f => f.Year).Take(7).ToArray();
+            matched = movies.Length;
+            // Test each provider's closest match first. A single noisy catalogue cannot
+            // consume every slot before the other providers have even replied.
+            async Task Inspect(Film movie,int index)
+            {
+                token.ThrowIfCancellationRequested();
+                if (index>0 && movie.Sources.Take(4).Any(s=>Cached(s.Url)==null))
+                    await Task.Delay(280 * index,token).ConfigureAwait(false);
+                async Task Validate(MovieSource src, int i)
+                {
+                    if (i > 0 && Cached(src.Url)==null) await Task.Delay(350 * i, token).ConfigureAwait(false);
+                    var playable = await ProbeAsync(movie, src, token).ConfigureAwait(false);
+                    if (playable == null) return;
+                    Interlocked.Increment(ref valid);
+                    output.TryWrite(new(name, playable));
+                }
+                await Task.WhenAll(movie.Sources.Take(4).Select(Validate)).ConfigureAwait(false);
+            }
+            await Task.WhenAll(movies.Select(Inspect)).ConfigureAwait(false);
+            if (matched > 0 && valid == 0) issue = "没有通过播放检查的线路";
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return; }
+        catch (OperationCanceledException) { issue = "查询超时"; }
+        catch (HttpRequestException) { issue = "暂时连接不上"; }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or FormatException or ArgumentException
+                                   or System.Text.RegularExpressions.RegexMatchTimeoutException or System.Text.Json.JsonException)
+        { issue = "返回格式不兼容"; }
+        if (!cancel.IsCancellationRequested) output.TryWrite(new(name, null, true, issue, matched, valid));
+    }
+
+    private MovieSource? Cached(string url) =>
+        _validated.TryGetValue(url, out var record) && record.Expires>Environment.TickCount64 ? record.Source : null;
+
+    public async Task<Film?> CheckCandidateAsync(Film movie,MovieSource source,CancellationToken token)
+    {
+        if (!Links.IsPublicWeb(source.Url) || !movie.Sources.Contains(source)) return null;
+        return await ProbeAsync(movie with {Indexed=false},source,token).ConfigureAwait(false);
+    }
+
+    // A catalogue page can already carry a direct route. Check those in parallel with
+    // independent indexes, without asking that same provider for the same film again.
+    public async IAsyncEnumerable<Film> ResolveAsync(Film seed,IReadOnlyList<SourceRule> rules,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token=default)
+    {
+        if (!seed.Indexed || rules.Count==0) yield break;
+        using var source=CancellationTokenSource.CreateLinkedTokenSource(token);
+        var ct=source.Token;
+        var candidates=Channel.CreateUnbounded<Film>(new(){SingleReader=true});
+        var known=seed.Sources.Where(x=>rules.Any(r=>r.Id==x.Provider)).DistinctBy(x=>x.Url).Take(5).ToList();
+        var remaining=rules.Where(r=>known.All(x=>x.Provider!=r.Id)).ToArray();
+        async Task Direct(MovieSource s)
+        {
+            var f=await CheckCandidateAsync(seed,s,ct).ConfigureAwait(false);
+            if (f!=null) candidates.Writer.TryWrite(f);
+        }
+        async Task Search(IEnumerable<SourceRule> providers,string title)
+        {
+            var list=providers.ToArray();
+            if (list.Length==0) return;
+            await foreach(var update in SearchAsync(title,list,false,ct,seed).ConfigureAwait(false))
+                if (update.Movie!=null) candidates.Writer.TryWrite(update.Movie);
+        }
+        async Task Feed()
+        {
+            try
+            {
+                await Task.WhenAll(known.Select(Direct).Append(Search(remaining,seed.Title))).ConfigureAwait(false);
+                candidates.Writer.TryComplete();
+            }
+            catch(Exception e) { candidates.Writer.TryComplete(e); }
+        }
+        _=Feed();
+        var films=new List<Film>();
+        try
+        {
+            await foreach(var movie in candidates.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                if (movie.Sources.Any(s=>films.Any(f=>f.Sources.Any(x=>x.Url==s.Url)))) continue;
+                films.Add(movie);
+                yield return CinemaIndex.Enrich(seed,films);
+            }
+            if (films.Count==0 && known.Count>0)
+            {
+                var failed=rules.Where(r=>known.Any(s=>s.Provider==r.Id)).ToArray();
+                await foreach(var update in SearchAsync(seed.Title,failed,false,ct,seed).ConfigureAwait(false))
+                    if (update.Movie!=null) { films.Add(update.Movie); yield return CinemaIndex.Enrich(seed,films); }
+            }
+        }
+        finally { await source.CancelAsync().ConfigureAwait(false); }
+    }
+
+    private async Task<Film?> ProbeAsync(Film movie, MovieSource source, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (movie.Origin == Origin.Community && movie.DurationSeconds is > 0 and < 1200) return null;
+        if (Cached(source.Url) is { } hit)
+        {
+            int duration=hit.DurationSeconds>0 ? hit.DurationSeconds : movie.DurationSeconds;
+            return movie with { Sources=[source with { Width=hit.Width, Height=hit.Height, Verified=true,
+                StartupMs=hit.StartupMs, DurationSeconds=duration }], DurationSeconds=duration };
+        }
+        await _probeSlots.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(9));
+            CheckResult check;
+            if (source.IsHls)
+            {
+                if (!source.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return null;
+                check = await checkHls(source.Url, deadline.Token).ConfigureAwait(false);
+                if (check.DurationSeconds < 1200) return null;
+            }
+            else
+            {
+                if (!source.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return null;
+                var stamp = Stopwatch.StartNew();
+                using var response = await Network.OpenAsync(client, new(source.Url), deadline.Token, 4095).ConfigureAwait(false);
+                await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+                byte[] head = new byte[48];
+                await stream.ReadExactlyAsync(head, deadline.Token).ConfigureAwait(false);
+                if (!HasVideoHeader(head)) return null;
+                var length = response.Content.Headers.ContentRange?.Length ?? response.Content.Headers.ContentLength;
+                if (length is < 512000) return null;
+                check = new(source.Width, source.Height, movie.DurationSeconds, (int)stamp.ElapsedMilliseconds);
+            }
+            int runtime=check.DurationSeconds>0 ? checked((int)Math.Round(check.DurationSeconds)) : movie.DurationSeconds;
+            var validated = source with
+            {
+                Width = check.Width, Height = check.Height, Verified = true, StartupMs = check.LatencyMs,
+                DurationSeconds=runtime
+            };
+            if (_validated.Count>=256) _validated.Clear();
+            _validated[source.Url]=(Environment.TickCount64+55_000,validated);
+            return movie with { Sources=[validated], DurationSeconds=runtime };
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or OperationCanceledException
+                                   or FormatException or NotSupportedException or ArgumentException or OverflowException)
+        { return null; }
+        finally { _probeSlots.Release(); }
+    }
+
+    public static bool HasVideoHeader(ReadOnlySpan<byte> b) => b.Length >= 12 &&
+        (b[4..8].SequenceEqual("ftyp"u8) && !b[8..12].StartsWith("M4A"u8) && !b[8..12].StartsWith("M4B"u8) &&
+         !b[8..12].StartsWith("M4P"u8) || b.StartsWith((ReadOnlySpan<byte>)[0x1a, 0x45, 0xdf, 0xa3]) ||
+         b.StartsWith("OggS"u8) || b.StartsWith("RIFF"u8) && b[8..12].SequenceEqual("AVI "u8));
+
+    public void Forget(string url)
+    {
+        _validated.TryRemove(url,out _);
+        foreach (var entry in _cache)
+            if (entry.Value.Films.Any(f=>f.Sources.Any(s=>s.Url==url))) _cache.TryRemove(entry.Key,out _);
+    }
+    public void Reset() { _cache.Clear(); _validated.Clear(); }
+}

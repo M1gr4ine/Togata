@@ -1,0 +1,117 @@
+using System.Text.RegularExpressions;
+
+namespace Togata.Core;
+
+public static class CaptionChoice
+{
+    // ISO 639 / BCP 47 language tags and fan-sub labels. Don't match "cc" in
+    // "accent" or "chi" in "children". A script marker beats a region hint.
+    public static int Rank(string language, string title)
+    {
+        var text = (Display.Limit(language,64) + " " + Display.Limit(title,512)).ToLowerInvariant();
+        var tokens = Regex.Split(text, "[^a-z0-9]+");
+        bool Has(params ReadOnlySpan<string> terms)
+        {
+            foreach (var term in terms)
+                if (tokens.Contains(term)) return true;
+            return false;
+        }
+        bool Mentions(params ReadOnlySpan<string> words)
+        {
+            foreach (var word in words)
+                if (text.Contains(word, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        bool chinese = Has("zh","zho","chi","cmn","yue","chinese","mandarin","cantonese","cn")
+            || Mentions("中文","华语","華語","国语","國語","粤语","粵語","中英","英中","中字","汉语","漢語");
+        bool simple = Has("hans","chs","zhs","zhcn","zhhans","gb2312","gbk") || chinese && Has("simplified")
+            || Mentions("简体","簡體","简中","簡中","中简","中簡","简英","簡英","英简","英簡") || title.Trim()=="简";
+        bool traditional = Has("hant","cht","zht","zhtw","zhhk","zhhant","big5") || chinese && Has("traditional")
+            || Mentions("繁体","繁體","繁中","中繁","繁英","英繁","正體","正体") || title.Trim()=="繁";
+        bool cc = Has("cc","sdh","cc1","cc2","cc3","cc4","eia608","eia708")
+            || Mentions("closed caption","closed-caption","closedcaption","eia_608","eia_708","hearing impaired","hearing-impaired","hearing_impaired","听障","聽障","无障碍","無障礙");
+        int rank = simple ? 400 : traditional ? 300 :
+            chinese && Has("cn","sg") ? 400 :
+            chinese && (Has("tw","hk","mo","yue","cantonese","taiwan") || Mentions("香港","台灣","台湾","臺灣","粤语","粵語")) ? 300 :
+            chinese ? 350 : cc ? 200 : 0;
+        if (rank==0) return 0;
+        // A signs-only track should not displace full dialogue captions.
+        bool partial = Has("forced","signs") || Mentions("仅标识","強制","强制","仅特效");
+        return rank + (cc ? 1 : 0) - (partial ? 175 : 0);
+    }
+
+    private const string SameName = "同名字幕";
+    public static int FileRank(Subtitle file) =>
+        file.Label.StartsWith(SameName+" · ",StringComparison.Ordinal) ? 100 : Rank("",file.Label);
+
+    // Called on a worker only for a movie explicitly opened from a local disk.
+    // Check path components from the root to avoid following a link to a share.
+    public static IReadOnlyList<Subtitle> FindSidecars(string movie, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!IsDrivePath(movie) || !Links.IsMovieFile(movie) || movie.IndexOfAny(['*','?'])>=0) return [];
+        string path = Path.GetFullPath(movie);
+        string root = Path.GetPathRoot(path)!;
+        if (new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram or DriveType.CDRom))
+            return [];
+        string current = root;
+        foreach (var part in path[root.Length..].Split(Path.DirectorySeparatorChar))
+        {
+            token.ThrowIfCancellationRequested();
+            current = Path.Combine(current,part);
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint)!=0) return [];
+        }
+        var stem = Path.GetFileNameWithoutExtension(path);
+        if (stem.Length==0) return [];
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = false, MatchType = MatchType.Simple,
+            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline
+        };
+        var matches = new List<Subtitle>();
+        foreach (var candidate in Directory.EnumerateFiles(Path.GetDirectoryName(path)!,stem+".*",options))
+        {
+            token.ThrowIfCancellationRequested();
+            string extension = Path.GetExtension(candidate).ToLowerInvariant();
+            if (extension is not (".srt" or ".vtt" or ".ass" or ".ssa")) continue;
+            string name = Path.GetFileNameWithoutExtension(candidate);
+            string label;
+            if (name.Equals(stem,StringComparison.OrdinalIgnoreCase)) label = SameName;
+            else
+            {
+                if (!name.StartsWith(stem+".",StringComparison.OrdinalIgnoreCase)) continue;
+                string tag = name[(stem.Length+1)..].ToLowerInvariant().Replace('_','-');
+                if (!SidecarTag(tag)) continue;
+                var nameHint = Rank("",tag) switch
+                {
+                    400 or 401 => "简体中文",
+                    350 or 351 => "中文",
+                    300 or 301 => "繁体中文",
+                    _ => ""
+                };
+                label = nameHint.Length==0 || tag==nameHint ? tag : nameHint+" · "+tag;
+            }
+            matches.Add(new Subtitle(label+" · "+extension[1..].ToUpperInvariant(),candidate));
+        }
+        return matches.OrderByDescending(FileRank).ThenBy(s=>s.Label,StringComparer.Ordinal).ToArray();
+    }
+
+    public static bool IsDrivePath(string path) => path.Length>=3 && char.IsAsciiLetter(path[0])
+        && path[1]==':' && path[2] is '\\' or '/' && !path.AsSpan(2).Contains(':') && !path.Any(char.IsControl);
+
+    private static bool SidecarTag(string tag)
+    {
+        if (tag.Length is 0 or >32) return false;
+        var parts=tag.Split('.');
+        if (parts.Length>3) return false;
+        foreach (var part in parts)
+            if (part is not ("zh" or "zh-cn" or "zh-sg" or "zh-hk" or "zh-tw" or "zh-mo" or "zh-hans"
+                or "zh-hant" or "zh-hans-cn" or "zh-hant-tw" or "zh-hant-hk" or "zhcn" or "zhtw"
+                or "cn" or "chs" or "cht" or "zhs" or "zht" or "chi" or "zho" or "cmn" or "yue"
+                or "chinese" or "简中" or "簡中" or "繁中" or "简体" or "繁体" or "簡體" or "繁體"
+                or "中文" or "简体中文" or "繁体中文" or "簡體中文" or "繁體中文" or "中英" or "简英" or "繁英"
+                or "en" or "eng" or "en-us" or "en-gb" or "cc" or "sdh" or "forced")) return false;
+        return true;
+    }
+}

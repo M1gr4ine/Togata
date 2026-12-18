@@ -1,0 +1,27 @@
+Togata loads the replaceable libmpv-2.dll (Windows x86-64) at runtime.
+This native binary was extracted unmodified from the zhongfly LGPL build.
+The application does not prohibit replacing, modifying or reverse engineering
+the library to debug your changes. See the adjacent license texts.
+
+Binary release and build instructions
+https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-12-18-af46702b05
+https://github.com/zhongfly/mpv-winbuild/actions/runs/50290963245
+https://github.com/zhongfly/mpv-winbuild/tree/4b2acbd735cb8ed6501fdcd910e152a84221163f
+mpv-dev-lgpl-x86_64-20261218-git-af46702b05.7z
+SHA-256 250c39f30a5d6ac61b0a962936dfe34661c867790eb5263b6a0d039b3afdb504
+libmpv-2.dll
+SHA-256 f31f0ae14866a4e10d07804f23a95859fb29732c3498da2244b3ee33ce686a04
+
+mpv, Copyright the mpv, mplayer2 and MPlayer contributors.
+LGPL 2.1 or later build. Refer to mpv-Copyright.txt and LGPL-2.1.txt.
+https://github.com/mpv-player/mpv/tree/af46702b0501c33c3affee36bd0b2ea871528b83
+
+FFmpeg, Copyright the FFmpeg developers.
+The builder describes the linked FFmpeg version as LGPLv3.
+See FFmpeg-COPYING.LGPLv3.txt, FFmpeg-COPYING.GPLv3.txt, FFmpeg-LICENSE.md.txt.
+https://github.com/FFmpeg/FFmpeg/tree/bd505dec2
+
+Additional third-party components are included in the upstream library.
+This is a local development build. Before public distribution, verify the
+licenses of all linked libraries and make the corresponding sources and
+build scripts available as required. These URLs alone are not a source offer.
