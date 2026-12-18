@@ -234,6 +234,47 @@ final class Playback implements Player.Listener {
     private boolean usable(Source s){
         return !s.community()||a.discovery.enabled()&&s.verified(System.currentTimeMillis());
     }
+    static final class AudioTrack{
+        final TrackGroup group;final int index;
+        final String label;final boolean active;
+        AudioTrack(Tracks.Group g,int i,int order){
+            group=g.getMediaTrackGroup();index=i;active=g.isTrackSelected(i);
+            Format format=g.getTrackFormat(i);
+            String language=format.language;
+            if(language==null||language.equals("und"))language="";
+            if(!language.isEmpty()){
+                Locale lang=Locale.forLanguageTag(language);
+                String name=lang.getDisplayName(Locale.SIMPLIFIED_CHINESE);
+                if(!name.isEmpty())language=name;
+            }
+            String codec=format.sampleMimeType==null?"":format.sampleMimeType.replace("audio/","").toUpperCase(Locale.ROOT);
+            if(codec.equals("MP4A-LATM"))codec="AAC";
+            String desc=Film.join(format.label,language,format.channelCount>0?format.channelCount+" 声道":"",codec);
+            label=Film.join("音轨 "+order,desc);
+        }
+    }
+    static List<AudioTrack> audioTracks(Tracks tracks){
+        List<AudioTrack> audio=new ArrayList<>();
+        for(Tracks.Group g:tracks.getGroups())if(g.getType()==C.TRACK_TYPE_AUDIO){
+            for(int i=0;i<g.length;i++)if(g.isTrackSupported(i))audio.add(new AudioTrack(g,i,audio.size()+1));
+        }
+        return audio;
+    }
+    boolean manualAudio(){
+        if(player==null)return false;
+        for(TrackGroup g:player.getTrackSelectionParameters().overrides.keySet())
+            if(g.type==C.TRACK_TYPE_AUDIO)return true;
+        return false;
+    }
+    boolean chooseAudio(AudioTrack selected){
+        if(player==null||suspended||paused)return false;
+        if(selected!=null&&audioTracks(player.getCurrentTracks()).stream().noneMatch(t->
+            t.index==selected.index&&t.group.equals(selected.group)))return false;
+        TrackSelectionParameters.Builder change=player.getTrackSelectionParameters().buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO).setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,false);
+        if(selected!=null)change.setOverrideForType(new TrackSelectionOverride(selected.group,selected.index));
+        player.setTrackSelectionParameters(change.build());return true;
+    }
     void toggle(){
         if(player==null||paused)return;
         if(!failed&&!suspended&&player.getPlaybackState()!=Player.STATE_ENDED&&wantsPlayback()){
@@ -253,7 +294,10 @@ final class Playback implements Player.Listener {
     void play(Source s,long pos){
         clearSeek();
         if(suspended){suspended=false;loadSubtitle(subtitle);}
-        if(current!=null&&current!=s&&active&&a.page!=null)a.page.comments.switched(sameCut(s));
+        if(current!=null&&current!=s){
+            player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build());
+            if(active&&a.page!=null)a.page.comments.switched(sameCut(s));
+        }
         int id=++serial;current=s;tried.add(s.url);
         resetTracks();
         preparing=SystemClock.elapsedRealtime();checkpoint=pos;started=ready=failed=false;

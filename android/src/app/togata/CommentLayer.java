@@ -40,10 +40,7 @@ final class CommentLayer extends View {
         brush.setShadowLayer(a.dp(2),0,a.dp(1),Color.BLACK);
     }
     void button(){
-        TextView t=page.bubble;
-        t.setTextColor(enabled?Design.EDITORIAL.accent:WHITE);
-        t.setContentDescription((enabled?"关闭弹幕":"开启弹幕")+"，长按切换来源和设置");
-        t.setSelected(enabled);invalidate();
+        page.hud.comments(enabled);invalidate();
     }
     void pause(){
         ++trackTicket;
@@ -268,7 +265,7 @@ final class CommentLayer extends View {
     }
     @Override protected void onDraw(Canvas canvas){
         if(!enabled||items.isEmpty()||!a.foreground||!e.started||e.player==null||page.dragging)return;
-        int w=getWidth(),h=getHeight(),top=a.dp(page.visible?48:6);
+        int w=getWidth(),h=getHeight(),top=a.dp(page.visible?page.hud.visibleTop:6);
         int size=a.dp(page.full?18:14),line=size+a.dp(7);
         // Always reserve the lower third and the actual caption area.
         int bottom=Math.min(h*2/3,h-Math.max(page.caption.getHeight(),a.dp(page.visible?74:44)));

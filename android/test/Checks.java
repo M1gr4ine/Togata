@@ -125,6 +125,31 @@ public final class Checks {
             ok(LayoutSpec.hero(width,640)>=280&&LayoutSpec.hero(width,1080)<=488);
             ok(LayoutSpec.shelfWidth(width,true)>LayoutSpec.shelfWidth(width,false));
         }
+        int sizes=0;
+        for(boolean m:new boolean[]{false,true})for(int width:new int[]{244,260,280,288,296,320,352,360,391,392,420,540,579,580,640,780,980}){
+            for(int height:new int[]{180,195,210,232,235,258,288,310,370,400,580,760}){
+                CinemaPlan c=new CinemaPlan(width,height,m);
+                ok(c.main>=48&&c.side>=48&&c.foot>=48&&c.top>=48);
+                ok(c.titleSpace(width)>=70&&c.railSpace(width)>=64&&c.transportWidth()<=width);
+                ok(c.centerY-c.main/2>=c.top&&c.centerY+(c.main+1)/2<=height-c.foot);
+                ok(c.stacked==(m&&height>=235));
+                ok(c.captionLines==1||height-c.foot-c.centerY-(c.main+1)/2>=43);
+                sizes++;
+            }
+        }
+        for(int surface:new int[]{CinemaPlan.COCOA,CinemaPlan.PLATE}){
+            ok(ratio(CinemaPlan.PEACH,surface)>6);ok(ratio(CinemaPlan.CREAM,surface)>9);
+            ok(ratio(CinemaPlan.QUIET,surface)>5);
+        }
+        ok(ratio(CinemaPlan.PEACH,CinemaPlan.ON_PEACH)>6);
+        for(int w:new int[]{144,1280,1920,3840,7680})for(int mb:new int[]{48,128,256,512}){
+            int h=w*9/16;long memory=mb*1024L*1024;
+            int[] dims=CinemaPlan.captureSize(w,h,memory);
+            ok(dims[0]<=w&&dims[1]<=h&&dims[0]>0&&dims[1]>0);
+            ok((long)dims[0]*dims[1]<=Math.min(3840L*2160,memory/32));
+            ok(Math.abs((double)dims[0]/dims[1]-(double)w/h)<.01);
+        }
+        System.out.println("PASS "+sizes+" cinema layouts, color contrast, hit targets, timing clearance and 20 memory-limited capture sizes");
         Scrub scrub=new Scrub();
         ok(scrub.visible(500,1000)==500);
         int last=0;

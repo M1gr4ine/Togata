@@ -506,12 +506,14 @@ public final class MainActivity extends Style {
             return;
         }
         if(routes.playable.sources.isEmpty()){notice("未找到可用线路");return;}
-        content.setVisibility(View.INVISIBLE);page=new PlayerPage(this,routes.playable);page.mount();
+        content.setVisibility(View.INVISIBLE);cinema=true;appearance(design);root.setBackgroundColor(BG);
+        page=new PlayerPage(this,routes.playable);page.mount();
         if(routes.lookup!=null)discovery.supplement(routes.lookup);
     }
     void closePlayer(){
         if(page==null)return;
-        discovery.cancel();page.unmount();page=null;content.setVisibility(View.VISIBLE);root.requestApplyInsets();
+        discovery.cancel();page.unmount();page=null;cinema=false;appearance(design);root.setBackgroundColor(BG);
+        content.setVisibility(View.VISIBLE);root.requestApplyInsets();
         if(tab==3){drawResults();return;}
         int y=body.getScrollY();show(tab);ScrollView target=body;target.post(()->target.scrollTo(0,y));
     }
@@ -528,6 +530,7 @@ public final class MainActivity extends Style {
     }
     @Override protected void onActivityResult(int code,int status,android.content.Intent data){
         super.onActivityResult(code,status,data);
+        if(page!=null&&code==FrameShot.SAVE){page.shot.result(status==RESULT_OK&&data!=null?data.getData():null);return;}
         if(status==RESULT_OK&&data!=null&&page!=null&&(code==CommentLayer.FILE_TRACK||code==CommentLayer.FILE_COMMENTS))
             page.comments.imported(code,data.getData());
     }
@@ -548,5 +551,5 @@ public final class MainActivity extends Style {
         Net.pause();
         super.onPause();
     }
-    @Override protected void onDestroy(){cancelSearch();discovery.cancel();discovery.lists.shutdownNow();searches.shutdownNow();engine.release();engine.fetch.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){if(page!=null)page.shot.dispose();cancelSearch();discovery.cancel();discovery.lists.shutdownNow();searches.shutdownNow();engine.release();engine.fetch.shutdownNow();super.onDestroy();}
 }

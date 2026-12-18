@@ -5,6 +5,12 @@ import android.content.*;
 import android.content.pm.*;
 import android.content.res.AssetFileDescriptor;
 import android.os.*;
+import android.graphics.Rect;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import java.util.*;
 import org.json.*;
 import org.junit.*;
@@ -32,7 +38,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.2.1",pkg.versionName);assertEquals(6,pkg.versionCode);
+        assertEquals("1.3.0",pkg.versionName);assertEquals(7,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));
@@ -151,6 +157,158 @@ public class FrameworkChecks {
         }
         pass("Media3 parses isolated HLS manifest and VOD child, 608 and 708 CC channels, separate WebVTT");
     }
+    // Never mount the page, attach its stage to a window, start a player or dispatch input.
+    // Only the data getters used for a single state refresh are allowed on the fake ExoPlayer.
+    private static final class DetachedPlayer implements java.lang.reflect.InvocationHandler {
+        final MainActivity a;
+        final PlayerPage p;
+        final Playback e;
+        final Transport t;
+        int state=androidx.media3.common.Player.STATE_READY;
+        DetachedPlayer(MainActivity a,Design theme)throws Exception{
+            this.a=a;this.e=a.engine;
+            assertFalse(a.foreground);assertNull(a.page);
+            a.cinema=true;a.appearance(theme);
+            e.film=new Film(new JSONObject().put("title","星际穿越 · 长片名与画面控制布局测试").put("year",2014));
+            e.current=new Source(new JSONObject().put("label","fixture-provider").put("width",2880).put("height",2160));
+            e.ready=e.active=true;e.started=e.failed=e.suspended=false;e.note="正在缓冲";e.intent.pause();
+            Class<?> type=androidx.media3.exoplayer.ExoPlayer.class;
+            e.player=(androidx.media3.exoplayer.ExoPlayer)java.lang.reflect.Proxy.newProxyInstance(
+                type.getClassLoader(),new Class<?>[]{type},this);
+            p=new PlayerPage(a,e.film);
+            p.stage=a.frame();
+            p.surface=a.put(p.stage,new SurfaceView(a),Style.F,Style.F,Style.MID);
+            p.comments=a.put(p.stage,new CommentLayer(p),Style.F,Style.F,Style.MID);
+            p.shot=new FrameShot(p);t=p.hud=new Transport(p);p.comments.button();
+            p.caption=a.put(p.stage,a.text("",16,Style.WHITE,true),Style.F,Style.W,Style.BOTTOM);
+            p.caption.setGravity(Style.MID);p.caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            p.saveAt=p.hideAt=Long.MAX_VALUE;
+            p.source=new TextView(a);p.subtitle=new TextView(a);p.selectedAudio=new TextView(a);
+            p.selectedRate=new TextView(a);p.info=new TextView(a);p.save=new TextView(a);
+        }
+        public Object invoke(Object proxy,java.lang.reflect.Method method,Object[] args){
+            switch(method.getName()){
+                case "getPlaybackState":return state;
+                case "getMediaItemCount":return 1;
+                case "getDuration":return 9600000L;
+                case "getCurrentPosition":return 4800000L;
+                case "getBufferedPosition":return 7200000L;
+                case "getVideoSize":return androidx.media3.common.VideoSize.UNKNOWN;
+                case "getTrackSelectionParameters":return androidx.media3.common.TrackSelectionParameters.DEFAULT;
+                case "isPlaying":return false;
+                default:throw new AssertionError("unexpected player call "+method.getName());
+            }
+        }
+        void measure(int w,int h,boolean full){
+            p.full=full;p.caption.setTextSize(full&&h>=320?20:16);
+            int width=a.dp(w),height=a.dp(h);
+            t.layout(width,height);
+            p.stage.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));
+            p.stage.layout(0,0,width,height);
+            assertNull(p.stage.getParent());assertFalse(p.stage.isAttachedToWindow());assertFalse(t.overlay.isAttachedToWindow());
+        }
+        Rect bounds(View v){
+            Rect r=new Rect(0,0,v.getWidth(),v.getHeight());
+            assertFalse("empty "+v.getContentDescription(),r.isEmpty());
+            assertEquals(v.getMeasuredWidth(),r.width());assertEquals(v.getMeasuredHeight(),r.height());
+            for(View child=v;child!=p.stage;){
+                assertEquals(View.VISIBLE,child.getVisibility());
+                r.offset(child.getLeft(),child.getTop());child=(View)child.getParent();
+                assertNotNull(child);
+                Rect parent=new Rect(child.getPaddingLeft(),child.getPaddingTop(),
+                    child.getWidth()-child.getPaddingRight(),child.getHeight()-child.getPaddingBottom());
+                assertTrue(v.getContentDescription()+" "+r+" outside "+parent,parent.contains(r));
+            }
+            return r;
+        }
+        void buttons(ViewGroup root,Map<String,Rect> all){
+            for(int i=0;i<root.getChildCount();i++){
+                View v=root.getChildAt(i);
+                if(v.getVisibility()!=View.VISIBLE)continue;
+                if(v instanceof ViewGroup)buttons((ViewGroup)v,all);
+                if(!v.isClickable()&&v!=t.seek)continue;
+                assertNotNull(v.getContentDescription());String name=v.getContentDescription().toString();
+                assertFalse(name.trim().isEmpty());
+                Rect hit=bounds(v);
+                assertTrue(name+" "+hit,hit.width()>=a.dp(48)&&hit.height()>=a.dp(48));
+                if(v!=t.seek){assertTrue(name,v.hasOnClickListeners());assertTrue(name,v.isFocusable());assertNotNull(name,v.getForeground());}
+                assertNull(name,all.put(name,hit));
+            }
+        }
+        void checkLayout(int w,int h,boolean full){
+            p.update();p.caption.setText("中文字幕");
+            measure(w,h,full);
+            int usable=full?w-32:w;
+            assertEquals(usable>=288,t.cc.getVisibility()==View.VISIBLE);
+            assertEquals(usable>=(t.m?392:352),t.quality.getVisibility()==View.VISIBLE);
+            assertEquals(usable>=580,t.extras.getVisibility()==View.VISIBLE);
+            assertSame(t.m?t.footer:t.header,t.extras.getParent());
+            assertEquals(t.m&&h-(full?8:0)>=235,t.rail.getOrientation()==LinearLayout.VERTICAL);
+            assertEquals(full?"退出全屏":"进入全屏",t.expand.getContentDescription());
+            assertEquals(p.f.title,t.title.getText().toString());assertEquals("正在缓冲",t.notice.getText().toString());
+            assertEquals("2880×2160",t.quality.getText().toString());assertTrue(t.bubble.isLongClickable());
+            Map<String,Rect> all=new LinkedHashMap<>();buttons(t.overlay,all);
+            assertEquals(8+(usable>=288?1:0)+(usable>=(t.m?392:352)?1:0)+(usable>=580?3:0),all.size());
+            for(String key:new String[]{"返回","更多播放选项","后退 10 秒","前进 10 秒","播放","播放进度"})assertTrue(key,all.containsKey(key));
+            assertEquals(a.dp(w)/2,bounds(t.toggle).centerX(),1);
+            all.put("片名",bounds(t.title));all.put("状态",bounds(t.notice));
+            all.put("时间",bounds(t.clock));all.put("时长",bounds(t.end));
+            if(p.caption.getVisibility()==View.VISIBLE){
+                Rect text=bounds(p.caption);text.bottom-=p.caption.getPaddingBottom();
+                assertFalse(text.isEmpty());all.put("字幕",text);
+            }
+            for(String x:all.keySet())for(String y:all.keySet())if(x.compareTo(y)<0)
+                assertFalse(x+" "+all.get(x)+" intersects "+y+" "+all.get(y),Rect.intersects(all.get(x),all.get(y)));
+        }
+    }
+    @Test public void detachedTransportGeometry()throws Exception{
+        ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class);
+        MainActivity a=c.create().get();int count=0;
+        try{
+            for(Design d:Design.values()){
+                DetachedPlayer test=new DetachedPlayer(a,d);
+                for(int[] size:new int[][]{{244,232},{280,258},{288,232},{320,258},{352,232},{360,258},{392,258},
+                        {412,258},{580,326},{320,188,1},{480,220,1},{568,320,1},{611,320,1},{612,320,1},
+                        {640,360,1},{780,360,1},{980,480,1},{360,232}}){
+                    try{test.checkLayout(size[0],size[1],size.length==3);count++;}
+                    catch(AssertionError error){throw new AssertionError(d+" "+Arrays.toString(size)+" "+error.getMessage(),error);}
+                }
+            }
+        }finally{a.engine.player=null;c.destroy();}
+        assertEquals(36,count);
+        pass(count+" detached player layouts, touch bounds, non-overlap, labels, subtitles and orientation changes");
+    }
+    @Test public void detachedTransportStates()throws Exception{
+        ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class);
+        MainActivity a=c.create().get();
+        try{
+            for(Design d:Design.values()){
+                DetachedPlayer test=new DetachedPlayer(a,d);
+                PlayerPage p=test.p;Playback e=p.e;Transport t=p.hud;
+                p.update();test.measure(780,360,true);
+                assertFalse(p.shot.available());assertNull(p.shot.pending);assertFalse(p.shot.copying);
+                assertFalse(t.capture.isEnabled());assertFalse(p.save.isEnabled());
+                assertTrue(t.seek.isEnabled());assertTrue(t.forward.isEnabled());assertTrue(t.rewind.isEnabled());
+                assertEquals(5000,t.seek.getProgress());assertEquals(7500,t.seek.getSecondaryProgress());
+                assertEquals("1:20:00",t.clock.getText().toString());assertEquals("2:40:00",t.end.getText().toString());
+                assertFalse(t.bubble.isSelected());assertFalse(t.cc.isSelected());assertEquals("播放",t.toggle.getContentDescription());
+                t.comments(true);e.embeddedLabel="简体中文 CC";e.intent.start(true);p.rateIndex=4;p.speed=PlayerPage.SPEEDS[4];
+                p.update();assertEquals("暂停",t.toggle.getContentDescription());assertTrue(t.cc.isSelected());
+                assertTrue(t.bubble.isSelected());assertTrue(t.bubble.getContentDescription().toString().startsWith("关闭弹幕"));
+                assertTrue(t.cc.getContentDescription().toString().contains("简体中文 CC"));assertTrue(p.subtitle.isSelected());
+                assertTrue(t.rate.isSelected());assertEquals("1.5×",t.rate.getText().toString());
+                p.dragging=true;t.seek.setProgress(1234);p.update();assertEquals(1234,t.seek.getProgress());
+                p.dragging=false;t.comments(false);e.embeddedLabel="";test.state=androidx.media3.common.Player.STATE_ENDED;
+                p.update();assertEquals("重新播放",t.toggle.getContentDescription());assertEquals(5000,t.seek.getProgress());
+                assertFalse(t.bubble.isSelected());assertFalse(t.cc.isSelected());
+                e.failed=true;p.update();assertEquals("重试播放",t.toggle.getContentDescription());
+                assertFalse(t.seek.isEnabled());assertFalse(t.forward.isEnabled());assertFalse(t.rewind.isEnabled());
+                assertFalse(t.capture.isEnabled());assertNull(p.shot.pending);
+            }
+        }finally{a.engine.player=null;c.destroy();}
+        pass("detached player states in both themes, disabled capture, subtitle, bullet comments, speed, retry and stale progress");
+    }
     @Test public void embeddedSubtitleSelection()throws Exception{
         ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class);
         MainActivity a=c.create().start().resume().get();
@@ -162,6 +320,13 @@ public class FrameworkChecks {
                     .setSampleMimeType("text/vtt").setLanguage(language).build();
                 groups.add(new androidx.media3.common.Tracks.Group(new androidx.media3.common.TrackGroup(language,fmt),false,
                     new int[]{androidx.media3.common.C.FORMAT_HANDLED},new boolean[]{false}));
+            }
+            for(String language:new String[]{"zh","en","fr"}){
+                androidx.media3.common.Format audio=new androidx.media3.common.Format.Builder()
+                    .setSampleMimeType("audio/mp4a-latm").setLanguage(language).setChannelCount(2).build();
+                int support=language.equals("fr")?androidx.media3.common.C.FORMAT_UNSUPPORTED_TYPE:androidx.media3.common.C.FORMAT_HANDLED;
+                groups.add(new androidx.media3.common.Tracks.Group(new androidx.media3.common.TrackGroup("a-"+language,audio),false,
+                    new int[]{support},new boolean[]{language.equals("zh")}));
             }
             androidx.media3.common.Tracks tracks=new androidx.media3.common.Tracks(groups);
             androidx.media3.common.TrackSelectionParameters[] current={androidx.media3.common.TrackSelectionParameters.DEFAULT};
@@ -183,7 +348,19 @@ public class FrameworkChecks {
             assertFalse(current[0].disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT));
             assertEquals(3,e.embedded.size());assertEquals(e.embedded.get(2).label,e.embeddedLabel);
             assertTrue(current[0].overrides.containsKey(groups.get(2).getMediaTrackGroup()));
+            List<Playback.AudioTrack> audio=Playback.audioTracks(tracks);
+            assertEquals(2,audio.size());assertTrue(audio.get(0).active);assertFalse(audio.get(1).active);
+            assertFalse(e.manualAudio());assertTrue(e.chooseAudio(audio.get(1)));assertTrue(e.manualAudio());
+            assertTrue(current[0].overrides.containsKey(groups.get(4).getMediaTrackGroup()));
+            assertTrue(current[0].overrides.containsKey(groups.get(2).getMediaTrackGroup()));
             e.embeddedChoice=e.embedded.get(0).label;e.loadSubtitle(-4);
+            assertTrue(current[0].overrides.containsKey(groups.get(4).getMediaTrackGroup()));
+            e.paused=true;assertFalse(e.chooseAudio(null));e.paused=false;
+            assertTrue(e.chooseAudio(null));assertFalse(e.manualAudio());assertFalse(current[0].overrides.containsKey(groups.get(4).getMediaTrackGroup()));
+            assertTrue(current[0].overrides.containsKey(groups.get(0).getMediaTrackGroup()));
+            assertEquals(7,PlayerPage.SPEEDS.length);assertEquals(PlayerPage.SPEEDS.length,PlayerPage.RATES.length);
+            assertEquals(1.0f,PlayerPage.SPEEDS[2],0f);
+            for(int n=1;n<PlayerPage.SPEEDS.length;n++)assertTrue(PlayerPage.SPEEDS[n-1]<PlayerPage.SPEEDS[n]);
             assertEquals(e.embeddedChoice,e.embeddedLabel);
             androidx.media3.common.text.Cue cue=new androidx.media3.common.text.Cue.Builder().setText("cc").build();
             e.onCues(new androidx.media3.common.text.CueGroup(Collections.singletonList(cue),1));
@@ -192,7 +369,7 @@ public class FrameworkChecks {
             assertTrue(current[0].disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT));
             e.imported=Captions.parse("00:00:00,000 --> 00:00:02,000\n中");e.loadSubtitle(-3);
             e.subtitleOffset=500;assertEquals("",e.caption(499));assertEquals("中",e.caption(500));
-            pass("Media3 supported text groups, Simplified/Traditional/English selection, off, import and offset, simulated player");
+            pass("Media3 independent audio and text selection, unsupported tracks, CC, import offset, playback rates and simulated player");
         }finally{e.player=null;e.active=false;c.pause().stop().destroy();}
     }
     @Test public void privateLibraryAndPlaybackSelection()throws Exception {

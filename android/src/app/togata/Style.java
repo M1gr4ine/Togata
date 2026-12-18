@@ -20,10 +20,15 @@ abstract class Style extends Activity {
     static final int WHITE=0xfff5f2ec, BLACK=0xff111110;
     int BG,PAPER,RED,DIM,SURFACE,RULE;
     Design design;
-    boolean material;
+    boolean material,cinema;
     void appearance(Design d){
         design=d;material=d==Design.MATERIAL;
         BG=d.bg;PAPER=d.ink;RED=d.accent;DIM=d.dim;SURFACE=d.surface;RULE=d.rule;
+        if(cinema&&material){
+            BG=CinemaPlan.COCOA;PAPER=CinemaPlan.CREAM;RED=CinemaPlan.PEACH;DIM=CinemaPlan.QUIET;
+            SURFACE=CinemaPlan.PLATE;RULE=CinemaPlan.SEAM;
+        }
+        boolean light=d.light()&&!cinema;
         Window win=getWindow();
         win.setStatusBarColor(BG);win.setNavigationBarColor(material?SURFACE:BG);
         win.setBackgroundDrawable(new ColorDrawable(BG));
@@ -31,8 +36,8 @@ abstract class Style extends Activity {
             int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             // During onCreate the phone window may not have installed its decor yet.
             WindowInsetsController c=win.getDecorView().getWindowInsetsController();
-            if(c!=null)c.setSystemBarsAppearance(d.light()?mask:0,mask);
-        }else win.getDecorView().setSystemUiVisibility(d.light()?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);
+            if(c!=null)c.setSystemBarsAppearance(light?mask:0,mask);
+        }else win.getDecorView().setSystemUiVisibility(light?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);
     }
     GradientDrawable panel(int radius){return shape(SURFACE,radius);}
     static final int F=-1,W=-2, MID=Gravity.CENTER, LEFT=Gravity.START, RIGHT=Gravity.END, TOP=Gravity.TOP,BOTTOM=Gravity.BOTTOM, VC=Gravity.CENTER_VERTICAL;
@@ -189,7 +194,7 @@ abstract class Style extends Activity {
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;
     }
     <T extends View>T tap(T v,Runnable action){
-        v.setForeground(new RippleDrawable(ColorStateList.valueOf(design.light()?0x22121519:0x26f5f2ec),null,shape(-1,design.radius)));
+        v.setForeground(new RippleDrawable(ColorStateList.valueOf(design.light()&&!cinema?0x22121519:0x26f5f2ec),null,shape(-1,design.radius)));
         v.setFocusable(true);v.setOnClickListener(e->action.run());return v;
     }
     ImageView icon(String kind,int color,int size,String label){
@@ -348,6 +353,26 @@ abstract class Style extends Activity {
                     line(c,2,17,12,21.5f,22,17);break;
                 case "full":for(int i=0;i<4;i++){line(c,3,9,3,3,9,3);c.rotate(90,12,12);}break;
                 case "shrink":for(int i=0;i<4;i++){line(c,3,9,9,9,9,3);c.rotate(90,12,12);}break;
+                case "more":
+                    p.setStyle(Paint.Style.FILL);for(int x=5;x<=19;x+=7)c.drawCircle(x,12,1.57f,p);break;
+                case "sound":
+                    line(c,3,9,7,9,12,5,12,19,7,15,3,15,3,9);
+                    c.drawArc(10,7,18,17,-58,116,false,p);c.drawArc(7,3,21,21,-55,110,false,p);break;
+                case "camera":
+                    line(c,3,7,7.5f,7,9,4.5f,15,4.5f,16.5f,7,21,7);
+                    path.rewind();path.moveTo(21,7);path.quadTo(22,7,22,9);path.lineTo(22,17);
+                    path.quadTo(22,19.5f,19.5f,19.5f);path.lineTo(4.5f,19.5f);path.quadTo(2,19.5f,2,17);
+                    path.lineTo(2,9);path.quadTo(2,7,3,7);c.drawPath(path,p);c.drawCircle(12,13,3.75f,p);break;
+                case "comments":
+                    path.rewind();path.moveTo(5,4);path.lineTo(19,4);path.quadTo(22,4,22,7);path.lineTo(22,15);
+                    path.quadTo(22,18,19,18);path.lineTo(12,18);path.lineTo(7,21);path.lineTo(7,18);path.lineTo(5,18);
+                    path.quadTo(2,18,2,15);path.lineTo(2,7);path.quadTo(2,4,5,4);c.drawPath(path,p);
+                    line(c,6,9,15,9);line(c,10,13,18,13);break;
+                case "speed":
+                    c.drawArc(2,3,22,23,154,232,false,p);line(c,12,13,17,8);
+                    p.setStyle(Paint.Style.FILL);c.drawCircle(12,13,1.65f,p);break;
+                case "again":
+                    c.drawArc(3,3,21,21,210,315,false,p);line(c,4,2,4,8,10,8);break;
                 case "forward":case "rewind":
                     boolean forward=name.equals("forward");c.drawArc(3,4,21,22,forward?-98:-82,forward?-286:286,false,p);
                     if(forward)line(c,10,1,14,4,10,7);else line(c,14,1,10,4,14,7);

@@ -34,3 +34,43 @@ final class LayoutSpec {
             Math.max(90,Math.min(164,Math.round(span*.327f)));
     }
 }
+
+/** DP geometry used by both transport layouts. Width excludes the display cutout. */
+final class CinemaPlan {
+    static final int COCOA=0xff211714,PLATE=0xff392924,CREAM=0xffffeee5,PEACH=0xffffb79e,
+        QUIET=0xffd9c1b8,SEAM=0xff57423a,ON_PEACH=0xff482011;
+    static final int QUALITY_WIDTH=78;
+    final boolean material,wide,quality,cc,stacked;
+    final int top,foot,main,side,space,timeWidth,centerY,captionLines;
+    CinemaPlan(int width,int height,boolean m){
+        material=m;wide=width>=580;cc=width>=288;
+        quality=width>=(m?392:352);
+        stacked=m&&height>=235;
+        top=height<214?48:m?56:52;
+        foot=stacked?72:m?54:50;
+        main=height<214?50:m?66:60;
+        side=width<300?48:m?54:56;
+        space=width<300?4:m?10:wide?26:16;
+        timeWidth=width<288?48:wide?76:63;
+        int reserve=Math.min(56,Math.max(0,height-top-foot-main-6));
+        centerY=Math.max(top+main/2,Math.min(height/2,height-foot-reserve-(main+1)/2));
+        captionLines=reserve>=43?2:1;
+    }
+    int stageHeight(int width,int height){
+        return Math.max(material?258:232,Math.min(width*9/16,height/2));
+    }
+    int transportWidth(){return side*2+main+space*2;}
+    int titleSpace(int width){
+        return width-48-96-(cc?48:0)-(quality?QUALITY_WIDTH:0)-(!material&&wide?156:0)-(material?20:4);
+    }
+    int railSpace(int width){
+        int usable=width-(material?76:64)-(material&&wide?164:0);
+        return usable-(stacked?0:timeWidth*2);
+    }
+    static int[] captureSize(int w,int h,long memory){
+        if(w<=0||h<=0||memory<=0)throw new IllegalArgumentException();
+        long pixels=Math.min(3840L*2160,memory/32);
+        double scale=Math.min(1,Math.sqrt((double)pixels/((long)w*h)));
+        return new int[]{Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale))};
+    }
+}
