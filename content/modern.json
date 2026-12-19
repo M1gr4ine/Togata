@@ -1,0 +1,455 @@
+[
+  {
+    "id": "archive:valkaama",
+    "title": "瓦尔卡马",
+    "originalTitle": "Valkaama",
+    "director": "蒂姆·鲍曼",
+    "region": "德国 / 波兰",
+    "description": "诗人拉塞总在路上，和老友约好有一天要去芬兰北部的瓦尔卡马定居。老友等不到他归来，另找了一位同行者。",
+    "poster": "images/modern/valkaama.jpg",
+    "website": "https://www.valkaama.com/index.php?l=en&page=valkaama",
+    "year": 2010,
+    "durationSeconds": 5586,
+    "genres": [
+      "剧情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/valkaama/Valkaama_1080p.mkv",
+        "label": "Internet Archive · MKV",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1440,
+        "bytes": 7077186566,
+        "durationSeconds": 5586,
+        "fps": 25,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/valkaama/Valkaama_720p.mkv",
+        "label": "Internet Archive · MKV",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 720,
+        "width": 1280,
+        "bytes": 4562496236,
+        "durationSeconds": 5586,
+        "fps": 25,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Tim Baumann / Valkaama · 影片与缩放预览帧 · CC BY-SA 3.0 · https://creativecommons.org/licenses/by-sa/3.0/",
+    "stillAtSeconds": 2357,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/valkaama/Valkaama_Subtitles_en.srt",
+        "language": "en",
+        "encoding": "windows-1252"
+      }
+    ]
+  },
+  {
+    "id": "modern:earthrise",
+    "title": "地出",
+    "originalTitle": "Earthrise in 4K",
+    "director": "厄尼·赖特",
+    "region": "美国",
+    "description": "1968 年平安夜，阿波罗 8 号转过月球背面，一颗蓝色星球从灰白的地平线上升起。跟随座舱录音，重回宇航员寻找彩色胶卷的几分钟。",
+    "poster": "images/modern/earthrise.jpg",
+    "website": "https://science.nasa.gov/svs/earthrise-in-4k/",
+    "year": 2018,
+    "durationSeconds": 406,
+    "genres": [
+      "纪录片",
+      "历史",
+      "短片"
+    ],
+    "sources": [
+      {
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004500/a004593/G2018_Earthrise_Master.mp4",
+        "label": "NASA · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 3840,
+        "bytes": 524509646,
+        "durationSeconds": 406,
+        "fps": 30,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004500/a004593/YOUTUBE_1080_G2018_Earthrise_Master_VX-300368_youtube_1080.mp4",
+        "label": "NASA · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 924905894,
+        "durationSeconds": 406,
+        "fps": 30,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "NASA / Goddard Space Flight Center · Ernie Wright (USRA) / Andrew Chaikin · 科教原片与预览帧 · https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    "stillAtSeconds": 299,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004500/a004593/G2018_Earthrise_Master_Output-en_US.vtt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "modern:tour-of-the-moon",
+    "title": "月球之旅",
+    "originalTitle": "Tour of the Moon 4K Redux",
+    "director": "厄尼·赖特、戴维·拉德",
+    "region": "美国",
+    "description": "沿月球勘测轨道飞行器绘制的地形低空飞行，从阿里斯塔克高原掠过南极的阴影，寻找冰的踪迹。",
+    "poster": "images/modern/tour-of-the-moon.jpg",
+    "website": "https://science.nasa.gov/svs/tour-of-the-moon-4k-redux/",
+    "year": 2018,
+    "durationSeconds": 297,
+    "genres": [
+      "纪录片",
+      "科普",
+      "短片"
+    ],
+    "sources": [
+      {
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004600/a004619/moontour_narrated_2160p30.mp4",
+        "label": "NASA · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 3840,
+        "bytes": 1461963941,
+        "durationSeconds": 297,
+        "fps": 30,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004600/a004619/moontour_narrated_1080p30.mp4",
+        "label": "NASA · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 481213559,
+        "durationSeconds": 297,
+        "fps": 30,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "NASA / Goddard Space Flight Center · Ernie Wright / David Ladd (USRA) · 科教原片与预览帧 · https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    "stillAtSeconds": 15,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004600/a004619/moontour_narrated-en_US.vtt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "modern:bennus-journey",
+    "title": "贝努之旅",
+    "originalTitle": "Bennu's Journey",
+    "director": "沃尔特·法伊默、丹·加拉格尔",
+    "region": "美国",
+    "description": "一团气体和尘埃在引力中聚拢，一次撞击又把岩石送往远方。沿着小行星贝努的轨迹，回望太阳系形成之初。",
+    "poster": "images/modern/bennus-journey.jpg",
+    "website": "https://science.nasa.gov/svs/bennus-journey-3/",
+    "year": 2014,
+    "durationSeconds": 360,
+    "genres": [
+      "动画",
+      "科普",
+      "短片"
+    ],
+    "sources": [
+      {
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a020000/a020200/a020220/Bennu4k169Letterbox_h264.mp4",
+        "label": "NASA · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 3840,
+        "bytes": 487400056,
+        "durationSeconds": 360,
+        "fps": 29.97,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a020000/a020200/a020220/BennuHD169Letterbox1080p.mp4",
+        "label": "NASA · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 455084201,
+        "durationSeconds": 360,
+        "fps": 29.97,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "NASA's Goddard Space Flight Center Conceptual Image Lab · Music composed by Steven Archer · 科教原片与预览帧 · https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    "stillAtSeconds": 239,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a020000/a020200/a020220/BennuHalfRes-en_US.vtt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "modern:133-days-on-the-sun",
+    "title": "太阳上的 133 天",
+    "originalTitle": "133 Days on the Sun",
+    "director": "斯科特·维辛格、汤姆·布里奇曼",
+    "region": "美国",
+    "description": "太阳动力学天文台连续观测 133 天。极紫外光下，等离子体在日面上方弯成发亮的圆环，局部特写与整轮太阳同时流动。全片配乐，无旁白。",
+    "poster": "images/modern/133-days-on-the-sun.jpg",
+    "website": "https://science.nasa.gov/svs/133-days-on-the-sun/",
+    "year": 2023,
+    "durationSeconds": 3558,
+    "genres": [
+      "纪录片",
+      "科普",
+      "音乐"
+    ],
+    "sources": [
+      {
+        "url": "https://svs.gsfc.nasa.gov/vis/a010000/a014200/a014263/14263_133_Days_on_the_Sun_4k.mp4",
+        "label": "NASA · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 3840,
+        "bytes": 11248293875,
+        "durationSeconds": 3558,
+        "fps": 29.97,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a010000/a014200/a014263/14263_133_Days_on_the_Sun_1080.mp4",
+        "label": "NASA · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 4585340741,
+        "durationSeconds": 3558,
+        "fps": 29.97,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "NASA / Goddard Space Flight Center · Scott Wiessinger / Tom Bridgman · Music by Lars Leonhard · 科教原片与预览帧 · https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    "stillAtSeconds": 1589
+  },
+  {
+    "id": "modern:morevna-ep3",
+    "title": "莫列夫娜 3 · 地下室",
+    "originalTitle": "Morevna Episode 3: Underground",
+    "director": "康斯坦丁·德米特里耶夫",
+    "region": "俄罗斯",
+    "description": "玛丽娅骑车出门赴约，把一大串钥匙留给伊万。宅子里他可以随处走动，唯独有一扇门，她叮嘱千万别开。",
+    "poster": "images/modern/morevna-ep3.jpg",
+    "website": "https://morevnaproject.org/anime/episode-3/",
+    "year": 2016,
+    "durationSeconds": 618,
+    "genres": [
+      "动画",
+      "奇幻",
+      "短片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/morevna-ep3/morevna-3.0.2-en-hq.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 117872027,
+        "durationSeconds": 618,
+        "fps": 25,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Morevna Project · Konstantin Dmitriev 编导 · 影片与缩放预览帧 · CC BY-SA 4.0 · https://creativecommons.org/licenses/by-sa/4.0/ · English SRT © Morevna Project contributors · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · 中文字幕由 Togata 据官方英文字幕本机翻译后校订，CC BY 4.0",
+    "stillAtSeconds": 150,
+    "subtitles": [
+      {
+        "label": "简体中文 · 机翻校订",
+        "language": "zh-Hans",
+        "url": "subtitles/modern/morevna-ep3-zh-Hans.srt"
+      },
+      {
+        "label": "English",
+        "url": "subtitles/modern/morevna-ep3-en.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "modern:morevna-ep4",
+    "title": "莫列夫娜 4 · 不死之人",
+    "originalTitle": "Morevna Episode 4: Death(less)",
+    "director": "康斯坦丁·德米特里耶夫",
+    "region": "俄罗斯",
+    "description": "地下室的门开了，伊万终于见到那个向他求助的陌生人。直到危机逼近，他才明白玛丽娅为何要藏起这把钥匙。",
+    "poster": "images/modern/morevna-ep4.jpg",
+    "website": "https://morevnaproject.org/anime/episode-4/",
+    "year": 2019,
+    "durationSeconds": 628,
+    "genres": [
+      "动画",
+      "奇幻",
+      "短片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/morevna-ep.-4-0-2-english/Morevna%20Ep.4-0-2%20English.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "Opus",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 127605396,
+        "durationSeconds": 628,
+        "fps": 25,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Morevna Project · Konstantin Dmitriev 编导 · 影片与缩放预览帧 · CC BY-SA 4.0 · https://creativecommons.org/licenses/by-sa/4.0/ · English SRT © Morevna Project contributors · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · 中文字幕由 Togata 据官方英文字幕本机翻译后校订，CC BY 4.0",
+    "stillAtSeconds": 240,
+    "subtitles": [
+      {
+        "label": "简体中文 · 机翻校订",
+        "language": "zh-Hans",
+        "url": "subtitles/modern/morevna-ep4-zh-Hans.srt"
+      },
+      {
+        "label": "English",
+        "url": "subtitles/modern/morevna-ep4-en.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "modern:pepper-carrot-ep3",
+    "title": "小魔女与胡萝卜 3 · 秘密配方",
+    "originalTitle": "Pepper & Carrot Episode 3: The Secret Ingredients",
+    "director": "Morevna Project",
+    "region": "俄罗斯 / 法国",
+    "description": "小魔女在集市上得知魔药大赛即将开场。为凑齐配方里的神秘材料，她带着橘猫胡萝卜骑上扫帚，冲进夜色。",
+    "poster": "images/modern/pepper-carrot-ep3.jpg",
+    "website": "https://morevnaproject.org/pepper-and-carrot/episode-3/",
+    "year": 2022,
+    "durationSeconds": 205,
+    "genres": [
+      "动画",
+      "奇幻",
+      "短片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/pepper-carrot-episode-3-the-secret-ingredients-english/79780d2c-419b-42a3-adb5-85ae2aea4d1e-1080.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 47681875,
+        "durationSeconds": 205,
+        "fps": 24,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Morevna Project · David Revoy 原著与绘画 · 影片与缩放预览帧 · CC BY-SA 4.0 · https://creativecommons.org/licenses/by-sa/4.0/",
+    "stillAtSeconds": 86
+  },
+  {
+    "id": "modern:pepper-carrot-ep4",
+    "title": "小魔女与胡萝卜 4 · 灵机一动",
+    "originalTitle": "Pepper & Carrot Episode 4: Stroke of Genius",
+    "director": "Morevna Project",
+    "region": "俄罗斯 / 法国",
+    "description": "魔药大赛前夜，凌晨两点，新配方总算熬好了。小魔女四处寻找试药的搭档，偏偏平时爱凑热闹的橘猫没了踪影。",
+    "poster": "images/modern/pepper-carrot-ep4.jpg",
+    "website": "https://morevnaproject.org/pepper-and-carrot/episode-4/",
+    "year": 2022,
+    "durationSeconds": 215,
+    "genres": [
+      "动画",
+      "奇幻",
+      "短片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/pepper-carrot-episode-4-stroke-of-genius-1080p/Pepper%20%26%20Carrot%20Episode%204%3A%20Stroke%20of%20Genius%201080p.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 167243999,
+        "durationSeconds": 215,
+        "fps": 24,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Morevna Project · David Revoy 原著与绘画 · 影片与缩放预览帧 · CC BY-SA 4.0 · https://creativecommons.org/licenses/by-sa/4.0/",
+    "stillAtSeconds": 96
+  },
+  {
+    "id": "modern:pepper-carrot-ep6",
+    "title": "小魔女与胡萝卜 6 · 魔药大赛",
+    "originalTitle": "Pepper & Carrot Episode 6: The Potion Contest",
+    "director": "Morevna Project",
+    "region": "俄罗斯 / 法国",
+    "description": "一觉醒来，科莫纳岛竟已近在眼前。小魔女抱着精心调制的药水冲上赛场，对手们正逐一展示各自稀奇古怪的发明。",
+    "poster": "images/modern/pepper-carrot-ep6.jpg",
+    "website": "https://morevnaproject.org/pepper-and-carrot/episode-6/",
+    "year": 2017,
+    "durationSeconds": 455,
+    "genres": [
+      "动画",
+      "奇幻",
+      "短片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/peppercarrot-ep6/pepper-en-hq.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 584177991,
+        "durationSeconds": 455,
+        "fps": 24,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Morevna Project · David Revoy 原著与绘画 · 影片与缩放预览帧 · CC BY-SA 4.0 · https://creativecommons.org/licenses/by-sa/4.0/ · English SRT © Morevna Project contributors · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · 中文字幕由 Togata 据官方英文字幕本机翻译后校订，CC BY 4.0",
+    "stillAtSeconds": 224,
+    "subtitles": [
+      {
+        "label": "简体中文 · 机翻校订",
+        "language": "zh-Hans",
+        "url": "subtitles/modern/pepper-carrot-ep6-zh-Hans.srt"
+      },
+      {
+        "label": "English",
+        "url": "subtitles/modern/pepper-carrot-ep6-en.srt",
+        "language": "en"
+      }
+    ]
+  }
+]

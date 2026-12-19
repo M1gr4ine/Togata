@@ -475,9 +475,21 @@
         "codec": "",
         "height": 480,
         "bytes": 455205450
+      },
+      {
+        "url": "https://archive.org/download/carnival-of-souls-1962-by-herk-harvey/Carnival.Of.Souls.1962.1080p.BluRay.x264-%5BYTS.AG%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1472,
+        "bytes": 1255604639,
+        "durationSeconds": 4694,
+        "fps": 23.98,
+        "bitDepth": 8
       }
     ],
-    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 高清版 https://archive.org/details/carnival-of-souls-1962-by-herk-harvey",
     "stillAtSeconds": 2051
   },
   {
@@ -534,9 +546,21 @@
         "codec": "",
         "height": 480,
         "bytes": 388968484
+      },
+      {
+        "url": "https://archive.org/download/the.most.dangerous.game.1932.1080p/the.most.dangerous.game.1932.1080p.bluray.x264-bipolar.mkv",
+        "label": "Internet Archive · MKV",
+        "codec": "H.264",
+        "audioCodec": "AC-3",
+        "height": 1080,
+        "width": 1456,
+        "bytes": 4694283063,
+        "durationSeconds": 3743,
+        "fps": 23.98,
+        "bitDepth": 8
       }
     ],
-    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 高清版 https://archive.org/details/the.most.dangerous.game.1932.1080p",
     "stillAtSeconds": 1310
   },
   {
@@ -587,9 +611,21 @@
         "codec": "",
         "height": 480,
         "bytes": 448193798
+      },
+      {
+        "url": "https://archive.org/download/the-little-shop-of-horrors-1960-by-roger-corman/The.Little.Shop.Of.Horrors.1960.1080p.BluRay.x264-%5BYTS.LT%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1424,
+        "bytes": 1181220724,
+        "durationSeconds": 4309,
+        "fps": 23.98,
+        "bitDepth": 8
       }
     ],
-    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 高清版 https://archive.org/details/the-little-shop-of-horrors-1960-by-roger-corman",
     "stillAtSeconds": 2202
   },
   {
@@ -640,10 +676,29 @@
         "codec": "",
         "height": 480,
         "bytes": 435512851
+      },
+      {
+        "url": "https://archive.org/download/house_on_haunted_hill_1959-fhd/house_on_haunted_hill_1959.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 1328687556,
+        "durationSeconds": 4495,
+        "fps": 23.98,
+        "bitDepth": 8
       }
     ],
-    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
-    "stillAtSeconds": 1906
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 高清版 https://archive.org/details/house_on_haunted_hill_1959-fhd",
+    "stillAtSeconds": 1906,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/house_on_haunted_hill_1959-fhd/house_on_haunted_hill_1959.srt",
+        "language": "en"
+      }
+    ]
   },
   {
     "id": "archive:song_of_the_fishermen",
@@ -692,9 +747,1991 @@
         "codec": "",
         "height": 480,
         "bytes": 505893180
+      },
+      {
+        "url": "https://archive.org/download/the-last-man-on-earth-1964-by-ubaldo-ragona-and-sidney-salkow/The.Last.Man.on.Earth.1964.1080p.BluRay.x264.YIFY.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 824,
+        "width": 1920,
+        "bytes": 1322969681,
+        "durationSeconds": 5223,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 高清版 https://archive.org/details/the-last-man-on-earth-1964-by-ubaldo-ragona-and-sidney-salkow",
+    "stillAtSeconds": 1980
+  },
+  {
+    "id": "archive:charade_202604",
+    "title": "谜中谜",
+    "originalTitle": "Charade",
+    "director": "斯坦利·多南",
+    "region": "美国",
+    "description": "里贾纳从滑雪场回到巴黎，家里被搬空，丈夫已经遇害。三个陌生人找她要一笔失踪的赃款，唯一愿意帮忙的男人却总在改名字。",
+    "poster": "images/classics/charade.jpg",
+    "website": "https://archive.org/details/charade_202604",
+    "year": 1963,
+    "durationSeconds": 6802,
+    "genres": [
+      "悬疑",
+      "喜剧",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/charade_202604/Charade.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2076,
+        "width": 3840,
+        "bytes": 38588399754,
+        "durationSeconds": 6802,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/charade_202604/Charade.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 888,
+        "bytes": 658694689,
+        "durationSeconds": 6802,
+        "fps": 23.98,
+        "bitDepth": 8
       }
     ],
     "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
-    "stillAtSeconds": 1980
+    "stillAtSeconds": 2877
+  },
+  {
+    "id": "archive:metropolis-1927-4-k-u-rnemls-bwry",
+    "title": "大都会",
+    "originalTitle": "Metropolis",
+    "director": "弗里茨·朗",
+    "region": "德国",
+    "description": "富人子弟弗雷德跟着一位姑娘走进地下工厂，第一次见到维持整座城市运转的工人。地面上的发明家正为机器人换上一张熟悉的脸。",
+    "poster": "images/classics/metropolis.jpg",
+    "website": "https://archive.org/details/metropolis-1927-4-k-u-rnemls-bwry",
+    "year": 1927,
+    "durationSeconds": 8696,
+    "genres": [
+      "科幻",
+      "剧情",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/metropolis-1927-4-k-u-rnemls-bwry/Metropolis%20%281927%29%204K%20%5BuRNEmlsBWRY%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "VP9",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 3600,
+        "bytes": 9896607316,
+        "durationSeconds": 8696,
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/metropolis-1927-4-k-u-rnemls-bwry/Metropolis%20%281927%29%204K%20%5BuRNEmlsBWRY%5D.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 800,
+        "bytes": 880492213,
+        "durationSeconds": 8696,
+        "fps": 24.0,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · CC0 1.0 · https://creativecommons.org/publicdomain/zero/1.0/",
+    "stillAtSeconds": 3678
+  },
+  {
+    "id": "archive:the-big-trail-1930-wide",
+    "title": "大追踪",
+    "originalTitle": "The Big Trail",
+    "director": "拉乌尔·沃尔什",
+    "region": "美国",
+    "description": "一支篷车队向俄勒冈进发。年轻的向导要领着众人渡过激流、翻下悬崖，还要在同行的人里找出杀害好友的凶手。",
+    "poster": "images/classics/the-big-trail.jpg",
+    "website": "https://archive.org/details/the-big-trail-1930-wide",
+    "year": 1930,
+    "durationSeconds": 7304,
+    "genres": [
+      "西部",
+      "冒险",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-big-trail-1930-wide/The%20Big%20Trail%201930%20wide.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1832,
+        "width": 3840,
+        "bytes": 41437757759,
+        "durationSeconds": 7304,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-big-trail-1930-wide/The%20Big%20Trail%201930%20wide.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 1006,
+        "bytes": 709163262,
+        "durationSeconds": 7304,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 3089
+  },
+  {
+    "id": "archive:the-cabinet-of-dr.-caligari",
+    "title": "卡里加里博士的小屋",
+    "originalTitle": "Das Cabinet des Dr. Caligari",
+    "director": "罗伯特·维内",
+    "region": "德国",
+    "description": "游乐场来了位带着木柜的博士。柜中沉睡的青年醒来就能预言未来，一位观众偏偏问了自己还能活多久。",
+    "poster": "images/classics/caligari.jpg",
+    "website": "https://archive.org/details/the-cabinet-of-dr.-caligari",
+    "year": 1920,
+    "durationSeconds": 4523,
+    "genres": [
+      "恐怖",
+      "悬疑",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-cabinet-of-dr.-caligari/The%20Cabinet%20of%20Dr.%20Caligari.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2880,
+        "bytes": 22826183419,
+        "durationSeconds": 4523,
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-cabinet-of-dr.-caligari/The%20Cabinet%20of%20Dr.%20Caligari.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 640,
+        "bytes": 452695184,
+        "durationSeconds": 4523,
+        "fps": 24.0,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1913
+  },
+  {
+    "id": "archive:mclintock-producers-cut-1963-4k",
+    "title": "驯妻记",
+    "originalTitle": "McLintock!",
+    "director": "安德鲁·麦克拉格伦",
+    "region": "美国",
+    "description": "牧场主人麦克林托克正忙着调解小镇纠纷，离家多年的妻子忽然回来，要和他商量离婚，还要决定女儿的去处。",
+    "poster": "images/classics/mclintock.jpg",
+    "website": "https://archive.org/details/mclintock-producers-cut-1963-4k",
+    "year": 1963,
+    "durationSeconds": 7637,
+    "genres": [
+      "西部",
+      "喜剧"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/mclintock-producers-cut-1963-4k/McLintock.Producers.Cut.1963.2160p.PMTP.WEB-DL.DDP5.1.x265-SMURF.mkv",
+        "label": "Internet Archive · MKV",
+        "codec": "H.265",
+        "audioCodec": "E-AC-3",
+        "height": 2160,
+        "width": 3840,
+        "bytes": 9153868609,
+        "durationSeconds": 7637,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/mclintock-producers-cut-1963-4k/McLintock.Producers.Cut.1963.2160p.PMTP.WEB-DL.DDP5.1.x265-SMURF.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 854,
+        "bytes": 746895044,
+        "durationSeconds": 7637,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 3230
+  },
+  {
+    "id": "archive:the-blue-angel-1930_202602",
+    "title": "蓝天使",
+    "originalTitle": "Der blaue Engel",
+    "director": "约瑟夫·冯·斯登堡",
+    "region": "德国",
+    "description": "教授为管教学生走进蓝天使夜总会，却被歌手萝拉的演出迷住。他开始夜夜来访，很快就顾不上第二天的早课。这一版为英语演出。",
+    "poster": "images/classics/the-blue-angel.jpg",
+    "website": "https://archive.org/details/the-blue-angel-1930_202602",
+    "year": 1930,
+    "durationSeconds": 6267,
+    "genres": [
+      "剧情",
+      "爱情",
+      "音乐"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-blue-angel-1930_202602/the%20blue%20angel%201930.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2568,
+        "bytes": 35553536107,
+        "durationSeconds": 6267,
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-blue-angel-1930_202602/the%20blue%20angel%201930.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 570,
+        "bytes": 601892913,
+        "durationSeconds": 6267,
+        "fps": 24.0,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2650
+  },
+  {
+    "id": "archive:fear-and-desire-1952-by-stanley-kubrick",
+    "title": "恐惧与欲望",
+    "originalTitle": "Fear and Desire",
+    "director": "斯坦利·库布里克",
+    "region": "美国",
+    "description": "四名士兵坠落在敌后。他们准备乘木筏顺流而下，等待天黑的几个小时里，林间小屋和一位陌生姑娘打乱了逃生计划。",
+    "poster": "images/classics/fear-and-desire.jpg",
+    "website": "https://archive.org/details/fear-and-desire-1952-by-stanley-kubrick",
+    "year": 1953,
+    "durationSeconds": 3656,
+    "genres": [
+      "战争",
+      "剧情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/fear-and-desire-1952-by-stanley-kubrick/Fear.And.Desire.1952.2160p.4K.BluRay.x265.10bit.AAC5.1-%5BYTS.MX%5D.mkv",
+        "label": "Internet Archive · MKV",
+        "codec": "H.265",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2880,
+        "bytes": 2933593638,
+        "durationSeconds": 3656,
+        "fps": 23.98,
+        "bitDepth": 10
+      },
+      {
+        "url": "https://archive.org/download/fear-and-desire-1952-by-stanley-kubrick/Fear.And.Desire.1952.2160p.4K.BluRay.x265.10bit.AAC5.1-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 640,
+        "bytes": 351428868,
+        "durationSeconds": 3657,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1546
+  },
+  {
+    "id": "archive:murder-1930_202603",
+    "title": "谋杀！",
+    "originalTitle": "Murder!",
+    "director": "阿尔弗雷德·希区柯克",
+    "region": "英国",
+    "description": "一名女演员在同伴的尸体旁被发现。陪审团投票定罪后，仍有疑虑的演员约翰爵士决定重新排演案发当晚的那场戏。",
+    "poster": "images/classics/murder.jpg",
+    "website": "https://archive.org/details/murder-1930_202603",
+    "year": 1930,
+    "durationSeconds": 6111,
+    "genres": [
+      "悬疑",
+      "犯罪"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/murder-1930_202603/Murder%201930.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2800,
+        "bytes": 34667442730,
+        "durationSeconds": 6111,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/murder-1930_202603/Murder%201930.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 622,
+        "bytes": 585735659,
+        "durationSeconds": 6111,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2584
+  },
+  {
+    "id": "archive:the-screaming-skull_202606",
+    "title": "尖叫的头骨",
+    "originalTitle": "The Screaming Skull",
+    "director": "亚历克斯·尼科尔",
+    "region": "美国",
+    "description": "珍妮随新婚丈夫搬入偏僻庄园。前任女主人的肖像依旧挂在墙上，到了夜里，楼梯上又多出一颗怎么扔也扔不掉的头骨。",
+    "poster": "images/classics/the-screaming-skull.jpg",
+    "website": "https://archive.org/details/the-screaming-skull_202606",
+    "year": 1958,
+    "durationSeconds": 4086,
+    "genres": [
+      "恐怖",
+      "悬疑"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-screaming-skull_202606/The%20Screaming%20Skull.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2048,
+        "width": 3840,
+        "bytes": 23180995838,
+        "durationSeconds": 4086,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-screaming-skull-1958-by-alex-nicol/The.Screaming.Skull.1958.1080p.BluRay.x264-%5BYTS.AM%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1024,
+        "width": 1920,
+        "bytes": 1165034539,
+        "durationSeconds": 4087,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-screaming-skull_202606/The%20Screaming%20Skull.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 900,
+        "bytes": 397593446,
+        "durationSeconds": 4086,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 另一版本 https://archive.org/details/the-screaming-skull-1958-by-alex-nicol",
+    "stillAtSeconds": 1291
+  },
+  {
+    "id": "archive:the-great-rupert-1950_202512",
+    "title": "天降横财",
+    "originalTitle": "The Great Rupert",
+    "director": "欧文·皮切尔",
+    "region": "美国",
+    "description": "圣诞节前，一家穷困的杂耍艺人搬进新居。钞票突然从天花板上飘下来，只有夹墙里的松鼠鲁珀特知道这笔钱是谁的。",
+    "poster": "images/classics/the-great-rupert.jpg",
+    "website": "https://archive.org/details/the-great-rupert-1950_202512",
+    "year": 1950,
+    "durationSeconds": 5294,
+    "genres": [
+      "喜剧",
+      "家庭",
+      "奇幻"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-great-rupert_202601/The%20Great%20Rupert.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2836,
+        "bytes": 30036134263,
+        "durationSeconds": 5294,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-great-rupert-1950_202512/The%20Great%20Rupert%201950.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1408,
+        "bytes": 1577976916,
+        "durationSeconds": 5294,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-great-rupert_202601/The%20Great%20Rupert.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 630,
+        "bytes": 513608229,
+        "durationSeconds": 5294,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 另一版本 https://archive.org/details/the-great-rupert_202601",
+    "stillAtSeconds": 2239,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/the-great-rupert-1950_202512/The.Great.Rupert.1950.1080p.BluRay.x264.AAC-%5BWhiteshoes%5D.eng.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "archive:gods-little-acre",
+    "title": "上帝的小园地",
+    "originalTitle": "God's Little Acre",
+    "director": "安东尼·曼",
+    "region": "美国",
+    "description": "佐治亚州的农场主坚信祖父在田里埋了黄金。儿子们跟他挖了十几年，唯一不能动土的一英亩田地却在农场里搬来搬去。",
+    "poster": "images/classics/gods-little-acre.jpg",
+    "website": "https://archive.org/details/gods-little-acre",
+    "year": 1958,
+    "durationSeconds": 7050,
+    "genres": [
+      "剧情",
+      "喜剧"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/gods-little-acre/Gods%20little%20Acre.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 3840,
+        "bytes": 39998312041,
+        "durationSeconds": 7050,
+        "fps": 25.0,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/gods-little-acre/Gods%20little%20Acre.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 854,
+        "bytes": 682525459,
+        "durationSeconds": 7050,
+        "fps": 25.0,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2982
+  },
+  {
+    "id": "archive:hells-angels_202603",
+    "title": "地狱天使",
+    "originalTitle": "Hell's Angels",
+    "director": "霍华德·休斯",
+    "region": "美国",
+    "description": "一战爆发，两兄弟从牛津的校园走上英国飞行队的机场。他们爱上同一个姑娘，接着又接到一项必须一起执行的轰炸任务。",
+    "poster": "images/classics/hells-angels.jpg",
+    "website": "https://archive.org/details/hells-angels_202603",
+    "year": 1930,
+    "durationSeconds": 7804,
+    "genres": [
+      "战争",
+      "剧情",
+      "动作"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/hells-angels_202603/Hell%27s%20Angels.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2912,
+        "bytes": 44272585525,
+        "durationSeconds": 7804,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/hells-angels_202603/Hell%27s%20Angels.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 648,
+        "bytes": 756021683,
+        "durationSeconds": 7804,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 3301
+  },
+  {
+    "id": "archive:the-scarlet-lady-1928",
+    "title": "红衣女郎",
+    "originalTitle": "The Scarlet Lady",
+    "director": "艾伦·克罗斯兰",
+    "region": "美国",
+    "description": "俄国内战期间，一位支持革命的年轻女子爱上了王公。武装冲突逼近庄园，昔日的身份和彼此的承诺都受到考验。",
+    "poster": "images/classics/the-scarlet-lady.jpg",
+    "website": "https://archive.org/details/the-scarlet-lady-1928",
+    "year": 1928,
+    "durationSeconds": 4331,
+    "genres": [
+      "剧情",
+      "爱情",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-scarlet-lady-1928/The%20Scarlet%20Lady%20%281928%29.mkv",
+        "label": "Internet Archive · MKV · 高码率",
+        "codec": "H.265",
+        "audioCodec": "DTS-HD MA",
+        "height": 2160,
+        "width": 3840,
+        "bytes": 27122338181,
+        "durationSeconds": 4331,
+        "fps": 23.98,
+        "bitDepth": 10
+      },
+      {
+        "url": "https://archive.org/download/the-scarlet-lady-1928/The%20Scarlet%20Lady%20%281928%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 854,
+        "bytes": 439747203,
+        "durationSeconds": 4331,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1832
+  },
+  {
+    "id": "archive:the-red-house",
+    "title": "红屋情魔",
+    "originalTitle": "The Red House",
+    "director": "德尔默·戴夫斯",
+    "region": "美国",
+    "description": "在农场帮工的少年想穿过树林抄近路回家，农场主人却严令他绕道走。夜风中传来的哭声，反而让他和农场家的姑娘决心找到林中的红屋。",
+    "poster": "images/classics/the-red-house.jpg",
+    "website": "https://archive.org/details/the-red-house",
+    "year": 1947,
+    "durationSeconds": 6023,
+    "genres": [
+      "悬疑",
+      "惊悚"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-red-house/The%20Red%20house.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2144,
+        "width": 2880,
+        "bytes": 34171650142,
+        "durationSeconds": 6023,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-red-house-1947-by-delmer-daves/The.Red.House.1947.1080p.BluRay.x264-%5BYTS.AM%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1440,
+        "bytes": 1700103377,
+        "durationSeconds": 6024,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-red-house/The%20Red%20house.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 644,
+        "bytes": 586042018,
+        "durationSeconds": 6023,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 另一版本 https://archive.org/details/the-red-house-1947-by-delmer-daves",
+    "stillAtSeconds": 2547
+  },
+  {
+    "id": "archive:lage-dor_202604",
+    "title": "黄金时代",
+    "originalTitle": "L'Âge d'or",
+    "director": "路易斯·布努埃尔",
+    "region": "法国",
+    "description": "一对恋人想找个地方独处。奠基典礼、社交晚宴、警察和家人先后打断他们，连一尊花园雕像也卷进这场荒诞的追逐。",
+    "poster": "images/classics/lage-dor.jpg",
+    "website": "https://archive.org/details/lage-dor_202604",
+    "year": 1930,
+    "durationSeconds": 3757,
+    "genres": [
+      "奇幻",
+      "喜剧"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/lage-dor_202604/LAge%20DOr.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2560,
+        "bytes": 21316296590,
+        "durationSeconds": 3757,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/lage-dor_202604/LAge%20DOr.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 568,
+        "bytes": 359970300,
+        "durationSeconds": 3757,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1589
+  },
+  {
+    "id": "archive:topper-returns_202606",
+    "title": "礼帽回归",
+    "originalTitle": "Topper Returns",
+    "director": "罗伊·德尔·鲁斯",
+    "region": "美国",
+    "description": "盖尔和朋友在大宅里互换了房间，当晚竟遭人杀害。变成幽灵的她找上邻居托珀，拉着这个胆小鬼回到现场追查真凶。",
+    "poster": "images/classics/topper-returns.jpg",
+    "website": "https://archive.org/details/topper-returns_202606",
+    "year": 1941,
+    "durationSeconds": 5303,
+    "genres": [
+      "喜剧",
+      "悬疑",
+      "奇幻"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/topper-returns_202606/Topper%20Returns.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2144,
+        "width": 2976,
+        "bytes": 30085005320,
+        "durationSeconds": 5303,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/topper-returns-1941-by-roy-del-ruth/Topper.Returns.1941.1080p.BluRay.x264-%5BYTS.AM%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1488,
+        "bytes": 1495234640,
+        "durationSeconds": 5303,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/topper-returns_202606/Topper%20Returns.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 666,
+        "bytes": 509882546,
+        "durationSeconds": 5303,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/ · 另一版本 https://archive.org/details/topper-returns-1941-by-roy-del-ruth",
+    "stillAtSeconds": 1675
+  },
+  {
+    "id": "archive:rain_20260526",
+    "title": "雨",
+    "originalTitle": "Rain",
+    "director": "刘易斯·迈尔斯通",
+    "region": "美国",
+    "description": "一场检疫把旅客困在南太平洋的小岛上。房客萨迪在留声机旁宴请水手，隔壁的传教士却打定主意要改变她的生活。",
+    "poster": "images/classics/rain.jpg",
+    "website": "https://archive.org/details/rain_20260526",
+    "year": 1932,
+    "durationSeconds": 5626,
+    "genres": [
+      "剧情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/rain_20260526/Rain.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2960,
+        "bytes": 31917480298,
+        "durationSeconds": 5626,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/rain_20260526/Rain.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 658,
+        "bytes": 549631764,
+        "durationSeconds": 5626,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2379
+  },
+  {
+    "id": "archive:the-inspector-general_202607",
+    "title": "钦差大臣",
+    "originalTitle": "The Inspector General",
+    "director": "亨利·科斯特",
+    "region": "美国",
+    "description": "流浪艺人误闯小镇，被一群心虚的官员当作微服私访的钦差。昨天还在挨饿的他，今天既要赴宴，又要提防有人在酒里动手脚。",
+    "poster": "images/classics/the-inspector-general.jpg",
+    "website": "https://archive.org/details/the-inspector-general_202607",
+    "year": 1949,
+    "durationSeconds": 6153,
+    "genres": [
+      "喜剧",
+      "歌舞"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-inspector-general_202607/The%20Inspector%20General.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2844,
+        "bytes": 34904796213,
+        "durationSeconds": 6153,
+        "fps": 24.0,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-inspector-general_202607/The%20Inspector%20General.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 632,
+        "bytes": 601869536,
+        "durationSeconds": 6153,
+        "fps": 24.0,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1944
+  },
+  {
+    "id": "archive:too-late-for-tears-1949-4k",
+    "title": "悔之已晚",
+    "originalTitle": "Too Late for Tears",
+    "director": "拜伦·哈斯金",
+    "region": "美国",
+    "description": "夜路上一只装满钞票的提箱被扔进敞篷车。丈夫想报警，妻子却看到了另一种生活。真正等着收钱的男人很快找到了他们。",
+    "poster": "images/classics/too-late-for-tears.jpg",
+    "website": "https://archive.org/details/too-late-for-tears-1949-4k",
+    "year": 1949,
+    "durationSeconds": 6018,
+    "genres": [
+      "犯罪",
+      "惊悚"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/too-late-for-tears-1949-4k/Too%20Late%20for%20Tears%201949%204k.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2144,
+        "width": 2944,
+        "bytes": 34095406315,
+        "durationSeconds": 6018,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/too-late-for-tears-1949-4k/Too%20Late%20for%20Tears%201949%204k.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 660,
+        "bytes": 578104980,
+        "durationSeconds": 6018,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2545
+  },
+  {
+    "id": "archive:of-human-bondage_202605",
+    "title": "人性的枷锁",
+    "originalTitle": "Of Human Bondage",
+    "director": "约翰·克伦威尔",
+    "region": "美国",
+    "description": "菲利普放下画笔回伦敦学医，偏偏爱上了对他冷淡的茶室女招待。每当他开始新的生活，她总会带着另一个难题回来。",
+    "poster": "images/classics/of-human-bondage.jpg",
+    "website": "https://archive.org/details/of-human-bondage_202605",
+    "year": 1934,
+    "durationSeconds": 4964,
+    "genres": [
+      "爱情",
+      "剧情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/of-human-bondage_202605/Of%20Human%20Bondage.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2880,
+        "bytes": 28163733538,
+        "durationSeconds": 4964,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/of-human-bondage_202605/Of%20Human%20Bondage.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 640,
+        "bytes": 481639997,
+        "durationSeconds": 4965,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2099
+  },
+  {
+    "id": "archive:TheFrontPage4k",
+    "title": "犯罪的都市",
+    "originalTitle": "The Front Page",
+    "director": "刘易斯·迈尔斯通",
+    "region": "美国",
+    "description": "记者希尔迪收拾行李准备去结婚，偏在这时，死刑犯逃进了法院的记者室。主编闻讯赶来，决心把独家新闻和王牌记者都留下。",
+    "poster": "images/classics/the-front-page.jpg",
+    "website": "https://archive.org/details/TheFrontPage4k",
+    "year": 1931,
+    "durationSeconds": 6016,
+    "genres": [
+      "喜剧",
+      "犯罪"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/TheFrontPage4k/vns98bn_1_ahq12asdf.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2840,
+        "bytes": 34127515782,
+        "durationSeconds": 6016,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2544
+  },
+  {
+    "id": "archive:the-emperor-jones_202609",
+    "title": "琼斯皇帝",
+    "originalTitle": "The Emperor Jones",
+    "director": "达德利·墨菲",
+    "region": "美国",
+    "description": "在美国当过列车服务员的琼斯逃到海岛，靠一套把戏当上了皇帝。反抗的鼓声越敲越响，他独自钻进了茂密的丛林。",
+    "poster": "images/classics/the-emperor-jones.jpg",
+    "website": "https://archive.org/details/the-emperor-jones_202609",
+    "year": 1933,
+    "durationSeconds": 4520,
+    "genres": [
+      "剧情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-emperor-jones_202609/The%20Emperor%20Jones%20.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2960,
+        "bytes": 25641866509,
+        "durationSeconds": 4520,
+        "fps": 29.97,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/the-emperor-jones_202609/The%20Emperor%20Jones%20.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 658,
+        "bytes": 446687564,
+        "durationSeconds": 4520,
+        "fps": 29.97,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1428
+  },
+  {
+    "id": "archive:go-for-broke-1951_202607",
+    "title": "二世部队",
+    "originalTitle": "Go for Broke!",
+    "director": "罗伯特·皮罗什",
+    "region": "美国",
+    "description": "一名来自得州的军官奉命训练一支由日裔美军组成的队伍。从训练营到意大利战场，他不得不重新认识这些士兵，也重新认识自己。",
+    "poster": "images/classics/go-for-broke.jpg",
+    "website": "https://archive.org/details/go-for-broke-1951_202607",
+    "year": 1951,
+    "durationSeconds": 5451,
+    "genres": [
+      "战争",
+      "剧情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/go-for-broke-1951_202607/Go%20For%20Broke%201951.mp4",
+        "label": "Internet Archive · MP4 · 高码率",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 2160,
+        "width": 2868,
+        "bytes": 30925268329,
+        "durationSeconds": 5451,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/go-for-broke-1951_202607/Go%20For%20Broke%201951.ia.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 638,
+        "bytes": 535786594,
+        "durationSeconds": 5451,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2305
+  },
+  {
+    "id": "archive:life-with-father-1947_202507",
+    "title": "与父亲生活",
+    "originalTitle": "Life with Father",
+    "director": "迈克尔·柯蒂兹",
+    "region": "美国",
+    "description": "在纽约的一栋褐石住宅里，父亲坚信全家都听他的。母亲忽然发现他从未受洗，为了让他走进教堂，四个儿子也被卷入了这场家庭谈判。",
+    "poster": "images/classics/life-with-father.jpg",
+    "website": "https://archive.org/details/life-with-father-1947_202507",
+    "year": 1947,
+    "durationSeconds": 7062,
+    "genres": [
+      "喜剧",
+      "家庭"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/life-with-father-1947_202507/Life%20With%20Father%201947.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1472,
+        "bytes": 1442841595,
+        "durationSeconds": 7062,
+        "fps": 23.96,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2987,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/life-with-father-1947_202507/Life.With.Father1947.1080p.BluRay.x264.AAC-%5BReelVideos%5D.SDH.eng.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "archive:Sita_Sings_the_Blues",
+    "title": "西塔唱蓝调",
+    "originalTitle": "Sita Sings the Blues",
+    "director": "妮娜·佩利",
+    "region": "美国",
+    "description": "三位皮影戏说书人边争论边讲述《罗摩衍那》。另一边，纽约的动画师收到一封分手邮件，她与古代公主的故事在爵士歌声中交错。",
+    "poster": "images/classics/sita-sings-the-blues.jpg",
+    "website": "https://archive.org/details/Sita_Sings_the_Blues",
+    "year": 2008,
+    "durationSeconds": 4891,
+    "genres": [
+      "动画",
+      "音乐",
+      "喜剧"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/Sita_Sings_the_Blues/Sita_Sings_the_Blues_1080p.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1920,
+        "bytes": 4428753160,
+        "durationSeconds": 4891,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/Sita_Sings_the_Blues/Sita_Sings_the_Blues_720p.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 720,
+        "width": 1280,
+        "bytes": 2594195433,
+        "durationSeconds": 4891,
+        "fps": 23.98,
+        "bitDepth": 8
+      },
+      {
+        "url": "https://archive.org/download/Sita_Sings_the_Blues/Sita_Sings_the_Blues_480p_2150kbps.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 480,
+        "width": 848,
+        "bytes": 1463013630,
+        "durationSeconds": 4891,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Nina Paley · Internet Archive · 影片与剧照 · CC0 1.0 · http://creativecommons.org/publicdomain/zero/1.0/ · 歌曲权利另计 · https://www.sitasingstheblues.com/",
+    "stillAtSeconds": 2068
+  },
+  {
+    "id": "archive:the-scar-1948",
+    "title": "心字已成灰",
+    "originalTitle": "Hollow Triumph",
+    "director": "史蒂夫·塞克利",
+    "region": "美国",
+    "description": "抢劫赌场后，约翰逃到洛杉矶，发现一位医生与自己长得几乎一模一样。要换个身份活下去，他还得弄清对方脸上那道疤的位置。",
+    "poster": "images/classics/hollow-triumph.jpg",
+    "website": "https://archive.org/details/the-scar-1948",
+    "year": 1948,
+    "durationSeconds": 4983,
+    "genres": [
+      "犯罪",
+      "惊悚"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-scar-1948/The%20Scar%201948.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1484,
+        "bytes": 831265804,
+        "durationSeconds": 4983,
+        "fps": 23.97,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2107,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/the-scar-1948/Hollow.Triumph.1948.1080p.BluRay.x264-SADPANDA.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "archive:royal-wedding-1951_202507",
+    "title": "皇家婚礼",
+    "originalTitle": "Royal Wedding",
+    "director": "斯坦利·多南",
+    "region": "美国",
+    "description": "一对搭档多年的兄妹搭船去伦敦演出，正赶上王室婚礼。旅途中各自遇到的心上人，让这对形影不离的舞伴第一次考虑分开登台。",
+    "poster": "images/classics/royal-wedding.jpg",
+    "website": "https://archive.org/details/royal-wedding-1951_202507",
+    "year": 1951,
+    "durationSeconds": 5586,
+    "genres": [
+      "歌舞",
+      "喜剧",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/royal-wedding-1951_202507/Royal%20Wedding%201951.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1424,
+        "bytes": 1664964125,
+        "durationSeconds": 5586,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2362,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/royal-wedding-1951_202507/Royal.Wedding.1951.720p.WEB-DL.AAC-%5BReelVideos%5D.eng.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "archive:the-stranger-1946_202404",
+    "title": "陌生人",
+    "originalTitle": "The Stranger",
+    "director": "奥逊·威尔斯",
+    "region": "美国",
+    "description": "调查员追踪一名纳粹战犯来到康涅狄格小镇。镇上最受尊敬的教师正准备结婚，他对老钟表的痴迷引起了调查员的注意。",
+    "poster": "images/classics/the-stranger.jpg",
+    "website": "https://archive.org/details/the-stranger-1946_202404",
+    "year": 1946,
+    "durationSeconds": 5643,
+    "genres": [
+      "悬疑",
+      "犯罪"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-stranger-1946_202404/The%20Stranger%201946.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1472,
+        "bytes": 1594233987,
+        "durationSeconds": 5643,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2387,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/the-stranger-1946_202404/the.stranger.1946.1080p.BluRay.X264-%5Bwhiteshoes%5D.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "archive:nothing-sacred-1937_202405",
+    "title": "毫不神圣",
+    "originalTitle": "Nothing Sacred",
+    "director": "威廉·A·韦尔曼",
+    "region": "美国",
+    "description": "报社记者要把身患绝症的小镇姑娘捧成纽约的新闻人物。姑娘刚得知自己只是被误诊，却又舍不得这趟从天而降的旅行。",
+    "poster": "images/classics/nothing-sacred.jpg",
+    "website": "https://archive.org/details/nothing-sacred-1937_202405",
+    "year": 1937,
+    "durationSeconds": 4426,
+    "genres": [
+      "喜剧",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/nothing-sacred-1937_202405/Nothing%20Sacred%201937.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1440,
+        "bytes": 804368369,
+        "durationSeconds": 4426,
+        "fps": 25.0,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1872,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/nothing-sacred-1937_202405/Nothing.Sacred.1937.1080p.h264.acc-%5BReelVideos%5D.eng.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "archive:the-naked-kiss-1964_202406",
+    "title": "裸吻",
+    "originalTitle": "The Naked Kiss",
+    "director": "塞缪尔·富勒",
+    "region": "美国",
+    "description": "凯莉到小镇的儿童医院做护士，想从头开始生活。正当她准备和当地名门之子结婚时，一次意外来访让她看清了他的秘密。",
+    "poster": "images/classics/the-naked-kiss.jpg",
+    "website": "https://archive.org/details/the-naked-kiss-1964_202406",
+    "year": 1964,
+    "durationSeconds": 5451,
+    "genres": [
+      "剧情",
+      "犯罪"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-naked-kiss-1964_202406/The%20Naked%20Kiss%201964.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1920,
+        "bytes": 1618660120,
+        "durationSeconds": 5451,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2305,
+    "subtitles": [
+      {
+        "label": "English",
+        "url": "https://archive.org/download/the-naked-kiss-1964_202406/The.Naked.Kiss.1964.720p.BluRay.x264-%5BMrs.Lintons.Husband%5D-English.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "archive:detour-1945-by-edgar-g.-ulmer",
+    "title": "绕道",
+    "originalTitle": "Detour",
+    "director": "埃德加·G·乌默",
+    "region": "美国",
+    "description": "钢琴师阿尔搭便车横穿美国，去和恋人团聚。好心载他的车主突然死去，接下来上车的姑娘却认得这辆车和它原来的主人。",
+    "poster": "images/classics/detour.jpg",
+    "website": "https://archive.org/details/detour-1945-by-edgar-g.-ulmer",
+    "year": 1945,
+    "durationSeconds": 4145,
+    "genres": [
+      "犯罪",
+      "惊悚"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/detour-1945-by-edgar-g.-ulmer/Detour.1945.1080p.BluRay.x264-%5BYTS.AM%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1472,
+        "bytes": 1163075515,
+        "durationSeconds": 4145,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1753
+  },
+  {
+    "id": "archive:the-hitch-hiker-1953-by-ida-lupino",
+    "title": "搭便车的人",
+    "originalTitle": "The Hitch-Hiker",
+    "director": "艾达·卢皮诺",
+    "region": "美国",
+    "description": "两个朋友去墨西哥钓鱼，顺路载上一个陌生人。对方拔出手枪让他们向南开，即使到了夜里，他们也无法确定后座的人有没有睡着。",
+    "poster": "images/classics/the-hitch-hiker.jpg",
+    "website": "https://archive.org/details/the-hitch-hiker-1953-by-ida-lupino",
+    "year": 1953,
+    "durationSeconds": 4242,
+    "genres": [
+      "犯罪",
+      "惊悚"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-hitch-hiker-1953-by-ida-lupino/The.Hitch-Hiker.1953.1080p.BluRay.x264-%5BYTS.AG%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1472,
+        "bytes": 1140658031,
+        "durationSeconds": 4242,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1794
+  },
+  {
+    "id": "archive:blackmail-1929-by-alfred-hitchcock",
+    "title": "勒索",
+    "originalTitle": "Blackmail",
+    "director": "阿尔弗雷德·希区柯克",
+    "region": "英国",
+    "description": "爱丽丝离开画室时落下了一只手套。第二天，负责调查画家死因的警探在现场捡到了它，立刻认出那是女友的东西。",
+    "poster": "images/classics/blackmail.jpg",
+    "website": "https://archive.org/details/blackmail-1929-by-alfred-hitchcock",
+    "year": 1929,
+    "durationSeconds": 5137,
+    "genres": [
+      "悬疑",
+      "犯罪"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/blackmail-1929-by-alfred-hitchcock/Blackmail.1929.1080p.BluRay.x264-%5BYTS.LT%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1424,
+        "bytes": 1400736036,
+        "durationSeconds": 5137,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2172
+  },
+  {
+    "id": "archive:the-adventures-of-prince-achmed-1926-by-carl-koch",
+    "title": "亚契王子历险记",
+    "originalTitle": "Die Abenteuer des Prinzen Achmed",
+    "director": "洛特·赖尼格",
+    "region": "德国",
+    "description": "王子骑上一匹会飞的魔马，却没问清楚如何降落。穿过云层和海岛，他遇见了公主、女巫与神灯，剪纸的影子在彩色幕布上活了起来。",
+    "poster": "images/classics/prince-achmed.jpg",
+    "website": "https://archive.org/details/the-adventures-of-prince-achmed-1926-by-carl-koch",
+    "year": 1926,
+    "durationSeconds": 3969,
+    "genres": [
+      "动画",
+      "奇幻",
+      "冒险"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-adventures-of-prince-achmed-1926-by-carl-koch/The.Adventures.Of.Prince.Achmed.1926.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1420,
+        "bytes": 1182801981,
+        "durationSeconds": 3969,
+        "fps": 24.0,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1678
+  },
+  {
+    "id": "archive:the-phantom-carriage-1921-by-victor-sjostrom",
+    "title": "幽灵马车",
+    "originalTitle": "Körkarlen",
+    "director": "维克多·舍斯特勒姆",
+    "region": "瑞典",
+    "description": "除夕夜，醉汉大卫在墓园里讲起一个传说，年末最后一个死去的人要替死神赶一整年马车。午夜钟声响起，远处传来车轴的吱呀声。",
+    "poster": "images/classics/the-phantom-carriage.jpg",
+    "website": "https://archive.org/details/the-phantom-carriage-1921-by-victor-sjostrom",
+    "year": 1921,
+    "durationSeconds": 6468,
+    "genres": [
+      "奇幻",
+      "剧情",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-phantom-carriage-1921-by-victor-sjostrom/The.Phantom.Carriage.1921.1080p.BluRay.x264.AAC5.1-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1472,
+        "bytes": 2134327808,
+        "durationSeconds": 6468,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2735
+  },
+  {
+    "id": "archive:the-passion-of-joan-of-arc-1928-by-carl-theodor-dreyer",
+    "title": "圣女贞德蒙难记",
+    "originalTitle": "La Passion de Jeanne d'Arc",
+    "director": "卡尔·西奥多·德莱叶",
+    "region": "法国",
+    "description": "贞德站在法庭中央，面对一轮又一轮盘问。镜头贴近她的脸，也贴近那些等她在供词上签字的人。",
+    "poster": "images/classics/the-passion-of-joan-of-arc.jpg",
+    "website": "https://archive.org/details/the-passion-of-joan-of-arc-1928-by-carl-theodor-dreyer",
+    "year": 1928,
+    "durationSeconds": 4893,
+    "genres": [
+      "剧情",
+      "历史",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-passion-of-joan-of-arc-1928-by-carl-theodor-dreyer/The.Passion.Of.Joan.Of.Arc.1928.1080p.BluRay.x264-%5BYTS.AM%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1440,
+        "bytes": 1409486691,
+        "durationSeconds": 4893,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2069
+  },
+  {
+    "id": "archive:man-with-a-movie-camera-1929-by-dziga-vertov",
+    "title": "拿摄影机的人",
+    "originalTitle": "Человек с киноаппаратом",
+    "director": "吉加·维尔托夫",
+    "region": "苏联",
+    "description": "城市还没睡醒，摄影师就扛着机器上了街。从行驶的电车到工厂的织机，剪辑台上的一双手把几座城市接成了一天。",
+    "poster": "images/classics/man-with-a-movie-camera.jpg",
+    "website": "https://archive.org/details/man-with-a-movie-camera-1929-by-dziga-vertov",
+    "year": 1929,
+    "durationSeconds": 4027,
+    "genres": [
+      "纪录片",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/man-with-a-movie-camera-1929-by-dziga-vertov/Man.With.A.Movie.Camera.1929.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1440,
+        "bytes": 1199137637,
+        "durationSeconds": 4027,
+        "fps": 24.0,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1272
+  },
+  {
+    "id": "archive:battleship-potemkin-1925-by-sergei-m.-eisenstein",
+    "title": "战舰波将金号",
+    "originalTitle": "Броненосец «Потёмкин»",
+    "director": "谢尔盖·爱森斯坦",
+    "region": "苏联",
+    "description": "水手们拒绝食用生蛆的肉，一场抗命很快席卷整艘军舰。船驶近敖德萨，沿岸的人群走下台阶，向水手们送去食物。",
+    "poster": "images/classics/battleship-potemkin.jpg",
+    "website": "https://archive.org/details/battleship-potemkin-1925-by-sergei-m.-eisenstein",
+    "year": 1925,
+    "durationSeconds": 4297,
+    "genres": [
+      "剧情",
+      "历史",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/battleship-potemkin-1925-by-sergei-m.-eisenstein/Battleship.Potemkin.1925.1080p.BluRay.x264-%5BYTS.AM%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1360,
+        "bytes": 1235352547,
+        "durationSeconds": 4297,
+        "fps": 17.2,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1817
+  },
+  {
+    "id": "archive:sunrise-1927-by-f.-w.-murnau",
+    "title": "日出",
+    "originalTitle": "Sunrise: A Song of Two Humans",
+    "director": "F·W·茂瑙",
+    "region": "美国",
+    "description": "一位农夫受城里来的女人蛊惑，约妻子划船过湖。船抵达对岸后，两人跟着电车闯进陌生的城市，重新度过一次约会。",
+    "poster": "images/classics/sunrise.jpg",
+    "website": "https://archive.org/details/sunrise-1927-by-f.-w.-murnau",
+    "year": 1927,
+    "durationSeconds": 5662,
+    "genres": [
+      "爱情",
+      "剧情",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/sunrise-1927-by-f.-w.-murnau/Sunrise.1927.1080p.BluRay.x264-%5BYTS.AG%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1280,
+        "bytes": 1520808666,
+        "durationSeconds": 5662,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1789
+  },
+  {
+    "id": "archive:the-cameraman-1928-by-buster-keaton",
+    "title": "摄影师",
+    "originalTitle": "The Cameraman",
+    "director": "爱德华·塞奇威克、巴斯特·基顿",
+    "region": "美国",
+    "description": "街头照相师为了接近新闻公司的姑娘，买了一台旧摄影机。他在纽约四处追新闻，身旁的小猴子却比他更懂什么时候该开机。",
+    "poster": "images/classics/the-cameraman.jpg",
+    "website": "https://archive.org/details/the-cameraman-1928-by-buster-keaton",
+    "year": 1928,
+    "durationSeconds": 4229,
+    "genres": [
+      "喜剧",
+      "爱情",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-cameraman-1928-by-buster-keaton/The.Cameraman.1928.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1440,
+        "bytes": 1260059541,
+        "durationSeconds": 4229,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1788
+  },
+  {
+    "id": "archive:wings-1927-by-william-a.-wellman",
+    "title": "翼",
+    "originalTitle": "Wings",
+    "director": "威廉·A·韦尔曼",
+    "region": "美国",
+    "description": "两个争风吃醋的青年同时报名当飞行员。在训练场上打过一架之后，他们成了并肩作战的僚机伙伴。家乡的玛丽也开着救护车到了前线。",
+    "poster": "images/classics/wings.jpg",
+    "website": "https://archive.org/details/wings-1927-by-william-a.-wellman",
+    "year": 1927,
+    "durationSeconds": 8658,
+    "genres": [
+      "战争",
+      "爱情",
+      "默片"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/wings-1927-by-william-a.-wellman/Wings.1927.1080p.BluRay.x264.AAC5.1-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1440,
+        "bytes": 2856925389,
+        "durationSeconds": 8658,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 3662
+  },
+  {
+    "id": "archive:a-star-is-born-1937-by-william-a.-wellman",
+    "title": "一个明星的诞生",
+    "originalTitle": "A Star Is Born",
+    "director": "威廉·A·韦尔曼",
+    "region": "美国",
+    "description": "埃丝特独自去好莱坞试镜，在宴会上结识了明星诺曼。随着她的名字出现在戏院灯牌上，两个人在聚光灯下的位置也悄悄互换。",
+    "poster": "images/classics/a-star-is-born.jpg",
+    "website": "https://archive.org/details/a-star-is-born-1937-by-william-a.-wellman",
+    "year": 1937,
+    "durationSeconds": 6659,
+    "genres": [
+      "剧情",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/a-star-is-born-1937-by-william-a.-wellman/A.Star.Is.Born.1937.1080p.BluRay.x264-%5BYTS.AM%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1440,
+        "bytes": 1869456601,
+        "durationSeconds": 6659,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2816
+  },
+  {
+    "id": "archive:the-little-princess-1939-by-walter-lang",
+    "title": "小公主",
+    "originalTitle": "The Little Princess",
+    "director": "沃尔特·朗",
+    "region": "美国",
+    "description": "莎拉的父亲奔赴战场，寄宿学校很快传来噩耗。失去经济来源的她被赶到阁楼住，却仍坚持到医院寻找父亲的身影。",
+    "poster": "images/classics/the-little-princess.jpg",
+    "website": "https://archive.org/details/the-little-princess-1939-by-walter-lang",
+    "year": 1939,
+    "durationSeconds": 5583,
+    "genres": [
+      "家庭",
+      "剧情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-little-princess-1939-by-walter-lang/The.Little.Princess.1939.1080p.WEBRip.x264.AAC-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1424,
+        "bytes": 1663853094,
+        "durationSeconds": 5583,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2361
+  },
+  {
+    "id": "archive:scarlet-street-1945-by-fritz-lang",
+    "title": "红色的街道",
+    "originalTitle": "Scarlet Street",
+    "director": "弗里茨·朗",
+    "region": "美国",
+    "description": "银行出纳克里斯喜欢在闲暇时画画。雨夜里他救下的姑娘误以为他是名画家，便和男友盘算起这些画布能值多少钱。",
+    "poster": "images/classics/scarlet-street.jpg",
+    "website": "https://archive.org/details/scarlet-street-1945-by-fritz-lang",
+    "year": 1945,
+    "durationSeconds": 6143,
+    "genres": [
+      "犯罪",
+      "剧情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/scarlet-street-1945-by-fritz-lang/Scarlet.Street.1945.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1472,
+        "bytes": 1829671351,
+        "durationSeconds": 6143,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1941
+  },
+  {
+    "id": "archive:salt-of-the-earth-1954-by-herbert-biberman",
+    "title": "社会中坚",
+    "originalTitle": "Salt of the Earth",
+    "director": "赫伯特·比伯曼",
+    "region": "美国",
+    "description": "新墨西哥州的锌矿工人走上罢工纠察线，争取更安全的工作条件。法院禁止矿工继续纠察，他们的妻子便商量着接下这份差事。",
+    "poster": "images/classics/salt-of-the-earth.jpg",
+    "website": "https://archive.org/details/salt-of-the-earth-1954-by-herbert-biberman",
+    "year": 1954,
+    "durationSeconds": 5535,
+    "genres": [
+      "剧情",
+      "历史"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/salt-of-the-earth-1954-by-herbert-biberman/Salt.Of.The.Earth.1954.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1440,
+        "bytes": 1649561406,
+        "durationSeconds": 5535,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2341
+  },
+  {
+    "id": "archive:kansas-city-confidential-1952-by-phil-karlson",
+    "title": "堪萨斯城机密",
+    "originalTitle": "Kansas City Confidential",
+    "director": "菲尔·卡尔森",
+    "region": "美国",
+    "description": "蒙面匪徒利用一辆送花车的固定路线抢劫运钞车。被警方误捕的司机获释后，一路追到墨西哥，循着半张扑克牌混入了劫匪中间。",
+    "poster": "images/classics/kansas-city-confidential.jpg",
+    "website": "https://archive.org/details/kansas-city-confidential-1952-by-phil-karlson",
+    "year": 1952,
+    "durationSeconds": 5950,
+    "genres": [
+      "犯罪",
+      "悬疑"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/kansas-city-confidential-1952-by-phil-karlson/Kansas.City.Confidential.1952.1080p.BluRay.x264-%5BYTS.AM%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1424,
+        "bytes": 1682233362,
+        "durationSeconds": 5950,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2516
+  },
+  {
+    "id": "archive:suddenly-1954-by-lewis-allen",
+    "title": "突然",
+    "originalTitle": "Suddenly",
+    "director": "刘易斯·艾伦",
+    "region": "美国",
+    "description": "总统的专列即将停靠小镇。几名自称联邦探员的陌生人进入山坡上的民宅，从客厅的窗户正好能看到车站月台。",
+    "poster": "images/classics/suddenly.jpg",
+    "website": "https://archive.org/details/suddenly-1954-by-lewis-allen",
+    "year": 1954,
+    "durationSeconds": 4604,
+    "genres": [
+      "惊悚",
+      "犯罪"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/suddenly-1954-by-lewis-allen/Suddenly.1954.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1080,
+        "width": 1490,
+        "bytes": 1372007834,
+        "durationSeconds": 4604,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 1947
+  },
+  {
+    "id": "archive:the-strange-love-of-martha-ivers-1946-by-lewis-milestone",
+    "title": "玛莎·艾弗丝的奇怪爱情",
+    "originalTitle": "The Strange Love of Martha Ivers",
+    "director": "刘易斯·迈尔斯通",
+    "region": "美国",
+    "description": "山姆开车路过阔别多年的家乡，意外见到了童年的两个玩伴。一位成了工厂主人，另一位当上检察官，他们都想知道山姆还记得多少往事。",
+    "poster": "images/classics/martha-ivers.jpg",
+    "website": "https://archive.org/details/the-strange-love-of-martha-ivers-1946-by-lewis-milestone",
+    "year": 1946,
+    "durationSeconds": 6877,
+    "genres": [
+      "剧情",
+      "犯罪",
+      "爱情"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-strange-love-of-martha-ivers-1946-by-lewis-milestone/The.Strange.Love.Of.Martha.Ivers.1946.1080p.BluRay.x264.AAC5.1-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1072,
+        "width": 1392,
+        "bytes": 2268894650,
+        "durationSeconds": 6877,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2908
+  },
+  {
+    "id": "archive:the-bat-1959-by-crane-wilbur",
+    "title": "蝙蝠",
+    "originalTitle": "The Bat",
+    "director": "克兰·威尔伯",
+    "region": "美国",
+    "description": "推理小说家租下乡间宅邸准备写作，附近的银行却丢了一笔巨款。入夜后，有人戴着装有利爪的手套在宅子里搜寻。",
+    "poster": "images/classics/the-bat.jpg",
+    "website": "https://archive.org/details/the-bat-1959-by-crane-wilbur",
+    "year": 1959,
+    "durationSeconds": 4804,
+    "genres": [
+      "悬疑",
+      "恐怖"
+    ],
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-bat-1959-by-crane-wilbur/The.Bat.1959.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "height": 1036,
+        "width": 1920,
+        "bytes": 1431054595,
+        "durationSeconds": 4804,
+        "fps": 23.98,
+        "bitDepth": 8
+      }
+    ],
+    "credit": "Internet Archive · 影片与剧照 · Public Domain Mark 1.0 · https://creativecommons.org/publicdomain/mark/1.0/",
+    "stillAtSeconds": 2032
   }
 ]

@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 from PIL import Image
@@ -19,6 +20,10 @@ ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
 results = root / "artifacts/films"
 
 
+def wikimedia(src):
+    return urlsplit(src["url"]).hostname == "upload.wikimedia.org"
+
+
 def test(src):
     url = src["url"]
     start = time.perf_counter()
@@ -26,17 +31,20 @@ def test(src):
     matroska = url.lower().endswith((".webm", ".mkv"))
     headers = {"Accept-Encoding": "identity", "User-Agent": "Togata/1.0"}
     try:
+        # Commons checks request just the probe, with one outstanding range at a time.
+        limited = wikimedia(src)
+        end = min(src["bytes"], 2 * 1024**2) - 1 if limited else src["bytes"] - 1
         with requests.get(
             url,
             stream=True,
-            headers={**headers, "Range": "bytes=0-"},
+            headers={**headers, "Range": f"bytes=0-{end}" if limited else "bytes=0-"},
             timeout=14,
         ) as r:
             info["status"] = r.status_code
             info["contentRange"] = r.headers.get("Content-Range", "")
             if (
                 r.status_code != 206
-                or info["contentRange"] != f"bytes 0-{src['bytes']-1}/{src['bytes']}"
+                or info["contentRange"] != f"bytes 0-{end}/{src['bytes']}"
             ):
                 raise ValueError("Missing or invalid range")
             data = bytearray()
@@ -102,9 +110,12 @@ def test(src):
         ):
             raise ValueError("Unexpected streams")
         offset = src["bytes"] // 2
+        if limited:
+            time.sleep(8)
         with requests.get(
             url, stream=True, headers={**headers, "Range": f"bytes={offset}-{offset+1023}"}, timeout=14
         ) as r:
+            info["seekStatus"] = r.status_code
             info["seekRange"] = r.headers.get("Content-Range", "")
             if (
                 r.status_code != 206
@@ -128,8 +139,20 @@ def test(src):
 
 
 def validate(sources, filename):
+    report = [None] * len(sources)
     with ThreadPoolExecutor(4) as pool:
-        report = list(pool.map(test, sources))
+        jobs = {i: pool.submit(test, src) for i, src in enumerate(sources) if not wikimedia(src)}
+        halted = False
+        for n, i in enumerate(i for i, src in enumerate(sources) if wikimedia(src)):
+            if halted:
+                report[i] = dict(url=sources[i]["url"], ok=False, error="Skipped after Wikimedia HTTP 429")
+                continue
+            if n:
+                time.sleep(8)
+            info = report[i] = test(sources[i])
+            halted = 429 in (info.get("status"), info.get("seekStatus"))
+        for i, job in jobs.items():
+            report[i] = job.result()
     results.mkdir(parents=True, exist_ok=True)
     (results / filename).write_text(
         json.dumps(
