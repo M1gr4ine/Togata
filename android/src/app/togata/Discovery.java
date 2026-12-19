@@ -19,9 +19,10 @@ final class Discovery {
     final ExecutorService lists=Executors.newFixedThreadPool(4);
     final List<Future<?>> resolving=new ArrayList<>();
     final List<Future<?>> browsing=new ArrayList<>();
-    int section;
-    String genre=genres[0],region="",decade="";
-    int number=1,resolveId;
+    volatile int section;
+    String genre=genres[0],region="",decade="",tag="";
+    int number=1;
+    volatile int resolveId;
     FrameLayout curtain;
     TextView loading;
     Film best;
@@ -31,6 +32,7 @@ final class Discovery {
     boolean loadingTitles=true;
     final Page curated=new Page();
     Comments.Shelves shelves;
+    JSONArray feedData=new JSONArray();
     static class Page {
         Map<String,Film> map=new LinkedHashMap<>();
         int total,done,failed,max,limit=30;
@@ -51,29 +53,56 @@ final class Discovery {
             }catch(JSONException ignored){}
             JSONArray feeds;
             try{feeds=new JSONArray(a.asset("comments.json"));}catch(JSONException invalid){feeds=new JSONArray();}
-            Comments.Shelves prepared=new Comments.Shelves(a.catalog,selected.values(),feeds);
+            JSONArray loadedFeeds=feeds;
             a.ui.post(()->{
                 if(a.isDestroyed())return;
-                shelves=prepared;loadingTitles=false;curated.map=selected;featured.addAll(selected.values());
+                feedData=loadedFeeds;loadingTitles=false;curated.map=selected;featured.addAll(selected.values());
+                rebuildShelves();
                 if(a.tab==0&&a.page==null&&curtain==null&&a.body.getScrollY()==0&&enabled())a.show(0);
             });
         });
     }
-    boolean enabled(){return a.library.prefs.getBoolean("online",true);}
+    boolean enabled(){return a.library.prefs.getBoolean("sourcesChosen",false)&&a.providers.length()>0;}
+    private boolean indexedRule(JSONObject rule){
+        return rule!=null&&(!rule.optString("indexCategory").isEmpty()||Find.indexedSite(rule.optString("url")));
+    }
+    boolean hasIndexed(){
+        for(int i=0;i<a.providers.length();i++)if(indexedRule(a.providers.optJSONObject(i)))return true;
+        return false;
+    }
+    boolean onlyIndexed(){
+        if(a.providers.length()==0)return false;
+        for(int i=0;i<a.providers.length();i++)if(!indexedRule(a.providers.optJSONObject(i)))return false;
+        return true;
+    }
+    boolean supported(Film film){
+        if(!onlyIndexed())return true;
+        for(int i=0;i<a.providers.length();i++){
+            JSONObject r=a.providers.optJSONObject(i);
+            if(r!=null&&Find.indexedExact(r.optString("url"),film.title,film.year))return true;
+        }
+        return false;
+    }
+    void rebuildShelves(){
+        List<Film> usable=new ArrayList<>();
+        for(Film f:curated.map.values())if(supported(f))usable.add(f);
+        shelves=new Comments.Shelves(a.catalog,usable,feedData);
+    }
     String queryTitle(MovieQuery terms,String original){
         return enabled()?terms.lookup(original,a.catalog,featured):original;
     }
-    String key(){return genre+"/"+number;}
+    String key(){return genre.equals("片源目录")?genre:genre+"/"+number;}
     void homeFeed(){
         if(loadingTitles||!enabled()||!featured.isEmpty()||homeRequest)return;
         homeRequest=true;
+        final int generation=section;
         lists.submit(()->{
-            for(int i=0;i<Math.min(3,a.providers.length())&&enabled();i++){
+            for(int i=0;i<Math.min(3,a.providers.length())&&enabled()&&generation==section;i++){
                 try{
                     Find.Listing incoming=new Find(a.providers.optJSONObject(i),"").browse("科幻",1);
                     if(incoming.films.isEmpty())continue;
                     a.ui.post(()->{
-                        if(a.isDestroyed()||!enabled())return;
+                        if(a.isDestroyed()||!enabled()||generation!=section)return;
                         featured.addAll(incoming.films);
                         for(Film f:featured)curated.map.put(f.key(),f);
                         if(a.tab==0&&a.page==null&&curtain==null&&a.body.getScrollY()==0)a.show(0);
@@ -81,7 +110,7 @@ final class Discovery {
                     return;
                 }catch(Exception ignored){}
             }
-            a.ui.post(()->homeRequest=false);
+            a.ui.post(()->{if(generation==section)homeRequest=false;});
         });
     }
     void view(){
@@ -95,10 +124,12 @@ final class Discovery {
             }
             a.add(a.items,a.pad(a.text("已关闭社区搜索。开启后可浏览在线长片。",16,a.PAPER,false),18,12,18,20),F,W);
             LinearLayout row=a.add(a.items,a.pad(a.row(),18,0,18,0),F,W);
-            a.add(row,a.button("","开启社区搜索",a.design.light()?WHITE:BLACK,a.RED,()->{a.library.prefs.edit().putBoolean("online",true).apply();a.show(4);}),W,48);
+            a.add(row,a.button("","选择在线片源",a.design.light()?WHITE:BLACK,a.RED,a::chooseSources),W,48);
             return;
         }
 
+        if(onlyIndexed()&&!genre.equals("精选")&&!genre.equals("片源目录")){genre="片源目录";number=1;}
+        if(!hasIndexed()&&genre.equals("片源目录")){genre=genres[0];number=1;}
         grid=a.add(a.items,a.col(),F,W);
         if(genre.equals("精选")){
             draw(curated);return;
@@ -112,12 +143,32 @@ final class Discovery {
         Page page=new Page();page.total=a.providers.length();
         if(pages.size()>=8)pages.remove(pages.keySet().iterator().next());
         pages.put(slot,page);draw(page);
+        if(target.equals("片源目录")){
+            page.total=1;
+            JSONArray selected=a.providers;
+            browsing.add(lists.submit(()->{
+                List<Film> films=null;
+                try{films=Find.indexedDirectory(selected);}catch(Exception ignored){}
+                List<Film> incoming=films;
+                a.ui.post(()->{
+                    if(a.isDestroyed()||generation!=section)return;
+                    page.done=1;
+                    if(incoming==null)page.failed=1;
+                    else for(Film film:incoming){Film f=curatedArt(film);page.map.put(f.key(),f);}
+                    if(a.tab==4&&pages.get(key())==page)draw(page);
+                });
+            }));
+            return;
+        }
         for(int i=0;i<page.total;i++){
             JSONObject rule=a.providers.optJSONObject(i);
             browsing.add(lists.submit(()->{
-                if(a.isDestroyed()||!enabled())return;
+                if(a.isDestroyed()||!enabled()||generation!=section||Thread.currentThread().isInterrupted())return;
                 Find.Listing result=null;
-                try{result=new Find(rule,"").browse(target,pageNumber);}catch(Exception ignored){}
+                try{
+                    Find find=new Find(rule,"");
+                    result=find.browse(target,pageNumber);
+                }catch(Exception ignored){}
                 Find.Listing incoming=result;
                 a.ui.post(()->{
                     if(a.isDestroyed()||generation!=section)return;
@@ -125,32 +176,69 @@ final class Discovery {
                     if(incoming==null)page.failed++;
                     else{
                         page.max=Math.max(page.max,incoming.pages);
-                        for(Film f:incoming.films)page.map.merge(f.key(),f,Film::merge);
+                        for(Film f:incoming.films)page.map.merge(f.key(),curatedArt(f),Film::merge);
                     }
                     if(a.tab==4&&pages.get(key())==page&&(page.settled()||page.done==1||page.map.size()<24))draw(page);
                 });
             }));
         }
     }
+    private Film curatedArt(Film f){
+        Film art=curated.map.get(f.key());
+        if(art!=null&&f.pending()&&!art.poster.isEmpty())try{
+            return new Film(new JSONObject(f.data.toString()).put("poster",art.poster)
+                .put("backdrop",art.backdrop).put("posterProvider","catalog"));
+        }catch(JSONException ignored){}
+        return f;
+    }
     void leaveList(){
         ++section;
+        homeRequest=false;
         for(Future<?> task:browsing)task.cancel(true);
         browsing.clear();
         pages.values().removeIf(p->!p.settled());
     }
+    void clearSources(){
+        pages.clear();
+        region=decade=tag="";number=1;
+        featured.removeIf(f->!f.id.startsWith("feature:"));
+        curated.map.values().removeIf(f->!f.id.startsWith("feature:"));
+    }
     boolean needsReload(){return enabled()&&!genre.equals("精选")&&!pages.containsKey(key());}
-    private static String region(Film f){
-        String name=f.data.optString("region").split("[,，/、 ]",2)[0];
-        if(name.matches("中国大陆|中国内地|内地|大陆"))return "大陆";
-        if(name.equals("中国香港"))return "香港";
-        if(name.equals("中国台湾"))return "台湾";
-        return name;
+    private static Set<String> regions(Film f){
+        Set<String> found=new LinkedHashSet<>();
+        for(String name:f.region.split("[,，/、 ]+")){
+            if(name.matches("中国大陆|中国内地|内地|大陆"))name="大陆";
+            else if(name.equals("中国香港"))name="香港";
+            else if(name.equals("中国台湾"))name="台湾";
+            if(!name.isEmpty())found.add(name);
+        }
+        return found;
+    }
+    private static Set<String> tags(Film f){
+        Set<String> found=new LinkedHashSet<>();
+        JSONArray list=f.data.optJSONArray("genres");
+        if(list!=null)for(int i=0;i<list.length();i++){
+            String s=list.optString(i).trim();if(!s.isEmpty())found.add(s);
+        }
+        return found;
+    }
+    static List<Film> directorySelection(Collection<Film> all,String area,String era,String type){
+        List<Film> found=new ArrayList<>();
+        for(Film f:all)if((area.isEmpty()||regions(f).contains(area))&&
+            (era.isEmpty()||era.equals(decade(f)))&&(type.isEmpty()||tags(f).contains(type)))found.add(f);
+        return found;
+    }
+    static List<Film> directoryPage(List<Film> films,int page){
+        int last=Math.max(1,(films.size()+29)/30);
+        int n=Math.min(Math.max(1,page),last);
+        return films.subList(Math.min((n-1)*30,films.size()),Math.min(n*30,films.size()));
     }
     private static String decade(Film f){return (f.year/10*10)+" 年代";}
     private void choose(Page p,boolean byRegion){
         TreeSet<String> values=new TreeSet<>();
         for(Film f:p.map.values()){
-            String v=byRegion?region(f):decade(f);if(!v.isEmpty())values.add(v);
+            if(byRegion)values.addAll(regions(f));else values.add(decade(f));
         }
         List<String> names=new ArrayList<>(values);if(!byRegion)Collections.reverse(names);
         String selected=byRegion?region:decade;
@@ -158,8 +246,16 @@ final class Discovery {
         names.add(0,byRegion?"全部地区":"全部年代");
         a.choices(byRegion?"按地区筛选":"按年代筛选",names.toArray(new String[0]),Math.max(0,names.indexOf(selected)),n->{
             String chosen=n==0?"":names.get(n);if(byRegion)region=chosen;else decade=chosen;
-            if(genre.equals("精选"))number=1;
+            if(genre.equals("精选")||genre.equals("片源目录"))number=1;
             p.limit=30;draw(p);a.body.scrollTo(0,0);
+        });
+    }
+    private void chooseTag(Page p){
+        TreeSet<String> values=new TreeSet<>();
+        for(Film f:p.map.values())values.addAll(tags(f));
+        List<String> names=new ArrayList<>(values);names.add(0,"全部类型");
+        a.choices("按类型筛选",names.toArray(new String[0]),Math.max(0,names.indexOf(tag)),n->{
+            tag=n==0?"":names.get(n);number=1;p.limit=30;draw(p);a.body.scrollTo(0,0);
         });
     }
     private void step(int n){number=n;a.show(4);}
@@ -246,29 +342,35 @@ final class Discovery {
         a.rule(sheet.content,20);
         sheet.row("地区",region.isEmpty()?"全部":region,()->choose(page,true));
         sheet.row("年代",decade.isEmpty()?"全部":decade,()->choose(page,false));
-        if(!region.isEmpty()||!decade.isEmpty())sheet.row("清除筛选","",()->{
-            region=decade="";if(genre.equals("精选"))number=1;
+        if(genre.equals("片源目录"))sheet.row("类型",tag.isEmpty()?"全部":tag,()->chooseTag(page));
+        if(!region.isEmpty()||!decade.isEmpty()||!tag.isEmpty())sheet.row("清除筛选","",()->{
+            region=decade=tag="";if(genre.equals("精选")||genre.equals("片源目录"))number=1;
             page.limit=30;draw(page);a.body.scrollTo(0,0);
         });
         sheet.show();
     }
     private void genres(){
-        List<String> titles=new ArrayList<>(Arrays.asList(genres));
+        List<String> titles=new ArrayList<>();
+        if(hasIndexed())titles.add("片源目录");
+        if(!onlyIndexed())titles.addAll(Arrays.asList(genres));
         if(!featured.isEmpty())titles.add(0,"精选");
         a.choices("电影类型",titles.toArray(new String[0]),titles.indexOf(genre),n->{
             if(!genre.equals(titles.get(n))){
-                genre=titles.get(n);number=1;region=decade="";a.show(4);
+                genre=titles.get(n);number=1;region=decade=tag="";a.show(4);
             }
         });
     }
     private void draw(Page p){
         grid.removeAllViews();
         List<Film> visible=new ArrayList<>();
-        for(Film f:p.map.values())if((region.isEmpty()||region.equals(region(f)))&&(decade.isEmpty()||decade.equals(decade(f))))visible.add(f);
-        if(genre.equals("精选")){
-            p.max=Math.max(1,(visible.size()+29)/30);
-            number=Math.min(number,p.max);
-            visible=visible.subList((number-1)*30,Math.min(number*30,visible.size()));
+        for(Film f:directorySelection(p.map.values(),region,decade,tag))
+            if(!genre.equals("精选")||supported(f))visible.add(f);
+        if(genre.equals("精选")||genre.equals("片源目录")){
+            if(p.settled()){
+                p.max=Math.max(1,(visible.size()+29)/30);
+                number=Math.min(number,p.max);
+                visible=directoryPage(visible,number);
+            }else visible.clear();
         }else visible.sort(Comparator.comparing((Film f)->f.poster.isEmpty()).thenComparingInt(f->-f.sources.size()));
         int edge=a.margin();
         LinearLayout bar=a.add(grid,a.pad(a.row(),a.material?edge:edge-4,0,a.material?edge:4,0),F,W);
@@ -277,7 +379,7 @@ final class Discovery {
         TextView type=a.add(filters,a.iconText("down",genre,a.PAPER,17,true,this::genres),W,52);
         type.setContentDescription("类型，"+genre);
         a.gap(filters,10);
-        boolean filtered=!region.isEmpty()||!decade.isEmpty();
+        boolean filtered=!region.isEmpty()||!decade.isEmpty()||!tag.isEmpty();
         TextView refine=a.add(filters,a.iconText("filter","筛选",filtered?a.RED:a.DIM,14,false,()->filters(p)),0,52,1);
         refine.setGravity(LEFT|VC);refine.setContentDescription("筛选电影，画质、随片字幕、弹幕索引、海外有声轨、地区和年代");
         if(a.width()<350||a.getResources().getConfiguration().fontScale>1.12f)refine.setText("");
@@ -293,7 +395,7 @@ final class Discovery {
             progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(a.RED));
         }
         String state=p.settled()?"本页 "+visible.size()+" 部":"正在载入  "+p.done+" / "+p.total;
-        a.add(grid,a.pad(a.text(Film.join(region,decade,state),13,filtered?a.RED:a.DIM,false),edge,10,edge,17),F,W);
+        a.add(grid,a.pad(a.text(Film.join(region,decade,tag,state),13,filtered?a.RED:a.DIM,false),edge,10,edge,17),F,W);
         int cols=LayoutSpec.columns(a.width()),gap=LayoutSpec.gutter(a.width());
         int w=LayoutSpec.poster(a.width()),h=Math.round(w*1.45f);
         LinearLayout row=null;
@@ -342,7 +444,7 @@ final class Discovery {
         for(int i=0;i<a.providers.length();i++){
             JSONObject rule=a.providers.optJSONObject(i);
             resolving.add(a.searches.submit(()->{
-                if(!enabled())return;
+                if(!enabled()||id!=resolveId||Thread.currentThread().isInterrupted())return;
                 try{
                     new Find(rule,target.title+" "+target.year,wanted).resolve(target,f->a.ui.post(()->{
                         if(id==resolveId&&a.foreground&&enabled())a.engine.addVerified(f);
@@ -380,6 +482,7 @@ final class Discovery {
         for(int i=0;i<count;i++){
             JSONObject rule=ordered.get(i);
             resolving.add(a.searches.submit(()->{
+                if(!enabled()||id!=resolveId||Thread.currentThread().isInterrupted())return;
                 try{
                     new Find(rule,terms,wanted).resolve(target,f->a.ui.post(()->{
                         if(id!=resolveId||a.isDestroyed())return;

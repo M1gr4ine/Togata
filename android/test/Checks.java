@@ -472,6 +472,118 @@ public final class Checks {
         System.out.println("PASS subtitle host and movie boundaries, language selection, translation payload, response shape and private text");
     }
     static void unit()throws Exception{
+        String sonyEndpoint="https://suoniapi.com/api.php/provide/vod";
+        String sonyImage="https://snzypic.vip/upload/vod/20261201-2/0123456789abcdef0123456789abcdef.jpg";
+        ok(Find.indexedPoster(sonyEndpoint,sonyImage).equals(sonyImage));
+        for(String bad:new String[]{sonyImage+"?track=1",sonyImage.replace("https:","http:"),
+                sonyImage.replace("snzypic.vip","127.0.0.1"),sonyImage.replace("/upload/vod/","/other/"),
+                sonyImage.replace("snzypic.vip","snzypic.vip:443"),sonyImage.replace("abcdef","ABCDEF")})
+            ok(Find.indexedPoster(sonyEndpoint,bad).isEmpty());
+        ok(Find.indexedPoster("https://cj.yayazy.net/api.php/provide/vod",sonyImage).isEmpty());
+        JSONArray artIndex=new JSONArray().put(new JSONObject().put("url",sonyEndpoint)
+            .put("films",new JSONArray().put(new JSONObject().put("title","带画面的影片").put("year",2021)
+                .put("ids",new JSONArray().put(11)).put("poster",sonyImage).put("region","法国")
+                .put("genres",new JSONArray().put("剧情").put("喜剧")))));
+        Find.installIndex(artIndex);
+        Film withPoster=new Find(new JSONObject().put("name","索尼").put("url",sonyEndpoint),"").indexedPage(1).films.get(0);
+        ok(withPoster.poster.equals(sonyImage)&&withPoster.data.optString("posterProvider").equals(sonyEndpoint));
+        ok(withPoster.meta().contains("法国")&&withPoster.meta().contains("剧情"));
+        JSONArray index=new JSONArray().put(new JSONObject().put("url","https://one.example/api")
+            .put("films",new JSONArray()
+                .put(new JSONObject().put("title","测试影片").put("year",2021)
+                    .put("ids",new JSONArray().put(13).put(14).put("bad")))
+                .put(new JSONObject().put("title","测试影片").put("year",2019)
+                    .put("ids",new JSONArray().put(20)))
+                .put(new JSONObject().put("title","测试影片续集").put("year",2021)
+                    .put("ids",new JSONArray().put(30)))));
+        Find.installIndex(index);
+        ok(Find.indexedIds("https://two.example/api","测试影片",2021,Collections.emptySet()).isEmpty());
+        ok(Find.indexedIds("https://one.example/api","测试影片",2020,Collections.emptySet()).isEmpty());
+        Map<String,Find.IndexedFilm> indexed=Find.indexedIds("https://one.example/api","测试影片",2021,Collections.singleton("13"));
+        ok(indexed.size()==2&&indexed.keySet().iterator().next().equals("14")&&indexed.get("14").year==2021);
+        MovieQuery indexQuery=new MovieQuery("测试影片 2021");
+        Film exactIndex=new Film(new JSONObject().put("title","测试影片").put("year",2021));
+        Film wrongYear=new Film(new JSONObject().put("title","测试影片").put("year",2019));
+        Film wrongTitle=new Film(new JSONObject().put("title","其他影片").put("year",2021));
+        ok(Find.indexedMatch(exactIndex,indexed.get("14"),indexQuery));
+        ok(!Find.indexedMatch(wrongYear,indexed.get("14"),indexQuery));
+        ok(!Find.indexedMatch(wrongTitle,indexed.get("14"),indexQuery));
+        ok(Find.indexedIds("https://one.example/api","测试影片",0,Collections.emptySet()).size()==4);
+        ok(Find.indexedIds("https://one.example/api","测试",2021,Collections.emptySet()).size()==3);
+        ok(Find.indexedIds("https://one.example/api","测",2021,Collections.emptySet()).isEmpty());
+        List<String> requests=new ArrayList<>();
+        JSONObject sourceRule=new JSONObject().put("name","样例").put("url","https://one.example/api");
+        Find.Request mock=params->{
+            requests.add(params);
+            if(!params.equals("detail&ids=13,14,30"))throw new AssertionError("unexpected request "+params);
+            JSONArray rows=new JSONArray()
+                .put(new JSONObject().put("vod_id",13).put("vod_name","测试影片").put("vod_year",2021)
+                    .put("type_name","剧情片").put("vod_play_url","https://video.example.org/movie.m3u8"))
+                .put(new JSONObject().put("vod_id",14).put("vod_name","测试影片").put("vod_year",2019)
+                    .put("type_name","剧情片").put("vod_play_url","https://video.example.org/other.m3u8"));
+            return new JSONObject().put("code",1).put("list",rows);
+        };
+        List<Film> found=new Find(sourceRule,"测试影片 2021",Quality.HD,mock).lookup();
+        ok(requests.equals(Collections.singletonList("detail&ids=13,14,30"))&&found.size()==1&&found.get(0).year==2021);
+        requests.clear();
+        ok(new Find(sourceRule,"完全没有此片",Quality.HD,mock).lookup().isEmpty()&&requests.isEmpty());
+        ok(new Find(sourceRule,"测试影片 2020",Quality.HD,mock).lookup().isEmpty()&&requests.isEmpty());
+        Find.Request standard=params->{requests.add(params);return new JSONObject().put("code",1).put("list",new JSONArray());};
+        JSONObject ordinary=new JSONObject().put("name","普通站").put("url","https://two.example/api");
+        ok(new Find(ordinary,"hello",Quality.HD,standard).lookup().isEmpty());
+        ok(requests.equals(Collections.singletonList("detail&pg=1&wd=hello")));
+        requests.clear();
+        Find indexedFeed=new Find(sourceRule,"",Quality.HD,mock);
+        Find.Listing directory=indexedFeed.indexedPage(1);
+        ok(requests.isEmpty()&&directory.pages==1&&directory.films.size()==3);
+        ok(directory.films.stream().allMatch(Film::pending));
+        Find.installIndex(new JSONArray());
+        JSONObject missingRule=new JSONObject(sourceRule.toString()).put("indexCategory","4K电影");
+        ok(new Find(missingRule,"测试影片 2021",Quality.HD,mock).lookup().isEmpty()&&requests.isEmpty());
+        ok(new Find(missingRule,"",Quality.HD,mock).indexedPage(1).films.isEmpty()&&requests.isEmpty());
+        Find.installIndex(json("site-index"));
+        JSONArray rulesForDirectory=new JSONArray(),allRules=json("sources");
+        JSONArray sonyOnly=new JSONArray();
+        for(int i=0;i<allRules.length();i++){
+            JSONObject r=allRules.getJSONObject(i);
+            if(!r.optString("indexCategory").isEmpty())rulesForDirectory.put(r);
+            if(r.optString("name").equals("索尼资源"))sonyOnly.put(r);
+        }
+        ok(sonyOnly.length()==1);
+        List<Film> localMatch=Find.indexSuggestions(sonyOnly,"10号舱里的女人",9);
+        ok(!localMatch.isEmpty()&&localMatch.get(0).title.equals("10号舱里的女人")
+            &&localMatch.get(0).year==2025&&localMatch.get(0).pending()&&localMatch.get(0).sources.isEmpty());
+        JSONObject resolvedData=new JSONObject(localMatch.get(0).data.toString()).put("pending",false)
+            .put("sources",new JSONArray().put(new JSONObject().put("url","https://video.example.org/film.mp4")
+                .put("community",true).put("verifiedAt",System.currentTimeMillis()).put("width",1920).put("height",1080)));
+        Film mergedResult=localMatch.get(0).merge(new Film(resolvedData));
+        ok(!mergedResult.pending()&&mergedResult.sources.size()==1&&mergedResult.title.equals(localMatch.get(0).title));
+        ok(Find.indexSuggestions(sonyOnly,"10号",9).stream().anyMatch(f->f.title.equals("10号舱里的女人")));
+        ok(Find.indexSuggestions(sonyOnly,"10号舱里的女人 2024",9).isEmpty());
+        ok(Find.indexSuggestions(new JSONArray(),"10号舱里的女人",9).isEmpty());
+        ok(Find.indexSuggestions(sonyOnly,"http://private.example",9).isEmpty());
+        ok(Find.indexSuggestions(sonyOnly,"人",9).size()<=9);
+        List<Film> directoryAll=Find.indexedDirectory(rulesForDirectory);
+        ok(MovieQuery.safe("F1：狂飙飞车")&&MovieQuery.safe("Duki：来自世界尽头的说唱天王"));
+        ok(!MovieQuery.safe("http:中文")&&!MovieQuery.safe("file:中文")&&!MovieQuery.safe("magnet:中文"));
+        if(directoryAll.size()!=638){
+            Set<String> raw=new LinkedHashSet<>(),actual=new HashSet<>();
+            JSONArray sites=json("site-index");
+            for(int i=0;i<sites.length();i++){
+                JSONArray list=sites.getJSONObject(i).getJSONArray("films");
+                for(int j=0;j<list.length();j++){
+                    JSONObject f=list.getJSONObject(j);raw.add(Film.norm(f.optString("title"))+":"+f.optInt("year"));
+                }
+            }
+            for(Film f:directoryAll)actual.add(f.key());
+            raw.removeAll(actual);
+            throw new AssertionError("directory size "+directoryAll.size()+" missing "+raw);
+        }
+        ok(true);
+        Set<String> directoryKeys=new HashSet<>();
+        for(Film f:directoryAll)ok(directoryKeys.add(f.key()));
+        ok(directoryAll.stream().filter(f->f.titleKey.equals(Film.norm("爱+战争"))).count()==1);
+        Find.installIndex(new JSONArray());
         grades();translation();
         hlsText();
         timedMedia();

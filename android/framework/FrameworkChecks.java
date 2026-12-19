@@ -38,7 +38,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.4.0",pkg.versionName);assertEquals(8,pkg.versionCode);
+        assertEquals("1.5.0",pkg.versionName);assertEquals(9,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));
@@ -70,7 +70,192 @@ public class FrameworkChecks {
         }
         return null;
     }
+    private static void collectChecks(View v,List<android.widget.CheckBox> found){
+        if(v instanceof android.widget.CheckBox)found.add((android.widget.CheckBox)v);
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++)collectChecks(group.getChildAt(i),found);
+        }
+    }
+    private static TextView named(View v,String label){
+        if(v instanceof TextView&&label.equals(((TextView)v).getText().toString()))return (TextView)v;
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++){
+                TextView result=named(group.getChildAt(i),label);if(result!=null)return result;
+            }
+        }
+        return null;
+    }
     @Test public void lifecycleAndPreferences()throws Exception {
+        // A new install must not contact any source until the user confirms.
+        prefs.edit().clear().commit();
+        ActivityController<MainActivity> selection=Robolectric.buildActivity(MainActivity.class);
+        MainActivity first=selection.create().start().resume().get();
+        assertEquals(0,first.providers.length());
+        assertFalse(first.discovery.enabled());
+        JSONObject firstRule=first.availableProviders.getJSONObject(0);
+        JSONObject secondRule=first.availableProviders.getJSONObject(1);
+        assertNotEquals(MainActivity.sourceKey(firstRule),MainActivity.sourceKey(secondRule));
+        assertEquals("自定义站",MainActivity.rule("自定义站","https://cinema.example.org/api.php/provide/vod").getString("name"));
+        for(String bad:new String[]{"http://cinema.example.org/api","https://127.0.0.1/api",
+            "https://cinema.example.org/api?token=secret","https://alice@cinema.example.org/api"}){
+            try{MainActivity.rule("站点",bad);fail("invalid source accepted");}catch(java.io.IOException expected){}
+        }
+        first.chooseSources();
+        android.app.Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertNotNull(dialog);assertTrue(dialog.isShowing());
+        List<android.widget.CheckBox> checks=new ArrayList<>();
+        collectChecks(dialog.getWindow().getDecorView(),checks);
+        assertEquals(first.availableProviders.length(),checks.size());
+        assertTrue(checks.get(0).isChecked());assertTrue(checks.get(1).isChecked());
+        int sony=-1;
+        for(int i=0;i<first.availableProviders.length();i++)
+            if(first.availableProviders.getJSONObject(i).optString("name").equals("索尼资源"))sony=i;
+        if(sony>=0&&Find.indexedCount(first.availableProviders.getJSONObject(sony).optString("url"))>0){
+            assertTrue(checks.get(sony).isChecked());assertFalse(checks.get(2).isChecked());
+            assertNotNull(named(dialog.getWindow().getDecorView(),"索尼资源 · "+
+                Find.indexedCount(first.availableProviders.getJSONObject(sony).optString("url"))+" 部"));
+        }else assertTrue(checks.get(2).isChecked());
+        if(!first.nasaCatalog.isEmpty())assertNotNull(named(dialog.getWindow().getDecorView(),
+            "NASA 影像馆 · "+first.nasaCatalog.size()+" 部 · 4K · 英文 CC"));
+        TextView clear=named(dialog.getWindow().getDecorView(),"清空");
+        TextView all=named(dialog.getWindow().getDecorView(),"全选");
+        TextView recommended=named(dialog.getWindow().getDecorView(),"推荐");
+        assertNotNull(clear);assertNotNull(all);assertNotNull(recommended);
+        assertTrue(clear.performClick());assertNotNull(named(dialog.getWindow().getDecorView(),"已选 0 / "+checks.size()));
+        assertTrue(all.performClick());assertNotNull(named(dialog.getWindow().getDecorView(),"已选 "+checks.size()+" / "+checks.size()));
+        assertTrue(recommended.performClick());assertNotNull(named(dialog.getWindow().getDecorView(),"已选 3 / "+checks.size()));
+        assertTrue(checks.get(0).isChecked());
+        for(int i=1;i<checks.size();i++)checks.get(i).setChecked(false);
+        TextView confirm=named(dialog.getWindow().getDecorView(),"完成选择");assertNotNull(confirm);
+        View footer=(View)confirm.getParent();assertTrue(footer.getParent() instanceof LinearLayout);
+        assertTrue(((LinearLayout)footer.getParent()).getChildAt(0) instanceof android.widget.ScrollView);
+        assertTrue(confirm.performClick());
+        assertEquals(1,first.providers.length());
+        assertEquals(firstRule.getString("url"),first.providers.getJSONObject(0).getString("url"));
+        assertTrue(first.discovery.enabled());
+        for(int wait=0;wait<120&&first.discovery.loadingTitles;wait++){
+            Thread.sleep(25);org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+        assertFalse(first.discovery.loadingTitles);
+        assertEquals(1562,first.discovery.featured.size());assertEquals(1562,first.discovery.curated.map.size());
+        first.discovery.clearSources();
+        assertEquals(1562,first.discovery.featured.size());assertEquals(1562,first.discovery.curated.map.size());
+        Film official=null;
+        for(Film candidate:first.nasaCatalog)if(candidate.poster.startsWith("https://")){official=candidate;break;}
+        if(official!=null){
+            JSONObject nasaSource=null;
+            for(int i=0;i<first.availableProviders.length();i++){
+                JSONObject r=first.availableProviders.getJSONObject(i);
+                if("nasa".equals(r.optString("type")))nasaSource=r;
+            }
+            assertNotNull(nasaSource);
+            assertFalse(first.posterAllowed(official,official.poster));
+            prefs.edit().putStringSet("sourcesSelected",Collections.singleton(MainActivity.sourceKey(nasaSource))).commit();
+            first.refreshProviders();assertEquals(0,first.providers.length());
+            assertTrue(first.posterAllowed(official,official.poster));
+            prefs.edit().putStringSet("sourcesSelected",Collections.singleton(MainActivity.sourceKey(firstRule))).commit();
+            first.refreshProviders();assertFalse(first.posterAllowed(official,official.poster));
+        }
+        Film nasa=new Film(new JSONObject(first.catalog.get(0).data.toString())
+            .put("id","modern:svs-test").put("title","NASA 样片"),true);
+        JSONObject nasaRule=new JSONObject().put("name","NASA 影像馆")
+            .put("url","https://science.nasa.gov/svs/").put("type","nasa");
+        first.nasaCatalog.add(nasa);first.availableProviders.put(nasaRule);
+        assertFalse(first.catalog.contains(nasa));
+        Set<String> selected=new HashSet<>(prefs.getStringSet("sourcesSelected",Collections.emptySet()));
+        selected.add(MainActivity.sourceKey(nasaRule));
+        prefs.edit().putStringSet("sourcesSelected",selected).commit();first.refreshProviders();
+        assertTrue(first.catalog.contains(nasa));assertEquals(1,first.providers.length());
+        assertTrue(Quality.shelves(first.catalog).values().stream().anyMatch(f->f.contains(nasa)));
+        selected.remove(MainActivity.sourceKey(nasaRule));
+        prefs.edit().putStringSet("sourcesSelected",selected).commit();first.refreshProviders();
+        assertFalse(first.catalog.contains(nasa));
+        Set<String> indexOnly=new HashSet<>();
+        for(int i=0;i<first.availableProviders.length();i++){
+            JSONObject rule=first.availableProviders.getJSONObject(i);
+            if(!rule.optString("indexCategory").isEmpty())indexOnly.add(MainActivity.sourceKey(rule));
+        }
+        if(!indexOnly.isEmpty()){
+            prefs.edit().putStringSet("sourcesSelected",indexOnly).commit();first.refreshProviders();
+            assertTrue(first.discovery.onlyIndexed());
+            List<Film> merged=Find.indexedDirectory(first.providers);
+            assertEquals(638,merged.size());
+            Set<String> allKeys=new HashSet<>();for(Film f:merged)assertTrue(allKeys.add(f.key()));
+            Set<String> pages=new HashSet<>();
+            for(int p=1;p<=(merged.size()+29)/30;p++)
+                for(Film f:Discovery.directoryPage(merged,p))assertTrue(pages.add(f.key()));
+            assertEquals(allKeys,pages);
+            List<Film> usa=Discovery.directorySelection(merged,"美国","","");
+            List<Film> drama=Discovery.directorySelection(merged,"","","剧情");
+            assertFalse(usa.isEmpty());assertFalse(drama.isEmpty());
+            for(Film f:usa)
+                assertTrue(Arrays.asList(f.region.split("[,，/、 ]+")).contains("美国"));
+            for(Film f:drama)
+                assertTrue(f.data.getJSONArray("genres").toString().contains("剧情"));
+            for(int i=0;i<first.providers.length();i++)
+                assertFalse(new Find(first.providers.getJSONObject(i),"").indexedPage(1).films.isEmpty());
+            Film present=new Find(first.providers.getJSONObject(0),"").indexedPage(1).films.get(0);
+            assertTrue(first.discovery.supported(present));
+            Film absent=new Film(new JSONObject().put("title","绝不会命中的影片名称").put("year",2021));
+            assertFalse(first.discovery.supported(absent));
+            JSONObject removed=first.providers.getJSONObject(0);
+            String art="https://images.example.org/poster.jpg";
+            Film owned=new Film(new JSONObject().put("id","web:checked").put("title","站点海报")
+                .put("year",2021).put("pending",true).put("poster",art)
+                .put("posterProvider",removed.getString("url")).put("sources",new JSONArray()));
+            assertTrue(first.posterAllowed(owned,art));
+            Set<String> remaining=new HashSet<>(indexOnly);remaining.remove(MainActivity.sourceKey(removed));
+            prefs.edit().putStringSet("sourcesSelected",remaining).commit();first.refreshProviders();
+            assertFalse(first.posterAllowed(owned.bookmark(),art));
+            Film legacy=new Film(new JSONObject(owned.data.toString()).put("posterProvider",""));
+            assertFalse(first.posterAllowed(legacy,art));
+            prefs.edit().putStringSet("sourcesSelected",indexOnly).commit();first.refreshProviders();
+            first.show(4);assertEquals("片源目录",first.discovery.genre);
+            JSONObject sonyRule=null;
+            for(int i=0;i<first.availableProviders.length();i++){
+                JSONObject r=first.availableProviders.getJSONObject(i);
+                if(r.optString("name").equals("索尼资源"))sonyRule=r;
+            }
+            assertNotNull(sonyRule);
+            prefs.edit().putStringSet("sourcesSelected",Collections.singleton(MainActivity.sourceKey(sonyRule))).commit();
+            first.refreshProviders();Net.pause();
+            try{
+                first.show(3);first.field.setText("10号舱里的女人");
+                org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200));
+                String key=Film.norm("10号舱里的女人")+":2025";
+                assertTrue(first.results.containsKey(key));assertTrue(first.results.get(key).pending());
+                first.search();assertTrue(first.results.containsKey(key));assertTrue(first.results.get(key).pending());
+                first.cancelSearch();
+                prefs.edit().putBoolean("online",false).commit();first.refreshProviders();
+                first.field.setText("10号");
+                org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200));
+                assertFalse(first.results.containsKey(key));
+            }finally{Net.resume();}
+            prefs.edit().putBoolean("online",true).putStringSet("sourcesSelected",indexOnly).commit();first.refreshProviders();
+        }
+        prefs.edit().putBoolean("online",false).commit();first.refreshProviders();
+        assertEquals(0,first.providers.length());assertFalse(first.discovery.enabled());
+        first.show(3);first.field.setText("充能");first.search();
+        assertEquals("充能",first.query);assertFalse(first.results.isEmpty());
+        first.chooseSources();android.app.Dialog fromSearch=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertTrue(named(fromSearch.getWindow().getDecorView(),"清空").performClick());
+        assertTrue(named(fromSearch.getWindow().getDecorView(),"完成选择").performClick());
+        assertEquals("充能",first.query);assertFalse(first.results.isEmpty());assertEquals(0,first.providers.length());
+        selection.destroy();
+        // Upgrading retains the former seven source choices without auto-enabling new ones.
+        prefs.edit().clear().putBoolean("online",true).putBoolean("warm",false).commit();
+        ActivityController<MainActivity> oldInstall=Robolectric.buildActivity(MainActivity.class);
+        MainActivity oldApp=oldInstall.create().start().resume().get();
+        assertEquals(0,oldApp.providers.length());
+        oldApp.chooseSources();
+        android.app.Dialog oldDialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        List<android.widget.CheckBox> oldChecks=new ArrayList<>();
+        collectChecks(oldDialog.getWindow().getDecorView(),oldChecks);
+        for(int i=0;i<oldChecks.size();i++)assertEquals(i<7,oldChecks.get(i).isChecked());
+        oldDialog.dismiss();oldInstall.destroy();
+        prefs.edit().clear().putBoolean("online",false).putBoolean("warm",false).commit();
         for(String old:new String[]{"glass","paper","material","editorial"}){
             prefs.edit().putString("appearance",old).commit();
             ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class);
@@ -115,7 +300,7 @@ public class FrameworkChecks {
                     }
                 }
                 assertTrue(new JSONArray(a.asset("discover.json")).length()>0);
-                assertTrue(a.providers.length()>0);
+                assertTrue(a.availableProviders.length()>0);assertEquals(0,a.providers.length());
                 assertFalse(a.discovery.enabled());assertNull(a.engine.player);
                 String resolved=old.equals("material")?"material":"editorial";
                 assertEquals(resolved,a.design.id);assertEquals(resolved,prefs.getString("appearance",""));
@@ -368,7 +553,9 @@ public class FrameworkChecks {
         MainActivity a=controller.create().get();
         Playback e=a.engine;
         try{
-            prefs.edit().putBoolean("online",true).commit();
+            prefs.edit().putBoolean("online",true).putBoolean("sourcesChosen",true)
+                .putStringSet("sourcesSelected",Collections.singleton(MainActivity.sourceKey(a.availableProviders.getJSONObject(0)))).commit();
+            a.refreshProviders();
             long[] landed={-1},duration={6600000L};boolean[] running={false};
             Class<?> type=androidx.media3.exoplayer.ExoPlayer.class;
             e.player=(androidx.media3.exoplayer.ExoPlayer)java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(),

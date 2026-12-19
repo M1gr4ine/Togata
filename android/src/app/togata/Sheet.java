@@ -39,6 +39,21 @@ final class Sheet {
         ScrollView scroll=new ScrollView(a);scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content,new ScrollView.LayoutParams(F,W));present(scroll);
     }
+    // A scrolling body with a persistent action area for long forms.
+    void showFixed(View footer){
+        LinearLayout container=a.col();
+        container.setBackground(a.material?a.shape(a.SURFACE,25):a.shape(a.SURFACE,0));
+        ScrollView scroll=new ScrollView(a);scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(content,new ScrollView.LayoutParams(F,W));
+        container.addView(scroll,new LinearLayout.LayoutParams(F,0,1));
+        container.addView(footer,new LinearLayout.LayoutParams(F,W));
+        dialog.setContentView(container);dialog.show();
+        int inset=a.material?12:0;
+        dialog.getWindow().setLayout(a.dp(Math.min(554,a.width()-2*inset)),
+            a.dp(Math.max(220,Math.min(700,a.height()-2*inset-16))));
+        WindowManager.LayoutParams p=dialog.getWindow().getAttributes();p.y=a.dp(inset);
+        dialog.getWindow().setAttributes(p);
+    }
     private void present(View root){
         dialog.setContentView(root);dialog.show();
         int inset=a.material?12:0;

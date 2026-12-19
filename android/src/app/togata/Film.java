@@ -8,7 +8,8 @@ import java.util.regex.*;
 final class MovieQuery {
     private static final Pattern YEAR=Pattern.compile("^(.+?)(?:\\s+([12]\\d{3})|[（(\\[【]\\s*([12]\\d{3})\\s*[）)\\]】])$");
     private static final Pattern PRIVATE=Pattern.compile(
-        "[/\\\\@\\p{Cc}]|\\b[A-Za-z]:|(?:^|\\s)[A-Za-z][A-Za-z0-9+.-]{1,20}:(?!\\s)|"+
+        "[/\\\\@\\p{Cc}]|\\b[A-Za-z]:|(?:^|\\s)(?:https?|ftp|file|magnet|mailto|data|javascript):|"+
+        "(?:^|\\s)[A-Za-z][A-Za-z0-9+.-]{1,20}:(?!\\s|\\p{IsHan})|"+
         "(?:^|\\s)(?:localhost\\b|\\d{1,3}(?:\\.\\d{1,3}){3}\\b)|"+
         "[\\p{L}\\d-]+\\.(?:[a-z]{2,24}|公司|中国|网络)(?:$|[^a-z])",Pattern.CASE_INSENSITIVE);
     static boolean safe(String input){
@@ -48,7 +49,7 @@ final class MovieQuery {
 final class Film {
     private static final Pattern SKIP=Pattern.compile("[^\\p{L}\\p{N}]");
     final String titleKey,altKey,lookup;
-    final String id, title, alt, director, about, genres, poster, backdrop, credit;
+    final String id, title, alt, director, about, genres, region, poster, backdrop, credit;
     final int year, seconds;
     final List<Source> sources = new ArrayList<>();
     final List<Source> subtitles = new ArrayList<>();
@@ -61,6 +62,7 @@ final class Film {
         id=o.optString("id"); title=o.optString("title"); alt=o.optString("originalTitle");
         director=o.optString("director"); year=o.optInt("year"); seconds=o.optInt("durationSeconds");
         about=o.optString("description"); credit=o.optString("credit");
+        region=o.optString("region");
         poster=o.optString("poster"); backdrop=o.optString("backdrop",poster);
         JSONArray a=o.optJSONArray("genres");
         String g="";
@@ -101,13 +103,15 @@ final class Film {
         try{
             JSONObject copy=new JSONObject(data.toString());
             for(String k:new String[]{"poster","backdrop","director","description","originalTitle","region","genres"})
-                if(seed.data.has(k)&&!seed.data.optString(k).isEmpty()&&!seed.data.optString(k).equals("[]"))
+                if(seed.data.has(k)&&!seed.data.optString(k).isEmpty()&&!seed.data.optString(k).equals("[]")){
                     copy.put(k,seed.data.get(k));
+                    if(k.equals("poster"))copy.put("posterProvider",seed.data.optString("posterProvider"));
+                }
             return new Film(copy);
         }catch(JSONException ex){return this;}
     }
     String key(){return year>0 ? titleKey+":"+year : id;}
-    String meta(){return join(year>0?""+year:"",seconds>0?Math.max(1,Math.round(seconds/60f))+" 分钟":"",genres);}
+    String meta(){return join(year>0?""+year:"",seconds>0?Math.max(1,Math.round(seconds/60f))+" 分钟":"",region,genres);}
     static String join(String... items){
         StringJoiner j=new StringJoiner("  ·  ");
         for(String v:items)if(v!=null&&!v.trim().isEmpty())j.add(v);
@@ -139,8 +143,11 @@ final class Film {
                 if(!base.online()&&s.community()&&!Source.sameCut(base.seconds,s.duration(0)))continue;
                 if(base.sources.stream().noneMatch(t->t.key().equals(s.key())||t.conflicts(s)))list.put(s.data);
             }
-            for(String p:new String[]{"poster","description","director","originalTitle"})
-                if(merged.optString(p).isEmpty())merged.put(p,add.data.optString(p));
+            for(String p:new String[]{"poster","description","director","originalTitle","region","genres"})
+                if(merged.optString(p).isEmpty()||p.equals("genres")&&merged.optString(p).equals("[]")){
+                    if(add.data.has(p))merged.put(p,add.data.get(p));
+                    if(p.equals("poster"))merged.put("posterProvider",add.data.optString("posterProvider"));
+                }
             return new Film(merged);
         }catch(JSONException ex){return base;}
     }
