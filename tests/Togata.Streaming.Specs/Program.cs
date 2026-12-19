@@ -100,7 +100,7 @@ try
     mock.Ultra = File.ReadAllBytes(Path.Combine(dir.FullName, "4k.ts"));
     const string ultra = "https://films.example/uhd";
     HlsInfo actual = await cache.CheckAsync(ultra);
-    Assert(actual.Width == 3840 && actual.Height == 2160 && await cache.PreheatAsync(ultra),
+    Assert(actual.Width == 3840 && actual.Height == 2160 && actual.MasterRevision=="" && await cache.PreheatAsync(ultra),
         "HEVC SPS without master resolution, UHD preheat");
     using var fourK = cache.TryOpen(ultra)!;
     await Run("-i", fourK.Url, "-map", "0:v", "-f", "null", "-");

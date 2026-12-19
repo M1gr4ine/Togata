@@ -26,6 +26,7 @@ internal static class QualityChecks
         var highest = await buffer.CheckAsync(Master);
         check(highest is { Measured:true, Width:3840, Height:1608, DeclaredWidth:3840, DeclaredHeight:2160 }
             && highest.AvailableTiers.SequenceEqual([2160,1440,1080,720])
+            && highest.MeasuredTiers.SequenceEqual([2160])
             && origin.Calls("/main.m3u8") == 1 && origin.Calls("/1440.m3u8") == 0
             && buffer.TryOpen(Master,2160) == null, "auto chooses measured widescreen UHD, advertised alternatives stay cold");
 
@@ -35,7 +36,9 @@ internal static class QualityChecks
             var size = Sizes.Single(s => s.Tier == tier);
             var info = await buffer.CheckAsync(Master,tier);
             check(info.Measured && (info.Width,info.Height) == (size.Width,size.Height) &&
-                info.AvailableTiers.SequenceEqual([2160,1440,1080,720]) && await buffer.PreheatAsync(Master,tier),
+                info.AvailableTiers.SequenceEqual([2160,1440,1080,720]) &&
+                info.MeasuredTiers.SequenceEqual([tier]) && info.MasterRevision==highest.MasterRevision &&
+                await buffer.PreheatAsync(Master,tier),
                 $"measured target and two-part preheat {tier}");
             var stream = buffer.TryOpen(Master,tier) ?? throw new Exception("missing target lease");
             check(stream.Info == info && (previous == null || HlsStream.Find(previous) == null) &&
@@ -54,12 +57,36 @@ internal static class QualityChecks
             origin.Calls("/2160.m3u8") == 2 && buffer.TryOpen(Master,0)?.Info == highest,
             "repeated targets keep independent checks and old auto overload never adopts the last choice");
         await WrongClaims(samples, check);
+        await Revisions(samples, check);
         await Cancellation(samples, check);
         await Invalidation(local, samples, check);
         await OverlappingRetry(check);
         await encode(["-f","lavfi","-i","color=c=navy:size=3840x1280:rate=1","-frames:v","1",
             "-c:v","libx264","-preset","ultrafast","-threads","2","-f","mpegts","wide.ts"]);
         await LargePartChecks.Run(local, samples, File.ReadAllBytes(Path.Combine(folder, "wide.ts")), check);
+    }
+
+    private static async Task Revisions(Dictionary<int,byte[]> samples, Action<bool,string> check)
+    {
+        var origin=new Ladder(samples);
+        using var http=new HttpClient(origin);
+        using var buffer=new HlsBuffer(http);
+        var first=await buffer.CheckAsync(Master,1440);
+        var other=await buffer.CheckAsync(Master,1080);
+        check(first.MasterRevision.Length==64 && first.MasterRevision.All(Uri.IsHexDigit) &&
+              first.MasterRevision==other.MasterRevision,
+            "same root master and text give the same private fingerprint across targets");
+        var signed1=await buffer.CheckAsync(Master+"?sig1",1440);
+        var signed2=await buffer.CheckAsync(Master+"?sig2",1440);
+        check(signed1.MasterRevision!=signed2.MasterRevision && signed1.MasterRevision!=first.MasterRevision,
+            "identical master contents at different signed root URLs cannot share samples");
+        origin.MasterChanged=true;
+        buffer.Forget(Master);
+        var revised=await buffer.CheckAsync(Master,1440);
+        check(first.MasterRevision!=revised.MasterRevision && first.MeasuredTiers.SequenceEqual([1440]),
+            "same root URL with changed master text invalidates prior sample revision");
+        var single=await buffer.CheckAsync(Master+"?unknown",2160);
+        check(single.MasterRevision=="","single-variant master cannot establish multi-rendition revision");
     }
 
     private static async Task WrongClaims(Dictionary<int,byte[]> samples, Action<bool,string> check)
@@ -74,6 +101,7 @@ internal static class QualityChecks
         var missing = await buffer.CheckAsync(Url("inflated"),2160);
         check(missing is { Measured:true, Width:2560, Height:1440 } &&
             missing.AvailableTiers.SequenceEqual([1440,1080,720]) &&
+            missing.MeasuredTiers.SequenceEqual([1440,1080,720]) &&
             buffer.TryOpen(Url("inflated"),2160)?.Captions.Single().Name == "English CC 1440",
             "missing target reports nearest measured variant, its real dimensions and its own captions");
         var swapped = await buffer.CheckAsync(Url("swapped"),1440);
@@ -81,8 +109,12 @@ internal static class QualityChecks
             buffer.TryOpen(Url("swapped"),1440)?.Captions.Single().Name == "English CC 1080",
             "wrong 2K label cannot hide the actual 2K rendition advertised as 1080p");
         var claim = await buffer.CheckAsync(Url("unknown"),2160);
-        check(claim is { Measured:false, Width:3840, Height:2160, DeclaredHeight:2160 },
+        check(claim is { Measured:false, Width:3840, Height:2160, DeclaredHeight:2160 } && claim.MeasuredTiers.Length==0,
             "missing SPS keeps the declaration explicitly unmeasured");
+        var cuts = await buffer.CheckAsync(Url("different"),2160);
+        check(cuts is {Measured:true, Width:2560, Height:1440} &&
+            cuts.MeasuredTiers.SequenceEqual([1440]) && cuts.AvailableTiers.Contains(720),
+            "exclude actual video samples with an incompatible edit duration");
         var under = await buffer.CheckAsync(Url("nores"),1440);
         check(under is { Measured:true, DeclaredWidth:0, DeclaredHeight:0, Width:2560, Height:1440 },
             "resolution-free child playlists are probed for the requested picture");
@@ -192,6 +224,7 @@ internal static class QualityChecks
         public int Calls(string path) => _calls.GetValueOrDefault(path);
         public bool Stall { get; init; }
         public bool Reassigned { get; set; }
+        public bool MasterChanged { get; set; }
         public readonly TaskCompletionSource Warming = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Probing = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -217,7 +250,8 @@ internal static class QualityChecks
             var url = request.RequestUri!;
             string path = url.AbsolutePath;
             _calls.AddOrUpdate(path,1,(_,n)=>n+1);
-            if (path == "/main.m3u8") return Text(MasterText(url.Query));
+            if (path == "/main.m3u8") return Text(MasterText(url.Query.StartsWith("?sig") ? "" : url.Query)
+                +(MasterChanged ? "# changed version\n" : ""));
             int tier = int.Parse(path[1..path.IndexOf('.')]);
             if (path.EndsWith(".vtt")) return Text($"WEBVTT\n\n00:00.000 --> 00:00.500\ntext-{tier}\n");
             if (path.EndsWith(".m3u8"))
@@ -233,12 +267,14 @@ internal static class QualityChecks
                 {
                     ("",2160) when Reassigned => 720,
                     ("?inflated",2160) => 720,
+                    ("?different",2160) => 720,
                     ("?swapped",1440) => 1080,
                     ("?swapped",1080) => 1440,
                     ("?declared" or "?unknown",2160) => 0,
                     _ => tier
                 };
-                return Text($"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{actual}.a.ts\n#EXTINF:1,\n{actual}.b.ts\n#EXT-X-ENDLIST");
+                var duration=url.Query=="?different" && tier==1440 ? 10 : 1;
+                return Text($"#EXTM3U\n#EXT-X-TARGETDURATION:{duration}\n#EXTINF:{duration},\n{actual}.a.ts\n#EXTINF:{duration},\n{actual}.b.ts\n#EXT-X-ENDLIST");
             }
             if (Stall && path == "/720.b.ts")
             {

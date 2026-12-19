@@ -26,6 +26,7 @@ public sealed class Profile
     public QualityMode Quality { get; set; } = QualityMode.Hd;
     public bool QualityPicked { get; set; }
     [JsonIgnore] public bool QualityLocked => QualityPicked && Quality!=QualityMode.Highest;
+    [JsonIgnore] public QualityMode? FilterGrade => QualityLocked ? Quality : null;
     public bool TranslateCaptions { get; set; } = true;
     public bool Warmup { get; set; } = true;
     public bool ShowChineseSubtitles { get; set; } = true;

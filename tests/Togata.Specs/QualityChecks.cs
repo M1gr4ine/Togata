@@ -158,7 +158,8 @@ internal static class QualityChecks
             {
                 1440 => (2560, 1440), 720 => (1280, 536), _ => (3840, 1608)
             };
-            return Task.FromResult(new CheckResult(width, height, 7200, 31, true, [2160, 1440, 720]));
+            return Task.FromResult(new CheckResult(width, height, 7200, 31, true, [2160, 1440, 720],
+                MeasuredTiers: [target==0 ? 2160 : target,720],MasterRevision:"first"));
         });
         async Task<MovieSource> Probe(int target) =>
             (await search.CheckCandidateAsync(Seed, Direct, default, target))!.Sources.Single();
@@ -166,7 +167,8 @@ internal static class QualityChecks
         {
             var source = await Probe(target);
             check(source.KnownSize && source.Verified && source.TargetHeight == target &&
-                source.Rank == (target == 0 ? 2160 : target) && source.AvailableTiers.SequenceEqual([2160, 1440, 720]),
+                source.Rank == (target == 0 ? 2160 : target) && source.AvailableTiers.SequenceEqual([2160, 1440, 720]) &&
+                source.MeasuredTiers.SequenceEqual([target==0 ? 2160 : target,720]) && source.MasterRevision=="first",
                 $"HLS cached rendition retains target and alternatives {target}");
         }
         check(requests.SequenceEqual([2160, 1440, 720, 0]) && provider.Calls == 0,

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -48,6 +49,8 @@ internal static class Manifest
         bool master = lines.Any(x => x.StartsWith("#EXT-X-STREAM-INF:", StringComparison.Ordinal));
         List<CaptionSource>? tracks = null;
         Variant[] variants = master ? Variants(root.Url, lines, out tracks) : [new Variant(root.Url, 0, 0, 0)];
+        string revision = master && variants.Select(v=>v.Url).Distinct().Skip(1).Any()
+            ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.Url.AbsoluteUri + "\0" + root.Text))) : "";
 
         // Probe in order of promise. A master can overstate resolution or list several
         // bitrates for the same tier. Keep the existing ceiling of four prefix probes.
@@ -55,6 +58,7 @@ internal static class Manifest
         var choices = variants.OrderByDescending(v => Score(v.Tier)).ThenByDescending(v => v.Width * v.Height)
             .ThenByDescending(v => v.Bandwidth).DistinctBy(v => v.Url).ToArray();
         var tiers = choices.ToDictionary(v => v.Url, v => v.Tier);
+        var measured = new List<(int Tier, double Duration)>();
         Exception? last = null;
         Asset? best = null;
         (bool Measured, int Score, int Pixels) rank = default;
@@ -72,6 +76,7 @@ internal static class Manifest
                 var actual = prefix.Dimensions;
                 var (width, height) = actual ?? (variant.Width, variant.Height);
                 int tier = tiers[variant.Url] = VideoQuality.Tier(width, height);
+                if (actual.HasValue && tier > 0) measured.Add((tier, list.Duration));
                 var candidate = (actual.HasValue, Score(tier), width * height);
                 if (best != null && candidate.CompareTo(rank) <= 0) continue;
                 // If the first playable rendition missed the target, don't let a
@@ -101,7 +106,11 @@ internal static class Manifest
         return best with { Info = best.Info with
         {
             LatencyMs = (int)(Environment.TickCount64 - start),
-            AvailableTiers = tiers.Values.Where(t => t > 0).Distinct().OrderDescending().ToArray()
+            AvailableTiers = tiers.Values.Where(t => t > 0).Distinct().OrderDescending().ToArray(),
+            MeasuredTiers = measured.Where(t => Math.Abs(t.Duration - best.Info.DurationSeconds) <=
+                Math.Clamp(best.Info.DurationSeconds / 1000, 3, 12))
+                .Select(t => t.Tier).Distinct().OrderDescending().ToArray(),
+            MasterRevision = revision
         }};
     }
 

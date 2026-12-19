@@ -14,6 +14,7 @@ void Check(bool condition, string label)
 
 await Mp4Checks.Run(Check);
 await QualityChecks.Run(Check);
+GradeFilterChecks.Run(Check);
 await SiteChecks.Run(Check);
 await Togata.App.PlayerPane.RunQualityChecks(Check);
 var folder = Path.GetFullPath("content");

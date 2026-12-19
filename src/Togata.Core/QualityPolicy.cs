@@ -31,8 +31,47 @@ public static class QualityPolicy
     public static bool CanTry(this QualityMode mode, MovieSource source) =>
         mode.Matches(source) || source.IsHls && source.TargetHeight!=mode.Target() && source.AvailableTiers.Contains(mode.Target());
 
+    // A declaration in a manifest may help us find a variant, never advertise it.
+    private static IEnumerable<int> Observed(MovieSource s)
+    {
+        if (!s.KnownSize) yield break;
+        if (s.Rank>0) yield return s.Rank;
+        if (s.Verified && s.IsHls)
+            foreach (var tier in s.MasterRevision.Length>0?s.MeasuredTiers.Concat(s.RelatedTiers):s.MeasuredTiers) if (tier>0) yield return tier;
+    }
+
     public static string Available(IEnumerable<MovieSource> sources) =>
-        string.Join(" / ",sources.Where(s=>s.KnownSize).Select(s=>s.Rank).Where(t=>t>0).Distinct().OrderDescending().Select(Name));
+        string.Join(" / ",sources.SelectMany(Observed).Distinct().OrderDescending().Select(Name));
+
+    private static bool Eligible(Film film, MovieSource s) =>
+        !film.Indexed && s.Url.Length>0 && s.KnownSize && (film.Origin!=Origin.Community || s.Verified) &&
+        Catalog.SameCut(film.DurationSeconds,s.DurationSeconds);
+
+    // Callers pass only routes enabled for the current profile. Do not trim the
+    // film to the selected grade: the rest of its badges and tracks stay useful.
+    public static int[] VerifiedGrades(Film film, IEnumerable<MovieSource> active) =>
+        active.Where(s=>Eligible(film,s)).SelectMany(Observed).Distinct().OrderDescending().ToArray();
+
+    private static bool Sampled(MovieSource source,QualityMode mode) =>
+        source.Verified && (source.MeasuredTiers.Contains(mode.Target()) || source.MasterRevision.Length>0 && source.RelatedTiers.Contains(mode.Target())) && source.IsHls;
+
+    public static bool HasGrade(Film film, QualityMode? filter, IEnumerable<MovieSource> active) =>
+        filter is null or QualityMode.Highest ||
+        active.Any(s=>Eligible(film,s) && (filter.Value.Matches(s) || Sampled(s,filter.Value)));
+
+    // An HLS master can have several sampled variants. Prefer an exact route,
+    // otherwise reopen that master at the requested tier and check it again.
+    public static MovieSource? CheckedRoute(Film film,QualityMode grade,IEnumerable<MovieSource> active)
+    {
+        MovieSource? master=null;
+        foreach(var s in active)
+        {
+            if (!Eligible(film,s)) continue;
+            if (grade.Matches(s)) return s;
+            if (master==null && Sampled(s,grade)) master=s;
+        }
+        return master;
+    }
 
     // A click in a resolution shelf is an explicit, one-film choice. Keep the
     // original Film intact for history, subtitles and subsequent switches.
@@ -53,7 +92,7 @@ public static class QualityPolicy
     {
         if (!profile.QualityLocked || film.Indexed || film.Origin==Origin.Personal) return null;
         var edition=ranked.Where(s=>s.KnownSize && Catalog.SameCut(film.DurationSeconds,s.DurationSeconds));
-        return edition.Any(s=>profile.Quality.Matches(s)) ? null : edition.FirstOrDefault();
+        return edition.Any(s=>profile.Quality.Matches(s) || Sampled(s,profile.Quality)) ? null : edition.FirstOrDefault();
     }
 
     public static bool SameRendition(int previous, int candidate) => previous<=0 ||

@@ -14,7 +14,7 @@ var rules=Imports.Rules(File.ReadAllText("content/sources.json"));
 var search=new FilmSearch(http,async (u,grade,t) => {
     try{
         var p=await hls.CheckAsync(u,grade,t);
-        return new CheckResult(p.Width,p.Height,p.DurationSeconds,p.LatencyMs,p.Measured,p.AvailableTiers);
+        return new CheckResult(p.Width,p.Height,p.DurationSeconds,p.LatencyMs,p.Measured,p.AvailableTiers,MeasuredTiers:p.MeasuredTiers,MasterRevision:p.MasterRevision);
     }
     catch(Exception e){Console.WriteLine("HLS "+new Uri(u).Host+" "+e.GetType().Name+" "+e.Message);throw;}
 }) {Sites=SiteIndex.Load("content",rules)};

@@ -11,6 +11,14 @@ public sealed record HlsInfo(int Width, int Height, double DurationSeconds, int 
 
     // Untested renditions are menu candidates only. Recheck each new target before playback.
     public int[] AvailableTiers { get; init; } = [];
+
+    // Only renditions with measured video dimensions and an aligned timeline.
+    // These are a subset of the samples already inspected in this check.
+    public int[] MeasuredTiers { get; init; } = [];
+
+    // Fingerprint the resolved master location and complete manifest, without
+    // exposing URLs or signed query parameters to callers.
+    public string MasterRevision { get; init; } = "";
 }
 
 public sealed class HlsBuffer : IDisposable

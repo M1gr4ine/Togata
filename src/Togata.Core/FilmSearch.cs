@@ -6,7 +6,7 @@ using Togata.Providers;
 namespace Togata.Core;
 
 public sealed record CheckResult(int Width, int Height, double DurationSeconds, int LatencyMs,
-    bool Measured=true, int[]? AvailableTiers=null, long Bytes=0);
+    bool Measured=true, int[]? AvailableTiers=null, long Bytes=0, int[]? MeasuredTiers=null, string MasterRevision="");
 
 public sealed record SearchUpdate(string Name, Film? Movie = null, bool Completed = false,
     string? Issue = null, int Matched = 0, int Verified = 0);
@@ -239,7 +239,7 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
         {
             int duration=hit.DurationSeconds>0 ? hit.DurationSeconds : movie.DurationSeconds;
             return movie with { Sources=[source with { Width=hit.Width, Height=hit.Height, Verified=true,
-                Measured=hit.Measured, AvailableTiers=hit.AvailableTiers, TargetHeight=hit.TargetHeight,
+                CheckedUntil=hit.CheckedUntil, Measured=hit.Measured, MasterRevision=hit.MasterRevision, AvailableTiers=hit.AvailableTiers, MeasuredTiers=hit.MeasuredTiers, TargetHeight=hit.TargetHeight,
                 Bytes=hit.Bytes, StartupMs=hit.StartupMs, DurationSeconds=duration }], DurationSeconds=duration };
         }
         await _probeSlots.WaitAsync(token).ConfigureAwait(false);
@@ -274,12 +274,12 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
             var validated = source with
             {
                 Width = check.Width, Height = check.Height, Verified = true, StartupMs = check.LatencyMs,
-                Measured=check.Measured, AvailableTiers=check.AvailableTiers??[],
+                CheckedUntil=Environment.TickCount64+55_000, Measured=check.Measured, MasterRevision=check.MasterRevision, AvailableTiers=check.AvailableTiers??[], MeasuredTiers=check.MeasuredTiers??[],
                 TargetHeight=source.IsHls?targetHeight:0, Bytes=check.Bytes>0?check.Bytes:source.Bytes,
                 DurationSeconds=runtime
             };
             if (_validated.Count>=256) _validated.Clear();
-            _validated[CacheKey(source,targetHeight)]=(Environment.TickCount64+55_000,validated);
+            _validated[CacheKey(source,targetHeight)]=(validated.CheckedUntil,validated);
             return movie with { Sources=[validated], DurationSeconds=runtime };
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }

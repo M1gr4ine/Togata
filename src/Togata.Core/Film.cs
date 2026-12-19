@@ -29,7 +29,12 @@ public sealed record MovieSource
     public bool Measured { get; init; }
     // An HLS master alone is not a playback cache key. Persist the selected variant with history.
     public int TargetHeight { get; init; }
+    [JsonIgnore] public string MasterRevision { get; init; } = "";
+    [JsonIgnore] internal int[] RelatedTiers { get; init; } = [];
+    [JsonIgnore] public long CheckedUntil { get; init; }
     [JsonIgnore] public int[] AvailableTiers { get; init; } = [];
+    // Only samples from the current HLS check may vouch for another rendition.
+    [JsonIgnore] public int[] MeasuredTiers { get; init; } = [];
     [JsonIgnore] public bool Local => Path.IsPathFullyQualified(Url);
     [JsonIgnore] public bool IsHls => Links.Web(Url, out var u) && u.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase);
     [JsonIgnore] public string Quality => Width>0 && Height>0 ? QualityPolicy.Name(Rank) : Display.Resolution(Width,Height);
