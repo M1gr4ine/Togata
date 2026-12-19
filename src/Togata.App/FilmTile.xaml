@@ -15,9 +15,7 @@
           <Border x:Name="Picture" CornerRadius="{DynamicResource ArtRadius}" RenderOptions.BitmapScalingMode="HighQuality"/>
           <Border x:Name="InkBorder" IsHitTestVisible="False"/>
           <Border x:Name="Tint" CornerRadius="{DynamicResource ArtRadius}" Background="#45000000" Visibility="Collapsed"/>
-          <Border x:Name="Resolution" Background="#CA131416" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="4" Margin="9" Padding="6,3">
-            <TextBlock Foreground="#F8F8F8" x:Name="ResText" FontSize="12" FontFamily="{StaticResource Display}" FontWeight="SemiBold" Margin="0,1,0,0"/>
-          </Border>
+          <local:QualityBadges x:Name="Resolution" Margin="9,9,47,0"/>
           <Border x:Name="PlayMark" Visibility="Collapsed" Width="45" Height="45" CornerRadius="24" Background="#F4FAF8F3">
             <Path Data="M1,1 L1,17 L15,9 Z" Fill="#17191B" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="3,0,0,0"/>
           </Border>

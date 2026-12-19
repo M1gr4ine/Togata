@@ -77,7 +77,8 @@ public partial class MainWindow
             BuildNavigation();
             var visible=Movies.Children.OfType<FilmTile>().Select(t=>t.Movie).ToList();
             Movies.Children.Clear();
-            RenderMovies(visible,_queryBusy);
+            RenderMovies(Filtered(visible).ToList(),_queryBusy);
+            if(_query.Length>0) UpdateCount();
         }
         else
         {
@@ -131,7 +132,7 @@ public partial class MainWindow
         foreach(var (page,caption,shape,click) in new (Page,string,string,Action)[]
         {
             (Page.Discover,"发现","discover",()=>Navigate(Page.Discover)),
-            (Page.Library,"片库",Material?"grid":"library",()=>ChooseChannel(HasFeatures?"精选":HasOnline?"在线":"典藏")),
+            (Page.Library,"片库",Material?"grid":"library",()=>ChooseChannel(DefaultChannel)),
             (Page.Saved,"想看","saved",()=>Navigate(Page.Saved)),
             (Page.History,"历史","history",()=>Navigate(Page.History))
         })
@@ -167,7 +168,7 @@ public partial class MainWindow
         quality.Height=40;
         quality.Margin=new Thickness(0,0,6,0);
         var qualityLine=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12,0,11,0)};
-        var gradeLabel=Label("画质");
+        var gradeLabel=Label(P.QualityLocked?"只看":"画质");
         gradeLabel.FontSize=12; gradeLabel.Opacity=0.8;gradeLabel.Margin=new Thickness(0,0,8,0);
         var tier=Label(P.Quality.Title());
         tier.FontSize=14; tier.FontWeight=FontWeights.SemiBold;
@@ -176,8 +177,8 @@ public partial class MainWindow
         qualityLine.Children.Add(new LineIcon("down",13){Margin=new Thickness(7,0,0,0)});
         quality.Content=qualityLine;
         if(Material)quality.Background=Paint("#F4E2DA");
-        quality.ToolTip=P.Quality.Hint()+"   ·   更改播放画质";
-        AutomationProperties.SetName(quality,"播放画质，"+P.Quality.Title());
+        quality.ToolTip=P.QualityLocked?$"只看有 {P.Quality.Title()} 的电影，点此切换或取消筛选":P.Quality.Hint()+"   ·   更改播放画质";
+        AutomationProperties.SetName(quality,(P.QualityLocked?"只看，":"播放画质，")+P.Quality.Title());
         Utilities.Children.Add(quality);
         if(!searching && !Material) HeaderItem(Utilities,"search","搜索",OpenSearch,"搜索电影   Ctrl + K");
         if(searching) HeaderItem(Utilities,"back","退出搜索",()=>Navigate(Page.Discover));
@@ -226,9 +227,6 @@ public partial class MainWindow
         HeroOriginal.FontSize=Material?13:14;
         HeroOriginal.Foreground=Paint(Material?"#FFD5BD":"#F1EDE7");
         HeroMeta.Foreground=Paint("#EDEBE6");
-        HeroTag.BorderBrush=Paint("#92FFFFFF");
-        HeroTag.CornerRadius=new CornerRadius(Material?7:3);
-        HeroQuality.Foreground=Paint("#FFFFFB");
         HeroDescription.Foreground=Paint("#EAE8E4");
         HeroDescription.FontFamily=new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI");
         HeroDescription.FontSize=14;
@@ -258,8 +256,9 @@ public partial class MainWindow
         Hero.Height=Math.Round(Math.Clamp(Math.Min(w*(FullBleed ? .44:.388),height*(FullBleed ? .63:.61)),FullBleed?368:342,680));
         HeroTitle.FontSize=Material?(Hero.Height<422?44:Math.Clamp(w/20,48,72)):(Hero.Height<422?51:Math.Clamp(w/17.2,54,84));
         HeroText.Width=Math.Clamp(w*.376,359,496);
-        HeroText.Margin=new Thickness(Material?40:gutter,Material?0:50,0,0);
-        HeroDescription.Visibility=Visible(Hero.Height>=390);
+        HeroQuality.Margin=new Thickness(Material?33:gutter,Material?22:80,0,0);
+        HeroText.Margin=new Thickness(Material?40:gutter,Material?12:Hero.Height<455?84:65,0,0);
+        HeroDescription.Visibility=Visible(Hero.Height>=(Material?390:418));
         HeroDescription.MaxWidth=Math.Min(345,HeroText.Width-10);
         HeroButtons.Margin=new Thickness(0,Hero.Height<390?17:25,0,0);
         HeroControls.Margin=new Thickness(0,0,Material?17:gutter,Material?17:42);

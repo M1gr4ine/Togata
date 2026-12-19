@@ -16,7 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Togata.Core/Togata.Core.csproj" />
     <Compile Include="LayoutSpecs.cs;OfflineDesk.cs;$(Inputs)HomeMethods.cs" />
-    <Compile Include="$(Studio)/LineIcon.cs;$(Studio)/FilmTile.xaml.cs" />
+    <Compile Include="$(Studio)/LineIcon.cs;$(Studio)/FilmTile.xaml.cs;$(Studio)/QualityBadges.cs;$(Studio)/GradeBrowse.cs" />
     <Page Include="$(Studio)/FilmTile.xaml" Link="FilmTile.xaml" />
     <Page Include="$(Inputs)Home.xaml" Link="Home.xaml" />
     <Page Include="$(Inputs)Styles.xaml" Link="Styles.xaml" />

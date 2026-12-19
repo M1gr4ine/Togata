@@ -9,8 +9,8 @@ public partial class MainWindow
     {
         AbortMatch();
         ShowDrawer("播放画质");
-        AddHeading("自动匹配片源");
-        DrawerBody.Children.Add(Paragraph("默认优先 1080p。固定画质后，缺档时会提示你另选版本。"));
+        AddHeading("筛选与播放");
+        DrawerBody.Children.Add(Paragraph("默认优先 1080p。选一档只看对应影片，点「自动」显示全部。"));
         foreach (var mode in QualityPolicy.Choices)
         {
             var active=P.Quality==mode;
@@ -28,10 +28,11 @@ public partial class MainWindow
             {
                 QualityMode.Uhd => "2160p   /   超高清",
                 QualityMode.Qhd => "1440p   /   QHD",
-                QualityMode.Hd when P.QualityLocked && active => "全高清   /   固定",
-                QualityMode.Hd => "全高清   /   默认优先",
+                QualityMode.Hd when P.QualityLocked && active => "全高清   /   只看此档",
+                QualityMode.Hd when active => "默认优先   /   点击只看 1080p",
+                QualityMode.Hd => "全高清",
                 QualityMode.Economy => "高清   /   节省流量",
-                _ => "优先最高可用画质"
+                _ => "显示全部   /   优先最高画质"
             },"Small");
             line.Children.Add(sub); row.Content=line;
             if (active) {row.Foreground=BrushOf("Accent");row.Background=BrushOf("Raised");}
@@ -57,7 +58,8 @@ public partial class MainWindow
             shelves.Children.Add(browse);
         }
         DrawerBody.Children.Add(shelves);
-        DrawerBody.Children.Add(Paragraph("点海报仅本次按所选画质播放，保留平时的偏好。\n宽银幕 4K 可能低于 2160 行。放映时按 I 键查看实际尺寸。"));
+        DrawerBody.Children.Add(Paragraph((P.QualityLocked?"点片单同步切换筛选档位。":"片单内按所选画质播放，保留平时的偏好。")+
+            "\n封面左上角列出已核实的画质。放映时按 I 键看实际尺寸。"));
     }
 
     private UniformGrid QualityBar(Film? film=null,QualityMode? shelfGrade=null)
@@ -69,11 +71,11 @@ public partial class MainWindow
             var selected=(shelfGrade??P.Quality)==mode;
             var button=TextTab(mode.Title(),()=>
             {
-                if (film!=null && shelfGrade!=null) Details(film,true,shelfGrade:mode);
-                else SetQuality(mode,true,film);
+                if (film!=null) Details(film,true,shelfGrade:mode);
+                else SetQuality(mode);
             },selected);
-            if (film!=null && shelfGrade!=null)
-                button.IsEnabled=QualityPolicy.ShelfRoute(film,mode,_desk.Sources(film,mode))!=null;
+            if (film!=null)
+                button.IsEnabled=QualityPolicy.CheckedRoute(film,mode,_desk.Sources(film,mode))!=null;
             button.Padding=new(5,4,5,4);
             button.Margin=new(1,0,1,1);
             if (selected) button.Background=BrushOf("Raised");
@@ -84,36 +86,33 @@ public partial class MainWindow
         return row;
     }
 
-    private void SetQuality(QualityMode mode,bool picked=true,Film? detail=null)
+    private void SetQuality(QualityMode mode,bool picked=true)
     {
-        bool changed=P.Quality!=mode;
+        bool changed=P.Quality!=mode || P.QualityPicked!=picked;
         P.Quality=mode;
         P.QualityPicked=picked;
+        HideDrawer();
+        if(!changed) return;
         AbortMatch();
         _desk.CancelWarm();
         _desk.Save();
-        BuildNavigation();
-        if(detail==null) HideDrawer();
-        if (changed && Searching && _query.Length>0) BeginSearch(_query,false);
-        else if (_page==Page.Discover)
+        _pageNumber=1;
+        _onlinePages.Clear();
+        if(QualityPolicy.ShelfGrade(_filter)!=null) _filter="全部";
+        if (Searching)
         {
-            UpdateHero();
-            BuildShelves();
+            var text=Search.Text.Trim();
+            if (FilmSearch.IsSearchTerm(text)) BeginSearch(text,false);
+            else SearchLanding();
         }
-        else if (_page==Page.Options) BuildSettings();
-        else foreach (var tile in Movies.Children.OfType<FilmTile>()) tile.Refresh(tile.Movie);
-        if (detail!=null)
-        {
-            bool recheck=changed && detail.Origin==Origin.Community && HasOnline;
-            Details(recheck ? detail with { Indexed=true } : detail,true);
-        }
+        else Navigate(_page);
     }
 
-    private static string QualityNote(Profile profile,IReadOnlyList<MovieSource> ordered)
+    private static string QualityNote(Profile profile,Film film,IReadOnlyList<MovieSource> ordered)
     {
-        string levels=QualityPolicy.Available(ordered);
+        string levels=string.Join(" / ",QualityPolicy.VerifiedGrades(film,ordered).Select(QualityPolicy.Name));
         if (levels.Length==0) return "待核实画质，播放后按 I 查看实际分辨率。";
-        if(profile.QualityLocked && !ordered.Any(s=>profile.Quality.Matches(s)))
+        if(profile.QualityLocked && !QualityPolicy.HasGrade(film,profile.Quality,ordered))
             return "未匹配到 "+profile.Quality.Title()+"，可手动选择 "+levels+"。";
         return "已核对  "+levels;
     }

@@ -14,11 +14,11 @@ public partial class PlayerPane
     {
         public Desk Hls => this;
         public readonly TaskCompletionSource<MovieSource> Probe = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public async Task<(int Width,int Height,double DurationSeconds,int LatencyMs,bool Measured,int[] AvailableTiers)>
+        public async Task<(int Width,int Height,double DurationSeconds,int LatencyMs,bool Measured,int[] AvailableTiers,int[] MeasuredTiers,string MasterRevision)>
             CheckAsync(string url,int height,CancellationToken token)
         {
             var result=await Probe.Task.WaitAsync(token);
-            return (result.Width,result.Height,result.DurationSeconds,result.StartupMs,result.Measured,result.AvailableTiers);
+            return (result.Width,result.Height,result.DurationSeconds,result.StartupMs,result.Measured,result.AvailableTiers,result.MeasuredTiers,result.MasterRevision);
         }
         public List<MovieSource> Sources(Film movie,QualityMode mode)=>MovieSource.RankFor(movie.Sources,mode).ToList();
     }
@@ -97,6 +97,12 @@ public partial class PlayerPane
         var edit=Playing(hd,QualityMode.Highest);
         Merge(edit,uhd with {DurationSeconds=5460});
         check(edit.CompatibleRoute()==null && !edit._started.Any(),"a different cut never inherits this timeline");
+
+        var temporary=Playing(master,QualityMode.Uhd,true);
+        temporary.ConfigureQuality(seed,master,true,QualityMode.Qhd);
+        check(temporary._playQuality==QualityMode.Qhd && temporary._strictTier &&
+            temporary.P.FilterGrade==QualityMode.Uhd && !temporary._autoChoice,
+            "a temporary checked HLS variant requests its own strict tier without changing the global filter");
 
         var pending=Playing(master);
         pending._failed=true;

@@ -71,6 +71,7 @@ public partial class MainWindow
     internal async void Details(Film film,bool refresh=false,bool noMatch=false,QualityMode? shelfGrade=null)
     {
         if (InPlayer || _leaving) return;
+        film=_desk.Grades.Current(film);
         bool pending=film.Indexed && !noMatch && HasOnline;
         if (pending && _verified?.Identity==film.Identity && _matching!=null && Environment.TickCount64-_matchStart<52000)
         { film=_verified;pending=false; }
@@ -78,9 +79,13 @@ public partial class MainWindow
         ShowDrawer("影片详情");
         _detail=film;
         var ordered=_desk.Sources(film,shelfGrade);
-        var oneTime=shelfGrade is { } grade ? QualityPolicy.ShelfRoute(film,grade,ordered) : null;
-        if(shelfGrade==null || oneTime!=null) _desk.Warm(film,0,oneTime);
+        var oneTime=shelfGrade is { } grade ? QualityPolicy.CheckedRoute(film,grade,ordered) : null;
+        bool variant=oneTime!=null && shelfGrade is { } requested && !requested.Matches(oneTime);
+        string pickedLabel=variant?shelfGrade!.Value.Title():oneTime?.Quality??"";
+        string pickedSize=variant?pickedLabel:oneTime!=null?$"{oneTime.Width} × {oneTime.Height}":"";
+        if(shelfGrade==null || oneTime!=null && !variant) _desk.Warm(film,0,oneTime);
         var art=new Border { Height=205, Background=BrushOf("Raised"), CornerRadius=new(_skin.Art) };
+        art.Child=CoverGrades(film,shelfGrade);
         RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
         bool wide=film.Backdrop.Length>0 || film.Origin==Origin.Classics;
         var top=new Grid();
@@ -119,23 +124,23 @@ public partial class MainWindow
             var qualityBar=QualityBar(film,shelfGrade); qualityBar.Margin=new(0,16,0,6);
             DrawerBody.Children.Add(qualityBar);
             var note=Label(shelfGrade!=null
-                ? oneTime==null ? "此档暂不可用，请选择其他画质。" : $"本次播放 {oneTime.Width} × {oneTime.Height}，保留首选画质 {P.Quality.Title()}。"
-                : pending?"正在核对各线路画质…":QualityNote(P,ordered),"Small",true);
+                ? oneTime==null ? "此档暂不可用，请选择其他画质。" : $"本次播放 {pickedSize}，保留首选画质 {P.Quality.Title()}。"
+                : pending?"正在核对各线路画质…":QualityNote(P,film,ordered),"Small",true);
             note.Margin=new(2,0,0,1); DrawerBody.Children.Add(note);
         }
         var actions=new WrapPanel { Margin=new(0,14,0,13) };
         var resume=P.Find(film)?.Resume ?? 0;
         var alternate=shelfGrade!=null ? oneTime : QualityPolicy.ManualAlternative(P,film,ordered);
-        string actionText=oneTime!=null ? (resume>0?"继续 ":"播放 ")+oneTime.Quality :
+        string actionText=oneTime!=null ? (resume>0?"继续 ":"播放 ")+pickedLabel :
             alternate!=null ? "改播 "+alternate.Quality :
             resume>0 ? "继续 "+Display.Time(resume) : "立即播放";
-        var play=ActionButton(actionText,()=>Play(film,alternate),"Strong");
-        if (alternate!=null) play.ToolTip=$"仅本次播放 {alternate.Width} × {alternate.Height}，保留首选画质 {P.Quality.Title()}";
+        var play=ActionButton(actionText,()=>Play(film,alternate,once:shelfGrade),"Strong");
+        if (alternate!=null) play.ToolTip=$"仅本次播放 {(oneTime==null?alternate.Quality:pickedSize)}，保留首选画质 {P.Quality.Title()}";
         play.IsEnabled=shelfGrade!=null ? oneTime!=null : ordered.Count!=0 || pending;
         actions.Children.Add(play);
         var save=ActionButton(P.IsSaved(film)?"移出想看":"加入想看",()=> { ToggleSaved(film); Details(film,true,noMatch,shelfGrade); },"Secondary");
         save.Margin=new(10,0,0,0); actions.Children.Add(save);
-        if(resume>0 && play.IsEnabled) actions.Children.Add(ActionButton(alternate==null?"从头播放":"从头播 "+alternate.Quality,()=>Play(film,alternate,true),"Link"));
+        if(resume>0 && play.IsEnabled) actions.Children.Add(ActionButton(alternate==null?"从头播放":"从头播 "+(oneTime==null?alternate.Quality:pickedLabel),()=>Play(film,alternate,true,once:shelfGrade),"Link"));
         DrawerBody.Children.Add(actions);
         if (film.Description.Length>0)
         {
@@ -153,7 +158,7 @@ public partial class MainWindow
         {
             AddHeading("暂无匹配的正片");
             DrawerBody.Children.Add(ActionButton("搜索其他年份或版本",()=>Submit(film.Title),"Secondary"));
-            DrawerBody.Children.Add(ActionButton("重新检查",()=>{_desk.Finder.Reset();Details(film,true);},"Link"));
+            DrawerBody.Children.Add(ActionButton("重新检查",()=>{_desk.Grades.Clear();_desk.Finder.Reset();Details(film,true);},"Link"));
         }
         else
         {
@@ -250,7 +255,7 @@ public partial class MainWindow
         DrawerBody.Children.Add(Paragraph("继续后会删除本机的观看进度、留影时间标记和最近搜索。原始截图、想看、片单和电影文件都会保留。"));
         var row=new StackPanel { Orientation=Orientation.Horizontal };
         row.Children.Add(ActionButton("确认清空",()=>
-        { P.History.Clear(); P.Queries.Clear(); P.Frames.Clear(); _desk.Finder.Reset(); _desk.Save(); HideDrawer(); RefreshAfterChange(); Toast("观看记录已清空"); },"Strong"));
+        { P.History.Clear(); P.Queries.Clear(); P.Frames.Clear(); _desk.Grades.Clear(); _desk.Finder.Reset(); _desk.Save(); HideDrawer(); RefreshAfterChange(); Toast("观看记录已清空"); },"Strong"));
         row.Children.Add(ActionButton("取消",HideDrawer));
         DrawerBody.Children.Add(row);
     }
@@ -318,7 +323,7 @@ public partial class MainWindow
             Entry("外观","按 Ctrl + 1 或 Ctrl + 2 切换。",choose);
             var quality=QualityBar();
             quality.Width=316;
-            Entry("首选画质","默认优先 1080p。手动选择固定档时只匹配该档，按 I 可看实际尺寸。",quality);
+            Entry("首选画质","默认优先 1080p。选定一档只看有该画质的电影，选自动显示全部。",quality);
             Entry("提前准备片头","在发现页和停留的海报上查找片源。只预读一部影片的片头或前两个视频分片。",
                 Toggle("提前准备片头",P.Warmup,v=>{P.Warmup=v;if(!v)_desk.CancelWarm();}));
             Entry("自动选择字幕","优先简体、其他中文，再选 CC。本机视频也会查找同名字幕。",
@@ -353,7 +358,7 @@ public partial class MainWindow
         if(_preference==2)
         {
             Entry("记住观看进度","同时记住最近搜索，以及按 S 留下的画面时刻。关闭后仍可手动保存截图。",
-                Toggle("记住观看进度",P.Remember,on=>{P.Remember=on;if(!on)_desk.Finder.Reset();}));
+                Toggle("记住观看进度",P.Remember,on=>{P.Remember=on;if(!on){_desk.Grades.Clear();_desk.Finder.Reset();}}));
             Entry("观看与搜索记录","清空记录不会删除原始图片或电影文件。",ActionButton("清空记录",ConfirmClear,"Link"));
             Entry("我的留影","点一张图就能重看对应片段，最多保留 500 个时间标记。",ActionButton("查看留影",()=>ShowFrames(),"Link"));
             var clear=new Button {Content="清理缓存",Style=(Style)FindResource("Link")};

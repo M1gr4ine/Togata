@@ -20,7 +20,7 @@ public partial class MainWindow
     private bool HasFeatures => HasOnline && _desk.Features.Count>0;
     private SourceRule[] LiveRules => _desk.ActiveRules.Where(r=>!r.DirectoryOnly).ToArray();
     private bool HasDirectory => _desk.DirectoryFilms.Count>0;
-    private string DefaultChannel => LiveRules.Length==0 && HasDirectory ? "片源目录" :
+    private string DefaultChannel => P.QualityLocked ? "典藏" : LiveRules.Length==0 && HasDirectory ? "片源目录" :
         HasFeatures ? "精选" : LiveRules.Length>0 ? "在线" : "典藏";
 
     private void ChooseChannel(string channel,string genre="全部类型")
@@ -52,9 +52,12 @@ public partial class MainWindow
         CinemaFilters.Visibility=Visibility.Visible;
         CinemaFilters.Children.Clear();
         ListTitle.Text="片库";
-        var channels=new[]{"精选","在线","片源目录","典藏","本机"}.Where(name=>name switch
+        var channels=new[]{"精选","在线","片源目录","典藏","已核实","本机"}.Where(name=>name switch
         {
-            "精选"=>HasFeatures, "在线"=>LiveRules.Length>0, "片源目录"=>HasDirectory, _=>true
+            "精选"=>HasFeatures && (!P.QualityLocked || Filtered(_desk.Features).Any()),
+            "在线"=>!P.QualityLocked && LiveRules.Length>0,
+            "片源目录"=>HasDirectory && (!P.QualityLocked || Filtered(_desk.DirectoryFilms).Any()),
+            "已核实"=>P.QualityLocked && P.Remember && (HasOnline || P.SearchArchive), _=>true
         }).ToArray();
         if (!channels.Contains(_channel))
         {
@@ -71,8 +74,9 @@ public partial class MainWindow
         if (_channel=="本机")
         {
             ListActions.Children.Add(ActionButton("导入",OpenPanel,"Secondary"));
-            ListSubtitle.Text="本机文件和导入片单";
-            RenderMovies(P.Imports,false);
+            var imports=Filtered(P.Imports).ToList();
+            ListSubtitle.Text=P.QualityLocked?$"已核实 {P.Quality.Title()}    ·    {imports.Count} 部":"本机文件和导入片单";
+            RenderMovies(imports,false);
             return;
         }
         if (_channel=="典藏")
@@ -81,13 +85,13 @@ public partial class MainWindow
                 Suggestions.Children.Add(TextTab(category,()=>ShowCollection(category),category==_filter));
             if(_filter=="弹幕索引")
             {
-                var indexed=CommentProvider.IndexedMovies(_desk.CommentIndex,_desk.Films,HasFeatures?_desk.Features:[]);
+                var indexed=Filtered(CommentProvider.IndexedMovies(_desk.CommentIndex,_desk.Films,HasFeatures?_desk.Features:[])).ToList();
                 ListSubtitle.Text=$"{indexed.Count} 部有匹配记录。播放时按 D 读取，实际条数以平台返回为准。";
                 RenderMovies(indexed,false);
                 return;
             }
             var grade=QualityPolicy.ShelfGrade(_filter);
-            var list=_desk.Films.Where(f=>grade is { } target
+            var list=Filtered(_desk.Films).Where(f=>grade is { } target
                 ? QualityPolicy.ShelfRoute(f,target,f.Sources)!=null : _filter switch
             {
                 "有声轨"=>f.HasAudio,
@@ -102,7 +106,8 @@ public partial class MainWindow
             _pages=Math.Max(1,(list.Count+SheetSize-1)/SheetSize);
             _pageNumber=Math.Clamp(_pageNumber,1,_pages);
             _catalogPage=list.Skip((_pageNumber-1)*SheetSize).Take(SheetSize).ToList();
-            ListSubtitle.Text=grade!=null?$"{list.Count} 部   ·   点海报以 {_filter} 播放，仅限本次":
+            ListSubtitle.Text=P.QualityLocked?$"只看 {P.Quality.Title()}    ·    {list.Count} 部":
+                grade!=null?$"{list.Count} 部   ·   点海报以 {_filter} 播放，仅限本次":
                 _filter=="有声轨"?$"{list.Count} 部标有音轨，部分默片仅有配乐":
                 _filter=="随片字幕"?$"{list.Count} 部有字幕，含在线 CC":$"开放电影与银幕经典    {list.Count} 部";
             DrawPage();
@@ -162,14 +167,16 @@ public partial class MainWindow
             ["默认顺序","较新上映","较早上映","片长由短到长","片长由长到短"],_order,
             value=>{ _order=value; if(_channel!="在线") _pageNumber=1; Navigate(Page.Library); });
         choices.Visibility=Visible(choices.Children.Count>0);
-        if (_channel is "精选" or "片源目录")
+        if (_channel is "精选" or "片源目录" or "已核实")
         {
-            var catalog=_channel=="精选"?_desk.Features:_desk.DirectoryFilms;
-            var selection=ArrangeMovies(catalog.Where(f=>(_group=="全部类型" || f.Genres.Any(g=>g.Contains(_group))) && InFilters(f))).ToList();
+            IEnumerable<Film> catalog=_channel switch { "精选"=>_desk.Features, "已核实"=>RecentGrades, _=>_desk.DirectoryFilms };
+            var selection=ArrangeMovies(Filtered(catalog).Where(f=>(_group=="全部类型" || f.Genres.Any(g=>g.Contains(_group))) && InFilters(f))).ToList();
             _pages=Math.Max(1,(selection.Count+SheetSize-1)/SheetSize);
             _pageNumber=Math.Clamp(_pageNumber,1,_pages);
             _catalogPage=selection.Skip((_pageNumber-1)*SheetSize).Take(SheetSize).ToList();
-            ListSubtitle.Text=_channel=="精选"?$"{selection.Count:N0} 部电影":$"{selection.Count:N0} 部    ·    点开匹配实际画质";
+            ListSubtitle.Text=P.QualityLocked?
+                Display.Join($"只看 {P.Quality.Title()}    ·    {selection.Count:N0} 部",_channel=="已核实"?"近期核实的在线版本，可搜片名继续查找":""):
+                _channel=="精选"?$"{selection.Count:N0} 部电影":$"{selection.Count:N0} 部    ·    点开匹配实际画质";
             DrawPage();
             return;
         }
@@ -249,7 +256,7 @@ public partial class MainWindow
         TopPager.Child=Pager();
         EndPager.Child=list.Count>=12?Pager():null;
         RenderMovies(list,_browseBusy);
-        if (list.Count==0 && !_browseBusy)
+        if (list.Count==0 && !_browseBusy && !P.QualityLocked)
         {
             EmptyTitle.Text=_channel=="在线" && _catalogPage.Count==0?"这一页暂时没有片目":"没有匹配这些条件的电影";
             EmptyHint.Text=_channel=="在线"?"筛选只作用于当前页。可以换一页、选其他类型，或直接搜片名。":"可以换个年代，或直接搜片名。";
@@ -402,11 +409,8 @@ public partial class MainWindow
             {
                 if (token.IsCancellationRequested) return;
                 _verified=item;
-                if (_page==Page.Discover && HeroMovie.Identity==item.Identity)
-                {
-                    HeroQuality.Text=item.Badge;
-                    HeroTag.Visibility=HeroQuality.Text.Length>0 ? Visibility.Visible:Visibility.Collapsed;
-                }
+                _desk.Grades.Remember(item);
+                UpdateCoverGrades(item);
                 if (!_startedHere && !InPlayer && P.Warmup) _desk.Warm(item,0);
                 PresentVerified(false);
             }
@@ -427,7 +431,7 @@ public partial class MainWindow
             AddHeading("没找到这个版本的可播正片");
             DrawerBody.Children.Add(Paragraph("网站可能调整了片名或播放地址。可按片名查看其他年份和版本。"));
             DrawerBody.Children.Add(ActionButton("搜索全部版本",()=>Submit(f.Title),"Strong"));
-            DrawerBody.Children.Add(ActionButton("重新检查",()=>{_desk.Finder.Reset(); HideDrawer(); Resolve(f,0,true,false,false);}));
+            DrawerBody.Children.Add(ActionButton("重新检查",()=>{_desk.Grades.Clear(); _desk.Finder.Reset(); HideDrawer(); Resolve(f,0,true,false,false);}));
         }
     }
     private void PresentVerified(bool ready)
@@ -441,7 +445,8 @@ public partial class MainWindow
         if (_taking)
         {
             var routes=_desk.Sources(_verified);
-            var first=routes.FirstOrDefault(s=>P.Quality.Matches(s) && Catalog.SameCut(_verified.DurationSeconds,s.DurationSeconds));
+            var first=P.QualityLocked?QualityPolicy.CheckedRoute(_verified,P.Quality,routes):
+                routes.FirstOrDefault(s=>P.Quality.Matches(s) && Catalog.SameCut(_verified.DurationSeconds,s.DurationSeconds));
             if (P.QualityLocked && first==null)
             {
                 _choose.Stop();

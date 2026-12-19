@@ -136,7 +136,7 @@ public partial class MainWindow
             ["noWindow"] = Application.Current.Windows.Count == 0 && PresentationSource.FromVisual(this) == null,
             ["theme"] = Look == look && Material == (SearchBox.Visibility == Visibility.Visible),
             ["logo"] = AvatarBack.Child is Image { Source: BitmapSource { PixelWidth: > 0 } },
-            ["hero"] = HeroMovie.Id == "charge" && HeroTitle.Text == "充能" && HeroQuality.Text == "4K" &&
+            ["hero"] = HeroMovie.Id == "charge" && HeroTitle.Text == "充能" && HeroQuality.Text == "4K / 1080p / 720p" &&
                 HeroImage.Source is BitmapSource { PixelWidth: > 0 } && HeroDots.Children.Count == 5,
             ["title"] = titleWidth > 0 && titleWidth <= HeroTitle.ActualWidth + 1 &&
                 new Rect(size).Contains(Bounds(HeroTitle)) && runs.All(r => !r.GlyphIndices.Contains((ushort)0)),
@@ -155,6 +155,8 @@ public partial class MainWindow
             new(){Width=2560,Height=1440,Measured=true},
             new(){Width=1920,Height=1080,Measured=true},
             new(){Width=1280,Height=720,Measured=true}] };
+        film=MovieDesk.WithKeys(film);
+        var studio=_desk.Films.ToArray();
         var tiers=JsonSerializer.Deserialize<Film[]>(File.ReadAllBytes(Path.Combine(App.ContentPath,"tiers.json")),
             JsonSerializerOptions.Web) ?? [];
         if(tiers.Any(f=>f.Sources.Any(s=>s.Url.Length!=0))) throw new InvalidDataException("Unexpected address");
@@ -194,14 +196,14 @@ public partial class MainWindow
             card.SelectPoster();
             card.SelectInfo();
             checks["play"+mode]=button.IsEnabled && _collection==mode.Title() && _preference==null &&
-                card.Badge==mode.Title() && _chosen?.Rank==mode.Target() && _detailsGrade==mode &&
+                card.Badge=="4K / 2K / 1080p / 720p" && card.Marked==mode.Target() && _chosen?.Rank==mode.Target() && _detailsGrade==mode &&
                 P.Quality==QualityMode.Hd && !P.QualityPicked;
         }
         card.ShelfGrade=null;
         card.Refresh(film);
         card.SelectPoster();
         card.SelectInfo();
-        checks["clearShelf"]=card.Badge=="4K" && _chosen==null && _detailsGrade==null;
+        checks["clearShelf"]=card.Badge=="4K / 2K / 1080p / 720p" && card.Marked==0 && _chosen==null && _detailsGrade==null;
         var picker=new RenderTargetBitmap(width,exportHeight,96,96,PixelFormats.Pbgra32);
         picker.Render(this);
         var pickerPng=new PngBitmapEncoder();
@@ -250,15 +252,111 @@ public partial class MainWindow
         ChooseSources();Layout();
         checks["siteReopen"]=DrawerTitle.Text=="选择片源" && DrawerBody.Children.OfType<Button>()
             .Count(b=>AutomationProperties.GetName(b).EndsWith("已选"))==3;
+        Shade.Visibility=Visibility.Collapsed;
+        _desk.Films.Clear();
+        _desk.Films.AddRange(studio);
+        var all=tiers.Select(MovieDesk.WithKeys).ToArray();
+        var counts=new Dictionary<string,int>();
+        P.Quality=QualityMode.Hd;
+        P.QualityPicked=false;
+        checks["defaultShowsAll"]=Filtered(all).Count()==all.Length;
+        P.QualityPicked=true;
+        foreach(var grade in QualityPolicy.Choices)
+        {
+            P.Quality=grade;
+            var shown=Filtered(all).ToList();
+            counts[grade.Title()]=shown.Count;
+            checks["only"+grade]=shown.Count==(grade==QualityMode.Highest?all.Length:
+                all.Count(f=>f.Sources.Any(s=>s.KnownSize && s.Rank==grade.Target() &&
+                    Catalog.SameCut(f.DurationSeconds,s.DurationSeconds)))) &&
+                shown.All(f=>grade==QualityMode.Highest || QualityPolicy.VerifiedGrades(f,f.Sources).Contains(grade.Target()));
+        }
+        P.Quality=QualityMode.Uhd;
+        P.Watchlist.Add(film);
+        var dense=film with {Sources=[..film.Sources,
+            new(){Url="fixture-lower",Width=854,Height=480,Measured=true},
+            new(){Url="fixture-higher",Width=7680,Height=4320,Measured=true}]};
+        var small=new FilmTile(this,_desk,dense,false);
+        small.BindOfflinePicture();
+        var sizes=new Dictionary<int,object>();
+        foreach(var tw in new[]{114,146,172,208})
+        {
+            small.SizeTile(tw);
+            small.Measure(new Size(tw,800));
+            small.Arrange(new Rect(0,0,tw,small.DesiredSize.Height));
+            small.UpdateLayout();
+            sizes[tw]=small.BadgeBounds();
+            if(tw==114)
+            {
+                var image=new RenderTargetBitmap(tw*3,(int)Math.Ceiling(small.ActualHeight*3),288,288,PixelFormats.Pbgra32);
+                image.Render(small);
+                var narrow=new PngBitmapEncoder();
+                narrow.Frames.Add(BitmapFrame.Create(image));
+                using var file=File.Open(Path.Combine(output,look+"-narrow.png"),FileMode.CreateNew,FileAccess.Write);
+                narrow.Save(file);
+            }
+            checks["narrow"+tw]=small.LabelsFit() && small.Badge=="8K / 4K / 2K / 1080p / 720p / 480p" &&
+                small.Marked==2160 && TextRuns(small).All(r=>!r.GlyphIndices.Contains((ushort)0));
+        }
+        P.Watchlist.Clear();
+        RefreshPicks();BuildNavigation();UpdateHero();BuildShelves();
+        foreach(var (panel,_,_) in _shelves)
+            foreach(var tile in panel.Children.OfType<FilmTile>()) tile.BindOfflinePicture();
+        Layout();ArrangeCover();Layout();ClipCover(null,null);Layout();
+        var visibleTiles=_shelves.SelectMany(row=>row.Panel.Children.OfType<FilmTile>()).ToArray();
+        checks["gradeHome"]=_focus.Count>0 && _focus.All(f=>f.Sources.Any(s=>s.Rank==2160)) &&
+            HeroQuality.Highlight==2160 && HeroQuality.Text=="4K / 1080p / 720p" &&
+            visibleTiles.Length>=4 && visibleTiles.All(t=>t.Marked==2160 && t.Movie.Sources.Any(s=>s.Rank==2160) &&
+                t.LabelsFit() && t.Badge.StartsWith("4K / "));
+        checks["heroGradeLocation"]=Bounds(HeroFrame).Contains(Bounds(HeroQuality)) &&
+            Bounds(HeroQuality).Left-Bounds(HeroFrame).Left<46 && Bounds(HeroQuality).Bottom<=Bounds(HeroOriginal).Top+1;
+        var gradeShot=new RenderTargetBitmap(width,exportHeight,96,96,PixelFormats.Pbgra32);
+        gradeShot.Render(this);
+        var preview=new PngBitmapEncoder();
+        preview.Frames.Add(BitmapFrame.Create(gradeShot));
+        using(var file=File.Open(Path.Combine(output,look+"-grade.png"),FileMode.CreateNew,FileAccess.Write))
+            preview.Save(file);
+        var viewports=new List<object>();
+        var gradeReport=new {counts, sizes, viewports, badge=HeroQuality.Text, hero=Bounds(HeroQuality).ToString(),
+            cards=visibleTiles.Select(t=>new {t.Movie.Id,t.Badge,t.Marked}).ToArray()};
         var report = new
         {
             kind = "WPF detached static layout", screenshot = false, look, width, height, exportHeight, dpi = 96,
             title = HeroTitle.Text, fontRequest = HeroTitle.FontFamily.Source, fontSize = HeroTitle.FontSize,
             titleWidth, availableWidth = HeroTitle.ActualWidth, fonts, heroHeight = Hero.ActualHeight,
-            bodyWidth = Body.ActualWidth, firstRow = first, checks,
+            bodyWidth = Body.ActualWidth, firstRow = first, checks, gradeReport,
             pickerFixture = "packaged stills and anonymous catalogue size records; separate synthetic poster callbacks",
             pickerButtons
         };
+        foreach(var (w,h) in new[]{(905,590),(1010,625),(1060,665),(1270,680),(1600,690),(1900,715)})
+        {
+            size=new Size(w,h);
+            for(int pass=0;pass<3;pass++)
+            {
+                Layout();ArrangeCover();
+                Shelves.Margin=new Thickness(Gutter,0,Gutter,0);
+                foreach(var section in _shelves) FillShelf(section.Panel,section.Wide,section.Films);
+            }
+            Layout();
+            var box=Bounds(HeroQuality);
+            var label=Bounds(HeroOriginal);
+            var title=Bounds(HeroTitle);
+            var frame=Bounds(HeroFrame);
+            var play=Bounds(HeroGo);
+            var nav=Utilities.Children.OfType<Button>().First(b=>AutomationProperties.GetName(b)=="只看，4K");
+            checks["viewport"+w]=frame.Contains(box) && box.Bottom+4<=label.Top && box.Bottom<title.Top &&
+                frame.Contains(play) && !Bounds(HeroControls).IntersectsWith(play) &&
+                new Rect(size).Contains(Bounds(nav)) && Bounds(nav).Bottom<box.Top;
+            viewports.Add(new {w,h,box=box.ToString(),title=title.ToString(),label=label.ToString(),play=play.ToString(),
+                frame=frame.ToString(),nav=Bounds(nav).ToString(),controls=Bounds(HeroControls).ToString()});
+        }
+        size=new Size(width,height);Layout();ArrangeCover();Layout();
+        P.Quality=QualityMode.Qhd;
+        _desk.Films.Clear();
+        RefreshPicks();UpdateHero();BuildShelves();Layout();
+        checks["noFallback"]=_focus.Count==0 && HeroFrame.Visibility==Visibility.Collapsed &&
+            _shelves.Count==0 && Shelves.Children.OfType<Button>().Any(b=>Equals(b.Content,"显示全部画质") &&
+                Bounds(b).Top>HeadHeight.ActualHeight && new Rect(size).Contains(Bounds(b)));
         File.WriteAllText(Path.Combine(output, look + ".json"),
             JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         return checks.Values.All(x => x);

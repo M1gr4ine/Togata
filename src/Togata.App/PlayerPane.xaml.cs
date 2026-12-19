@@ -93,11 +93,11 @@ public partial class PlayerPane : UserControl
         catch (Exception e) { App.Log("mpv init " + e.GetBaseException().GetType().Name); }
     }
 
-    public void Open(Film film, MovieSource? selected, bool fromStart,long start,double? startAt=null,bool manual=false,double? markDuration=null)
+    public void Open(Film film, MovieSource? selected, bool fromStart,long start,double? startAt=null,bool manual=false,double? markDuration=null,QualityMode? once=null)
     {
         if (_movie!=null) StopMovie();
         _movie=film;
-        ConfigureQuality(film,selected,manual);
+        ConfigureQuality(film,selected,manual,once);
         ApplyPlayerLook(P.Appearance);
         _tried.Clear();
         _click=start;
@@ -194,7 +194,7 @@ public partial class PlayerPane : UserControl
                 if (!ValidVariant(route,(int)Math.Round(info.DurationSeconds)))
                 { Fail("清单与正片的片长不符，请重新选择线路。",false); return; }
                 _source=route with {Width=info.Width,Height=info.Height,Measured=info.Measured,
-                    TargetHeight=target, AvailableTiers=info.AvailableTiers,DurationSeconds=(int)Math.Round(info.DurationSeconds)};
+                    TargetHeight=target, AvailableTiers=info.AvailableTiers, MeasuredTiers=info.MeasuredTiers, MasterRevision=info.MasterRevision,DurationSeconds=(int)Math.Round(info.DurationSeconds)};
                 ReplaceRoute(_source);
                 if (_strictTier && info.Measured && !_playQuality.Matches(_source))
                 { Fail("这条线路的实际画质与选择不符，请切换画质。",false); return; }
@@ -247,6 +247,8 @@ public partial class PlayerPane : UserControl
         _lastCommit=Now;
         var s=_engine.State;
         if(!DecodedSize(s))return;
+        if (_movie.Origin is Origin.Community or Origin.Personal && s.Width>0 && s.Height>0)
+            _desk.Grades.Remember(_movie);
         _awaitingSize=_strictTier && (s.Width<=0 || s.Height<=0);
         Intermission.Visibility=_awaitingSize?Visibility.Visible:Visibility.Hidden;
         Surface.Visibility=_awaitingSize?Visibility.Hidden:Visibility.Visible;
@@ -278,6 +280,8 @@ public partial class PlayerPane : UserControl
         if (_awaitingSize || state.Width!=_state.Width || state.Height!=_state.Height || _state.Duration<=0 && state.Duration>0)
         {
             if(!DecodedSize(state)) return;
+            if (!_awaitingSize && _movie.Origin is (Origin.Community or Origin.Personal))
+                _desk.Grades.Remember(_movie);
             if (_awaitingSize)
             {
                 if (Now-_attemptStart>14500) Fail("没有读到视频尺寸，请手动确认画质。",false);
@@ -397,6 +401,7 @@ public partial class PlayerPane : UserControl
             return;
         }
         _desk.Finder.Forget(_source.Url);
+        _desk.Grades.Forget(_source.Url);
         if (_source.IsHls) _desk.Hls.Forget(_source.Url);
         var next=CompatibleRoute();
         if (next!=null)

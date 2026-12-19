@@ -37,6 +37,7 @@ public partial class FilmTile : UserControl
     public void SizeTile(double width)
     {
         Width = Math.Max(114,width);
+        Resolution.Compact=Width<155;
         ImageArea.Height = Math.Round((Width-16) * (_wide ? 0.5625 : 1.408));
     }
 
@@ -49,9 +50,7 @@ public partial class FilmTile : UserControl
         var sources = _desk.Sources(Movie,ShelfGrade);
         _oneTime=ShelfGrade is { } grade ? QualityPolicy.ShelfRoute(Movie,grade,sources) : null;
         var best = _oneTime ?? sources.Where(s=>s.KnownSize).MaxBy(s=>s.Rank);
-        ResText.Text = best?.Quality ?? "";
-        Resolution.ToolTip=best!=null?$"{(_oneTime==null?"最高画质":"本次播放")}   {best.Width} × {best.Height}":null;
-        Resolution.Visibility = ResText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RefreshGrades();
         var progress = _desk.Profile.Find(Movie);
         Meter.Visibility = TimeFlag.Visibility = progress == null ? Visibility.Collapsed : Visibility.Visible;
         if (progress != null)
@@ -65,10 +64,17 @@ public partial class FilmTile : UserControl
             Display.Join(year, Display.Runtime(Movie.DurationSeconds),
             Movie.SilentCopy ? "无声轨" : Movie.Origin == Origin.Community || sources.Count > 1 && _owner.Searching
                 ? $"{sources.Count} 条线路" : Movie.Genres.FirstOrDefault() ?? (best?.Local == true ? "本地" : "网络影片"));
-        AutomationProperties.SetName(Hit, (_oneTime==null?"播放 ":_oneTime.Quality+" 播放 ") + Movie.Title + " " + year);
         AutomationProperties.SetName(Info, Movie.Title + " 详情与线路");
-        Hit.ToolTip = Display.Join(Movie.Title, Movie.Meta, _oneTime==null?"":"本次播放 "+_oneTime.Quality);
         if (_image.Length>0) LoadPicture();
+    }
+
+    internal void RefreshGrades()
+    {
+        _owner.SetBadges(Resolution,Movie,ShelfGrade);
+        var available=Resolution.Text.Length==0?"":"可用画质 "+Resolution.Text;
+        var year=Movie.Year>0?Movie.Year.ToString():"";
+        AutomationProperties.SetName(Hit,Display.Join((_oneTime==null?"播放 ":_oneTime.Quality+" 播放 ") + Movie.Title,year,available));
+        Hit.ToolTip=Display.Join(Movie.Title, Movie.Meta, available, _oneTime==null?"":"本次播放 "+_oneTime.Quality);
     }
 
     internal void LoadInView(ScrollViewer viewer)
@@ -98,7 +104,9 @@ public partial class FilmTile : UserControl
 
     private void Entered(object sender, MouseEventArgs e)
     {
-        Tint.Visibility=PlayMark.Visibility=Visibility.Visible;
+        Tint.Visibility=Visibility.Visible;
+        PlayMark.Visibility=Resolution.ActualHeight+12<(ImageArea.ActualHeight-PlayMark.Height)/2
+            ?Visibility.Visible:Visibility.Collapsed;
         SavedMark.Visibility=Visibility.Collapsed;
         Info.Opacity=1;
         _owner.FocusFilm(Movie,_oneTime);

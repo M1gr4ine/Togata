@@ -25,8 +25,8 @@ public partial class MainWindow
             line.Children.Add(TextTab(text,()=>{_slot=minutes;_dealt.Clear();Roll();},_slot==minutes));
         DrawerBody.Children.Add(line);
         bool online=HasOnline;
-        var options=_desk.Films.Concat(P.Watchlist.Where(f=>f.Indexed?online:_desk.Sources(f).Count>0))
-            .Concat(HasFeatures?_desk.Features:[]).ToList();
+        var options=Filtered(_desk.Films.Concat(P.Watchlist.Where(f=>f.Indexed?online:_desk.Sources(f).Count>0))
+            .Concat(HasFeatures?_desk.Features:[]).Concat(RecentGrades)).DistinctBy(movie=>movie.Identity).ToList();
         var f=Showtime.Pick(options,P,_slot,_dealt,Random.Shared);
         if(f==null)
         {
@@ -42,6 +42,7 @@ public partial class MainWindow
         var wide=f.Backdrop.Length>0;
         var art=new Border {Height=wide?225:265, CornerRadius=new(_skin.Art),Background=BrushOf("Raised"),Margin=new(0,0,0,17)};
         if(!wide) { art.Width=183;art.HorizontalAlignment=HorizontalAlignment.Left; }
+        art.Child=CoverGrades(f);
         DrawerBody.Children.Add(art);
         var title=Label(f.Title,"Heading",true);
         title.FontFamily=DisplayFace(_skin);

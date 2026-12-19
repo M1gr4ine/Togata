@@ -119,7 +119,7 @@ home += between(source, "    private double UsableWidth", "    public MainWindow
 home += between(source, "    private static Button ActionButton(", "    private void HomeClick(")
 home += between(source, "    private void RefreshPicks()", "    private async void UpdateHero()")
 home += "    private void UpdateHero()\n    {\n"
-home += between(source, "        var f=HeroMovie;", "        var still=_desk.Pictures.Get")
+home += between(source, "        HeroFrame.Visibility=Visible(_focus.Count>0);", "        var still=_desk.Pictures.Get")
 home += between(source, "        for(int i=0;i<_focus.Count;i++) HeroDots.Children.Add", "        if(!InPlayer)\n        {\n            if (f.Indexed)")
 home += "        HeroImage.Source=_desk.Pictures.Read(f.Backdrop,2240);\n    }\n"
 home += between(source, "    private void UpdateHeroActions()", "    private void PlayHero(")

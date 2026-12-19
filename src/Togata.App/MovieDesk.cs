@@ -15,6 +15,7 @@ internal sealed class MovieDesk : IDisposable
     public readonly HlsBuffer Hls;
     public readonly ProgressiveCache Mp4;
     public readonly Profile Profile;
+    public readonly GradeIndex Grades=new();
     public readonly Artwork Pictures;
     public readonly FilmSearch Finder;
     public readonly CinemaIndex Index;
@@ -78,7 +79,7 @@ internal sealed class MovieDesk : IDisposable
         Finder = new FilmSearch(Http, async (url, target, ct) =>
         {
             var info = await Hls.CheckAsync(url, target, ct).ConfigureAwait(false);
-            return new(info.Width, info.Height, info.DurationSeconds, info.LatencyMs,info.Measured,info.AvailableTiers);
+            return new(info.Width, info.Height, info.DurationSeconds, info.LatencyMs,info.Measured,info.AvailableTiers,MeasuredTiers:info.MeasuredTiers,MasterRevision:info.MasterRevision);
         }) { Sites=sites };
         RefreshStations();
         Pictures = new Artwork(Http, _features.Concat(Films).Concat(_nasa).DistinctBy(f=>f.Id).ToArray(),
@@ -94,6 +95,7 @@ internal sealed class MovieDesk : IDisposable
     {
         Films.RemoveAll(f=>f.Id.StartsWith("modern:svs-",StringComparison.Ordinal));
         if (IncludeNasa) Films.AddRange(_nasa);
+        Grades.Reset(Films);
         var active=ActiveRules=Profile.EnabledRules(DefaultRules);
         DirectoryFilms=Finder.Sites.Browse(active,_features);
         if (active.Any(r=>!r.DirectoryOnly)) Features=_features;
@@ -104,19 +106,23 @@ internal sealed class MovieDesk : IDisposable
         }
     }
 
-    public List<MovieSource> Sources(Film f,QualityMode? choice=null)
+    public IEnumerable<MovieSource> Eligible(Film f)
     {
-        if (f.Indexed) return [];
+        if (f.Indexed || !IncludeNasa && f.Id.StartsWith("modern:svs-",StringComparison.Ordinal)) return [];
         // Pre-picker history tagged both shipped and remote Archive results as Classics.
-        var eligible = f.Sources.Where(s=>s.Provider switch
+        return f.Sources.Where(s=>s.Provider switch
         {
             "" or "Studio"=>true,
             "Classics"=>_bundledClassicUrls.Contains(s.Url) || Profile.SearchArchive,
             Catalog.ArchiveSearch=>Profile.SearchArchive,
             _=>Profile.Online && Profile.SelectedSites?.Contains(s.Provider)==true && AllRules.Any(x=>x.Id==s.Provider)
         });
+    }
+
+    public List<MovieSource> Sources(Film f,QualityMode? choice=null)
+    {
         long now=Environment.TickCount64;
-        return MovieSource.RankFor(eligible, choice??Profile.Quality, url=>_routing.Priority(url,now))
+        return MovieSource.RankFor(Eligible(f), choice??Profile.Quality, url=>_routing.Priority(url,now))
             .OrderByDescending(s=>Catalog.SameCut(f.DurationSeconds,s.DurationSeconds)).ToList();
     }
 

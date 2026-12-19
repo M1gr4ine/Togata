@@ -22,6 +22,8 @@ internal sealed class MovieDesk
 {
     public Profile Profile { get; } = new() { Online = false, Warmup = false, Remember = false, UseArchive = false };
     public Artwork Pictures { get; } = new();
+    public GradeIndex Grades {get;}=new();
+    public IEnumerable<MovieSource> Eligible(Film film)=>film.Sources;
     public List<Film> Films { get; }
     public IReadOnlyList<Film> Features => [];
     public List<SourceRule> DefaultRules { get; } = [];
@@ -54,8 +56,12 @@ internal sealed class MovieDesk
             f.Website.Length != 0 || f.Subtitles.Length != 0 || f.Poster != $"images/{f.Id}-poster.jpg" ||
             f.Backdrop != $"images/{f.Id}.jpg"))
             throw new InvalidDataException("Unexpected fixture");
+        // Non-address identifiers keep availability separate from missing URLs.
+        Films=Films.Select(WithKeys).ToList();
+        Grades.Reset(Films);
     }
 
+    public static Film WithKeys(Film film) => film with { Sources=film.Sources.Select((s,i)=>s with { Url="fixture-"+i }).ToArray() };
     public List<MovieSource> Sources(Film film,QualityMode? grade=null) => MovieSource.RankFor(film.Sources, grade??Profile.Quality).ToList();
 }
 
@@ -83,7 +89,24 @@ public partial class FilmTile
     // Detached visuals have no Loaded notification. Get() completes synchronously.
     internal void BindOfflinePicture() => LoadPicture();
     internal Border Still => Picture;
-    internal string Badge => ResText.Text;
+    internal string Badge => Resolution.Text;
+    internal int Marked => Resolution.Highlight;
+    internal object BadgeBounds()
+    {
+        string Box(FrameworkElement e)=>e.TransformToAncestor(this).TransformBounds(new Rect(e.RenderSize)).ToString();
+        return new { cover=Box(Picture),info=Box(Info),saved=Box(SavedMark),
+            chips=Resolution.Children.OfType<Border>().Select(b=>new {label=((TextBlock)b.Child).Text,box=Box(b)}).ToArray()};
+    }
+    internal bool LabelsFit()
+    {
+        Rect Box(FrameworkElement e)=>e.TransformToAncestor(this).TransformBounds(new Rect(e.RenderSize));
+        var cover=Box(Picture);
+        var chips=Resolution.Children.OfType<Border>().ToList();
+        return chips.Count>0 && chips.All(chip=>chip.Child is TextBlock text &&
+            cover.Contains(Box(chip)) && !Box(chip).IntersectsWith(Box(Info)) &&
+            !Box(chip).IntersectsWith(Box(SavedMark)) && text.ActualWidth+1>=text.DesiredSize.Width &&
+            chips.All(b=>b==chip || !Box(b).IntersectsWith(Box(chip))));
+    }
     internal void SelectPoster() => Hit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     internal void SelectInfo() => Info.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 }
@@ -99,7 +122,8 @@ public partial class MainWindow : UserControl
     private readonly List<Film> _focus = [];
     private readonly List<(WrapPanel Panel, bool Wide, Film[] Films)> _shelves = [];
     private int _heroIndex;
-    private Film HeroMovie => _focus[_heroIndex];
+    private Film HeroMovie => _focus.Count>0?_focus[_heroIndex]:new Film {Title="Togata"};
+    private const string DefaultChannel="典藏";
     private bool HasFeatures => _desk.Features.Count > 0;
     private bool HasOnline => P.Online;
     internal bool Searching => false;

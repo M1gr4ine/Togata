@@ -25,7 +25,9 @@ public partial class MainWindow
         foreach(var q in P.Queries.Take(6)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
         ListActions.Children.Add(SourcesButton());
         ListActions.Children.Add(ActionButton("打开文件或链接",OpenPanel,"Link"));
-        var featured=HasFeatures?_desk.Features.Take(12):_desk.Films.Take(10);
+        var featured=P.QualityLocked ? Filtered(RecentGrades.Concat(BrowseMovies)).DistinctBy(f=>f.Identity).Take(12) :
+            HasFeatures?_desk.Features.Take(12):_desk.Films.Take(10);
+        if(P.QualityLocked) ListSubtitle.Text=$"只看 {P.Quality.Title()}   ·   输入片名可核对已选片源。";
         RenderMovies(featured.ToList(),false);
     }
     private void SetQuery(string value)
@@ -111,7 +113,7 @@ public partial class MainWindow
         _queryBusy=_searchCount>0;
         if (explicitSubmit) FocusBrowse();
         ListTitle.Text="“"+text+"”";
-        ListActions.Children.Add(ActionButton("重新搜索",()=>{ _desk.Finder.Reset(); Submit(text); },"Link"));
+        ListActions.Children.Add(ActionButton("重新搜索",()=>{ _desk.Grades.Clear(); _desk.Finder.Reset(); Submit(text); },"Link"));
         ListActions.Children.Add(SourcesButton());
         foreach(var q in P.Queries.Where(x=>x!=text).Take(5)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
         if (_queryBusy)
@@ -136,7 +138,7 @@ public partial class MainWindow
                 {
                     _results.Add(update.Movie);
                     App.Log($"search route={update.Name} size={update.Movie.Sources[0].Width}x{update.Movie.Sources[0].Height} after={clock.ElapsedMilliseconds}");
-                    RenderResults();
+                    RenderResults(update.Movie.Identity);
                 }
                 if (update.Completed)
                 {
@@ -165,13 +167,15 @@ public partial class MainWindow
         }
     }
 
-    private void RenderResults()
+    private void RenderResults(string? updated=null)
     {
-        var sorted=Catalog.Merge(_results,_query);
+        var merged=Catalog.Merge(_results.Select(_desk.Grades.Current),_query);
+        if(updated!=null && merged.FirstOrDefault(f=>f.Identity==updated) is { } film) _desk.Grades.Remember(film);
+        var sorted=Filtered(merged).ToList();
         RenderMovies(sorted,_queryBusy);
         UpdateCount();
+        if (InPlayer) { Player.MergeAvailable(merged); return; }
         if (sorted.Count==0) return;
-        if (InPlayer) { Player.MergeAvailable(sorted); return; }
         if (_detail!=null)
         {
             var replacement=sorted.FirstOrDefault(f=>f.Identity==_detail.Identity);
@@ -189,7 +193,7 @@ public partial class MainWindow
         int count=movies.Where(f=>!f.Indexed).Sum(f=>_desk.Sources(f).Count);
         var status=_queryBusy ? $"正检查片源  {_searchDone}/{_searchCount}" : _searchCount>0 ? $"已查 {_searchCount} 个片源" : "当前仅搜索片库";
         int unverified=movies.Count(f=>f.Indexed);
-        ListSubtitle.Text=Display.Join($"{movies.Length} 部电影", count>0?$"{count} 条可选线路":"",
+        ListSubtitle.Text=Display.Join(P.QualityLocked?"只看 "+P.Quality.Title():"",$"{movies.Length} 部电影", count>0?$"{count} 条可选线路":"",
             !_queryBusy && unverified>0?$"{unverified} 部仅有资料，点开再查":"",status);
     }
 
@@ -273,12 +277,16 @@ public partial class MainWindow
         Toast($"已新增 {P.Imports.Count-count} 部影片");
     }
 
-    internal void Play(Film movie,MovieSource? selected=null,bool fromStart=false,long clickStart=0,double? startAt=null,double? markDuration=null)
+    internal void Play(Film movie,MovieSource? selected=null,bool fromStart=false,long clickStart=0,double? startAt=null,double? markDuration=null,QualityMode? once=null)
     {
         if (_leaving) return;
         _delay.Stop();
+        movie=_desk.Grades.Current(movie);
         if (movie.Indexed) { Resolve(movie,0,true,false,fromStart,startAt,markDuration); return; }
         var available=_desk.Sources(movie);
+        if(selected!=null && !available.Contains(selected) && available.FirstOrDefault(r=>r.Url==selected.Url &&
+            r.Width==selected.Width && r.Height==selected.Height && r.Provider==selected.Provider) is { } refreshed)
+            selected=refreshed;
         if (available.Count==0 || selected!=null && !available.Contains(selected))
         {
             Toast("这部影片的片源已停用，请重新搜索或到片源设置启用。");
@@ -287,7 +295,8 @@ public partial class MainWindow
         bool manual=selected!=null && clickStart==0;
         if (selected==null && movie.Origin!=Origin.Personal)
         {
-            var exact=available.FirstOrDefault(s=>P.Quality.Matches(s) && Catalog.SameCut(movie.DurationSeconds,s.DurationSeconds));
+            var exact=P.QualityLocked?QualityPolicy.CheckedRoute(movie,P.Quality,available):
+                available.FirstOrDefault(s=>P.Quality.Matches(s) && Catalog.SameCut(movie.DurationSeconds,s.DurationSeconds));
             if (exact==null && movie.Origin==Origin.Community && HasOnline &&
                 (_verified?.Identity!=movie.Identity || !_matchComplete))
             {
@@ -327,7 +336,7 @@ public partial class MainWindow
         Player.Visibility=Visibility.Visible;
         if (!App.BackgroundCheck) Keyboard.Focus(Player);
         Title=movie.Title+"   ·   Togata";
-        Player.Open(movie,selected,fromStart,clickStart,startAt,manual,markDuration);
+        Player.Open(movie,selected,fromStart,clickStart,startAt,manual,markDuration,once);
         _=Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>
         {
             if (InPlayer && !_leaving && IsActive && !App.BackgroundCheck) Keyboard.Focus(Player);
@@ -348,7 +357,9 @@ public partial class MainWindow
         if(P.Appearance!=Look) { UseLook(P.Appearance,true);return; }
         switch(_page)
         {
-            case Page.Discover: UpdateHeroActions(); BuildShelves();
+            case Page.Discover:
+                if(P.QualityLocked) { RefreshPicks();UpdateHero();BuildShelves();break; }
+                UpdateHeroActions(); UpdateCoverGrades(HeroMovie); BuildShelves();
                 if(HeroMovie.Indexed) FocusIndex(HeroMovie,1150); else _desk.Warm(HeroMovie,800);
                 break;
             case Page.Results: RenderResults(); break;

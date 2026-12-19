@@ -10,10 +10,10 @@ public partial class PlayerPane
     private CancellationTokenSource? _changingGrade;
     private bool _awaitingSize;
 
-    private void ConfigureQuality(Film movie, MovieSource? selected, bool manual)
+    private void ConfigureQuality(Film movie, MovieSource? selected, bool manual, QualityMode? once=null)
     {
         _autoChoice=!manual && (movie.Origin!=Origin.Personal || movie.Sources.Any(s=>s.IsHls));
-        _playQuality=manual && selected!=null ? ForSource(selected) : _autoChoice?P.Quality:QualityMode.Highest;
+        _playQuality=manual && selected!=null ? once??ForSource(selected) : _autoChoice?P.Quality:QualityMode.Highest;
         _strictTier=manual ? selected is {KnownSize:true} && _playQuality!=QualityMode.Highest :
             _autoChoice && P.QualityLocked;
     }
@@ -39,7 +39,9 @@ public partial class PlayerPane
         }
         if (state.Width<=0 || state.Height<=0) return true;
         _awaitingSize=false;
-        var actual=_source with {Width=state.Width,Height=state.Height,Measured=true};
+        var actual=_source with {Width=state.Width,Height=state.Height,Measured=true,
+            MeasuredTiers=_source.Width==state.Width && _source.Height==state.Height?_source.MeasuredTiers:[],
+            MasterRevision=_source.Width==state.Width && _source.Height==state.Height?_source.MasterRevision:""};
         _source=actual;
         ReplaceRoute(actual);
         if (_strictTier && !_playQuality.Matches(actual))
@@ -99,7 +101,7 @@ public partial class PlayerPane
                     var info=await _desk.Hls.CheckAsync(master.Url,desired.Target(),token);
                     if (token.IsCancellationRequested) return;
                     var option=master with {Width=info.Width, Height=info.Height,Measured=info.Measured,
-                        AvailableTiers=info.AvailableTiers, TargetHeight=desired.Target(), StartupMs=info.LatencyMs,
+                        AvailableTiers=info.AvailableTiers, MeasuredTiers=info.MeasuredTiers, MasterRevision=info.MasterRevision, TargetHeight=desired.Target(), StartupMs=info.LatencyMs,
                         DurationSeconds=(int)Math.Round(info.DurationSeconds)};
                     if (option.KnownSize && desired.Matches(option) && SameEdition(option) &&
                         ValidVariant(master,option.DurationSeconds) &&

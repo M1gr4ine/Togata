@@ -17,7 +17,7 @@ public partial class MainWindow : Window
     private Page _page;
     private readonly List<Film> _focus;
     private int _heroIndex;
-    private Film HeroMovie => _focus[_heroIndex];
+    private Film HeroMovie => _focus.Count>0 ? _focus[_heroIndex] : new Film {Title="Togata"};
     private readonly DispatcherTimer _resize = new() { Interval = TimeSpan.FromMilliseconds(95) };
     private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(580) };
     private readonly DispatcherTimer _toast = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -136,6 +136,12 @@ public partial class MainWindow : Window
     private void OpenClick(object sender, RoutedEventArgs e) => OpenPanel();
     private void ShowCollection(string filter)
     {
+        if(P.QualityLocked && QualityPolicy.ShelfGrade(filter) is { } grade && grade!=P.Quality)
+        {
+            P.Quality=grade;
+            _desk.CancelWarm();
+            _desk.Save();
+        }
         _channel=filter=="本机与片单"?"本机":"典藏";
         _filter=filter;
         _pageNumber=1;
@@ -224,6 +230,14 @@ public partial class MainWindow : Window
     {
         string? old=_focus.Count>0?_focus[_heroIndex].Id:null;
         _focus.Clear();
+        if (P.QualityLocked)
+        {
+            _focus.AddRange(Filtered(RecentGrades.Concat(_desk.Films).Concat(P.Imports))
+                .OrderByDescending(f=>f.Backdrop.Length>0).ThenByDescending(f=>f.HasAudio)
+                .ThenByDescending(f=>f.Subtitles.Length>0).DistinctBy(f=>f.Identity).Take(5));
+            _heroIndex=Math.Max(0,_focus.FindIndex(x=>x.Id==old));
+            return;
+        }
         if(HasFeatures)
         {
             foreach(var t in new[]{"流浪地球2","星际穿越","花样年华","千与千寻"})
@@ -234,13 +248,15 @@ public partial class MainWindow : Window
             if (_focus.Count>=5) break;
             if (_desk.Films.Find(f=>f.Id==id) is { } t) _focus.Add(t);
         }
-        if (_focus.Count==0) _focus.Add(_desk.Films[0]);
+        if (_focus.Count==0 && _desk.Films.Count>0) _focus.Add(_desk.Films[0]);
         _heroIndex=Math.Max(0,_focus.FindIndex(x=>x.Id==old));
     }
 
     private async void UpdateHero()
     {
         AbortMatch();
+        HeroFrame.Visibility=Visible(_focus.Count>0);
+        if (_focus.Count==0) { HeroImage.Source=null; HeroDots.Children.Clear(); return; }
         var f=HeroMovie;
         HeroNo.Text=$"{_heroIndex+1:00}   /   {_focus.Count:00}";
         HeroTitle.Text=f.Title;
@@ -255,11 +271,10 @@ public partial class MainWindow : Window
         HeroOriginal.Visibility=HeroOriginal.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
         HeroMeta.Text=Display.Join(f.Year>0?f.Year.ToString():"",Display.Runtime(f.DurationSeconds),string.Join(" / ",f.Genres.Take(2)));
         HeroDescription.Text=f.Description;
-        HeroQuality.Text=f.Badge;
-        HeroTag.Visibility=HeroQuality.Text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
+        SetBadges(HeroQuality,f,large:true);
         UpdateHeroActions();
         HeroDots.Children.Clear();
-        var still=_desk.Pictures.Get(f.Backdrop,2240);
+        var still=_desk.Pictures.Get(f.Backdrop.Length>0?f.Backdrop:f.Poster,2240);
         for(int i=0;i<_focus.Count;i++) HeroDots.Children.Add(CoverIndexButton(i));
         if(!InPlayer)
         {
@@ -268,9 +283,10 @@ public partial class MainWindow : Window
         }
         if(!still.IsCompletedSuccessfully) HeroImage.Source=null;
         var image=await still;
-        if (_leaving || HeroMovie.Id!=f.Id || _page!=Page.Discover) return;
+        if (_leaving || _focus.Count==0 || !ReferenceEquals(HeroMovie,f) || _page!=Page.Discover) return;
         if (image==null)
         {
+            HeroImage.Source=null;
             if (f.Indexed && !InPlayer && !_taking && !_detailsRequested && !Shade.IsVisible &&
                 _focus.FindIndex(x=>x.Id=="charge") is int fallback && fallback>=0)
             { _heroIndex=fallback; UpdateHero(); }
@@ -294,14 +310,15 @@ public partial class MainWindow : Window
     private void PlayHero(object sender, RoutedEventArgs e) => Play(HeroMovie);
     private void SaveHero(object sender, RoutedEventArgs e) => ToggleSaved(HeroMovie);
     private void HeroDetails(object sender, RoutedEventArgs e) => Details(HeroMovie);
-    private void PrevHero(object sender, RoutedEventArgs e) { _heroIndex=(_heroIndex+_focus.Count-1)%_focus.Count; UpdateHero(); }
-    private void NextHero(object sender, RoutedEventArgs e) { _heroIndex=(_heroIndex+1)%_focus.Count; UpdateHero(); }
+    private void PrevHero(object sender, RoutedEventArgs e) { if(_focus.Count==0) return; _heroIndex=(_heroIndex+_focus.Count-1)%_focus.Count; UpdateHero(); }
+    private void NextHero(object sender, RoutedEventArgs e) { if(_focus.Count==0) return; _heroIndex=(_heroIndex+1)%_focus.Count; UpdateHero(); }
 
     private void BuildShelves()
     {
         _shelves.Clear();
         Shelves.Children.Clear();
         AddShelf("继续观看", P.History.Where(h=> h.Resume>0).Select(h=>h.Movie), true, ()=>Navigate(Page.History));
+        if(P.QualityLocked) { GradeShelves(); return; }
         var studio=_desk.Films.Where(f=>f.Origin==Origin.Studio).ToArray();
         var classics=_desk.Films.Where(f=>f.Origin==Origin.Classics).ToArray();
         if(HasFeatures)
@@ -327,7 +344,7 @@ public partial class MainWindow : Window
     private void AddShelf(string name, IEnumerable<Film> available, bool wide, Action more)
     {
         bool enable=HasOnline;
-        var films=available.Where(m=>m.Indexed?enable:_desk.Sources(m).Count>0).Take(wide?6:10).ToArray();
+        var films=Filtered(available).Where(m=>m.Indexed?enable:_desk.Sources(m).Count>0).Take(wide?6:10).ToArray();
         if (films.Length==0) return;
         var bar=new DockPanel{Margin=new(0,11,0,Material?13:15)};
         var all=GlyphButton("arrow","查看全部"+name,more,20, "查看全部",34);
@@ -393,7 +410,10 @@ public partial class MainWindow : Window
                 break;
             default: return;
         }
-        RenderMovies(films.ToList(),false);
+        var shown=Filtered(films).ToList();
+        if (P.QualityLocked)
+            ListSubtitle.Text=$"只看 {P.Quality.Title()}    ·    {shown.Count} / {(_page==Page.Saved?P.Watchlist.Count:P.History.Count)} 部";
+        RenderMovies(shown,false);
     }
 
     private static Button Chip(string text, Action click, bool on=false)
@@ -437,6 +457,15 @@ public partial class MainWindow : Window
         if(!_artworkTick.IsEnabled) _artworkTick.Start();
         Empty.Visibility=films.Count==0 ? Visibility.Visible : Visibility.Collapsed;
         if (films.Count>0) return;
+        if(P.QualityLocked)
+        {
+            EmptyTitle.Text=(busy?"正在核对 ":"这里暂时没有已核实的 ")+P.Quality.Title()+" 影片";
+            EmptyHint.Text=busy?"只显示有该画质的同版正片，先核实的会先出现。":
+                "未核实画质的影片暂时隐藏。可以换个片名搜索，或取消画质筛选。";
+            EmptyAction.Visibility=Visible(!busy);
+            EmptyAction.Content="显示全部画质";
+            return;
+        }
         EmptyTitle.Text=busy?"正在查找可播线路":_page switch
         {
             Page.Results => "暂时没找到可直接播放的正片",
@@ -456,7 +485,8 @@ public partial class MainWindow : Window
     }
     private void EmptyActionClick(object sender,RoutedEventArgs e)
     {
-        if(_page==Page.Library && _channel=="在线") ReloadPage();
+        if(P.QualityLocked) SetQuality(QualityMode.Hd,false);
+        else if(_page==Page.Library && _channel=="在线") ReloadPage();
         else if(_page==Page.Library) ChooseChannel(_channel);
         else if(_page==Page.Results) ChooseSources();
         else Navigate(Page.Discover);
@@ -465,6 +495,7 @@ public partial class MainWindow : Window
     {
         if (InPlayer || _leaving || Shade.Visibility==Visibility.Visible) return;
         _lastHover=Environment.TickCount64;
+        f=_desk.Grades.Current(f);
         if (f.Indexed) FocusIndex(f);
         else { if(!_taking&&!_detailsRequested) AbortMatch(); _desk.Warm(f,350,selected); }
     }
