@@ -14,43 +14,78 @@ final class Stream {
     int w,h;
     long origin=-1;
     byte[] master;
+    String variant="";
+    int bitrate;
     List<HlsText.Track> text=Collections.emptyList();
     String codec="";
     private final long time=System.nanoTime();
     private static final LinkedHashMap<String,Stream> memory=new LinkedHashMap<>();
     private static void check(boolean ok)throws IOException{if(!ok)throw new IOException("不支持的播放清单或分片");}
 
-    static Stream open(String url) throws IOException {
+    interface Loader {Net.Reply get(String url,int cap,boolean prefix)throws IOException;}
+    private static Stream cached(String key){
         synchronized(memory){
-            Stream cached=memory.get(url);
-            if(cached!=null&&System.nanoTime()-cached.time<180_000_000_000L)return cached;
+            Stream value=memory.get(key);
+            return value!=null&&System.nanoTime()-value.time<180_000_000_000L?value:null;
         }
-        Net.Reply root=Net.get(url,2<<20,false);
-        List<String> lines=lines(root.text());
-        Stream result=null;
-        if(root.text().contains("#EXT-X-STREAM-INF:")){
-            List<HlsText.Variant> variants=HlsText.variants(root.url,lines);
-            for(HlsText.Variant v:variants.subList(0,Math.min(4,variants.size()))){
-                try{
-                    Net.Reply r=Net.get(v.url,2<<20,false);
-                    Stream s=new Stream(r.url,lines(r.text()));
-                    s.probe();
-                    if(s.w==0){s.w=v.width;s.h=v.height;}
-                    s.attach(v);result=s;break;
-                }catch(IOException ignored){}
-            }
-            check(result!=null);
-        }else{
-            result=new Stream(root.url,lines);
-            result.probe();
-        }
+    }
+    private static void remember(String key,Stream value){
         synchronized(memory){
-            memory.put(url,result);
+            memory.put(key,value);
             long weight=0;
             for(Stream s:memory.values())weight+=s.manifest.length;
             while(memory.size()>18||weight>6*1024*1024)weight-=memory.remove(memory.keySet().iterator().next()).manifest.length;
         }
-        return result;
+    }
+    static Stream open(Source source)throws IOException{return open(source,Net::get);}
+    static Stream open(Source source,Loader loader)throws IOException{
+        Stream recent=cached(source.key());
+        if(recent==null){
+            Stream[] value={null};
+            scan(source.url,Quality.AUTO,source.variant(),Long.MAX_VALUE,loader,s->{value[0]=s;return false;});
+            recent=value[0];
+        }
+        check(recent!=null&&(source.duration(0)<=0||Math.abs(source.duration(0)-recent.seconds)<=12));
+        return recent;
+    }
+    // Probe one rendition of each grade before trying duplicates. The master is only
+    // a scheduling hint. Missing SPS dimensions never inherit a provider's label.
+    static List<HlsText.Variant> ordered(List<HlsText.Variant> variants,Quality wanted){
+        variants.sort(Comparator.comparingInt((HlsText.Variant v)->Quality.grade(v.width,v.height)==wanted.grade&&wanted!=Quality.AUTO?0:1)
+            .thenComparingInt(v->-Quality.grade(v.width,v.height)).thenComparingInt(v->-v.bandwidth));
+        Set<Integer> grades=new HashSet<>();
+        List<HlsText.Variant> choices=new ArrayList<>(),duplicates=new ArrayList<>();
+        for(HlsText.Variant v:variants){
+            int grade=Quality.grade(v.width,v.height);
+            (grades.add(grade)?choices:duplicates).add(v);
+        }
+        choices.addAll(duplicates);return choices;
+    }
+    static void scan(String url,Quality wanted,String only,long deadline,Loader loader,java.util.function.Predicate<Stream> accept)throws IOException{
+        Net.Reply root=loader.get(url,2<<20,false);
+        String text=root.text();
+        List<String> lines=lines(text);
+        if(!text.contains("#EXT-X-STREAM-INF:")){
+            check(only.isEmpty());
+            Stream s=new Stream(root.url,lines);
+            s.probe(loader);remember(url+"\n",s);accept.test(s);return;
+        }
+        List<HlsText.Variant> variants=ordered(HlsText.variants(root.url,lines),wanted);
+        Set<String> seen=new HashSet<>();
+        for(HlsText.Variant v:variants){
+            if(!only.isEmpty()&&!v.url.equals(only)||!seen.add(v.url))continue;
+            if(seen.size()>6||System.nanoTime()>=deadline||Thread.currentThread().isInterrupted())break;
+            String key=url+"\n"+v.url;
+            Stream s=cached(key);
+            if(s==null){
+                try{
+                    Net.Reply r=loader.get(v.url,2<<20,false);
+                    s=new Stream(r.url,lines(r.text()));
+                    s.probe(loader);s.attach(v);s.variant=v.url;s.bitrate=v.bandwidth;remember(key,s);
+                }catch(IOException ignored){continue;}
+            }
+            if(!accept.test(s))break;
+        }
     }
     void attach(HlsText.Variant v){text=Collections.unmodifiableList(v.text);master=v.master();}
     byte[] playlist(String root,String requested)throws IOException{
@@ -111,7 +146,7 @@ final class Stream {
         manifest=("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:"+longest+
             "\n#EXT-X-MEDIA-SEQUENCE:"+seq+"\n"+body+"#EXT-X-ENDLIST\n").getBytes(StandardCharsets.UTF_8);
     }
-    private void probe()throws IOException{dimensions(Net.get(first,64*1024,true).data);}
+    private void probe(Loader loader)throws IOException{dimensions(loader.get(first,64*1024,true).data);}
     void dimensions(byte[] ts)throws IOException {
         byte[] es=new byte[ts.length];
         int video=-1,n=0;

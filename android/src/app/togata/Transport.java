@@ -248,7 +248,7 @@ final class Transport {
                 if(Build.VERSION.SDK_INT>=30)seek.setStateDescription(time(position)+" / "+time(d));
             }
         }
-        String stateLabel=e.failed?"加载失败，点重试":e.note;
+        String stateLabel=e.wanted!=null?"正在匹配 "+e.wanted.label:e.failed&&e.note.isEmpty()?"加载失败，点重试":e.note;
         page.change(notice,stateLabel);notice.setVisibility(stateLabel.isEmpty()?View.GONE:View.VISIBLE);
         boolean selected=!e.embeddedLabel.isEmpty()||e.hls!=null||e.localTrack>=0||e.subtitle==-3;
         if(selected!=subtitleOn){

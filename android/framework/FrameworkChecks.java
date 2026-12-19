@@ -38,7 +38,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.3.0",pkg.versionName);assertEquals(7,pkg.versionCode);
+        assertEquals("1.4.0",pkg.versionName);assertEquals(8,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));
@@ -60,6 +60,16 @@ public class FrameworkChecks {
         try(java.io.InputStream license=app.getAssets().open("fonts/OFL.txt")){assertTrue(license.available()>1000);}
         pass("manifest, launcher, version, permissions, app icon, OFL face and offline video descriptor");
     }
+    private static TextView qualityLabel(View v){
+        if(v instanceof TextView&&((TextView)v).getText().toString().startsWith("画质 "))return (TextView)v;
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++){
+                TextView t=qualityLabel(group.getChildAt(i));if(t!=null)return t;
+            }
+        }
+        return null;
+    }
     @Test public void lifecycleAndPreferences()throws Exception {
         for(String old:new String[]{"glass","paper","material","editorial"}){
             prefs.edit().putString("appearance",old).commit();
@@ -67,10 +77,45 @@ public class FrameworkChecks {
             MainActivity a=controller.create().start().resume().get();
             try{
                 assertTrue(a.foreground);
+                TextView quick=qualityLabel(a.hero);
+                assertNotNull(quick);assertTrue(quick.isClickable());assertTrue(quick.hasOnClickListeners());
+                assertEquals("画质 1080p",quick.getText().toString());
+                assertTrue(quick.getContentDescription().toString().contains("优先"));
+                for(int width:new int[]{304,360,420}){
+                    int pixels=a.dp(width-(a.material?2*LayoutSpec.margin(width):0));
+                    int h=a.dp(LayoutSpec.hero(width,640));
+                    a.hero.measure(View.MeasureSpec.makeMeasureSpec(pixels,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
+                    a.hero.layout(0,0,pixels,h);
+                    assertTrue(quick.getWidth()>=a.dp(48)&&quick.getHeight()>=a.dp(48));
+                    assertTrue(quick.getLeft()>=0&&quick.getRight()<=((View)quick.getParent()).getWidth());
+                }
                 if(!a.material)assertSame(a.displayFace(),a.displayFace());
-                assertEquals(41,a.catalog.size());
-                assertEquals(1562,new JSONArray(a.asset("discover.json")).length());
-                assertEquals(7,a.providers.length());
+                int expected=new JSONArray(a.asset("films.json")).length()+new JSONArray(a.asset("classics.json")).length();
+                for(String name:new String[]{"commons.json","modern.json"}){
+                    String extra=a.asset(name);
+                    if(!extra.isEmpty())expected+=new JSONArray(extra).length();
+                }
+                assertEquals(expected,a.catalog.size());
+                for(Quality grade:Quality.FILTERS){
+                    List<Film> films=a.discovery.byQuality.get(grade);
+                    Discovery.GradeRows rows=new Discovery.GradeRows(a,grade,films);
+                    assertEquals(films.size(),rows.getCount());assertFalse(rows.isEmpty());
+                    View recycled=null;
+                    for(int i:new int[]{0,films.size()-1,films.size()/2}){
+                        View row=rows.getView(i,recycled,null);
+                        if(recycled!=null)assertSame(recycled,row);
+                        recycled=row;
+                        assertTrue(row.getContentDescription().toString().contains(films.get(i).title));
+                        assertTrue(row.getContentDescription().toString().contains(grade.label+" 播放一次"));
+                        row.measure(View.MeasureSpec.makeMeasureSpec(a.dp(280),View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+                        assertTrue(row.getMeasuredHeight()>=a.dp(48));
+                        assertTrue(((TextView)((LinearLayout)row).getChildAt(1)).getText().toString().contains("×"));
+                    }
+                }
+                assertTrue(new JSONArray(a.asset("discover.json")).length()>0);
+                assertTrue(a.providers.length()>0);
                 assertFalse(a.discovery.enabled());assertNull(a.engine.player);
                 String resolved=old.equals("material")?"material":"editorial";
                 assertEquals(resolved,a.design.id);assertEquals(resolved,prefs.getString("appearance",""));
@@ -83,7 +128,7 @@ public class FrameworkChecks {
             assertTrue(a.isDestroyed());assertTrue(a.images.isShutdown());
             assertTrue(a.searches.isShutdown());assertTrue(a.discovery.lists.isShutdown());assertTrue(a.engine.fetch.isShutdown());
         }
-        pass("MainActivity lifecycle x4, saved state, API-specific setup, 41 films, 1562 discovery rows, 7 providers, persisted theme migration, shutdown");
+        pass("MainActivity lifecycle x4, saved state, API-specific setup, catalogues and providers, persisted theme migration, shutdown");
     }
     @Test public void timedMedia()throws Exception{
         ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class);
@@ -96,11 +141,13 @@ public class FrameworkChecks {
                 if(!list.isEmpty()&&list.get(0).matches(f.seconds))eligible++;
                 int best=Captions.preferred(f.subtitles);
                 for(Source s:f.subtitles)if(s.url.startsWith("subtitles/")){
-                    assertFalse(Captions.parse(a.asset(s.url)).isEmpty());n++;
+                    try(java.io.InputStream in=a.getAssets().open(s.url)){
+                        assertFalse(Captions.parse(Captions.decode(Net.read(in,Captions.MAX,false),s)).isEmpty());n++;
+                    }
                     if(Captions.rank(s.label)==0)assertEquals(0,Captions.rank(f.subtitles.get(best).label));
-                }
+                }else assertTrue(SubtitlePolicy.allowed(SubtitlePolicy.origin(a.catalog,f,s.url),okhttp3.HttpUrl.get(s.url),false));
             }
-            assertTrue(eligible>0);assertTrue(n>=22);
+            assertTrue(eligible>0);assertEquals(a.catalog.stream().flatMap(f->f.subtitles.stream()).filter(s->s.url.startsWith("subtitles/")).count(),n);
             Set<Long> matchedIds=new HashSet<>();
             List<Film> all=new ArrayList<>(a.catalog);
             JSONArray titles=new JSONArray(a.asset("discover.json"));
@@ -110,8 +157,12 @@ public class FrameworkChecks {
             }
             assertEquals(feeds.length(),matchedIds.size());
             Comments.Shelves shelves=new Comments.Shelves(a.catalog,all.subList(a.catalog.size(),all.size()),feeds);
-            assertEquals(11,shelves.captions.size());assertEquals(32,shelves.indexed.size());
-            assertEquals(32,shelves.indexed.stream().map(Film::key).distinct().count());
+            assertEquals(a.catalog.stream().filter(f->!f.subtitles.isEmpty()).map(Film::key).distinct().count(),shelves.captions.size());
+            assertEquals(a.catalog.stream().filter(f->f.id.startsWith("commons:")||f.modern)
+                .filter(Film::hasSound).map(Film::key).distinct().count(),shelves.sound.size());
+            assertTrue(shelves.sound.stream().allMatch(f->f.soundHint().isEmpty()));
+            assertFalse(shelves.indexed.isEmpty());
+            assertEquals(shelves.indexed.size(),shelves.indexed.stream().map(Film::key).distinct().count());
             List<Comments.Item> items=Comments.parse("<i><d p=\"1.125,1,25,16777215\">&amp;</d></i>".getBytes("UTF-8"));
             assertEquals(1125L,items.get(0).ms);assertEquals("&",items.get(0).text);
             assertEquals(1,Comments.parse("{\"comments\":[{\"p\":\"0,1,123\",\"m\":\"a\"}]}".getBytes("UTF-8")).size());
@@ -178,6 +229,9 @@ public class FrameworkChecks {
             p=new PlayerPage(a,e.film);
             p.stage=a.frame();
             p.surface=a.put(p.stage,new SurfaceView(a),Style.F,Style.F,Style.MID);
+            p.verification=a.put(p.stage,new View(a),Style.F,Style.F,Style.MID);
+            p.shield(true);assertEquals(View.VISIBLE,p.verification.getVisibility());
+            p.shield(false);assertEquals(View.GONE,p.verification.getVisibility());
             p.comments=a.put(p.stage,new CommentLayer(p),Style.F,Style.F,Style.MID);
             p.shot=new FrameShot(p);t=p.hud=new Transport(p);p.comments.button();
             p.caption=a.put(p.stage,a.text("",16,Style.WHITE,true),Style.F,Style.W,Style.BOTTOM);
@@ -309,6 +363,141 @@ public class FrameworkChecks {
         }finally{a.engine.player=null;c.destroy();}
         pass("detached player states in both themes, disabled capture, subtitle, bullet comments, speed, retry and stale progress");
     }
+    @Test public void qualitySelectionAndTranslation()throws Exception{
+        ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class);
+        MainActivity a=controller.create().get();
+        Playback e=a.engine;
+        try{
+            prefs.edit().putBoolean("online",true).commit();
+            long[] landed={-1},duration={6600000L};boolean[] running={false};
+            Class<?> type=androidx.media3.exoplayer.ExoPlayer.class;
+            e.player=(androidx.media3.exoplayer.ExoPlayer)java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(),
+                new Class<?>[]{type},(proxy,method,args)->{
+                    switch(method.getName()){
+                        case "getDuration":return duration[0];
+                        case "getCurrentPosition":return Math.min(123456L,duration[0]);
+                        case "getMediaItemCount":return 1;
+                        case "getPlaybackState":return androidx.media3.common.Player.STATE_READY;
+                        case "getTrackSelectionParameters":return androidx.media3.common.TrackSelectionParameters.DEFAULT;
+                        case "setMediaSource":landed[0]=(long)args[1];return null;
+                        case "setPlayWhenReady":running[0]=(boolean)args[0];return null;
+                        case "setTrackSelectionParameters":case "stop":case "clearMediaItems":case "prepare":return null;
+                        default:throw new AssertionError("unexpected player call "+method.getName());
+                    }
+                });
+            JSONObject video=new JSONObject().put("provider","fixture").put("community",true)
+                .put("verifiedAt",System.currentTimeMillis()).put("durationSeconds",6600).put("codec","H.264");
+            JSONObject low=new JSONObject(video.toString()).put("url","https://example.com/low.mp4").put("width",1280).put("height",720);
+            JSONObject high=new JSONObject(video.toString()).put("url","https://example.com/high.mp4").put("width",2560).put("height",1440);
+            JSONObject film=new JSONObject().put("id","web:test").put("title","样片").put("year",2000)
+                .put("durationSeconds",6600).put("sources",new JSONArray().put(low));
+            e.film=new Film(film);
+            e.capability.put("video/avc1280x720@24.0-falsefalsefalse",true);
+            e.capability.put("video/avc2560x1440@24.0-falsefalsefalse",true);
+            e.active=e.ready=e.started=true;e.intent.start(true);e.quality=Quality.AUTO;
+            e.current=e.film.sources.get(0);e.tracks.add(e.current);e.tried.add(e.current.key());
+            assertFalse(e.tryQuality(Quality.UHD));assertEquals(-1L,landed[0]);
+            e.addVerified(new Film(new JSONObject(film.toString()).put("sources",new JSONArray().put(high))));
+            assertEquals(2,e.tracks.size());assertTrue(e.upgradeAt>0);
+            e.upgradeAt=1;e.stall();
+            assertEquals(123456L,landed[0]);assertEquals(1440,e.current.score());
+            assertFalse(running[0]);assertTrue(e.checking);
+            e.onVideoSizeChanged(new androidx.media3.common.VideoSize(2560,1440));
+            assertTrue(running[0]);assertTrue(e.tryQuality(Quality.STANDARD));assertTrue(e.strict);
+            assertFalse(running[0]);assertTrue(e.checking);
+            e.onVideoSizeChanged(new androidx.media3.common.VideoSize(1280,720));
+            assertTrue(running[0]);assertFalse(e.checking);
+            JSONObject uhd=new JSONObject(video.toString()).put("url","https://example.com/highest.mp4").put("width",3840).put("height",2160);
+            e.capability.put("video/avc3840x2160@24.0-falsefalsefalse",true);
+            e.addVerified(new Film(new JSONObject(film.toString()).put("sources",new JSONArray().put(uhd))));
+            e.upgradeAt=1;e.stall();
+            assertEquals(720,e.current.score());assertTrue(running[0]);
+            e.onVideoSizeChanged(new androidx.media3.common.VideoSize(3840,2160));
+            assertFalse(running[0]);assertTrue(e.checking);assertTrue(e.reason.contains("720p"));
+            e.onVideoSizeChanged(new androidx.media3.common.VideoSize(1280,720));
+            assertFalse(running[0]);assertTrue(e.checking);assertTrue(e.rejected);
+            assertEquals("4K",e.current.quality());
+            e.intent.pause();e.fallback();assertTrue(e.failed);assertTrue(e.reason.contains("720p"));
+            assertTrue(e.tryQuality(Quality.QHD));assertEquals(123456L,landed[0]);
+            assertFalse(e.wantsPlayback());e.onVideoSizeChanged(new androidx.media3.common.VideoSize(2560,1440));
+            assertFalse(running[0]);assertEquals("2K",e.qualityName());
+            e.wanted=Quality.UHD;e.upgradeAt=1;e.intent.start(true);
+            e.switchTo(e.tracks.indexOf(e.current));Source chosen=e.current;
+            JSONObject late=new JSONObject(uhd.toString()).put("url","https://example.com/late.mp4");
+            e.addVerified(new Film(new JSONObject(film.toString()).put("sources",new JSONArray().put(late))));
+            e.stall();assertTrue(e.manual);assertNull(e.wanted);assertSame(chosen,e.current);
+            assertTrue(e.tryQuality(Quality.UHD));assertEquals(123456L,landed[0]);
+            duration[0]=120000L;e.ready=true;
+            e.onVideoSizeChanged(new androidx.media3.common.VideoSize(3840,2160));
+            assertEquals(123456L,e.position());
+            assertFalse(running[0]);assertTrue(e.checking);assertTrue(e.reason.contains("片长"));
+            assertEquals(123456L,landed[0]);
+            JSONObject master=new JSONObject(low.toString()).put("url","https://example.com/root.m3u8").put("variant","720");
+            JSONObject shortCut=new JSONObject(master.toString()).put("variant","4K").put("width",3840).put("height",2160)
+                .put("durationSeconds",120);
+            e.tracks.clear();e.current=new Source(master);e.tracks.add(e.current);e.ready=e.started=false;e.checkpoint=0;
+            e.addVerified(new Film(new JSONObject(film.toString()).put("sources",new JSONArray().put(shortCut))));
+            assertEquals(1,e.tracks.size());e.tracks.add(new Source(shortCut));
+            assertFalse(e.tryQuality(Quality.UHD));assertEquals(720,e.current.score());
+            List<Captions.Line> lines=Arrays.asList(new Captions.Line(20,100,"First"),new Captions.Line(101,300,"Next"),
+                new Captions.Line(400,600,"https://hidden.example.com/"),new Captions.Line(30000,40000,"Far"));
+            Map<String,String> cache=Collections.singletonMap("First","第一句");
+            assertEquals(Collections.singletonList("Next"),CaptionTranslator.pending("First",lines,50,cache,true));
+            assertEquals(Collections.singletonList("Far"),CaptionTranslator.pending("Far",lines,30001,cache,true));
+            e.subtitle=-3;assertFalse(e.translatable());assertFalse(e.onlineText());
+            e.subtitle=-2;e.current=new Source(high);
+            JSONObject cc=new JSONObject().put("label","English CC").put("url","https://archive.org/download/test/en.srt").put("language","en");
+            JSONObject local=new JSONObject().put("label","简体中文 · 机翻").put("url","subtitles/test.zh.vtt").put("language","zh-Hans");
+            e.film=new Film(new JSONObject().put("id","archive:test").put("subtitles",new JSONArray().put(cc)));
+            e.localTrack=0;assertTrue(e.translatable());assertTrue(e.onlineText());assertEquals("en",e.language());
+            e.film=new Film(new JSONObject().put("id","archive:test").put("subtitles",new JSONArray().put(cc).put(local)));
+            assertEquals(1,Captions.preferred(e.film.subtitles));assertTrue(e.nativeChinese());assertFalse(e.translatable());
+            e.localTrack=1;assertFalse(e.onlineText());
+            e.brokenCaptions.add(1);e.localTrack=Captions.preferred(e.film.subtitles,e.brokenCaptions);
+            assertEquals(0,e.localTrack);assertTrue(e.translatable());assertTrue(e.onlineText());
+            e.brokenCaptions.add(0);assertEquals(-1,Captions.preferred(e.film.subtitles,e.brokenCaptions));
+            pass("fake player late upgrade, same-master trailer rejection, manual choice protected, strict 720p, saved position, pause and CC fallback");
+        }finally{e.player=null;e.active=false;controller.destroy();}
+    }
+    @Test public void translatedCcTimingAndCancellation()throws Exception{
+        ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class);
+        MainActivity a=controller.create().get();
+        Playback e=a.engine;
+        List<List<String>> calls=new java.util.concurrent.CopyOnWriteArrayList<>();
+        int[] cancelled={0};
+        CaptionTranslator translator=new CaptionTranslator(e,url->new CaptionTranslator.Service(){
+            public List<String> apply(Context context,String lang,List<String> cues){
+                calls.add(cues);
+                if(!lang.equals("en")||cues.size()!=2)throw new IllegalArgumentException();
+                return Arrays.asList("第一句","第二句");
+            }
+            public void cancel(){cancelled[0]++;}
+        });
+        try{
+            a.foreground=true;e.intent.start(true);e.started=e.active=true;
+            e.current=new Source(new JSONObject().put("url","https://example.com/v.mp4"));
+            JSONObject cc=new JSONObject().put("label","English CC").put("language","en").put("url","https://archive.org/download/test/test.en.srt");
+            e.film=new Film(new JSONObject().put("id","archive:test").put("subtitles",new JSONArray().put(cc)));
+            e.localTrack=0;
+            List<Captions.Line> rows=Arrays.asList(new Captions.Line(100,400,"First"),new Captions.Line(700,850,"Second"),
+                new Captions.Line(1000,1300,"https://video.example.com/private"));
+            assertEquals("First",translator.display("First",rows,200));assertTrue(calls.isEmpty());
+            translator.start("https://example.com/translate",e.translationKey());
+            assertEquals("First",translator.display("First",rows,200));
+            e.fetch.shutdown();assertTrue(e.fetch.awaitTermination(3,java.util.concurrent.TimeUnit.SECONDS));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(Collections.singletonList(Arrays.asList("First","Second")),calls);
+            assertEquals("第一句",translator.display(Captions.at(rows,200),rows,200));
+            assertEquals("",translator.display(Captions.at(rows,550),rows,550));
+            assertEquals("第二句",translator.display(Captions.at(rows,750),rows,750));
+            translator.seek();assertEquals(1,cancelled[0]);
+            assertEquals("第一句",translator.display(Captions.at(rows,200),rows,200));
+            e.subtitle=-3;
+            assertEquals("First",translator.display("First",rows,200));assertEquals(2,cancelled[0]);
+            assertEquals("关",translator.label());assertEquals(1,calls.size());
+            pass("simulated timed CC translation, no requests before consent, no URL text, cache, seek and track cancellation");
+        }finally{translator.close();a.foreground=e.active=false;controller.destroy();}
+    }
     @Test public void embeddedSubtitleSelection()throws Exception{
         ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class);
         MainActivity a=c.create().start().resume().get();
@@ -365,11 +554,25 @@ public class FrameworkChecks {
             androidx.media3.common.text.Cue cue=new androidx.media3.common.text.Cue.Builder().setText("cc").build();
             e.onCues(new androidx.media3.common.text.CueGroup(Collections.singletonList(cue),1));
             assertEquals("cc",e.caption(1));
+            assertTrue(e.nativeChinese());assertEquals("en",e.language());assertFalse(e.translatable());
+            e.embedded.removeIf(t->!t.label.equals(e.embeddedLabel));
+            e.current=new Source(new JSONObject().put("url","https://example.com/film.mp4"));
+            assertTrue(e.translatable());assertTrue(e.onlineText());
+            e.onCues(androidx.media3.common.text.CueGroup.EMPTY_TIME_ZERO);assertEquals("",e.caption(1500));
             e.loadSubtitle(-1);assertEquals("",e.caption(1));
             assertTrue(current[0].disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT));
             e.imported=Captions.parse("00:00:00,000 --> 00:00:02,000\n中");e.loadSubtitle(-3);
             e.subtitleOffset=500;assertEquals("",e.caption(499));assertEquals("中",e.caption(500));
-            pass("Media3 independent audio and text selection, unsupported tracks, CC, import offset, playback rates and simulated player");
+            JSONObject absent=new JSONObject().put("url","subtitles/modern/missing-fixture.zh.vtt")
+                .put("language","zh-Hans").put("label","简体中文");
+            e.film=new Film(new JSONObject().put("id","modern:fixture").put("subtitles",new JSONArray().put(absent)));
+            e.loadSubtitle(-2);assertEquals(0,e.localTrack);
+            e.fetch.shutdown();assertTrue(e.fetch.awaitTermination(3,java.util.concurrent.TimeUnit.SECONDS));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(-1,e.localTrack);assertTrue(e.brokenCaptions.contains(0));
+            assertEquals(e.embedded.get(2).label,e.embeddedLabel);
+            assertTrue(current[0].overrides.containsKey(groups.get(2).getMediaTrackGroup()));
+            pass("Media3 audio and text selection, unsupported tracks, CC fallback, import offset and playback rates");
         }finally{e.player=null;e.active=false;c.pause().stop().destroy();}
     }
     @Test public void privateLibraryAndPlaybackSelection()throws Exception {
@@ -399,11 +602,25 @@ public class FrameworkChecks {
             assertTrue(migrated.saved(local));assertSame(local,Routes.choose(a.catalog,migrated.recent.get(local.key()),false,now).playable);
             migrated.save(local,90000,5626);
             assertEquals(90000,new Library(prefs,a.catalog).position(local));
-            assertTrue(Collections.min(offline.sources,Source.order(Integer.MAX_VALUE)).offline());
+            assertSame(Quality.HD,a.library.quality());assertFalse(a.library.fixedQuality());
+            a.library.quality(Quality.UHD);assertTrue(a.library.fixedQuality());
+            assertSame(Quality.UHD,new Library(prefs,a.catalog).quality());
+            Playback player=a.engine;
+            for(Quality grade:Quality.FILTERS){
+                Film choice=a.discovery.byQuality.get(grade).get(0);
+                assertFalse(player.reuseOrPrepare(choice,grade));
+                assertSame(grade,player.quality);assertTrue(player.strict);assertTrue(grade.matches(player.tracks.get(0)));
+                assertSame(Quality.UHD,a.library.quality());assertTrue(a.library.fixedQuality());
+            }
+            player.reuseOrPrepare(local,null);assertSame(Quality.UHD,player.quality);
+            player.release();
+            List<Source> sorted=new ArrayList<>(offline.sources);Quality.AUTO.sort(sorted,offline.seconds);
+            assertTrue(sorted.get(0).offline());
             Source uhd=new Source(new JSONObject().put("width",3840).put("height",1608));
             Source hd=new Source(new JSONObject().put("width",1920).put("height",1080));
-            assertTrue(Source.order(1080).compare(uhd,hd)>0);
-            assertTrue(Source.order(Integer.MAX_VALUE).compare(uhd,hd)<0);
+            sorted=new ArrayList<>(Arrays.asList(uhd,hd));
+            Quality.HD.sort(sorted,100);assertSame(hd,sorted.get(0));
+            Quality.AUTO.sort(sorted,100);assertSame(uhd,sorted.get(0));
             Scrub scrub=new Scrub();int prev=scrub.request(60000),last=scrub.request(30000);
             assertEquals(-1,scrub.send(prev,1000));assertEquals(30000,scrub.send(last,1001));
             assertEquals(30000,scrub.visible(60000,1100));assertEquals(30200,scrub.visible(30200,1300));

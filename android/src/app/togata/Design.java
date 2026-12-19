@@ -67,6 +67,13 @@ final class CinemaPlan {
         int usable=width-(material?76:64)-(material&&wide?164:0);
         return usable-(stacked?0:timeWidth*2);
     }
+    static int[] fitVideo(int boxW,int boxH,int width,int height,float pixelAspect){
+        if(boxW<=0||boxH<=0||width<=0||height<=0)return new int[]{0,0};
+        if(!Float.isFinite(pixelAspect)||pixelAspect<=0)pixelAspect=1f;
+        double aspect=(double)width*pixelAspect/height;
+        if(aspect*boxH>boxW)return new int[]{boxW,Math.max(1,(int)Math.round(boxW/aspect))};
+        return new int[]{Math.max(1,(int)Math.round(boxH*aspect)),boxH};
+    }
     static int[] captureSize(int w,int h,long memory){
         if(w<=0||h<=0||memory<=0)throw new IllegalArgumentException();
         long pixels=Math.min(3840L*2160,memory/32);

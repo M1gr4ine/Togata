@@ -226,7 +226,7 @@ abstract class Style extends Activity {
     }
     String asset(String name){
         try(InputStream input=getAssets().open(name)){
-            return new String(Net.read(input,name.equals("discover.json")?8<<20:2<<20,false),java.nio.charset.StandardCharsets.UTF_8);
+            return new String(Net.read(input,name.endsWith(".json")?8<<20:name.startsWith("subtitles/")?Captions.MAX:2<<20,false),java.nio.charset.StandardCharsets.UTF_8);
         }catch(IOException ex){return "";}
     }
     ImageView picture(String path,int max,int radius){

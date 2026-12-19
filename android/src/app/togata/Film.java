@@ -53,7 +53,10 @@ final class Film {
     final List<Source> sources = new ArrayList<>();
     final List<Source> subtitles = new ArrayList<>();
     final JSONObject data;
-    Film(JSONObject o) {
+    final boolean modern;
+    Film(JSONObject o){this(o,false);}
+    Film(JSONObject o,boolean fromModernCatalog) {
+        modern=fromModernCatalog;
         data=o;
         id=o.optString("id"); title=o.optString("title"); alt=o.optString("originalTitle");
         director=o.optString("director"); year=o.optInt("year"); seconds=o.optInt("durationSeconds");
@@ -75,8 +78,12 @@ final class Film {
             if(o!=null)dst.add(new Source(o));
         }
     }
-    boolean classic(){return id.startsWith("archive:");}
+    boolean classic(){return id.startsWith("archive:")||id.startsWith("commons:")||id.startsWith("modern:");}
     boolean online(){return id.startsWith("web:")||pending();}
+    boolean hasSound(){
+        return sources.stream().anyMatch(s->!s.community()&&!s.data.optString("audioCodec").trim().isEmpty());
+    }
+    String soundHint(){return id.startsWith("commons:")&&!hasSound()?"未标音轨":"";}
     boolean pending(){return data.optBoolean("pending");}
     boolean community(){return online()||sources.stream().anyMatch(Source::community);}
     Film bookmark(){
@@ -130,7 +137,7 @@ final class Film {
             JSONArray list=merged.getJSONArray("sources");
             for(Source s:add.sources){
                 if(!base.online()&&s.community()&&!Source.sameCut(base.seconds,s.duration(0)))continue;
-                if(base.sources.stream().noneMatch(t->t.url.equals(s.url)))list.put(s.data);
+                if(base.sources.stream().noneMatch(t->t.key().equals(s.key())||t.conflicts(s)))list.put(s.data);
             }
             for(String p:new String[]{"poster","description","director","originalTitle"})
                 if(merged.optString(p).isEmpty())merged.put(p,add.data.optString(p));
@@ -149,7 +156,18 @@ final class Source {
         w=d.optInt("width");h=d.optInt("height");latency=d.optInt("latency",Integer.MAX_VALUE);
         bytes=d.optLong("bytes");
     }
-    int score(){return w>=7680?4320:w>=3840?2160:w>=2560?1440:w>=1920?1080:h;}
+    int score(){return Quality.grade(w,h);}
+    String variant(){return data.optString("variant");}
+    String provider(){return community()?data.optString("provider",label):label;}
+    String key(){return url+"\n"+variant();}
+    String size(){return w>0&&h>0?w+"×"+h:"";}
+    Source measured(int width,int height,int seconds){
+        try{
+            JSONObject copy=new JSONObject(data.toString()).put("width",width).put("height",height);
+            if(seconds>0)copy.put("durationSeconds",seconds);
+            return new Source(copy);
+        }catch(JSONException ex){throw new IllegalArgumentException(ex);}
+    }
     boolean offline(){return url.startsWith("videos/");}
     boolean community(){return data.optBoolean("community")||data.has("provider");}
     boolean verified(long now){
@@ -158,18 +176,20 @@ final class Source {
     }
     boolean hls(){return url.split("\\?",2)[0].toLowerCase(Locale.ROOT).endsWith(".m3u8");}
     int duration(int assumed){return data.optInt("durationSeconds",assumed);}
+    // Different renditions of the same presentation must have the same timeline,
+    // even if two different releases of a feature would otherwise be close enough.
+    boolean conflicts(Source other){
+        return hls()&&url.equals(other.url)&&duration(0)>0&&other.duration(0)>0
+            &&Math.abs(duration(0)-other.duration(0))>12;
+    }
+    // Catalogue durations may be rounded to whole minutes. A playback position,
+    // however, only transfers between closely aligned timelines.
+    static boolean aligned(int first,int second){
+        return first>0&&second>0&&Math.abs(first-second)<=Math.max(2,Math.min(12,Math.min(first,second)/100));
+    }
     static boolean sameCut(int first,int second){
         return first>0&&second>0&&Math.abs(first-second)<=Math.max(60,Math.min(first,second)/20);
     }
-    String quality(){return quality(w,h);}
-    static String quality(int w,int h){
-        if(w>=7680)return "8K";
-        if(w>=3840)return "4K";
-        if(w>0&&(h>=2160||w>=1920&&h<1080))return w+"×"+h;
-        return h>0?h+"p":"";
-    }
-    static Comparator<Source> order(int limit){
-        return Comparator.comparingInt((Source s)->s.offline()?0:s.h<=limit?1:2)
-            .thenComparingInt(s->s.h<=limit?-s.score():s.score()).thenComparingInt(s->s.latency);
-    }
+    String quality(){return score()==2160&&w<3840?size():quality(w,h);}
+    static String quality(int w,int h){return Quality.label(w,h);}
 }

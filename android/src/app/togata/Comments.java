@@ -45,13 +45,15 @@ final class Comments {
     }
     /** Materialized from local metadata only. Prefer the bundled edition when a seed repeats it. */
     static final class Shelves{
-        final List<Film> captions=new ArrayList<>(),indexed=new ArrayList<>();
+        final List<Film> captions=new ArrayList<>(),indexed=new ArrayList<>(),sound=new ArrayList<>();
         Shelves(Collection<Film> catalog,Collection<Film> featured,JSONArray feeds){
-            Set<String> captionKeys=new HashSet<>(),seen=new HashSet<>();
+            Set<String> captionKeys=new HashSet<>(),seen=new HashSet<>(),soundKeys=new HashSet<>();
             for(Collection<Film> pool:Arrays.asList(catalog,featured))for(Film f:pool){
                 if(f.titleKey.isEmpty()||f.year<=0)continue;
-                if(pool==catalog&&f.subtitles.stream().anyMatch(t->t.url.startsWith("subtitles/"))&&captionKeys.add(f.key()))
+                if(pool==catalog&&!f.subtitles.isEmpty()&&captionKeys.add(f.key()))
                     captions.add(f);
+                if(pool==catalog&&(f.id.startsWith("commons:")||f.modern)&&f.hasSound()&&soundKeys.add(f.key()))
+                    sound.add(f);
                 if(!seen.contains(f.key())&&!index(feeds,f,f.seconds).isEmpty()){
                     indexed.add(f);seen.add(f.key());
                 }

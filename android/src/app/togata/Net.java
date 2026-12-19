@@ -20,7 +20,7 @@ final class Net {
     }
     // All catalogues, posters, manifests, redirects and playback GETs share one guard.
     // Filter DNS answers inside the transport, not in a separate preflight lookup.
-    static final OkHttpClient client = new OkHttpClient.Builder()
+    private static final OkHttpClient transport = new OkHttpClient.Builder()
         .connectTimeout(5,TimeUnit.SECONDS).readTimeout(9,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
         .dns(host->{
@@ -28,12 +28,15 @@ final class Net {
             for(InetAddress a:Dns.SYSTEM.lookup(host))if(isPublic(a))result.add(a);
             if(result.isEmpty())throw new UnknownHostException("非公开地址");
             return result;
-        })
+        }).build();
+    static final OkHttpClient client=transport.newBuilder()
         .addInterceptor(chain->{
-            Request req=chain.request().newBuilder().header("User-Agent","Togata/1.0").build();
+            Request req=chain.request().newBuilder().header("User-Agent","Togata/1.4.0 (Android; https://github.com/M1gr4ine/Togata)").build();
             for(int redirect=0;redirect<=5;redirect++){
                 checkActive();
                 if(!req.method().equals("GET")||!safe(req.url()))throw new IOException("不是公开 HTTPS 地址");
+                if(req.tag(Sidecar.class)!=null&&!SubtitlePolicy.allowed(req.tag(Sidecar.class).id,req.url(),redirect>0))
+                    throw new IOException("字幕地址不属于本片");
                 Response r=chain.proceed(req);
                 if(!r.isRedirect())return r;
                 String next=r.header("Location"); r.close();
@@ -80,20 +83,61 @@ final class Net {
         if(out.size()==cap&&!partial&&in.read()!=-1)throw new IOException("数据过大");
         return out.toByteArray();
     }
+    // One optional bounded range for progressive files whose moov follows mdat.
+    static byte[] videoIndex(String url,long start)throws IOException{
+        checkActive();
+        if(start<VideoHeader.LIMIT||start>(512L<<30))throw new IOException("视频索引超出范围");
+        Request request=new Request.Builder().url(resolve(null,url))
+            .header("Range","bytes="+start+"-"+(start+VideoHeader.LIMIT-1))
+            .header("Accept-Encoding","identity").build();
+        Call call=client.newCall(request);call.timeout().timeout(5,TimeUnit.SECONDS);
+        try(Response response=call.execute()){
+            if(response.code()!=206||response.body()==null||!response.header("Content-Range","").startsWith("bytes "+start+"-"))
+                throw new IOException("无法读取视频索引");
+            return read(response.body().byteStream(),VideoHeader.LIMIT,true);
+        }
+    }
     static final class Reply {
         final String url;
         final byte[] data;
-        Reply(String u,byte[] b){url=u;data=b;}
+        final long length;
+        Reply(String u,byte[] b){this(u,b,0);}
+        Reply(String u,byte[] b,long length){url=u;data=b;this.length=length;}
         String text(){return new String(data, StandardCharsets.UTF_8).replaceFirst("^\\uFEFF","").trim();}
+    }
+    private static final class Sidecar {
+        final String id;
+        Sidecar(String id){this.id=id;}
     }
     /** Cancel a single time-based transfer without touching any player or poster call. */
     static final class Transfer{
         private volatile boolean cancelled;
         private volatile Call active;
+        private String catalogue;
+        Reply sidecar(String id,String url)throws IOException{
+            if(!SubtitlePolicy.allowed(id,HttpUrl.parse(url),false))throw new IOException();
+            catalogue=id;return get(url,Captions.MAX);
+        }
+        List<String> translate(String endpoint,String lang,List<String> cues)throws IOException{
+            checkActive();
+            if(cancelled)throw new InterruptedIOException();
+            String target=SubtitlePolicy.endpoint(endpoint);
+            RequestBody payload=RequestBody.create(SubtitlePolicy.body(cues,lang),MediaType.get("application/json; charset=utf-8"));
+            Request req=new Request.Builder().url(target).post(payload).build();
+            // Dedicated POST only, without GET redirect handling, cache or automatic retries.
+            Call call=transport.newBuilder().retryOnConnectionFailure(false).build().newCall(req);
+            call.timeout().timeout(6,TimeUnit.SECONDS);active=call;
+            if(cancelled)call.cancel();
+            try(Response response=call.execute()){
+                if(!response.isSuccessful()||response.body()==null)throw new IOException("翻译服务不可用");
+                return SubtitlePolicy.parse(new String(read(response.body().byteStream(),64*1024,false),StandardCharsets.UTF_8),cues.size());
+            }finally{active=null;}
+        }
         void cancel(){cancelled=true;Call c=active;if(c!=null)c.cancel();}
-        Reply get(String url,int cap)throws IOException{
+        Reply get(String url,int cap)throws IOException{return get(url,cap,false);}
+        Reply get(String url,int cap,boolean prefix)throws IOException{
             if(cancelled)throw new InterruptedIOException("请求已取消");
-            return Net.get(client,url,cap,false,this);
+            return Net.get(client,url,cap,prefix,this);
         }
     }
     static Reply get(String url,int cap,boolean prefix) throws IOException {
@@ -105,13 +149,19 @@ final class Net {
     private static Reply get(OkHttpClient transport,String url,int cap,boolean prefix,Transfer transfer) throws IOException {
         checkActive();
         Request.Builder req=new Request.Builder().url(resolve(null,url));
+        if(transfer!=null&&transfer.catalogue!=null)req.tag(Sidecar.class,new Sidecar(transfer.catalogue));
         if(prefix)req.header("Range","bytes=0-"+(cap-1)).header("Accept-Encoding","identity");
         Call call=transport.newCall(req.build());
         call.timeout().timeout(transfer==null?10:7,TimeUnit.SECONDS);
         if(transfer!=null){transfer.active=call;if(transfer.cancelled)call.cancel();}
         try(Response resp=call.execute()){
             if(!resp.isSuccessful()||resp.body()==null)throw new IOException("HTTP "+resp.code());
-            return new Reply(resp.request().url().toString(),read(resp.body().byteStream(),cap,prefix));
+            long length=resp.code()==200?resp.body().contentLength():0;
+            if(resp.code()==206){
+                String range=resp.header("Content-Range","");
+                if(range.matches("bytes 0-[0-9]+/[0-9]{1,12}"))length=Long.parseLong(range.substring(range.indexOf('/')+1));
+            }
+            return new Reply(resp.request().url().toString(),read(resp.body().byteStream(),cap,prefix),length);
         }finally{if(transfer!=null)transfer.active=null;}
     }
 }

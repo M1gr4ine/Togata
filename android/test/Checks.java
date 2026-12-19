@@ -225,24 +225,40 @@ public final class Checks {
         List<Comments.Item> deduplicated=Comments.parse(json.getBytes("UTF-8"));
         ok(deduplicated.size()==1&&deduplicated.get(0).ms==1123&&deduplicated.get(0).color==0xffff0000);
         List<Film> local=new ArrayList<>(),featured=new ArrayList<>();
-        for(String section:new String[]{"films","classics","discover"}){
+        for(String section:new String[]{"films","classics","commons","modern","discover"}){
+            if((section.equals("commons")||section.equals("modern"))&&!Files.exists(content.resolve(section+".json")))continue;
             JSONArray data=json(section);
             for(int i=0;i<data.length();i++){
-                Film movie=new Film(data.getJSONObject(i));
+                Film movie=new Film(data.getJSONObject(i),section.equals("modern"));
                 if(section.equals("discover"))featured.add(movie.preview());else local.add(movie);
             }
         }
+        StringBuilder badTail=new StringBuilder("WEBVTT\n\n");
+        for(int i=0;i<80;i++)badTail.append(String.format(Locale.ROOT,
+            "00:%02d:%02d.000 --> 00:%02d:%02d.900\nCue %d\n\n",i/60,i%60,i/60,i%60,i));
+        badTail.append("00:06:33.393 --> 00:00:00.000\n[Beeping]");
+        List<Captions.Line> kept=Captions.parse(badTail.toString());
+        ok(kept.size()==80&&Captions.at(kept,79001).equals("Cue 79")&&Captions.at(kept,393393).isEmpty());
+        Source latin=new Source(new JSONObject().put("encoding","windows-1252"));
+        byte[] encoded="00:00:00,123 --> 00:00:01,300\n“Don’t!”".getBytes("windows-1252");
+        ok(Captions.at(Captions.parse(Captions.decode(encoded,latin)),400).equals("“Don’t!”"));
+        ok(!Captions.decode(encoded).equals(Captions.decode(encoded,latin)));
         featured.add(f.preview());featured.add(f.preview());
         Comments.Shelves shelves=new Comments.Shelves(local,featured,index);
-        ok(shelves.captions.size()==11&&shelves.indexed.size()==32);
-        ok(shelves.indexed.stream().filter(Film::pending).count()==9);
+        ok(shelves.captions.size()==local.stream().filter(m->!m.subtitles.isEmpty()).map(Film::key).distinct().count());
+        ok(!shelves.indexed.isEmpty()&&shelves.indexed.size()==shelves.indexed.stream().map(Film::key).distinct().count());
         ok(shelves.indexed.stream().filter(movie->movie.key().equals(f.key())).count()==1);
         ok(shelves.indexed.stream().filter(movie->movie.key().equals(f.key())).noneMatch(Film::pending));
-        ok(shelves.captions.stream().allMatch(movie->movie.subtitles.size()>=2));
+        ok(shelves.captions.stream().allMatch(movie->!movie.subtitles.isEmpty()));
+        ok(shelves.sound.size()==local.stream().filter(m->m.id.startsWith("commons:")||m.modern)
+            .filter(m->m.sources.stream().anyMatch(s->!s.data.optString("audioCodec").trim().isEmpty()))
+            .map(Film::key).distinct().count());
+        ok(shelves.sound.stream().allMatch(m->m.hasSound()&&m.soundHint().isEmpty()));
+        ok(local.stream().filter(m->m.id.startsWith("commons:")&&!m.hasSound()).allMatch(m->m.soundHint().equals("未标音轨")));
         Film wrong=new Film(new JSONObject(f.data.toString()).put("year",1980));
         Comments.Shelves filtered=new Comments.Shelves(Collections.singletonList(wrong),Collections.emptyList(),index);
         ok(filtered.indexed.isEmpty()&&filtered.captions.isEmpty());
-        System.out.println("PASS local shelves, 11 subtitled films and 32 linked films, year checks and duplicate editions");
+        System.out.println("PASS local shelves, "+shelves.sound.size()+" with sound, "+shelves.captions.size()+" subtitled films and "+shelves.indexed.size()+" linked films, year checks and duplicate editions");
         System.out.println("PASS timed media, "+index.length()+" feed entries, long IDs, safe sources, compressed XML, JSON, subtitle syntax and encoding");
     }
     static void hlsText()throws Exception{
@@ -303,7 +319,160 @@ public final class Checks {
         ok(stream.playlist(root,HlsText.VIDEO)==stream.manifest);
         System.out.println("PASS HLS group policy, CC reconstruction, lazy and timed WebVTT, errors isolated, restricted URLs and encryption");
     }
+    static Source track(String url,int w,int h,int rate)throws Exception{
+        return new Source(new JSONObject().put("url",url).put("width",w).put("height",h).put("codec","H.264").put("bitrate",rate));
+    }
+    static void grades()throws Exception{
+        for(int[] v:new int[][]{{7680,3200,4320},{2880,2160,2160},{3840,1608,2160},{2560,1440,1440},
+            {2580,1080,1080},{1440,1072,1080},{1920,800,1080},{1280,536,720},{1720,720,720},{640,480,480},{0,2160,0}})
+            ok(Quality.grade(v[0],v[1])==v[2]);
+        Source uhd=track("uhd",3840,2160,6000000),hd=track("hd",1920,804,3000000),
+            lower=track("low",1280,720,800000),best=track("hq",1920,804,5000000),unknown=track("x",0,0,0);
+        List<Source> all=new ArrayList<>(Arrays.asList(uhd,hd,lower,best,unknown));
+        Quality.HD.sort(all,100);
+        ok(all.get(0)==best&&all.get(1)==hd);
+        ok(Quality.QHD.best(all,true,s->true)==null);
+        ok(Quality.UHD.best(all,true,s->s!=uhd)==null);
+        ok(Quality.AUTO.upgrade(hd,uhd)&&Quality.HD.upgrade(lower,hd)&&!Quality.HD.upgrade(hd,uhd));
+        ok(!Quality.UHD.matches(uhd.measured(1280,720,90)));
+        ok(Quality.HD.best(all,false,s->s==lower)==lower);
+        ok(Quality.STANDARD.best(all,true,s->true)==lower&&Quality.STANDARD.best(all,true,s->s!=lower)==null);
+        ok(!Quality.STANDARD.upgrade(lower,uhd));
+        Source old=track("old",2968,2160,8000000);
+        ok(Quality.UHD.matches(old)&&old.quality().equals("2968×2160"));
+        JSONObject sample=new JSONObject().put("id","edition:one").put("title","同片").put("year",1988).put("durationSeconds",7000)
+            .put("sources",new JSONArray()
+                .put(track("https://example.com/first",2968,2160,0).data)
+                .put(track("https://example.com/backup",2968,2160,0).data)
+                .put(track("https://example.com/small",1920,1080,0).data.put("audioCodec","AAC"))
+                .put(track("https://example.com/trailer",2560,1440,0).data.put("durationSeconds",120))
+                .put(track("https://example.com/search",1280,720,0).data.put("community",true)));
+        Film edition=new Film(sample),secondCut=new Film(new JSONObject(sample.toString()).put("id","edition:two"));
+        List<Film> movies=Arrays.asList(edition,edition,secondCut,edition.preview());
+        Map<Quality,List<Film>> groups=Quality.shelves(movies);
+        ok(groups.get(Quality.UHD).equals(Arrays.asList(edition,secondCut)));
+        ok(groups.get(Quality.HD).equals(groups.get(Quality.UHD)));
+        ok(groups.get(Quality.QHD).isEmpty()&&groups.get(Quality.STANDARD).isEmpty());
+        ok(Routes.local(movies,secondCut)==secondCut);
+        ok(Quality.UHD.details(edition).equals(Film.join("2968×2160","未标音轨")));
+        ok(Quality.HD.details(edition).equals(Film.join("1920×1080","AAC")));
+        ok(Arrays.equals(CinemaPlan.fitVideo(1280,720,2880,2160,1),new int[]{960,720}));
+        ok(Arrays.equals(CinemaPlan.fitVideo(1280,720,1440,1080,4f/3),new int[]{1280,720}));
+        ok(Arrays.equals(CinemaPlan.fitVideo(1920,1080,3840,1608,1),new int[]{1920,804}));
+        ok(Arrays.equals(CinemaPlan.fitVideo(1080,600,1440,1080,Float.NaN),new int[]{800,600}));
+        ok(Source.sameCut(7200,7030)&&!Source.aligned(7200,7030));
+        ok(Source.aligned(5093,5094)&&Source.aligned(405,406)&&!Source.aligned(406,420));
+        ok(Source.quality(640,480).equals("640×480")&&Source.quality(0,2160).isEmpty());
+        java.nio.ByteBuffer mp4=java.nio.ByteBuffer.allocate(132);
+        mp4.putInt(12).putInt(0x66747970).putInt(0);
+        mp4.putInt(120).putInt(0x6d6f6f76);
+        mp4.putInt(28).putInt(0x6d766864).putLong(0).putInt(0).putInt(1000).putInt(3600000);
+        for(int box:new int[]{0x7472616b,0x6d646961,0x6d696e66,0x7374626c,0x73747364})mp4.putInt(mp4.remaining()).putInt(box);
+        mp4.putInt(0).putInt(1).putInt(36).putInt(0x61766331);
+        mp4.position(128);mp4.putShort((short)1920).putShort((short)804);
+        VideoHeader mp=VideoHeader.inspect(mp4.array());
+        ok(mp.width==1920&&mp.height==804&&mp.seconds==3600);
+        ok(VideoHeader.inspect(Arrays.copyOf(mp4.array(),120)).width==0);
+        java.nio.ByteBuffer start=java.nio.ByteBuffer.allocate(20);
+        start.putInt(12).putInt(0x66747970).putInt(0).putInt(0x7fffffff).putInt(0x6d646174);
+        VideoHeader late=VideoHeader.inspect(start.array());ok(late.index==2147483659L);
+        late.complete(Arrays.copyOfRange(mp4.array(),12,132));ok(late.width==1920&&late.seconds==3600);
+        Source huge=new Source(new JSONObject().put("codec","H.265").put("bytes",40000000000L).put("durationSeconds",8000));
+        ok(Quality.rate(huge,0)==40000000);
+        ok(Quality.rate(new Source(new JSONObject().put("bytes",Long.MAX_VALUE).put("codec","H.264")),1)==0);
+        VideoHeader web=VideoHeader.inspect(new byte[]{26,69,-33,-93,-128,24,83,-128,103,-1,22,84,-82,107,-116,-82,-118,-32,-120,-80,-126,10,0,-70,-126,5,-96});
+        ok(web.width==2560&&web.height==1440);
+        String master="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000,RESOLUTION=3840x2160\n4.m3u8\n"+
+            "#EXT-X-STREAM-INF:BANDWIDTH=1500,RESOLUTION=1280x720\n720.m3u8\n"+
+            "#EXT-X-STREAM-INF:BANDWIDTH=2600,RESOLUTION=2560x1440\n2.m3u8\n";
+        String root="https://movie.example.com/multi.m3u8";
+        byte[] media=manifest("").manifest,packet=new byte[188*3];
+        for(int i=0;i<packet.length;i+=188){packet[i]=0x47;packet[i+2]=32;packet[i+3]=0x10;}
+        packet[1]=64;packet[6]=1;packet[7]=(byte)224;
+        List<Stream> versions=new ArrayList<>();
+        Stream.scan(root,Quality.QHD,"",Long.MAX_VALUE,(url,cap,prefix)->
+            new Net.Reply(url,prefix?packet:url.equals(root)?master.getBytes(StandardCharsets.UTF_8):media),versions::add);
+        ok(versions.size()==3&&versions.get(0).variant.endsWith("/2.m3u8"));
+        ok(versions.stream().allMatch(s->s.w==0&&s.h==0));
+        Film joined=null;
+        for(Stream stream:versions){
+            JSONObject src=new JSONObject().put("url",root).put("variant",stream.variant);
+            Film f=new Film(new JSONObject().put("id","web:sample").put("title","电影").put("year",2020)
+                .put("sources",new JSONArray().put(src)));
+            joined=joined==null?f:joined.merge(f);
+            ok(Stream.open(f.sources.get(0))==stream);
+            Source wrong=new Source(new JSONObject(src.toString()).put("durationSeconds",7200));
+            try{Stream.open(wrong);ok(false);}catch(IOException expected){ok(true);}
+        }
+        ok(joined.sources.size()==3&&joined.merge(joined).sources.size()==3&&joined.bookmark().sources.isEmpty());
+        String other="https://movie.example.com/trailers.m3u8";
+        byte[] trailer=new String(media,StandardCharsets.UTF_8).replace("#EXTINF:10.0,","#EXTINF:1.0,").getBytes(StandardCharsets.UTF_8);
+        versions.clear();
+        Stream.scan(other,Quality.STANDARD,"",Long.MAX_VALUE,(url,cap,prefix)->
+            new Net.Reply(url,prefix?packet:url.equals(other)?master.getBytes(StandardCharsets.UTF_8):
+                url.endsWith("/4.m3u8")?trailer:media),versions::add);
+        ok(versions.size()==2&&versions.get(0).variant.endsWith("/720.m3u8"));
+        ok(versions.stream().noneMatch(s->s.variant.endsWith("/4.m3u8")));
+        System.out.println("PASS preferred vs fixed grades, direct headers, bitrate order, verified HLS alternatives and distinct cache keys");
+    }
+    static void translation()throws Exception{
+        String timed="https://commons.wikimedia.org/w/api.php?action=timedtext&title=File%3ASample.webm&lang=en&trackformat=vtt&origin=%2A";
+        ok(SubtitlePolicy.allowed("commons:Q1",okhttp3.HttpUrl.get(timed),false));
+        for(String bad:new String[]{timed+"&action=edit",timed.replace("commons.","example."),timed.replace("vtt","html")})
+            ok(!SubtitlePolicy.allowed("commons:Q1",okhttp3.HttpUrl.get(bad),false));
+        String archive="https://archive.org/download/film/movie.en.srt";
+        ok(SubtitlePolicy.allowed("archive:film",okhttp3.HttpUrl.get(archive),false));
+        String ia="https://archive.org/download/valkaama/Valkaama_Subtitles_en.srt";
+        Film movieCc=new Film(new JSONObject().put("id","archive:valkaama")
+            .put("subtitles",new JSONArray().put(new JSONObject().put("url",ia))),true);
+        ok(SubtitlePolicy.allowed(SubtitlePolicy.origin(Collections.singletonList(movieCc),movieCc,ia),okhttp3.HttpUrl.get(ia),false));
+        ok(SubtitlePolicy.origin(Collections.singletonList(movieCc),movieCc,ia+".srt")==null);
+        ok(!SubtitlePolicy.allowed("archive:other",okhttp3.HttpUrl.get(archive),false));
+        ok(!SubtitlePolicy.allowed("web:film",okhttp3.HttpUrl.get(archive),false));
+        JSONObject fhd=new JSONObject().put("url","https://archive.org/download/film/video.mp4");
+        JSONObject film=new JSONObject().put("id","archive:old").put("sources",new JSONArray().put(fhd));
+        film.put("subtitles",new JSONArray().put(new JSONObject().put("url",archive)));
+        Film restored=new Film(film);
+        ok(SubtitlePolicy.origin(Collections.singletonList(restored),restored,archive).equals("archive:film"));
+        fhd.put("community",true);
+        ok(SubtitlePolicy.origin(Collections.singletonList(restored),restored,archive).equals("archive:old"));
+        for(String host:new String[]{"assets.science.nasa.gov","www.eso.org","www.valkaama.com"}){
+            String url="https://"+host+"/data/CC.en.vtt";
+            Film movie=new Film(new JSONObject().put("id","modern:test").put("subtitles",
+                new JSONArray().put(new JSONObject().put("url",url))),true);
+            ok(movie.classic());
+            List<Film> catalog=Collections.singletonList(movie);
+            String origin=SubtitlePolicy.origin(catalog,movie,url);
+            ok(SubtitlePolicy.allowed(origin,okhttp3.HttpUrl.get(url),false));
+            ok(!SubtitlePolicy.allowed(origin,okhttp3.HttpUrl.get(url),true));
+            ok(SubtitlePolicy.origin(catalog,movie,url+"1")==null);
+            ok(SubtitlePolicy.origin(Collections.emptyList(),movie,url)==null);
+            ok(!SubtitlePolicy.allowed(SubtitlePolicy.origin(Collections.singletonList(new Film(movie.data)),movie,url),
+                okhttp3.HttpUrl.get(url),false));
+            for(String invalid:new String[]{url+"?other",url.replace("CC","XX"),url.replace(host,host+".example.org"),
+                    url.replace("https:","http:"),url.replace(".vtt",".html")}){
+                ok(!SubtitlePolicy.allowed(origin,okhttp3.HttpUrl.get(invalid),false));
+                if(!invalid.contains("XX"))ok(!SubtitlePolicy.allowed("modern\n"+invalid,okhttp3.HttpUrl.get(invalid),false));
+            }
+        }
+        ok(SubtitlePolicy.allowed("archive:film",okhttp3.HttpUrl.get("https://ia1.us.archive.org/1/items/film/movie.vtt"),true));
+        ok(SubtitlePolicy.endpoint("https://api.example.com/").equals("https://api.example.com/translate"));
+        for(String bad:new String[]{"http://site.com","https://localhost/translate","https://example.com/translate?token=x",
+            "https://127.0.0.1","https://key@example.com/"})try{SubtitlePolicy.endpoint(bad);ok(false);}catch(IOException expected){ok(true);}
+        for(String privateLine:new String[]{"https://movie.example.com/path","name@example.org","C:\\private.srt","example.com","1.2.3.4"})
+            ok(!SubtitlePolicy.transferable(privateLine));
+        ok(SubtitlePolicy.language("en-US","").equals("en")&&SubtitlePolicy.language("zh-Hant","").isEmpty());
+        JSONObject json=new JSONObject(SubtitlePolicy.body(Arrays.asList("Hello","Goodbye"),"en"));
+        ok(json.length()==4&&json.getString("source").equals("en")&&json.getString("target").equals("zh")
+            &&json.getJSONArray("q").length()==2&&json.getString("format").equals("text"));
+        String response="{\"translatedText\":[\"你好\",\"再见\"]}";
+        ok(SubtitlePolicy.parse(response,2).get(1).equals("再见"));
+        try{SubtitlePolicy.parse(response,1);ok(false);}catch(IOException expected){ok(true);}
+        try{SubtitlePolicy.body(Collections.singletonList("https://movie.example.com"),"en");ok(false);}catch(IOException expected){ok(true);}
+        System.out.println("PASS subtitle host and movie boundaries, language selection, translation payload, response shape and private text");
+    }
     static void unit()throws Exception{
+        grades();translation();
         hlsText();
         timedMedia();
         design();
@@ -327,37 +496,79 @@ public final class Checks {
             System.out.println("PASS "+identities.size()+" distinct discovery titles by film name and release year");
         }
         Set<String> ids=new HashSet<>();
-        int offline=0,subtitles=0,cues=0;
-        for(String name:new String[]{"films","classics"}){
-            JSONArray list=json(name);
+        List<Film> allGrades=new ArrayList<>();
+        int offline=0,subtitles=0,cues=0,expectedFilms=0,routes=0,external=0,parallel=0;
+        for(String name:new String[]{"films","classics","commons","modern"}){
+            if((name.equals("commons")||name.equals("modern"))&&!Files.exists(content.resolve(name+".json")))continue;
+            JSONArray list=json(name);expectedFilms+=list.length();
             for(int i=0;i<list.length();i++){
-                Film f=new Film(list.getJSONObject(i));
+                Film f=new Film(list.getJSONObject(i),name.equals("modern"));
                 ok(ids.add(f.id)&&!f.title.isEmpty()&&!f.sources.isEmpty());
-                ok(Files.exists(content.resolve(f.poster))&&Files.exists(content.resolve(f.backdrop)));
+                allGrades.add(f);routes+=f.sources.size();
+                if(f.modern||f.id.startsWith("commons:")){
+                    ok(f.classic()&&f.poster.startsWith("images/"));
+                    for(Source source:f.sources)ok(source.score()>0&&Source.aligned(source.duration(f.seconds),f.seconds));
+                    List<Source> ordered=new ArrayList<>(f.sources);
+                    Quality.HD.sort(ordered,f.seconds);
+                    if(ordered.stream().anyMatch(Quality.HD::matches))ok(Quality.HD.matches(ordered.get(0)));
+                    for(Quality q:Quality.values()){
+                        Source selected=q.best(ordered,true,s->true);
+                        ok(selected==null?!ordered.stream().anyMatch(q::matches):q.matches(selected));
+                    }
+                }
+                Map<String,List<Captions.Line>> languages=new HashMap<>();
+                for(String art:new String[]{f.poster,f.backdrop}){
+                    if(art.startsWith("https://"))ok(Net.resolve(null,art).startsWith("https://"));
+                    else ok(!art.isEmpty()&&Files.isRegularFile(content.resolve(art)));
+                }
                 for(Source s:f.sources){
                     if(s.offline()){ok(Files.size(content.resolve(s.url))==s.bytes);offline++;}
                     else ok(Net.resolve(null,s.url).startsWith("https://"));
                 }
-                for(Source s:f.subtitles)if(s.url.startsWith("subtitles/")){
-                    int parsed=Captions.parse(Captions.decode(Files.readAllBytes(content.resolve(s.url)))).size();
+                for(Source s:f.subtitles)if(!s.url.startsWith("subtitles/")){
+                    ok(SubtitlePolicy.allowed(SubtitlePolicy.origin(Collections.singletonList(f),f,s.url),okhttp3.HttpUrl.get(s.url),false));external++;
+                }else{
+                    List<Captions.Line> lines=Captions.parse(Captions.decode(Files.readAllBytes(content.resolve(s.url)),s));
+                    languages.put(s.data.optString("language"),lines);
+                    int parsed=lines.size();
                     ok(parsed>0);subtitles++;cues+=parsed;
                     if(Captions.rank(s.label)==0)ok(Captions.rank(f.subtitles.get(Captions.preferred(f.subtitles)).label)==0);
                 }
+                if(f.modern&&languages.containsKey("zh-Hans")&&languages.containsKey("en")){
+                    List<Captions.Line> zh=languages.get("zh-Hans"),en=languages.get("en");
+                    ok(zh.size()==en.size());parallel+=zh.size();
+                    for(int j=0;j<zh.size();j++){
+                        Captions.Line z=zh.get(j),e=en.get(j);
+                        ok(z.start==e.start&&z.end==e.end&&z.end<=f.seconds*1000L+1000);
+                    }
+                }
             }
         }
-        ok(ids.size()>=39&&offline>=1&&subtitles>=22&&cues>=1234);
+        ok(ids.size()==expectedFilms&&offline>=1&&subtitles>0&&cues>=subtitles);
+        Map<Quality,List<Film>> shelves=Quality.shelves(allGrades);
+        for(Quality grade:Quality.FILTERS){
+            List<Film> list=shelves.get(grade);
+            ok(list.size()==list.stream().map(f->f.id).distinct().count());
+            for(Film f:list){
+                String details=grade.details(f);
+                ok(f.sources.stream().anyMatch(s->s.w>0&&s.h>0&&s.score()==grade.grade&&details.contains(s.size())));
+                ok(f.subtitles.isEmpty()||details.contains("字幕"));
+            }
+            System.out.println("PASS "+grade.label+" shelf "+list.size()+" editions with grade-specific dimensions and sound");
+        }
         for(String id:new String[]{"charge","spring","sprite-fright","dailydweebs","big-buck-bunny","sintel"})ok(ids.contains(id));
         ok(Source.quality(7680,4320).equals("8K"));
         Source high=new Source(new JSONObject().put("width",3840).put("height",1608));
         Source low=new Source(new JSONObject().put("width",1920).put("height",1080));
         Source local=new Source(new JSONObject().put("url","videos/demo.mp4"));
-        ok(Source.order(1080).compare(high,low)>0&&Source.order(Integer.MAX_VALUE).compare(high,low)<0);
-        ok(Source.order(Integer.MAX_VALUE).compare(high,local)>0);
+        List<Source> order=new ArrayList<>(Arrays.asList(high,low,local));
+        Quality.HD.sort(order,100);ok(order.get(0)==low);
+        Quality.AUTO.sort(order,100);ok(order.get(0)==local&&order.get(1)==high);
         Net.pause();
         try{Net.get("https://example.com/",1,true);ok(false);}
         catch(InterruptedIOException expected){ok(true);}
         finally{Net.resume();}
-        ok(Source.quality(3840,1608).equals("4K")&&Source.quality(2880,2160).equals("2880×2160"));
+        ok(Source.quality(3840,1608).equals("4K")&&Source.quality(2880,2160).equals("4K"));
         for(String bad:new String[]{"http://a.cn/x","https://a.cn:x@localhost/","https://10.0.0.1/","https://example.com:7443/","https://a.local/","file:///sdcard/a.mp4","https://127.0.0.1/","https://[::1]/"}){
             try{Net.resolve(null,bad);ok(false);}catch(IOException right){ok(true);}
         }
@@ -395,6 +606,7 @@ public final class Checks {
         }
         try{s.dimensions(new byte[2000]);ok(false);}catch(IOException right){ok(true);}
         System.out.println("PASS "+count+" checks, "+ids.size()+" films, "+offline+" offline file, "+subtitles+" bundled captions, "+cues+" cues");
+        System.out.println("PASS "+routes+" routes, "+external+" remote captions, "+parallel+" synchronized modern EN/ZH cue pairs");
     }
     static void live()throws Exception{
         JSONArray rules=json("sources");

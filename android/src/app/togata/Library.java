@@ -41,6 +41,9 @@ final class Library {
         if(favorites.remove(f.key())==null)favorites.put(f.key(),entry(f));
         store("saved",favorites);
     }
+    Quality quality(){return Quality.read(prefs.getInt("quality",prefs.getInt("limit",1080)));}
+    boolean fixedQuality(){return quality()!=Quality.AUTO&&prefs.contains("quality");}
+    void quality(Quality q){prefs.edit().putInt("quality",q.grade).remove("limit").apply();}
     long position(Film f){return prefs.getLong("ms/"+f.key(),0);}
     int edition(Film f){return prefs.getInt("cut/"+f.key(),0);}
     void save(Film f,long ms,int seconds){

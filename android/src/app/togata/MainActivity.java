@@ -57,9 +57,11 @@ public final class MainActivity extends Style {
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         try{
-            for(String json:new String[]{"films.json","classics.json"}){
-                JSONArray arr=new JSONArray(asset(json));
-                for(int i=0;i<arr.length();i++)catalog.add(new Film(arr.getJSONObject(i)));
+            for(String json:new String[]{"films.json","classics.json","commons.json","modern.json"}){
+                String content=asset(json);
+                if((json.equals("commons.json")||json.equals("modern.json"))&&content.isEmpty())continue;
+                JSONArray arr=new JSONArray(content);
+                for(int i=0;i<arr.length();i++)catalog.add(new Film(arr.getJSONObject(i),json.equals("modern.json")));
             }
             providers=new JSONArray(asset("sources.json"));
         }catch(JSONException e){throw new IllegalStateException(e);}
@@ -178,16 +180,37 @@ public final class MainActivity extends Style {
         theme.setTooltipText("外观");
         add(top,tap(icon("options",PAPER,21,"放映设置"),this::options),48,48);
     }
+    String qualityLabel(){
+        Quality q=library.quality();
+        return q.label+(q!=Quality.AUTO&&!library.fixedQuality()?" 优先":"");
+    }
+    private void pickQuality(){
+        Sheet s=new Sheet(this,"播放画质");
+        s.row("按画质找片","仅本次",discovery::qualityMenu);
+        rule(s.content,20);
+        s.body("默认优先 1080p。下方选项会保存为播放偏好。");
+        for(Quality q:Quality.values()){
+            boolean current=library.quality()==q&&(q==Quality.AUTO||library.fixedQuality());
+            String label=q==Quality.AUTO?"自动 · 最高可用":q==Quality.QHD?"2K · 1440p":q.label;
+            s.row(label,current?"已选":"",()->{
+                library.quality(q);qualityChanged();
+            });
+        }
+        rule(s.content,20);
+        s.row("1080p 优先",!library.fixedQuality()&&library.quality()==Quality.HD?"默认 · 已选":"默认",()->{
+            library.prefs.edit().remove("quality").remove("limit").apply();qualityChanged();
+        });
+        s.show();
+    }
+    private void qualityChanged(){
+        engine.release();
+        if(tab==0)spotlight();else notice("播放画质 · "+qualityLabel());
+    }
     private void options(){
-        int limit=library.prefs.getInt("limit",Integer.MAX_VALUE),current=limit==720?2:limit==1080?1:0;
         boolean warm=library.prefs.getBoolean("warm",true),web=library.prefs.getBoolean("online",true);
         Sheet sheet=new Sheet(this,"放映设置");
         sheet.row("外观",design.label,()->Looks.show(this));
-        sheet.row("优先画质",new String[]{"最高","高清","流畅"}[current],()->
-            choices("优先画质",new String[]{"最高 · 4K 优先","高清 · 1080p 优先","流畅 · 720p 优先"},current,n->{
-                library.prefs.edit().putInt("limit",new int[]{Integer.MAX_VALUE,1080,720}[n]).apply();
-                engine.release();scheduleWarm();
-            }));
+        sheet.row("播放画质",qualityLabel(),this::pickQuality);
         sheet.row("非计费网络预载首页影片",warm?"开":"关",()->{
             library.prefs.edit().putBoolean("warm",!warm).apply();scheduleWarm();options();
         });
@@ -298,9 +321,14 @@ public final class MainActivity extends Style {
         title.setAutoSizeTextTypeUniformWithConfiguration(18,34,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setShadowLayer(dp(6),0,dp(1),0x86070a0b);
-        String metadata=Film.join(""+f.year,f.seconds<=0?"":Math.round(f.seconds/60f)+" 分钟",f.badge(),f.genres);
-        add(info,single(metadata,13,0xffeeeae5,false),F,W);
-        gap(info,16);
+        String metadata=Film.join(""+f.year,f.seconds<=0?"":Math.round(f.seconds/60f)+" 分钟",f.badge().equals("离线")?"离线":"",f.genres);
+        LinearLayout summary=add(info,row(),F,48);
+        add(summary,single(metadata,13,0xffeeeae5,false),0,F,1);
+        gap(summary,6);
+        TextView quality=add(summary,iconText("down","画质 "+library.quality().label,WHITE,13,true,this::pickQuality),102,48);
+        quality.setContentDescription("播放画质，"+qualityLabel());
+        quality.setTooltipText("选择播放画质");Transport.fit(quality,10,13);
+        gap(info,4);
         LinearLayout actions=add(info,row(),F,48);
         TextView play=add(actions,button("play",library.position(f)>0?"继续":"播放",
                 material?0xff381b10:BLACK,material?design.selected:WHITE,()->open(f)),W,48);
@@ -342,8 +370,9 @@ public final class MainActivity extends Style {
             mark.setBackgroundColor(RED);
         }
         gap(card,9);add(card,display(single(f.title,material?14:15,PAPER,true)),F,W);
-        String label=pos>0?time(pos):f.badge().equals("离线")||f.badge().endsWith("K")?f.badge():"";
-        String meta=Film.join(""+f.year,label);
+        String badge=f.badge();
+        String label=pos>0?time(pos):badge.equals("离线")||badge.endsWith("K")||wide&&badge.contains("×")?badge:"";
+        String meta=Film.join(""+f.year,label,f.soundHint());
         gap(card,4);add(card,figure(single(meta,12,DIM,false)),F,W);
         card.setContentDescription(Film.join(f.title,meta,"播放"));
     }
@@ -408,7 +437,7 @@ public final class MainActivity extends Style {
         if(!f.director.isEmpty()){gap(meta,4);add(meta,single(f.director,12,DIM,false),F,W);}
         gap(meta,6);
         String detail=pos>0?"续播至 "+time(pos):f.pending()?"点开检查片源":
-            Film.join(f.badge(),f.sources.size()+" 路",f.subtitles.isEmpty()?"":"中文字幕");
+            Film.join(f.badge(),f.soundHint(),f.sources.size()+" 路",f.subtitles.isEmpty()?"":f.subtitles.stream().anyMatch(s->Captions.rank(s.label+" "+s.data.optString("language"))<2)?"中文字幕":"CC");
         add(meta,figure(single(detail,12,pos>0?RED:DIM,false)),F,W);
         add(cell,favorite(f,false),48,48);
         cell.setOnLongClickListener(v->{mark(f);if(tab!=1){if(tab==3)drawResults();else show(tab);}return true;});
@@ -446,13 +475,14 @@ public final class MainActivity extends Style {
         if(online>0)for(Film f:discovery.featured)
             if(terms.matches(f)&&f.exact(terms.norm))results.putIfAbsent(f.key(),f);
         final String lookup=discovery.queryTitle(terms,q);
+        final Quality wanted=library.quality();
         drawResults();
         int token=request;
         for(int i=0;i<online;i++){
             JSONObject endpoint=providers.optJSONObject(i);
             jobs.add(searches.submit(()->{
                 try{
-                    new Find(endpoint,lookup).search(f->ui.post(()->{
+                    new Find(endpoint,lookup,wanted).search(f->ui.post(()->{
                         if(token!=request)return;
                         results.merge(f.key(),f,Film::merge);engine.addVerified(f);queueRefresh();
                     }));
@@ -496,8 +526,12 @@ public final class MainActivity extends Style {
         for(Film f:films)resultRow(f);
         if(done==online&&films.isEmpty()&&!drafting&&!searchPaused)add(items,pad(text("没有找到可以播放的电影。试试完整片名，或稍后再搜。",15,PAPER,false),17,16,17,15),F,W);
     }
-    void open(Film f){
+    void open(Film f){open(f,null);}
+    void open(Film f,Quality once){
         if(page!=null||!foreground||f==null)return;
+        if(once!=null&&(!catalog.contains(f)||f.sources.stream().noneMatch(s->once.listed(f,s)))){
+            notice("这部影片暂时没有 "+once.label+" 的同版线路");return;
+        }
         keyboard(false);ui.removeCallbacks(preload);
         Routes routes=Routes.choose(catalog,f,discovery.enabled(),System.currentTimeMillis());
         if(routes.playable==null){
@@ -507,7 +541,7 @@ public final class MainActivity extends Style {
         }
         if(routes.playable.sources.isEmpty()){notice("未找到可用线路");return;}
         content.setVisibility(View.INVISIBLE);cinema=true;appearance(design);root.setBackgroundColor(BG);
-        page=new PlayerPage(this,routes.playable);page.mount();
+        page=new PlayerPage(this,routes.playable);page.mount(once);
         if(routes.lookup!=null)discovery.supplement(routes.lookup);
     }
     void closePlayer(){

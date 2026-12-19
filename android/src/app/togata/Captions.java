@@ -16,21 +16,26 @@ final class Captions {
     static int rank(String raw){
         String name=raw.trim().toLowerCase(Locale.ROOT);
         if(name.matches(".*(?:繁|zh[-_](?:tw|hk|mo|hant)|cht|traditional).*"))return 1;
-        if(name.matches(".*(?:简|中[文英字]|zh|chi|mandarin|chinese|chs|cmn).*"))return 0;
-        if(name.contains("cc")||name.contains("closed caption")||name.contains("听障"))return 2;
+        if(name.matches(".*(?:简|中[文英字]|mandarin|chinese|(?<![a-z])(?:zh|chi|chs|cmn|zho)(?![a-z])).*"))return 0;
+        if(name.matches(".*(?<![a-z])cc(?![a-z]).*")||name.contains("closed caption")||name.contains("听障"))return 2;
         if(name.contains("english")||name.startsWith("en")||name.contains("英语"))return 3;
         return 4;
     }
-    static int preferred(List<Source> sources){
+    static int preferred(List<Source> sources){return preferred(sources,Collections.emptySet());}
+    static int preferred(List<Source> sources,Set<Integer> rejected){
         int n=-1,score=Integer.MAX_VALUE;
         for(int i=0;i<sources.size();i++){
+            if(rejected.contains(i))continue;
             Source s=sources.get(i);int r=rank(s.label+" "+s.data.optString("language"));
             if(r<score){n=i;score=r;}
         }
         return n;
     }
-    static String decode(byte[] data){
+    static String decode(byte[] data){return decode(data,null);}
+    static String decode(byte[] data,Source catalogTrack){
         if(data.length>MAX)throw new IllegalArgumentException();
+        if(catalogTrack!=null&&"windows-1252".equalsIgnoreCase(catalogTrack.data.optString("encoding")))
+            return new String(data,Charset.forName("windows-1252"));
         if(data.length>=2&&(data[0]==-1&&data[1]==-2||data[0]==-2&&data[1]==-1))return new String(data,StandardCharsets.UTF_16);
         try{return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();}
         catch(CharacterCodingException invalid){return new String(data,Charset.forName("GB18030"));}

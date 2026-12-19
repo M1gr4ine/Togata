@@ -231,12 +231,47 @@ final class CommentLayer extends View {
         if(index>=-2)prefs.edit().putInt("sub/"+page.f.key(),index).apply();
         page.show(true);
     }
+    private void translate(){
+        if(!current()||!e.started){a.notice("出画后可选择翻译");return;}
+        Sheet s=new Sheet(a,"自动翻译为中文");
+        if(!e.translatable()){
+            s.body(e.nativeChinese()?"本片已有中文字幕，可在字幕菜单中直接选择。":
+                "请先选择带语言标记的外语文字轨。暂不支持画面内的文字、语音和导入文件。");
+        }else{
+            String key=e.translationKey();
+            s.body("当前字幕  "+e.subtitleName()+"\n译文沿用原时间轴，翻译失败时显示原文。仅本次选轨有效。");
+            if(android.os.Build.VERSION.SDK_INT>=31)
+                s.row("使用设备端翻译","需已有语言包",()->e.translation.start("",key));
+            else s.body("设备端翻译需要 Android 12 或更高版本。");
+            if(e.onlineText())s.row("设置在线翻译","LibreTranslate",()->translateOnline(key));
+            else s.body("随包字幕只支持设备端翻译。");
+        }
+        if(!e.translation.label().equals("关"))s.row("关闭翻译","",e.translation::close);
+        s.show();
+    }
+    private void translateOnline(String key){
+        Sheet s=new Sheet(a,"在线翻译");
+        s.body("填写你信任的免密 HTTPS 服务地址。开启后会向它发送本条在线字幕的原文和语言，每次最多 8 句。服务方可能保留请求。应用不保存地址或译文。");
+        EditText field=a.add(s.content,a.pad(new EditText(a),20,8,20,12),F,W);
+        field.setSingleLine(true);field.setHint("https://…/translate");field.setTextColor(a.PAPER);field.setHintTextColor(a.DIM);
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1024)});field.setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO);
+        field.setSaveEnabled(false);
+        s.row("同意发送并开启翻译","",()->{
+            if(!current())return;
+            try{e.translation.start(SubtitlePolicy.endpoint(field.getText().toString()),key);}
+            catch(IOException invalid){a.notice("请填写公开 HTTPS 服务地址，不要带密钥或参数");}
+        });
+        s.row("取消","",()->{});s.show();
+    }
     void subtitles(){
         Sheet s=new Sheet(a,"字幕");
         s.row("自动优先中文与 CC",e.subtitle==-2?"已选":"",()->track(-2));
         for(int i=0;i<page.f.subtitles.size();i++){
             int n=i;
-            s.row(page.f.subtitles.get(i).label,e.hls==null&&e.localTrack==i&&e.embeddedLabel.isEmpty()?"使用中":"随片",()->track(n));
+            Source sub=page.f.subtitles.get(i);
+            String label=sub.url.startsWith("subtitles/")?"随包":"在线";
+            s.row(sub.label,e.hls==null&&e.localTrack==i&&e.embeddedLabel.isEmpty()?"使用中":label,()->track(n));
         }
         for(HlsText.Track t:e.hlsTracks())
             s.row(t.label,e.hls!=null&&e.hls.track==t?"使用中":"WebVTT",()->{e.hlsChoice=t.label;track(-5);});
@@ -245,6 +280,7 @@ final class CommentLayer extends View {
         if(!e.imported.isEmpty())s.row("本地字幕",e.subtitle==-3?"使用中":"",()->track(-3));
         if(page.f.subtitles.isEmpty()&&e.hlsTracks().isEmpty()&&e.embedded.isEmpty()&&e.imported.isEmpty())
             s.body(e.started?"未检测到可用字幕，可手动导入。":"出画后可检查内封字幕。");
+        s.row("自动翻译为中文",e.translation.label(),this::translate);
         s.row("导入字幕","SRT / VTT / ASS",()->pick(FILE_TRACK));
         if(e.embeddedLabel.isEmpty()&&(e.hls!=null||e.localTrack>=0||e.subtitle==-3))
             s.row("字幕时间",delta(e.subtitleOffset),()->timing(false));

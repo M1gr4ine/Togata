@@ -14,13 +14,16 @@ final class Find {
         "|连续剧|連續劇|电视剧|電視劇|剧集|劇集|综艺|綜藝|短剧|短劇|[韩韓日美国國台港泰英网網漫]剧|海外剧|欧美剧|日韩剧|動漫劇|动漫剧|番剧|番劇|網絡劇|网络剧|漫劇|动态漫|動態漫|動漫連載|动漫连载|AI漫|AI短片|有声书|有聲書|广播剧|廣播劇|剧情解读|劇情解讀|解说|解說|演唱会|真人秀|讲解|講解|速看|混剪|影评|影評|电影剪辑|短视频|连续集|国产剧|國產劇|预告|預告|花絮|片段|精彩剪辑|trailer|teaser|preview"+
         "|第\\s*[一二三四五六七八九十0-9]+\\s*[季集话話期]|(?:全|更新至|共)\\s*\\d+\\s*[集期话話]|S\\d{1,2}E\\d+|^EP?\\d+|^(?:上|下)(?:集|部|篇)$|^Part\\s*\\d+",Pattern.CASE_INSENSITIVE);
     private static final Pattern SUFFIX=Pattern.compile(
-        "[\\[（(【]?\\s*(?:国语版?|國語版?|粤语版?|粵語版?|原声版?|原聲版?|普通话版?|英语版?|日语版?|中字|中文字幕|高清|蓝光|正片|完整版|HD|BD|1080p|2160p|4K|(?:19|20)\\d\\d(?=[\\]）)】]))\\s*[\\]）)】]?$",Pattern.CASE_INSENSITIVE);
+        "[\\[（(【]?\\s*(?:国语版?|國語版?|粤语版?|粵語版?|原声版?|原聲版?|普通话版?|英语版?|日语版?|中字|中文字幕|高清|蓝光|正片|完整版|HD|BD|UHD|720p|1080p|1440p|2160p|2K|4K|(?:19|20)\\d\\d(?=[\\]）)】]))\\s*[\\]）)】]?$",Pattern.CASE_INSENSITIVE);
     private static final Pattern YEAR=Pattern.compile("(?<!\\d)(?:18[89]|19\\d|20\\d)\\d(?!\\d)");
     private final String name,endpoint;
     private final String query,norm;
     private final MovieQuery terms;
     private static final Map<String,Map<String,String>> classes=new ConcurrentHashMap<>();
-    Find(JSONObject rule,String query){
+    private final Quality quality;
+    Find(JSONObject rule,String query){this(rule,query,Quality.AUTO);}
+    Find(JSONObject rule,String query,Quality wanted){
+        quality=wanted;
         name=rule.optString("name");endpoint=rule.optString("url");
         terms=new MovieQuery(query);this.query=terms.title;norm=terms.norm;
     }
@@ -195,28 +198,43 @@ final class Find {
             probe(film,matched,end);break;
         }
     }
-    private void probe(Film film,Consumer<Film> found,long end)throws Exception{
-        for(Source s:film.sources.subList(0,Math.min(4,film.sources.size()))){
-                long start=System.nanoTime();
-                if(start>=end||Thread.currentThread().isInterrupted())return;
-                try{
-                    JSONObject row=new JSONObject(film.data.toString());
-                    JSONObject source=new JSONObject(s.data.toString());
-                    if(s.hls()){
-                        Stream stream=Stream.open(s.url);
-                        if(film.seconds>0&&!Source.sameCut(film.seconds,stream.seconds))continue;
-                        source.put("width",stream.w).put("height",stream.h).put("codec",stream.codec);
-                        row.put("durationSeconds",stream.seconds);
-                        source.put("durationSeconds",stream.seconds);
-                    }else{
-                        byte[] data=Net.get(s.url,4096,true).data;
-                        if(data.length<4096||!(data[4]=='f'&&data[5]=='t'&&data[6]=='y'&&data[7]=='p'||
-                            data[0]==26&&data[1]==69&&data[2]==(byte)223&&data[3]==(byte)163))continue;
+    private void emit(Film film,Source original,int width,int height,int seconds,String codec,String variant,int bitrate,
+                      long start,Consumer<Film> found){
+        if(seconds>0&&(seconds<1200||film.seconds>0&&!Source.sameCut(film.seconds,seconds)))return;
+        try{
+            JSONObject row=new JSONObject(film.data.toString());
+            JSONObject source=new JSONObject(original.data.toString())
+                .put("width",width).put("height",height).put("codec",codec).put("variant",variant).put("bitrate",bitrate)
+                .put("latency",(System.nanoTime()-start)/1_000_000L)
+                .put("community",true).put("verifiedAt",System.currentTimeMillis());
+            if(seconds>0){row.put("durationSeconds",seconds);source.put("durationSeconds",seconds);}
+            else source.remove("durationSeconds");
+            found.accept(new Film(row.put("pending",false).put("sources",new JSONArray().put(source))));
+        }catch(JSONException ignored){}
+    }
+    private void probe(Film film,Consumer<Film> found,long end){
+        for(Source s:film.sources.subList(0,Math.min(8,film.sources.size()))){
+            long start=System.nanoTime();
+            if(start>=end||Thread.currentThread().isInterrupted())return;
+            try{
+                if(s.hls()){
+                    Stream.scan(s.url,quality,"",end,Net::get,stream->{
+                        emit(film,s,stream.w,stream.h,stream.seconds,stream.codec,stream.variant,stream.bitrate,start,found);
+                        return true;
+                    });
+                }else{
+                    Net.Reply header=Net.get(s.url,VideoHeader.LIMIT,true);
+                    if(header.data.length<4096)continue;
+                    VideoHeader v=VideoHeader.inspect(header.data);
+                    if(v.width==0&&v.index>=VideoHeader.LIMIT&&v.index<header.length&&System.nanoTime()<end){
+                        try{v.complete(Net.videoIndex(s.url,v.index));}catch(IOException ignored){}
                     }
-                    source.put("latency",(System.nanoTime()-start)/1_000_000L).put("community",true)
-                        .put("verifiedAt",System.currentTimeMillis());
-                    found.accept(new Film(row.put("pending",false).put("sources",new JSONArray().put(source))));
-                }catch(IOException|IllegalArgumentException ignored){}
+                    if(Thread.currentThread().isInterrupted())return;
+                    int rate=v.seconds>0&&header.length>0&&header.length<=(512L<<30)?
+                        (int)Math.min(Integer.MAX_VALUE,header.length*8/v.seconds):0;
+                    emit(film,s,v.width,v.height,v.seconds,v.codec,"",rate,start,found);
+                }
+            }catch(IOException|IllegalArgumentException ignored){}
         }
     }
 }

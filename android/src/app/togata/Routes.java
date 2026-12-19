@@ -8,6 +8,8 @@ final class Routes {
     final Film playable, lookup;
     private Routes(Film playable,Film lookup){this.playable=playable;this.lookup=lookup;}
     static Film local(List<Film> catalog,Film request){
+        // A shelf can point to one of two differently mastered editions of the same title.
+        for(Film f:catalog)if(f==request||f.id.equals(request.id)&&f.key().equals(request.key()))return f;
         for(Film f:catalog)if(f.key().equals(request.key()))return f;
         return null;
     }

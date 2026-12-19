@@ -18,6 +18,7 @@ final class PlayerPage {
     LinearLayout layout;
     FrameLayout stage;
     SurfaceView surface;
+    View verification;
     ScrollView details;
     TextView caption,info,source,subtitle,selectedRate,selectedAudio,save;
     CommentLayer comments;
@@ -32,10 +33,16 @@ final class PlayerPage {
     long hideAt,saveAt,startAt,preview;
     final Runnable tick=new Runnable(){public void run(){if(a.page==PlayerPage.this){update();a.ui.postDelayed(this,220);}}};
     PlayerPage(MainActivity a,Film f){this.a=a;this.f=f;e=a.engine;}
-    void mount(){
+    void mount(Quality once){
         layout=a.put(a.root,a.col(),F,F,MID);layout.setBackgroundColor(a.BG);
         stage=a.add(layout,a.frame(),F,220);stage.setBackgroundColor(Color.BLACK);
         surface=a.put(stage,new SurfaceView(a),F,F,MID);
+        // ExoPlayer can render a paused frame while preparing the selected track.
+        verification=a.put(stage,new View(a),F,F,MID);
+        verification.setBackgroundColor(Color.BLACK);shield(false);
+        stage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(a.page==this&&e.player!=null)fitVideo(e.player.getVideoSize());
+        });
         stage.setContentDescription("收起播放控件");stage.setOnClickListener(v->show(!visible));
         GestureDetector detector=new GestureDetector(a,new GestureDetector.SimpleOnGestureListener(){
             public boolean onDown(MotionEvent m){startAt=e.position();return true;}
@@ -110,7 +117,7 @@ final class PlayerPage {
         info.setLineSpacing(a.dp(5),1);a.gap(text,14);
         TextView rights=a.add(text,a.text(f.credit,12,a.DIM,false),F,W);rights.setLineSpacing(a.dp(5),1);
         resize(a.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE);
-        e.select(f,true,surface);show(true);tick.run();
+        e.select(f,true,surface,once);show(true);a.ui.post(tick);
     }
     private LinearLayout actions(LinearLayout text){
         if(!a.material)a.rule(text,0);
@@ -185,16 +192,68 @@ final class PlayerPage {
         if(a.page!=this||e.player==null||e.paused)return;
         e.toggle();if(a.page==this)show(true);
     }
-    void sources(){
+    void sources(){sources("");}
+    void sources(String message){
+        if(a.page!=this||e.player==null)return;
+        e.showOffer=false;e.wanted=null;
+        Sheet sheet=new Sheet(a,"画质与片源");
+        String current=e.failed?e.reason:Film.join(e.current.provider(),e.current.size(),e.current.codec);
+        String status=message.isEmpty()?current:message;
+        if(e.failed||!message.isEmpty())status+="。可改选画质或手动选择线路。";
+        sheet.body(status);
+        for(Quality q:Quality.values()){
+            int count=0;
+            for(Source s:e.tracks)if(q.matches(s)&&e.compatible(s)
+                &&(s==e.current&&!e.failed||e.canTry(s)))count++;
+            String label=q==Quality.AUTO?"自动 · 最高可用":q==Quality.QHD?"2K · 1440p":q.label;
+            String value=count==0?"暂无":!e.manual&&e.quality==q&&!e.failed&&q.matches(e.current)?"当前":count+" 路";
+            sheet.row(label,value,()->{
+                if(a.page!=this)return;
+                if(!e.pickQuality(q))sources("暂未找到可用的 "+q.label+" 同版本线路");
+                else show(true);
+            });
+        }
+        a.rule(sheet.content,20);
+        sheet.row("手动选择片源",e.tracks.size()+" 路",this::routes);
+        if(a.discovery.enabled()&&MovieQuery.validYear(f.year)&&MovieQuery.safe(f.title)&&(f.seconds>=1200||f.online())){
+            sheet.row("重新匹配社区片源","发送片名",()->{
+                if(a.page!=this)return;
+                a.discovery.supplement(e.film.preview());
+                if(e.failed){e.tried.clear();e.showOffer=true;e.matchUntil=SystemClock.elapsedRealtime()+12000;}
+                a.notice("正在匹配同年同片名的线路");
+            });
+        }
+        if(e.failed)sheet.row("返回列表","",a::closePlayer);
+        sheet.show();
+    }
+    private void routes(){
         List<Source> snapshot=new ArrayList<>(e.tracks);
         String[] entries=new String[snapshot.size()];
         for(int i=0;i<entries.length;i++){
-            Source s=snapshot.get(i);String size=s.w>0&&s.h>0?s.w+"×"+s.h:s.quality();
-            entries[i]=Film.join(s.w>=3840?s.quality():"",size,s.codec,
-                s.data.optString("hdr").isEmpty()?"":"HDR",s.data.optString("audioCodec"),s.label,
+            Source s=snapshot.get(i);String size=s.size();
+            long rate=Quality.rate(s,e.film.seconds);
+            String bitrate=rate>=1000?String.format(Locale.ROOT,s.hls()?"标称 %.1f Mbps":"约 %.1f Mbps",rate/1e6):"";
+            entries[i]=Film.join(s.quality().equals(size)?"":s.quality(),size.isEmpty()?"尺寸待核":size,s.codec,bitrate,
+                s.data.optString("hdr").isEmpty()?"":"HDR",s.data.optString("audioCodec"),s.provider(),
                 e.length(s)>0?time(e.length(s)*1000L):"",e.sameCut(s)?"":"版本待核",e.supported(s)?"":"兼容性有限");
         }
-        a.choices("画质与片源",entries,snapshot.indexOf(e.current),i->{e.switchTo(e.tracks.indexOf(snapshot.get(i)));show(true);});
+        a.choices("手动选择片源",entries,e.failed?-1:snapshot.indexOf(e.current),i->{
+            if(a.page!=this)return;
+            String key=snapshot.get(i).key();
+            for(int j=0;j<e.tracks.size();j++)if(e.tracks.get(j).key().equals(key)){e.switchTo(j);show(true);return;}
+            a.notice("线路已更新，请重新选择");
+        });
+    }
+    void shield(boolean waiting){
+        if(verification!=null)verification.setVisibility(waiting?View.VISIBLE:View.GONE);
+    }
+    void fitVideo(VideoSize video){
+        if(surface==null||stage==null||video.width<=0||video.height<=0)return;
+        int[] fit=CinemaPlan.fitVideo(stage.getWidth(),stage.getHeight(),video.width,video.height,video.pixelWidthHeightRatio);
+        if(fit[0]==0||fit[1]==0)return;
+        FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)surface.getLayoutParams();
+        if(p.width==fit[0]&&p.height==fit[1])return;
+        p.width=fit[0];p.height=fit[1];surface.setLayoutParams(p);
     }
     void update(){
         long now=SystemClock.elapsedRealtime(),d=duration(),pos=e.position();
@@ -209,21 +268,11 @@ final class PlayerPage {
         change(caption,e.started&&!dragging?e.caption(pos):"");comments.tick();
         if(visible)hud.update(d,pos);
         VideoSize video=e.player.getVideoSize();
-        if(video.width>0&&video.height>0){
-            float ratio=(float)video.width*video.pixelWidthHeightRatio/video.height;
-            int width=Math.min(stage.getWidth(),Math.round(stage.getHeight()*ratio));
-            int height=Math.round(width/ratio);
-            if(width>0&&height>0&&(surface.getWidth()!=width||surface.getHeight()!=height)){
-                FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)surface.getLayoutParams();
-                p.width=width;p.height=height;surface.setLayoutParams(p);
-            }
-        }
         if(video.width>0 && video.height>0 && full && !visible && !dragging){
             if(now>saveAt){e.record();saveAt=now+4000;}
             return;
         }
-        String q=video.width>0?Source.quality(video.width,video.height):e.current.quality();
-        if(q.isEmpty())q="选源";
+        String q=e.qualityName();
         change(hud.quality,q);hud.description(hud.quality,"画质与片源，"+q);
         change(source,q);hud.description(source,"画质与片源，"+q);
         boolean activeSubs=!e.embeddedLabel.isEmpty()||e.hls!=null||e.localTrack>=0||e.subtitle==-3;
@@ -240,8 +289,8 @@ final class PlayerPage {
             save.setEnabled(available);hud.capture.setEnabled(available);
             save.setAlpha(available?1:.45f);hud.capture.setAlpha(available?1:.45f);
         }
-        change(info,e.failed?"请重试或选择其他片源。":Film.join(
-            e.current.label,video.width>0?video.width+"×"+video.height:"",
+        change(info,e.failed?e.reason+"，点选源查看备选。":Film.join(
+            e.current.provider(),video.width>0?video.width+"×"+video.height:"",
             e.firstFrame>0?String.format(Locale.ROOT,"首帧 %.2f 秒",e.firstFrame*.001):"",
             playing?"已缓冲 "+Math.max(0,(e.player.getBufferedPosition()-pos)/1000)+" 秒":e.note));
         if(!dragging&&now>saveAt){e.record();saveAt=now+4000;}

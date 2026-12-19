@@ -16,7 +16,7 @@ def tests():
     out=build/'tests'
     out.mkdir(exist_ok=True)
     run('javac','-encoding','UTF-8','--release','8','-Xlint:-options','-cp',cp+os.pathsep+str(platform),'-d',out,
-        *[here/'src/app/togata'/(n+'.java') for n in ('Film','Routes','Design','Scrub','HlsText','Captions','Comments','Library','Net','Stream','Find')],
+        *[here/'src/app/togata'/(n+'.java') for n in ('Quality','VideoHeader','SubtitlePolicy','Film','Routes','Design','Scrub','HlsText','Captions','Comments','Library','Net','Stream','Find')],
         here/'test/Checks.java')
     run('java','-Dfile.encoding=UTF-8','-Djava.net.useSystemProxies=true',
         '-cp',str(out)+os.pathsep+cp+os.pathsep+str(platform),'app.togata.Checks',root/'content',str('--online' in sys.argv).lower())
@@ -37,9 +37,25 @@ def sign(aligned,output):
     run('java','-jar',signer,'sign','--ks',store,'--ks-pass','file:'+str(secret),
         '--v4-signing-enabled','false','--out',checked,aligned)
     run('java','-jar',signer,'verify','--verbose','--print-certs',checked)
+    verify(checked)
+    if '--framework' in sys.argv:
+        # Keep the previous signed release in place if either framework suite fails.
+        staging=root/'artifacts/android-candidate-framework'
+        staging.mkdir(parents=True,exist_ok=True)
+        pending=staging/'check-only.apk'
+        fingerprint=hashlib.sha256(checked.read_bytes()).digest()
+        checked.replace(pending)
+        run(sys.executable,'-B',here/'framework/run.py','--stage')
+        assert hashlib.sha256(pending.read_bytes()).digest()==fingerprint
+        checked=pending
+    output.parent.mkdir(exist_ok=True)
+    checked.replace(output)
+    print(output.name,output.stat().st_size,'bytes, sha256',hashlib.sha256(output.read_bytes()).hexdigest())
+
+def verify(checked):
     run(tools/'zipalign.exe','-c','4',checked)
     manifest=subprocess.check_output([str(tools/'aapt2.exe'),'dump','badging',str(checked.relative_to(root))],cwd=root)
-    assert b"package: name='app.togata' versionCode='7' versionName='1.3.0'" in manifest
+    assert b"package: name='app.togata' versionCode='8' versionName='1.4.0'" in manifest
     assert b"launchable-activity: name='app.togata.MainActivity'" in manifest
     assert b"minSdkVersion:'26'" in manifest and b"targetSdkVersion:'35'" in manifest
     permissions={line.split(b"'")[1] for line in manifest.splitlines() if line.startswith(b'uses-permission')}
@@ -64,25 +80,12 @@ def sign(aligned,output):
             assert dex_name(name) in dex,name
         for name in ('液态玻璃','黑白漫画','diffuseBehind','screenTone','inkFrame'):
             assert dex_name(name) not in dex,name
-        print("PASS 1.3.0 versionCode 7, editorial and Material 3 only")
-        for desc in (b'Lapp/togata/FrameShot;',b'Lapp/togata/Transport;',b'Lapp/togata/CinemaSeekBar;',b'Lapp/togata/HlsText;',b'Lapp/togata/CommentLayer;',b'Lapp/togata/Captions;',b'Lapp/togata/MainActivity;',b'Landroidx/media3/exoplayer/ExoPlayer;',
+        print("PASS 1.4.0 versionCode 8, editorial and Material 3 only")
+        for desc in (b'Lapp/togata/Quality;',b'Lapp/togata/CaptionTranslator;',b'Lapp/togata/DeviceTranslate;',b'Lapp/togata/VideoHeader;',b'Lapp/togata/FrameShot;',b'Lapp/togata/Transport;',b'Lapp/togata/CinemaSeekBar;',b'Lapp/togata/HlsText;',b'Lapp/togata/CommentLayer;',b'Lapp/togata/Captions;',b'Lapp/togata/MainActivity;',b'Landroidx/media3/exoplayer/ExoPlayer;',
                 b'Landroidx/media3/exoplayer/hls/HlsMediaSource;',b'Lokhttp3/OkHttpClient;'):
             assert desc in dex, desc
         assert not any(name.endswith(('.p12','.pass','.keystore','.jks')) for name in f.namelist())
         print("PASS packaged content, bundled movie, Media3, HTTP and signing key exclusion")
-    if '--framework' in sys.argv:
-        # Keep the previous signed release in place if either framework suite fails.
-        staging=root/'artifacts/android-candidate-framework'
-        staging.mkdir(parents=True,exist_ok=True)
-        pending=staging/'check-only.apk'
-        fingerprint=hashlib.sha256(checked.read_bytes()).digest()
-        checked.replace(pending)
-        run(sys.executable,'-B',here/'framework/run.py','--stage')
-        assert hashlib.sha256(pending.read_bytes()).digest()==fingerprint
-        checked=pending
-    output.parent.mkdir(exist_ok=True)
-    checked.replace(output)
-    print(output.name,output.stat().st_size,'bytes, sha256',hashlib.sha256(output.read_bytes()).hexdigest())
 
 def assemble(work):
     res=work/'res'
@@ -138,6 +141,7 @@ def assemble(work):
     aligned=work/'aligned.apk'
     run(tools/'zipalign.exe','-f','4',clean,aligned)
     if '--stage' in sys.argv:
+        verify(aligned)
         # Isolated unsigned check package. Never sign, install or replace the release.
         stage=root/'artifacts/android-candidate-framework'
         stage.mkdir(parents=True,exist_ok=True)

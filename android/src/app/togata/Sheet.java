@@ -50,14 +50,7 @@ final class Sheet {
         options(a,title,values,current,chosen,null);
     }
     static void options(Style a,String title,String[] values,int current,IntConsumer chosen,String note){
-        Sheet sheet=new Sheet(a,title,note!=null);
-        ListView list=a.add(sheet.content,new ListView(a),F,Math.max(80,Math.min(a.height()*2/3,values.length*a.touch(17)+16)));
-        list.setDivider(null);list.setDividerHeight(0);list.setVerticalScrollBarEnabled(false);
-        if(note!=null){
-            TextView hint=a.pad(a.text(note,13,a.DIM,false),20,6,20,14);
-            hint.setLineSpacing(a.dp(3),1);list.addHeaderView(hint,null,false);
-        }
-        list.setAdapter(new BaseAdapter(){
+        BaseAdapter rows=new BaseAdapter(){
             public int getCount(){return values.length;}
             public String getItem(int n){return values[n];}
             public long getItemId(int n){return n;}
@@ -69,9 +62,21 @@ final class Sheet {
                 row.setCompoundDrawablesRelativeWithIntrinsicBounds(null,null,active?new Glyph("check",a.RED,a.dp(19)):null,null);
                 row.setContentDescription(values[n]+(active?"，已选":""));return row;
             }
-        });
+        };
+        options(a,title,rows,current,chosen,note,note!=null);
+    }
+    static void options(Style a,String title,BaseAdapter rows,int current,IntConsumer chosen,String note,boolean library){
+        Sheet sheet=new Sheet(a,title,library);
+        int height=Math.max(80,Math.min(a.height()*2/3,rows.getCount()*a.touch(17)+16));
+        ListView list=a.add(sheet.content,new ListView(a),F,height);
+        list.setDivider(null);list.setDividerHeight(0);list.setVerticalScrollBarEnabled(false);
+        if(note!=null){
+            TextView hint=a.pad(a.text(note,13,a.DIM,false),20,6,20,14);
+            hint.setLineSpacing(a.dp(3),1);list.addHeaderView(hint,null,false);
+        }
+        list.setAdapter(rows);
         list.setOnItemClickListener((view,v,n,id)->{
-            int i=n-list.getHeaderViewsCount();if(i<0||i>=values.length)return;
+            int i=n-list.getHeaderViewsCount();if(i<0||i>=rows.getCount())return;
             sheet.dismiss();chosen.accept(i);
         });
         if(current>0)list.setSelection(Math.max(0,current-1));

@@ -36,12 +36,31 @@ final class Playback implements Player.Listener {
     int serial, subtitle=-2, subId,localTrack=-1;
     boolean active,started,failed,paused,ready,suspended;
     long preparing,requested,checkpoint,firstFrame;
-    String note="";
+    String note="",reason="";
+    Quality quality=Quality.HD;
+    boolean strict,manual,checking,showOffer,announced,verifiedSize;
+    long upgradeAt,matchUntil;
+    int expectedCut;
+    boolean framePending,rejected;
+    private void shield(boolean on){
+        if(active&&a.page!=null)a.page.shield(on);
+    }
+    Format checkedFormat;
+    final Set<Integer> brokenCaptions=new HashSet<>();
+    Quality wanted;
+    long wantedUntil;
+    Future<?> preparingHls;
+    Net.Transfer manifestCall;
     List<Captions.Line> captions=Collections.emptyList(),imported=Collections.emptyList();
     final List<Embedded> embedded=new ArrayList<>();
     String embeddedText="",embeddedChoice="",embeddedLabel="";
     int subtitleOffset;
     boolean waitingExternal;
+    Net.Transfer sidecar;
+    final CaptionTranslator translation=new CaptionTranslator(this);
+    private void cancelSidecar(){
+        if(sidecar!=null){sidecar.cancel();sidecar=null;++subId;}
+    }
     Stream checkedStream;
     String hlsChoice="";
     HlsSession hls;
@@ -83,6 +102,8 @@ final class Playback implements Player.Listener {
         hls=selected==null?null:new HlsSession(selected);
     }
     private void resetTracks(){
+        checkedFormat=null;translation.close();
+        if(sidecar!=null){cancelSidecar();waitingExternal=localTrack>=0;}
         hlsSelect(null);checkedStream=null;hlsFailed=false;embedded.clear();embeddedLabel=embeddedText="";
     }
     static final class Embedded {
@@ -121,7 +142,7 @@ final class Playback implements Player.Listener {
             if(pq&&!hdrAvailable())return false;
             for(MediaCodecInfo codec:codecs){
                 if(codec.isEncoder())continue;
-                if(s.w>=3840){
+                if(s.score()>=2160){
                     String name=codec.getName().toLowerCase(Locale.ROOT);
                     boolean software=android.os.Build.VERSION.SDK_INT>=29?!codec.isHardwareAccelerated():
                         name.startsWith("omx.google.")||name.startsWith("c2.android.")||name.contains(".sw.");
@@ -134,7 +155,7 @@ final class Playback implements Player.Listener {
                     if(vc!=null&&vc.areSizeAndRateSupported(s.w,s.h,rate)){ok=true;break;}
                 }catch(IllegalArgumentException ignored){}
             }
-        }catch(RuntimeException e){ok=s.w<3840;}
+        }catch(RuntimeException e){ok=s.score()<2160;}
         capability.put(key,ok);return ok;
     }
     private boolean audioAvailable(String mime){
@@ -161,14 +182,22 @@ final class Playback implements Player.Listener {
     void warm(Film focus){
         if(active)return;
         if(!lib.prefs.getBoolean("warm",true)||metered()){release();return;}
-        select(focus,false,null);
+        select(focus,false,null,null);
     }
-    void select(Film f,boolean show,SurfaceView screen){
-        boolean reuse=film==f&&player!=null&&!failed&&current!=null;
+    boolean reuseOrPrepare(Film f,Quality once){
+        Quality requestedGrade=once==null?lib.quality():once;
+        boolean fixed=once==null?lib.fixedQuality():once!=Quality.AUTO;
+        // A home preload could be for another grade, even when the film is identical.
+        if(film==f&&player!=null&&!failed&&current!=null&&quality==requestedGrade&&strict==fixed
+                &&(once==null||once.listed(f,current)))return true;
+        release();
+        film=f;quality=requestedGrade;strict=fixed;tracks.clear();tried.clear();tracks.addAll(f.sources);
+        if(once!=null)tracks.removeIf(s->once.matches(s)&&!once.listed(f,s));
+        sortTracks();return false;
+    }
+    void select(Film f,boolean show,SurfaceView screen,Quality once){
+        boolean reuse=reuseOrPrepare(f,once);
         if(!reuse){
-            release();
-            film=f;tracks.clear();tried.clear();tracks.addAll(f.sources);
-            sortTracks();
             player=new ExoPlayer.Builder(a)
                 .setLoadControl(new DefaultLoadControl.Builder().setBufferDurationsMs(5000,18000,450,1100)
                     .setTargetBufferBytes(16*1024*1024).build())
@@ -181,54 +210,88 @@ final class Playback implements Player.Listener {
         active=show;intent.start(show);
         if(show){
             requested=SystemClock.elapsedRealtime();firstFrame=0;
-            player.setVideoSurfaceView(screen);
+            shield(checking);player.setVideoSurfaceView(screen);
             subtitleOffset=lib.prefs.getInt("subOffset/"+f.key(),0);
             loadSubtitle(lib.prefs.getInt("sub/"+f.key(),-2));
         }
         if(!reuse){
-            int edition=lib.edition(f);
-            Source first=tracks.get(0);
+            int savedCut=lib.edition(f);
             long resume=lib.position(f);
-            if(edition>0&&resume>0){
-                Optional<Source> same=tracks.stream().filter(t->Source.sameCut(length(t),edition)).findFirst();
-                if(same.isPresent())first=same.get();else resume=0;
+            Source first=quality.best(tracks,strict,s->canTry(s)&&
+                (resume==0||savedCut==0||Source.aligned(length(s),savedCut)));
+            if(first==null)first=quality.best(tracks,strict,this::canTry);
+            if(first==null&&strict&&once==null)first=unknown();
+            if(first==null){
+                current=tracks.get(0);checkpoint=resume;unavailable("没有兼容的 "+quality.label+" 线路");
+            }else{
+                boolean same=savedCut==0||Source.aligned(length(first),savedCut);
+                if(!same&&resume>0&&show)a.notice("版本片长不同，从头播放");
+                play(first,same?resume:0);
             }
-            play(first,resume);
+        }else if(show){
+            preparing=SystemClock.elapsedRealtime();
+            if(!checking)player.play();
         }
-        else if(show){preparing=SystemClock.elapsedRealtime();player.play();}
     }
-    private void sortTracks(){
-        int limit=lib.prefs.getInt("limit",Integer.MAX_VALUE);
-        Map<Source,Integer> counts=new IdentityHashMap<>();
-        for(Source s:tracks)counts.put(s,film.online()?agreement(s):0);
-        tracks.sort(Comparator.comparingInt((Source s)->s.offline()||supported(s)?0:1)
-            .thenComparingInt(s->-counts.get(s)).thenComparing(Source.order(limit)));
+    private void sortTracks(){quality.sort(tracks,film.seconds);}
+    int length(Source s){return s.duration(s.community()?0:film.seconds);}
+    boolean canTry(Source s){
+        return (s.offline()||supported(s))&&usable(s)&&(film.sources.isEmpty()||!s.conflicts(film.sources.get(0)));
     }
-    int length(Source s){return s.duration(s.data.optBoolean("community")?0:film.seconds);}
-    private int agreement(Source s){
-        int total=0;
-        for(Source t:tracks)if(Source.sameCut(length(s),length(t)))total++;
-        return total;
+    boolean compatible(Source s){
+        if(current.conflicts(s))return false;
+        return sameCut(s)||!started&&position()==0&&(!current.url.equals(s.url)||!s.hls());
+    }
+    private Source unknown(){
+        for(Source s:tracks)if(!tried.contains(s.key())&&s.score()==0&&canTry(s)
+            &&(current==null||compatible(s)))return s;
+        return null;
+    }
+    private boolean available(Source s){
+        return !tried.contains(s.key())&&canTry(s)&&compatible(s);
+    }
+    private void unavailable(String why){
+        if(active&&a.page!=null)a.page.comments.pause();
+        ++serial;checkpoint=position();cancelHls();resetTracks();clearSeek();
+        failed=true;ready=started=checking=framePending=false;shield(true);player.stop();player.clearMediaItems();
+        reason=why;note=why;
+        matchUntil=SystemClock.elapsedRealtime()+8000;
+        showOffer=active;
+    }
+    private void cancelHls(){
+        if(manifestCall!=null)manifestCall.cancel();
+        manifestCall=null;
+        if(preparingHls!=null)preparingHls.cancel(true);
+        preparingHls=null;
     }
     boolean sameCut(Source other){
         if(current==other)return true;
-        if(!film.online()&&!current.data.optBoolean("community")&&!other.data.optBoolean("community"))return true;
-        return Source.sameCut(length(current),length(other));
+        if(current.conflicts(other))return false;
+        return Source.aligned(length(current),length(other));
     }
     void addVerified(Film extra){
         if(!active||paused||suspended||!a.discovery.enabled()||!film.key().equals(extra.key())
                 ||!MovieQuery.validYear(extra.year))return;
         boolean added=false;
         for(Source s:extra.sources){
-            if(!s.verified(System.currentTimeMillis())||!film.online()&&!Source.sameCut(film.seconds,s.duration(0)))continue;
+            if(!s.verified(System.currentTimeMillis())||film.seconds>0&&!Source.sameCut(film.seconds,s.duration(0))
+                    ||tracks.stream().anyMatch(s::conflicts))continue;
             int index=-1;
-            for(int i=0;i<tracks.size();i++)if(s.url.equals(tracks.get(i).url)){index=i;break;}
+            for(int i=0;i<tracks.size();i++)if(s.key().equals(tracks.get(i).key())){index=i;break;}
             if(index<0)tracks.add(s);
-            else if(tracks.get(index)!=current&&tracks.get(index).community())tracks.set(index,s);
+            else if(tracks.get(index).community()&&(tracks.get(index)!=current||failed)){
+                if(tracks.get(index)==current)current=s;
+                tracks.set(index,s);
+            }
             else continue;
             added=true;
         }
-        if(added){sortTracks();film=film.merge(extra);if(failed&&wantsPlayback())fallback();}
+        if(added){
+            sortTracks();film=film.merge(extra);
+            if(wanted!=null||manual)return;
+            if(failed&&wantsPlayback()&&showOffer)fallback();
+            else if(upgradeAt==0)upgradeAt=SystemClock.elapsedRealtime()+650;
+        }
     }
     boolean wantsPlayback(){return intent.wantsPlayback(active,paused,suspended);}
     private boolean usable(Source s){
@@ -277,6 +340,7 @@ final class Playback implements Player.Listener {
     }
     void toggle(){
         if(player==null||paused)return;
+        if(failed&&strict){intent.start(true);a.page.sources();return;}
         if(!failed&&!suspended&&player.getPlaybackState()!=Player.STATE_ENDED&&wantsPlayback()){
             intent.pause();player.pause();return;
         }
@@ -285,29 +349,41 @@ final class Playback implements Player.Listener {
             a.closePlayer();a.open(retry);return;
         }
         intent.start(true);preparing=SystemClock.elapsedRealtime();
-        if(failed||suspended)switchTo(tracks.indexOf(current));
+        if(failed||suspended){
+            tried.clear();play(current,position());
+        }
         else{
             if(player.getPlaybackState()==Player.STATE_ENDED){clearSeek();player.seekTo(0);}
-            player.play();
+            if(!checking)player.play();
         }
     }
     void play(Source s,long pos){
-        clearSeek();
+        clearSeek();cancelHls();
         if(suspended){suspended=false;loadSubtitle(subtitle);}
         if(current!=null&&current!=s){
             player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build());
             if(active&&a.page!=null)a.page.comments.switched(sameCut(s));
         }
-        int id=++serial;current=s;tried.add(s.url);
+        expectedCut=current!=null&&current!=s&&sameCut(s)?length(current):
+            pos>0&&current==null?lib.edition(film):0;
+        int id=++serial;current=s;tried.add(s.key());
+        checking=strict||expectedCut>0;showOffer=verifiedSize=rejected=framePending=false;reason="";
+        shield(checking);
         resetTracks();
         preparing=SystemClock.elapsedRealtime();checkpoint=pos;started=ready=failed=false;
-        note="正在缓冲";player.stop();player.clearMediaItems();
+        note="正在缓冲";player.setPlayWhenReady(false);player.stop();player.clearMediaItems();
         if(s.hls()){
             note="正在检查线路";
-            fetch.submit(()->{
+            Net.Transfer request=manifestCall=new Net.Transfer();
+            preparingHls=fetch.submit(()->{
                 try{
-                    Stream stream=Stream.open(s.url);
-                    a.ui.post(()->{if(serial==id)prepare(s,checkpoint,stream);});
+                    Stream stream=Stream.open(s,request::get);
+                    a.ui.post(()->{
+                        if(serial!=id)return;
+                        if(length(s)>0&&!Source.sameCut(length(s),stream.seconds)){fallback();return;}
+                        if(stream.w>0&&!measure(stream.w,stream.h,stream.seconds))return;
+                        prepare(s,checkpoint,stream);
+                    });
                 }catch(Exception ex){a.ui.post(()->{if(serial==id)fallback();});}
             });
         }else prepare(s,pos,null);
@@ -332,39 +408,116 @@ final class Playback implements Player.Listener {
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build());
         note="正在缓冲";player.setMediaSource(media,pos);player.prepare();
-        player.setPlayWhenReady(wantsPlayback());
+        player.setPlayWhenReady(!checking&&wantsPlayback());
+    }
+    // Re-evaluate the selected track before releasing a fixed-grade playback gate.
+    // A late format correction must also invalidate an earlier optimistic estimate.
+    boolean measure(int width,int height,int seconds){
+        if(rejected||Quality.grade(width,height)==0)return false;
+        if(seconds>0&&((expectedCut>0&&!Source.aligned(expectedCut,seconds))
+                ||current.community()&&length(current)>0&&!Source.sameCut(length(current),seconds)
+                ||checkedStream!=null&&Math.abs(checkedStream.seconds-seconds)>12)){
+            return reject("实际片长与原版本不符，已停止切换");
+        }
+        if(current.w!=width||current.h!=height||seconds>0&&seconds!=length(current)){
+            Source updated=current.measured(width,height,seconds);
+            int i=tracks.indexOf(current);
+            if(i>=0)tracks.set(i,updated);
+            current=updated;sortTracks();
+            if(!manual)upgradeAt=SystemClock.elapsedRealtime()+650;
+        }
+        if(strict&&!quality.matches(current)){
+            return reject("实际画质为 "+current.quality()+"，未匹配 "+quality.label);
+        }
+        return true;
+    }
+    private boolean reject(String why){
+        int id=serial;reason=why;
+        rejected=checking=true;shield(true);player.setPlayWhenReady(false);
+        a.ui.post(()->{if(id==serial)fallback();});return false;
+    }
+    private void measured(int width,int height){
+        if(player==null||failed||suspended||current==null||player.getMediaItemCount()==0)return;
+        long ms=player.getDuration();
+        int seconds=ms>0&&ms<=86400000?(int)Math.round(ms/1000.0):0;
+        if(!measure(width,height,seconds))return;
+        verifiedSize=true;
+        if(expectedCut>0&&seconds==0)return;
+        if(checking){
+            checking=false;player.setPlayWhenReady(wantsPlayback());
+            if(framePending)acceptFrame();
+        }
+    }
+    @Override public void onVideoSizeChanged(VideoSize size){
+        if(active&&a.page!=null)a.page.fitVideo(size);
+        measured(size.width,size.height);
+    }
+    String qualityName(){
+        if(failed)return "选源";
+        if(checking)return "核验中";
+        String value=current.quality();return value.isEmpty()?"选源":value;
+    }
+    boolean pickQuality(Quality q){
+        wanted=null;
+        if(tryQuality(q))return true;
+        boolean pending=a.discovery.remaining>0||a.tab==3&&a.done<a.online;
+        if(!a.foreground||!a.discovery.enabled()||(!pending&&!film.community()))return false;
+        wanted=q;wantedUntil=SystemClock.elapsedRealtime()+12000;
+        if(!pending)a.discovery.supplement(film.preview(),q);
+        a.notice("正在匹配 "+q.label+"，请稍候");
+        return true;
+    }
+    boolean tryQuality(Quality q){
+        if(paused||player==null)return false;
+        List<Source> ordered=new ArrayList<>(tracks);q.sort(ordered,film.seconds);
+        Source selected=q.best(ordered,true,s->(s==current&&!failed&&!suspended||canTry(s))
+            &&compatible(s));
+        if(selected==null)return false;
+        quality=q;strict=q!=Quality.AUTO;manual=false;upgradeAt=0;wanted=null;
+        tried.clear();sortTracks();announced=false;
+        if(current==selected&&!failed&&!suspended&&!checking&&(!strict||verifiedSize)){
+            tried.add(current.key());return true;
+        }
+        play(selected,position());return true;
     }
     void switchTo(int n){
         if(n<0||n>=tracks.size()||paused||player==null)return;
-        Source selected=tracks.get(n);boolean same=sameCut(selected);
-        // A running stream can outlive the short verification window. Reselecting
-        // that stream must not enter a refresh loop or restart buffered playback.
-        if(selected==current&&!failed&&!suspended)return;
-        if(!usable(selected)){
+        Source selected=tracks.get(n);
+        if(!usable(selected)&&!(selected==current&&!failed&&!suspended)){
             if(a.discovery.enabled()){
                 a.notice("正在重新核验，请稍后再选");
                 a.discovery.supplement(film.preview());
             }else a.notice("社区搜索已关闭");
             return;
         }
+        if(current.conflicts(selected)){
+            a.notice("同一清单片长不一致，无法切换");return;
+        }
+        manual=true;strict=false;upgradeAt=0;wanted=null;
+        if(selected==current&&!failed&&!suspended&&!checking)return;
+        boolean same=sameCut(selected);
         if(!same)a.notice("版本时长不同，从头播放");
         tried.clear();play(selected,same?position():0);
     }
     void fallback(){
         if(paused||suspended||player==null)return;
         long pos=position();
-        if(wantsPlayback())for(Source next:tracks){
-            if(!tried.contains(next.url)&&sameCut(next)&&usable(next)){
-                a.notice("已切换到 "+Film.join(next.label,next.quality()));
-                play(next,pos);return;
-            }
+        if(manual){
+            if(!failed)unavailable(reason.isEmpty()?"所选线路不可用，请重新选择":reason);
+            return;
         }
-        ++serial;
-        if(active&&a.page!=null)a.page.comments.pause();
-        failed=true;started=false;resetTracks();note="暂时无法播放";player.stop();
+        Source next=quality.best(tracks,strict,this::available);
+        if(next==null&&strict&&!started&&pos==0)next=unknown();
+        if(next!=null){
+            if(active)a.notice("正在切换到 "+Film.join(next.provider(),next.quality()));
+            play(next,pos);return;
+        }
+        if(!failed)unavailable(reason.isEmpty()?(strict?quality.label+" 线路不可用":"暂无可播放线路"):reason);
     }
     long position(){
-        long actual=player!=null&&ready?player.getCurrentPosition():checkpoint;
+        // A newly prepared trailer or wrong edition may clamp the player's seek.
+        // Keep the last accepted position while the candidate is being checked.
+        long actual=player!=null&&ready&&!checking?player.getCurrentPosition():checkpoint;
         return scrub.visible(actual,SystemClock.elapsedRealtime());
     }
     private void clearSeek(){
@@ -376,7 +529,7 @@ final class Playback implements Player.Listener {
         if(!active||player==null||paused)return;
         if(landing!=null)a.ui.removeCallbacks(landing);
         preparing=SystemClock.elapsedRealtime();
-        checkpoint=Math.max(0,ms);
+        translation.seek();checkpoint=Math.max(0,ms);
         int ticket=scrub.request(checkpoint);
         landing=()->{
             long target=scrub.send(ticket,SystemClock.elapsedRealtime());
@@ -394,26 +547,43 @@ final class Playback implements Player.Listener {
     }
     void suspend(){
         if(player==null)return;
-        record();checkpoint=position();clearSeek();++serial;++subId;
-        intent.pause();paused=suspended=true;ready=started=failed=false;resetTracks();
+        record();checkpoint=position();clearSeek();cancelHls();++serial;++subId;
+        wanted=null;intent.pause();paused=suspended=true;ready=started=failed=false;resetTracks();
         player.pause();player.stop();player.clearMediaItems();
         note="点按播放继续";
     }
     void release(){
-        intent.pause();record();clearSeek();++serial;++subId;
+        intent.pause();record();clearSeek();cancelHls();++serial;++subId;
+        wanted=null;manual=checking=showOffer=verifiedSize=announced=rejected=framePending=false;upgradeAt=0;reason="";
         if(player!=null){player.removeListener(this);player.release();player=null;}
         film=null;active=started=ready=failed=paused=suspended=false;current=null;
         captions=imported=Collections.emptyList();resetTracks();embeddedChoice=hlsChoice="";
-        subtitle=-2;localTrack=-1;waitingExternal=false;
+        subtitle=-2;localTrack=-1;waitingExternal=false;brokenCaptions.clear();
     }
     @Override public void onRenderedFirstFrame(){
-        if(!active||paused||suspended||film==null)return;
+        if(!active||paused||suspended||film==null||failed)return;
+        VideoSize video=player.getVideoSize();
+        if(video.width>0)onVideoSizeChanged(video);
+        if(checking){framePending=true;return;}
+        acceptFrame();
+    }
+    private void acceptFrame(){
+        if(!active||paused||suspended||film==null||failed||rejected)return;
+        framePending=false;shield(false);
+        if(!announced&&!manual&&!strict&&!quality.matches(current)&&!current.quality().isEmpty()){
+            announced=true;a.notice("优先 "+quality.label+"，当前可用 "+current.quality());
+        }
         if(firstFrame==0)firstFrame=Math.max(1,SystemClock.elapsedRealtime()-requested);
         if(!started){lib.watched(film);started=true;selectEmbedded(player.getCurrentTracks());}
         if(waitingExternal&&embeddedLabel.isEmpty()&&hls==null)readSidecar();
     }
     @Override public void onPlaybackStateChanged(int state){
-        if(state==Player.STATE_READY){ready=true;note="";}
+        if(failed||suspended)return;
+        if(state==Player.STATE_READY){
+            ready=true;
+            if(checking&&verifiedSize&&expectedCut>0)measured(current.w,current.h);
+            note=checking?"正在核对画质":"";
+        }
         if(state==Player.STATE_ENDED){record();note="已播完";}
         if(state==Player.STATE_BUFFERING){preparing=SystemClock.elapsedRealtime();note="正在缓冲";}
     }
@@ -431,24 +601,77 @@ final class Playback implements Player.Listener {
         int id=serial;a.ui.post(()->{if(id==serial)fallback();});
     }
     @Override public void onTracksChanged(Tracks t){
-        if(t.isEmpty()||!active||failed)return;
+        if(t.isEmpty()||failed||suspended||player==null)return;
+        for(Tracks.Group g:t.getGroups())if(g.getType()==C.TRACK_TYPE_VIDEO&&g.isSelected()){
+            for(int i=0;i<g.length;i++)if(g.isTrackSelected(i)){
+                Format selected=g.getTrackFormat(i);
+                // A replacement video track can arrive after an audio or stream change.
+                // Don't overwrite a decoder correction when the video format is unchanged.
+                if(!selected.equals(checkedFormat)){
+                    checkedFormat=selected;
+                    // Before first output, the decoder can still correct the container dimensions.
+                    if(!strict||verifiedSize)measured(selected.width,selected.height);
+                }
+                break;
+            }
+        }
+        if(!active||suspended)return;
         selectEmbedded(t);
         boolean noAudio=t.containsType(C.TRACK_TYPE_AUDIO)&&!t.isTypeSupported(C.TRACK_TYPE_AUDIO,true);
         boolean noVideo=t.containsType(C.TRACK_TYPE_VIDEO)&&!t.isTypeSupported(C.TRACK_TYPE_VIDEO,true);
-        if(noVideo||noAudio&&tracks.stream().anyMatch(s->!tried.contains(s.url)&&sameCut(s))){
-            int id=serial;a.ui.post(()->{if(id==serial)fallback();});
-        }
+        if(noVideo||!t.containsType(C.TRACK_TYPE_VIDEO))reject("这条线路的视频编码不受支持");
+        else if(noAudio&&!manual&&tracks.stream().anyMatch(s->(!strict||quality.matches(s))&&available(s)))
+            reject("这条线路的音轨不受支持");
+        else if(noAudio)note="音轨不受支持，可手动换源";
     }
     void stall(){
-        if(wantsPlayback()&&!failed&&player!=null&&player.getPlaybackState()==Player.STATE_BUFFERING&&
-           SystemClock.elapsedRealtime()-preparing>11000&&tracks.stream().anyMatch(t->!tried.contains(t.url)&&sameCut(t)&&usable(t)))fallback();
+        if(player==null||paused||suspended)return;
+        long now=SystemClock.elapsedRealtime();
+        boolean pending=a.discovery.remaining>0||a.tab==3&&a.done<a.online;
+        if(wanted!=null){
+            Quality q=wanted;
+            if(tryQuality(q)){wanted=null;return;}
+            if(!pending||now>=wantedUntil){
+                wanted=null;
+                a.page.sources("暂未找到可用的 "+q.label+" 同版本线路");
+            }
+        }
+        if(failed){
+            if(showOffer){
+                if(pending&&now<matchUntil){note="正在匹配 "+quality.label;return;}
+                showOffer=false;note=reason;
+                if(pending)reason+="，部分线路仍在检查";
+                a.page.sources();
+            }
+            return;
+        }
+        if(!wantsPlayback()||player.getPlaybackState()==Player.STATE_ENDED)return;
+        if(wanted==null&&!manual&&upgradeAt!=0&&now>=upgradeAt){
+            upgradeAt=0;
+            Source next=quality.best(tracks,strict,s->available(s)&&sameCut(s));
+            if(quality.upgrade(current,next)){
+                tried.remove(current.key());
+                a.notice("已匹配 "+next.quality()+"，正在切换");
+                play(next,position());return;
+            }
+        }
+        if(player.getPlaybackState()==Player.STATE_BUFFERING||checking||preparingHls!=null&&!ready){
+            long waited=now-preparing;
+            if(waited>5000)note="线路较慢，可换源";
+            if(waited>11000){
+                reason="线路响应超时";
+                fallback();
+            }
+        }
     }
     // -2 automatic, -1 off, -3 file, -4 embedded label, -5 HLS WebVTT, nonnegative sidecar index.
     void loadSubtitle(int index){
-        ++subId;waitingExternal=false;captions=Collections.emptyList();
+        translation.close();cancelSidecar();++subId;waitingExternal=false;captions=Collections.emptyList();
         subtitle=index>=film.subtitles.size()?-2:index;
         if(index==-5||index==-2)hlsFailed=false;
-        localTrack=subtitle==-2||subtitle==-4||subtitle==-5?Captions.preferred(film.subtitles):subtitle;
+        if(subtitle==-2)brokenCaptions.clear();
+        else if(subtitle>=0)brokenCaptions.remove(subtitle);
+        localTrack=subtitle==-2||subtitle==-4||subtitle==-5?Captions.preferred(film.subtitles,brokenCaptions):subtitle;
         if(subtitle==-3)captions=imported;
         if(localTrack>=0)waitingExternal=true;
         selectEmbedded(player.getCurrentTracks());
@@ -456,19 +679,28 @@ final class Playback implements Player.Listener {
     }
     private void readSidecar(){
         if(localTrack<0||localTrack>=film.subtitles.size())return;
-        String url=film.subtitles.get(localTrack).url;
+        Source track=film.subtitles.get(localTrack);
+        String url=track.url;
         boolean bundled=url.startsWith("subtitles/");
         if(!bundled&&!started)return;
         waitingExternal=false;final int id=++subId;
+        String movie=bundled?null:SubtitlePolicy.origin(a.catalog,film,url);
+        Net.Transfer request=bundled?null:(sidecar=new Net.Transfer());
         fetch.submit(()->{
             try{
-                String text=bundled?a.asset(url):Captions.decode(Net.get(url,Captions.MAX,false).data);
-                List<Captions.Line> parsed=Captions.parse(text);
-                a.ui.post(()->{if(subId==id)captions=parsed;});
+                byte[] bytes;
+                if(bundled){
+                    try(java.io.InputStream in=a.getAssets().open(url)){bytes=Net.read(in,Captions.MAX,false);}
+                }else bytes=request.sidecar(movie,url).data;
+                List<Captions.Line> parsed=Captions.parse(Captions.decode(bytes,track));
+                a.ui.post(()->{if(subId==id){sidecar=null;captions=parsed;}});
             }catch(Exception ex){
                 a.ui.post(()->{if(subId==id&&player!=null){
-                    localTrack=-1;subtitle=-2;selectEmbedded(player.getCurrentTracks());
-                    if(embeddedLabel.isEmpty())a.notice("字幕读取失败，可导入本地字幕");
+                    sidecar=null;translation.close();brokenCaptions.add(localTrack);subtitle=-2;
+                    localTrack=Captions.preferred(film.subtitles,brokenCaptions);
+                    waitingExternal=localTrack>=0;selectEmbedded(player.getCurrentTracks());
+                    boolean alternative=localTrack>=0||hls!=null||!embeddedLabel.isEmpty();
+                    a.notice(alternative?"字幕不可用，已改选 "+subtitleName():"字幕读取失败，可导入本地字幕");
                 }});
             }
         });
@@ -519,9 +751,42 @@ final class Playback implements Player.Listener {
         if(localTrack>=0)return film.subtitles.get(localTrack).label;
         return subtitle==-1?"字幕关":"字幕";
     }
+    boolean nativeChinese(){
+        for(int i=0;i<film.subtitles.size();i++){
+            Source t=film.subtitles.get(i);
+            if(!brokenCaptions.contains(i)&&Captions.rank(t.label+" "+t.data.optString("language"))<2)return true;
+        }
+        return embedded.stream().anyMatch(t->t.rank<2)||!hlsFailed&&hlsTracks().stream().anyMatch(t->t.rank<2);
+    }
+    String language(){
+        if(hls!=null)return SubtitlePolicy.language(hls.track.lang,hls.track.name);
+        if(!embeddedLabel.isEmpty()){
+            for(Embedded t:embedded)if(t.label.equals(embeddedLabel)){
+                String code=t.group.getTrackFormat(t.index).language;
+                return SubtitlePolicy.language(code==null?"":code,embeddedLabel);
+            }
+        }else if(localTrack>=0){
+            Source sub=film.subtitles.get(localTrack);
+            return SubtitlePolicy.language(sub.data.optString("language"),sub.label);
+        }
+        return "";
+    }
+    boolean translatable(){return subtitle!=-3&&subtitle!=-1&&!nativeChinese()&&!language().isEmpty();}
+    boolean onlineText(){
+        if(subtitle==-3||subtitle==-1||current==null||current.offline())return false;
+        return hls!=null||!embeddedLabel.isEmpty()||localTrack>=0&&film.subtitles.get(localTrack).url.startsWith("https://");
+    }
+    String translationKey(){
+        String id=hls!=null?hls.track.url:!embeddedLabel.isEmpty()?embeddedLabel:Integer.toString(localTrack);
+        return serial+"\n"+id+"\n"+language();
+    }
     String caption(long ms){
-        if(hls!=null)return hls.at(ms-subtitleOffset);
-        if(!embeddedLabel.isEmpty())return embeddedText;
-        return Captions.at(captions,ms-subtitleOffset);
+        long time=ms-subtitleOffset;
+        if(hls!=null){
+            String text=hls.at(time);
+            return translation.display(text,hls.chunk!=null&&hls.chunk.covers(time)?hls.chunk.text:Collections.emptyList(),time);
+        }
+        if(!embeddedLabel.isEmpty())return translation.display(embeddedText,Collections.emptyList(),ms);
+        return translation.display(Captions.at(captions,time),captions,time);
     }
 }
