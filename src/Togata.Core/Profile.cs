@@ -11,6 +11,7 @@ public sealed record SourceRule
     { Name=name;Url=url;Id=Links.Hash(url??""); }
     public string Name { get; }
     public string Url { get; }
+    public bool DirectoryOnly { get; init; }
     [JsonIgnore] public string Id { get; }
 }
 
@@ -45,6 +46,23 @@ public sealed class Profile
     public bool Muted { get; set; }
     public List<SourceRule> Custom { get; set; } = [];
     public HashSet<string> Disabled { get; set; } = [];
+    // A missing set is a pre-selection profile. An empty set is an explicit opt-out.
+    public HashSet<string>? SelectedSites { get; set; }
+    [JsonIgnore] public bool SearchArchive => SelectedSites != null && UseArchive;
+    public SourceRule[] EnabledRules(IEnumerable<SourceRule> defaults) =>
+        Online && SelectedSites is { Count: > 0 } selected
+            ? defaults.Concat(Custom).Where(s => selected.Contains(s.Id)).DistinctBy(s => s.Id).Take(40).ToArray()
+            : [];
+
+    public void ChooseSites(IEnumerable<SourceRule> defaults, IEnumerable<string> ids, bool archive)
+    {
+        var known = defaults.Concat(Custom).Select(s => s.Id).Distinct().ToArray();
+        var selection = ids.ToHashSet(StringComparer.Ordinal);
+        SelectedSites = known.Where(selection.Contains).ToHashSet(StringComparer.Ordinal);
+        Disabled = known.Where(id => !SelectedSites.Contains(id)).ToHashSet(StringComparer.Ordinal);
+        Online = SelectedSites.Count > 0;
+        UseArchive = archive;
+    }
     public List<Film> Imports { get; set; } = [];
     public List<Film> Watchlist { get; set; } = [];
     public List<Progress> History { get; set; } = [];
@@ -65,6 +83,7 @@ public sealed class Profile
         var copy = (Profile)MemberwiseClone();
         copy.Custom = [.. Custom];
         copy.Disabled = new(Disabled, Disabled.Comparer);
+        if (SelectedSites != null) copy.SelectedSites = new(SelectedSites, SelectedSites.Comparer);
         copy.Imports = [.. Imports];
         copy.Watchlist = [.. Watchlist];
         copy.History = [.. History];
@@ -186,19 +205,23 @@ public sealed class ProfileFile(string folder)
     private readonly string _path = Path.Combine(folder, "library.json");
     public string Folder { get; } = folder;
     public string? Warning { get; private set; }
+    public bool LoadedExisting { get; private set; }
 
     public Profile Load()
     {
+        LoadedExisting = false;
         if (!File.Exists(_path)) return new();
         try
         {
-            var profile = JsonSerializer.Deserialize<Profile>(File.ReadAllBytes(_path), Catalog.Json)
+            var data=File.ReadAllBytes(_path);
+            var profile = JsonSerializer.Deserialize<Profile>(data, Catalog.Json)
                 ?? throw new InvalidDataException("空记录");
             static bool BadMovie(Film? m) => m is null || m.Id.Length == 0 || m.Title.Length == 0 ||
                 m.Sources.Length == 0 && !m.Indexed || m.Sources.Any(s => s is null || s.Url.Length == 0) ||
                 m.Subtitles.Any(s => s is null || s.Url is null || s.Label is null) || m.Genres.Any(s => s is null);
             if (!Enum.IsDefined(profile.Quality) || !double.IsFinite(profile.Volume) ||
                 profile.Queries.Any(x => x is null) || profile.Disabled.Contains(null!) ||
+                profile.SelectedSites?.Contains(null!) == true ||
                 profile.Custom.Any(x => x is null || string.IsNullOrWhiteSpace(x.Name) || !Imports.IsEndpoint(x.Url)) ||
                 profile.Imports.Any(BadMovie) || profile.Watchlist.Any(BadMovie) ||
                 profile.History.Any(h => h is null || BadMovie(h.Movie) || !double.IsFinite(h.Position) || !double.IsFinite(h.Duration)))
@@ -207,6 +230,15 @@ public sealed class ProfileFile(string folder)
             if (!profile.QualityPicked && profile.Quality==QualityMode.Highest) profile.Quality=QualityMode.Hd;
             if (profile.Quality==QualityMode.Economy) profile.QualityPicked=true;
             profile.Frames=profile.Frames.Where(x=>x is {Valid:true}).DistinctBy(x=>x.Name).Take(500).ToList();
+            // An explicit null means a new user closed the picker without
+            // saving. Only pre-picker files should propose the legacy sites.
+            if (profile.SelectedSites==null)
+            {
+                using var document=JsonDocument.Parse(data);
+                LoadedExisting=!document.RootElement.EnumerateObject().Any(p=>
+                    string.Equals(p.Name,nameof(Profile.SelectedSites),StringComparison.OrdinalIgnoreCase));
+            }
+            else LoadedExisting=true;
             return profile;
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException)
@@ -256,7 +288,7 @@ public static class Imports
             if (url.Length == 0) url = Get("api");
             if (name.Length is 0 or > 50 || name.Any(char.IsControl) || !IsEndpoint(url)) continue;
             if (obj.TryGetProperty("type", out var type) && type.ToString() is not ("1" or "0" or "vod" or "api")) continue;
-            result.Add(new(name, url));
+            result.Add(new(name, url) { DirectoryOnly=Get("indexCategory").Length>0 });
         }
         return result.DistinctBy(s => s.Id).Take(40).ToArray();
     }

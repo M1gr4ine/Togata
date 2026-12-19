@@ -9,9 +9,8 @@
   <!-- Compile the actual provider, network guard and HLS probe in isolation.
        No application builds, native player, UI or loopback server are needed. -->
   <ItemGroup>
-    <Compile Include="../../src/Togata.Core/Network.cs" />
+    <ProjectReference Include="../../src/Togata.Core/Togata.Core.csproj" />
     <Compile Include="../../src/Togata.Core/VideoQuality.cs" />
-    <Compile Include="../../src/Togata.Providers/*.cs" />
     <Compile Include="../../src/Togata.Streaming/*.cs" />
   </ItemGroup>
 </Project>

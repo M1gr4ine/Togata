@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as et
+from urllib.parse import urlsplit
 
 root = Path(__file__).resolve().parents[2]
 app = root / "src/Togata.App"
@@ -53,6 +54,15 @@ for source in ("films", "classics", "commons", "modern"):
             for s in film["sources"]]))
 save("tiers.json", json.dumps(tiers))
 
+# Only public labels, hosts and counts are used by the detached view.
+index = json.loads((content / "site-index.json").read_text(encoding="utf-8-sig"))
+counts = {item["url"]: len(item["films"]) for item in index}
+rules = json.loads((content / "sources.json").read_text(encoding="utf-8-sig"))
+agency = json.loads((content / "stations/nasa.json").read_text(encoding="utf-8-sig"))
+save("stations.json", json.dumps(dict(nasa=len(agency), rows=[
+    dict(label=r["name"], host=urlsplit(r["url"]).hostname, count=counts.get(r["url"], 0)) for r in rules
+]), ensure_ascii=False))
+
 p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 x = "http://schemas.microsoft.com/winfx/2006/xaml"
 et.register_namespace("", p)
@@ -92,6 +102,7 @@ save("Styles.xaml", et.tostring(styles, encoding="unicode"))
 source = (app / "MainWindow.xaml.cs").read_text(encoding="utf-8-sig")
 look = (app / "Appearance.cs").read_text(encoding="utf-8-sig")
 picker = (app / "QualityPicker.cs").read_text(encoding="utf-8-sig")
+stations = (app / "SourcePicker.cs").read_text(encoding="utf-8-sig")
 drawer = (app / "DetailsAndSettings.cs").read_text(encoding="utf-8-sig")
 
 
@@ -118,6 +129,7 @@ home += between(source, '        AddShelf("短片"', '        AddShelf("华语�
 home += between(source, "    private void AddShelf(", "    private IEnumerable<Film> BrowseMovies")
 home += between(drawer, "    private void Divider()", "    private TextBox Input(")
 home += between(picker, "    private void ShowQuality()", "    private UniformGrid QualityBar(")
+home += between(stations, "    private void ChooseSources()", "    private void ApplySources(")
 home += "}\n"
 for forbidden in ("_desk.Save", "_desk.Warm", "WindowInterop", "SystemParameters", "HttpClient", "Network.",
                   "Dispatcher.", "Application.Run", "MessageBox", "Process.", ".Show(", ".Activate(", "DllImport"):

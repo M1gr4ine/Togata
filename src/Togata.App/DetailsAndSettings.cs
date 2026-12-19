@@ -15,6 +15,7 @@ public partial class MainWindow
         _delay.Stop();
         DrawerTitle.Text=title;
         DrawerBody.Children.Clear();
+        DrawerActions.Content=null;
         DrawerScroll.ScrollToTop();
         if (Shade.Visibility!=Visibility.Visible)
         {
@@ -35,6 +36,7 @@ public partial class MainWindow
         Shade.Visibility=Visibility.Collapsed;
         CanvasScroll.IsEnabled=true;
         DrawerBody.Children.Clear();
+        DrawerActions.Content=null;
         if (visible) FocusBrowse();
     }
     private void DismissDrawer(object sender,RoutedEventArgs e) => HideDrawer();
@@ -309,13 +311,6 @@ public partial class MainWindow
             AutomationProperties.SetName(box,name);
             return box;
         }
-        void ResetSources()
-        {
-            AbortMatch();
-            _desk.CancelWarm();_desk.Finder.Reset();_desk.Index.Reset();
-            _onlinePages.Clear();_desk.Status.Clear();
-        }
-
         if(_preference==0)
         {
             var choose=ActionButton(_skin.Title,ShowLooks,"Secondary");
@@ -338,24 +333,20 @@ public partial class MainWindow
         }
         if(_preference==1)
         {
-            Note("启用后，输入片名稍作停顿或按回车就会向所选索引查询。标明付费、预告或解说的结果会被过滤。第三方片源的可用性和授权请以提供方为准。");
-            Entry("互联网档案馆","搜索开放电影。",Toggle("搜索互联网档案馆",P.UseArchive,v=>{P.UseArchive=v;ResetSources();}));
-            Entry("在线片库与搜索",$"正在使用 {_desk.ActiveRules.Length} 个社区或自定义索引。精选海报按需联网加载。",
-                Toggle("在线片库与搜索",P.Online,v=>{P.Online=v;ResetSources();BuildSettings();}));
+            Entry("搜索片源",_desk.SiteCount==0 ? "只搜索随附片库和本机影片。" :
+                $"已选 {_desk.SiteCount} 个来源。输入片名稍作停顿或按回车后，按片名和年份匹配。",SourcesButton());
+            Note("实时站点按片名查找，已编目站点只接收匹配的影片编号。精选海报按需联网加载。第三方片源的可用性和授权请以提供方为准。");
             var buttons=new WrapPanel{Margin=new Thickness(0,5,0,22)};
             buttons.Children.Add(ActionButton("添加片源",AddRuleForm,"Secondary"));
             buttons.Children.Add(ActionButton("导入片源配置",()=>ImportJson(true),"Link"));
             content.Add(buttons);
-            foreach(var rule in _desk.DefaultRules.Concat(P.Custom).ToArray())
+            foreach(var rule in P.Custom.ToArray())
             {
-                var action=new StackPanel{Orientation=Orientation.Horizontal};
-                if(P.Custom.Contains(rule))
-                    action.Children.Add(ActionButton("移除",()=>{P.Custom.Remove(rule);P.Disabled.Remove(rule.Id);ResetSources();_desk.Save();BuildSettings();},"Link"));
-                action.Children.Add(Toggle(rule.Name,!P.Disabled.Contains(rule.Id),on=>{
-                    if(on) P.Disabled.Remove(rule.Id); else P.Disabled.Add(rule.Id);
-                    ResetSources();BuildSettings();
-                }));
-                Entry(rule.Name,Display.Join(new Uri(rule.Url).IdnHost,_desk.Status.GetValueOrDefault(rule.Name)),action,P.Online);
+                Entry(rule.Name,Display.Join(new Uri(rule.Url).IdnHost,_desk.Status.GetValueOrDefault(rule.Name)),
+                    ActionButton("移除",()=>{
+                        P.Custom.Remove(rule);
+                        ApplySources(P.SelectedSites??[], P.SearchArchive);
+                    },"Link"));
             }
             return;
         }
@@ -429,7 +420,7 @@ public partial class MainWindow
             var rule=new SourceRule(name.Text.Trim(),url.Text.Trim());
             if(P.Custom.Concat(_desk.DefaultRules).Any(x=>x.Id==rule.Id)){err.Text="这个接口已经存在。";return;}
             if(P.Custom.Count+_desk.DefaultRules.Count>=40){err.Text="片源已达到 40 个，请先移除不使用的片源。";return;}
-            P.Custom.Add(rule); P.Online=true; _desk.Save(); HideDrawer(); BuildSettings(); Toast("已添加片源");
+            P.Custom.Add(rule); ApplySources((P.SelectedSites??[]).Append(rule.Id),P.SearchArchive); Toast("已添加片源");
         },"Strong"));
         if (!App.BackgroundCheck) name.Focus();
     }
@@ -454,7 +445,7 @@ public partial class MainWindow
             DrawerBody.Children.Add(Paragraph("启用后，搜索时会向以下接口发送片名。"));
             foreach(var r in rules) DrawerBody.Children.Add(Paragraph(Display.Join(r.Name,new Uri(r.Url).IdnHost)));
             DrawerBody.Children.Add(ActionButton($"启用 {rules.Count} 个片源",()=>
-            { P.Custom.AddRange(rules); P.Online=true; _desk.Save(); HideDrawer(); BuildSettings(); Toast("导入完成"); },"Strong"));
+            { P.Custom.AddRange(rules); ApplySources((P.SelectedSites??[]).Concat(rules.Select(r=>r.Id)),P.SearchArchive); Toast("导入完成"); },"Strong"));
         }
         catch(Exception e) when(e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or JsonException or InvalidOperationException)
         { Toast("无法导入，请检查文件格式。"+e.Message); }

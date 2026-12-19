@@ -168,7 +168,12 @@ public partial class MainWindow
         var actions=rows.Concat(buttons).ToList();
         var area=Bounds(DrawerScroll);
         checks["pickerCounts"]=buttons.Select(b=>b.Content as string).SequenceEqual(
-            new[]{"4K   ·   39 部","2K   ·   12 部","1080p   ·   208 部","720p   ·   16 部"});
+            QualityPolicy.Choices.Where(q=>q!=QualityMode.Highest).Select(q=>
+            {
+                int n=tiers.Count(f=>f.Sources.Any(s=>s.Width>0 && s.Height>0 && s.Rank==q.Target() &&
+                    Catalog.SameCut(f.DurationSeconds,s.DurationSeconds)));
+                return $"{q.Title()}   ·   {n} 部";
+            }));
         checks["pickerButtons"]=rows.Count==5 && buttons.Count==4 && actions.All(b=>
             b.ActualHeight>=40 && b.ActualWidth>=100 && area.Contains(Bounds(b)) &&
             actions.All(other=>other==b || !Bounds(b).IntersectsWith(Bounds(other))));
@@ -203,6 +208,48 @@ public partial class MainWindow
         pickerPng.Frames.Add(BitmapFrame.Create(picker));
         using(var file=File.Open(Path.Combine(output,look+"-picker.png"),FileMode.CreateNew,FileAccess.Write))
             pickerPng.Save(file);
+        var pickerButtons=actions.Select(b=>new { name=AutomationProperties.GetName(b), bounds=Bounds(b).ToString() }).ToArray();
+        ChooseSources();
+        Layout();
+        var choices=DrawerBody.Children.OfType<Button>().ToArray();
+        var presets=DrawerBody.Children.OfType<StackPanel>().Single().Children.OfType<Button>().ToArray();
+        var apply=((StackPanel)DrawerActions.Content).Children.OfType<Button>().Single();
+        static void Press(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        checks["firstPick"]=choices.Length==12 && P.SelectedSites==null &&
+            choices.Where(b=>AutomationProperties.GetName(b).EndsWith("已选")).SequenceEqual([choices[0],choices[1],choices[7]]);
+        checks["fixedAction"]=apply.ActualHeight>=44 && Bounds(apply).Bottom<=height && Bounds(apply).Top>=Bounds(DrawerScroll).Bottom &&
+            choices.All(b=>b.ActualHeight>=48 && b.ActualWidth>=260 && Bounds(b).Right<=Bounds(Drawer).Right);
+        void SaveStations(string suffix)
+        {
+            var preview=new RenderTargetBitmap(width,exportHeight,96,96,PixelFormats.Pbgra32);
+            preview.Render(this);
+            var encoder=new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(preview));
+            using var file=File.Open(Path.Combine(output,look+suffix+".png"),FileMode.CreateNew,FileAccess.Write);
+            encoder.Save(file);
+        }
+        var actionBox=Bounds(apply);
+        SaveStations("-sites");
+        DrawerScroll.ScrollToBottom();Layout();Layout();
+        checks["siteScroll"]=DrawerScroll.VerticalOffset>0 && Bounds(choices[^1]).Bottom<=Bounds(DrawerScroll).Bottom+1 &&
+            Bounds(choices[^1]).Top>=Bounds(DrawerScroll).Top && Bounds(apply)==actionBox;
+        SaveStations("-sites-end");
+        var line=(DockPanel)choices[0].Content;
+        var titleBlock=(TextBlock)((StackPanel)line.Children[1]).Children[0];
+        titleBlock.Text=new string('影',50);
+        DrawerScroll.ScrollToTop();Layout();Layout();
+        checks["longStation"]=titleBlock.TextTrimming==TextTrimming.CharacterEllipsis &&
+            Bounds(titleBlock).Right<Bounds((FrameworkElement)line.Children[0]).Left && Bounds(apply)==actionBox;
+        Press(presets[1]);Press(apply);
+        checks["selectAll"]=P.SelectedSites is {Count:11} && P.SearchArchive;
+        Press(presets[2]);Press(apply);
+        checks["offlineOnly"]=P.SelectedSites is {Count:0} && !P.SearchArchive && !P.Online;
+        Press(presets[0]);Press(choices[0]);Press(choices[10]);Press(apply);
+        checks["siteCommit"]=P.SearchArchive && P.EnabledRules(_desk.DefaultRules)
+            .SequenceEqual([_desk.DefaultRules[1],_desk.DefaultRules[7]]);
+        ChooseSources();Layout();
+        checks["siteReopen"]=DrawerTitle.Text=="选择片源" && DrawerBody.Children.OfType<Button>()
+            .Count(b=>AutomationProperties.GetName(b).EndsWith("已选"))==3;
         var report = new
         {
             kind = "WPF detached static layout", screenshot = false, look, width, height, exportHeight, dpi = 96,
@@ -210,7 +257,7 @@ public partial class MainWindow
             titleWidth, availableWidth = HeroTitle.ActualWidth, fonts, heroHeight = Hero.ActualHeight,
             bodyWidth = Body.ActualWidth, firstRow = first, checks,
             pickerFixture = "packaged stills and anonymous catalogue size records; separate synthetic poster callbacks",
-            pickerButtons=actions.Select(b=>new { name=AutomationProperties.GetName(b), bounds=Bounds(b).ToString() })
+            pickerButtons
         };
         File.WriteAllText(Path.Combine(output, look + ".json"),
             JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));

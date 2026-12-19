@@ -23,6 +23,7 @@ public partial class MainWindow
         ListTitle.Text="搜索电影";
         ListSubtitle.Text=P.Remember && P.Queries.Count>0?"最近的搜索和精选影片":"可在片名后加上年份，区分不同版本的同名电影。";
         foreach(var q in P.Queries.Take(6)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
+        ListActions.Children.Add(SourcesButton());
         ListActions.Children.Add(ActionButton("打开文件或链接",OpenPanel,"Link"));
         var featured=HasFeatures?_desk.Features.Take(12):_desk.Films.Take(10);
         RenderMovies(featured.ToList(),false);
@@ -102,18 +103,16 @@ public partial class MainWindow
         _query=text;
         _results.Clear();
         var matches=FilmSearch.Matcher(text);
-        var titleKey=Display.Key(FilmSearch.SplitTitle(text).Title);
         _results.AddRange(BrowseMovies.Where(matches));
-        if(HasFeatures)
-            _results.AddRange(_desk.Features.Where(matches)
-                .OrderByDescending(f=>Display.Key(f.Title)==titleKey).Take(30));
-        _searchCount=_desk.ActiveRules.Length+(P.UseArchive?1:0);
+        if(HasOnline)
+            _results.AddRange(FilmSearch.LocalCards(text,_desk.Features,_desk.DirectoryFilms));
+        _searchCount=_desk.ActiveRules.Length+(P.SearchArchive?1:0);
         _searchDone=0;
         _queryBusy=_searchCount>0;
         if (explicitSubmit) FocusBrowse();
         ListTitle.Text="“"+text+"”";
         ListActions.Children.Add(ActionButton("重新搜索",()=>{ _desk.Finder.Reset(); Submit(text); },"Link"));
-        ListActions.Children.Add(ActionButton("片源与设置",()=>Navigate(Page.Options),"Link"));
+        ListActions.Children.Add(SourcesButton());
         foreach(var q in P.Queries.Where(x=>x!=text).Take(5)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
         if (_queryBusy)
         {
@@ -130,7 +129,7 @@ public partial class MainWindow
         var diagnostics = new List<string>();
         try
         {
-            await foreach (var update in _desk.Finder.SearchAsync(text,rules,P.UseArchive,token,targetHeight:P.Quality.Target()))
+            await foreach (var update in _desk.Finder.SearchAsync(text,rules,P.SearchArchive,token,targetHeight:P.Quality.Target()))
             {
                 if (token.IsCancellationRequested || !Searching) return;
                 if (update.Movie!=null)

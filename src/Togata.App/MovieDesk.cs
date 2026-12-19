@@ -18,7 +18,9 @@ internal sealed class MovieDesk : IDisposable
     public readonly Artwork Pictures;
     public readonly FilmSearch Finder;
     public readonly CinemaIndex Index;
-    public IReadOnlyList<Film> Features {get;}
+    private readonly IReadOnlyList<Film> _features;
+    public IReadOnlyList<Film> Features {get;private set;} = [];
+    public IReadOnlyList<Film> DirectoryFilms {get;private set;} = [];
     private readonly Lazy<IReadOnlyList<CommentReference>> _comments=new(()=>
     {
         try { return CommentProvider.ReadIndex(App.ContentPath); }
@@ -30,6 +32,11 @@ internal sealed class MovieDesk : IDisposable
     });
     public IReadOnlyList<CommentReference> CommentIndex=>_comments.Value;
     public readonly List<SourceRule> DefaultRules;
+    private readonly List<Film> _nasa;
+    private readonly HashSet<string> _bundledClassicUrls;
+    public int NasaCount => _nasa.Count;
+    public IEnumerable<SourceRule> OfferedRules => NasaCount>0 ? DefaultRules.Append(Catalog.Nasa) : DefaultRules;
+    public IEnumerable<SourceRule> AllRules => OfferedRules.Concat(Profile.Custom).DistinctBy(r=>r.Id);
     public readonly Dictionary<string, string> Status = [];
     private CancellationTokenSource? _warm;
     private readonly WarmSelection _routing=new();
@@ -42,6 +49,11 @@ internal sealed class MovieDesk : IDisposable
         var rules = Path.Combine(App.ContentPath, "sources.json");
         DefaultRules = File.Exists(rules) ? Imports.Rules(File.ReadAllText(rules)).ToList() : [];
         Profile = Store.Load();
+        _bundledClassicUrls=Films.Where(f=>f.Origin==Origin.Classics).SelectMany(f=>f.Sources).Select(s=>s.Url).ToHashSet();
+        try { _nasa = Catalog.ReadNasa(App.ContentPath); }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
+        { _nasa=[]; App.Log("station "+e.GetType().Name); }
+        if (IncludeNasa) Films.AddRange(_nasa);
         Profile.Rebind(Films);
         var ui=Application.Current.Dispatcher;
         _writer=new ProfileWriter(Store.Save, error=>
@@ -53,30 +65,56 @@ internal sealed class MovieDesk : IDisposable
             });
         });
         Index=new CinemaIndex(Http);
-        try { Features=CinemaIndex.ReadFeatures(App.ContentPath); }
+        try { _features=CinemaIndex.ReadFeatures(App.ContentPath); }
         catch (Exception e) when (e is IOException or ArgumentException or InvalidDataException or System.Text.Json.JsonException)
-        { Features=[]; App.Log("catalog "+e.GetType().Name); }
-        Pictures = new Artwork(Http, Features.Concat(Films).ToArray());
+        { _features=[]; App.Log("catalog "+e.GetType().Name); }
         Hls = new HlsBuffer(Http);
-        Mp4 = new ProgressiveCache(Films.SelectMany(f => f.Sources)
+        Mp4 = new ProgressiveCache(Films.Concat(_nasa).SelectMany(f => f.Sources)
             .Where(s => !s.Local && UseSegmentCache(s.Url)).Select(s => s.Url));
+        SiteIndex sites;
+        try { sites=SiteIndex.Load(App.ContentPath,DefaultRules); }
+        catch(Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        { sites=new(); App.Log("site index "+ex.GetType().Name); }
         Finder = new FilmSearch(Http, async (url, target, ct) =>
         {
             var info = await Hls.CheckAsync(url, target, ct).ConfigureAwait(false);
             return new(info.Width, info.Height, info.DurationSeconds, info.LatencyMs,info.Measured,info.AvailableTiers);
-        });
+        }) { Sites=sites };
+        RefreshStations();
+        Pictures = new Artwork(Http, _features.Concat(Films).Concat(_nasa).DistinctBy(f=>f.Id).ToArray(),
+            path=>SiteIndex.CoverAllowed(path,ActiveRules) &&
+                (IncludeNasa || !_nasa.Any(f=>f.Poster==path)));
     }
 
-    public SourceRule[] ActiveRules => Profile.Online
-        ? DefaultRules.Concat(Profile.Custom).Where(r => !Profile.Disabled.Contains(r.Id)).DistinctBy(r => r.Id).Take(40).ToArray()
-        : [];
+    public SourceRule[] ActiveRules { get; private set; } = [];
+    public int SiteCount => ActiveRules.Length + (Profile.SearchArchive?1:0) + (IncludeNasa?1:0);
+    private bool IncludeNasa => NasaCount>0 && Profile.Online && Profile.SelectedSites?.Contains(Catalog.Nasa.Id)==true;
+
+    public void RefreshStations()
+    {
+        Films.RemoveAll(f=>f.Id.StartsWith("modern:svs-",StringComparison.Ordinal));
+        if (IncludeNasa) Films.AddRange(_nasa);
+        var active=ActiveRules=Profile.EnabledRules(DefaultRules);
+        DirectoryFilms=Finder.Sites.Browse(active,_features);
+        if (active.Any(r=>!r.DirectoryOnly)) Features=_features;
+        else
+        {
+            var available=DirectoryFilms.Select(f=>f.Identity).ToHashSet();
+            Features=_features.Where(f=>available.Contains(f.Identity)).ToArray();
+        }
+    }
 
     public List<MovieSource> Sources(Film f,QualityMode? choice=null)
     {
         if (f.Indexed) return [];
-        var eligible = f.Sources.Where(s => s.Provider.Length == 0 || s.Provider is "Studio" or "Classics"
-            || Profile.Online && !Profile.Disabled.Contains(s.Provider) &&
-               DefaultRules.Concat(Profile.Custom).Any(x => x.Id == s.Provider));
+        // Pre-picker history tagged both shipped and remote Archive results as Classics.
+        var eligible = f.Sources.Where(s=>s.Provider switch
+        {
+            "" or "Studio"=>true,
+            "Classics"=>_bundledClassicUrls.Contains(s.Url) || Profile.SearchArchive,
+            Catalog.ArchiveSearch=>Profile.SearchArchive,
+            _=>Profile.Online && Profile.SelectedSites?.Contains(s.Provider)==true && AllRules.Any(x=>x.Id==s.Provider)
+        });
         long now=Environment.TickCount64;
         return MovieSource.RankFor(eligible, choice??Profile.Quality, url=>_routing.Priority(url,now))
             .OrderByDescending(s=>Catalog.SameCut(f.DurationSeconds,s.DurationSeconds)).ToList();
@@ -89,11 +127,10 @@ internal sealed class MovieDesk : IDisposable
 
     public void Warm(Film f, int delayMs, MovieSource? explicitSource = null)
     {
-        if (_disposed || !Profile.Warmup) return;
+        if (_disposed || !Profile.Warmup || Profile.SelectedSites==null) return;
         var src = explicitSource ?? Sources(f).FirstOrDefault();
         if (src == null || src.Local) return;
-        if (!src.IsHls && (src.Provider is not ("Studio" or "Classics") ||
-            !UseSegmentCache(src.Url))) return;
+        if (!src.IsHls && (!Catalog.AllowsCache(src) || !UseSegmentCache(src.Url))) return;
         if (explicitSource==null && Profile.QualityLocked && !Profile.Quality.CanTry(src)) return;
         if (explicitSource==null && !Catalog.SameCut(f.DurationSeconds,src.DurationSeconds)) return;
         if (!_routing.TryBegin(src.Url,Environment.TickCount64)) return;
@@ -152,15 +189,18 @@ internal sealed class MovieDesk : IDisposable
 internal sealed class Artwork
 {
     private readonly PosterCache<BitmapSource> _cache;
+    private readonly Func<string,bool> _allowed;
     public const int DiskLimitMiB = PosterCache<BitmapSource>.DiskLimitMiB;
 
-    public Artwork(HttpClient http, IReadOnlyList<Film>? features = null)
+    public Artwork(HttpClient http, IReadOnlyList<Film> features,Func<string,bool> allowed)
     {
-        var approved = (features ?? []).SelectMany(f => new[] { f.Poster, f.Backdrop });
+        _allowed=allowed;
+        var approved = features.SelectMany(f => new[] { f.Poster, f.Backdrop });
         _cache = new PosterCache<BitmapSource>(http, App.DataPath, approved, Decode, ReadLocal, App.Log);
     }
 
-    public Task<BitmapSource?> Get(string path, int width) => _cache.Get(path, width);
+    public Task<BitmapSource?> Get(string path, int width) => _allowed(path)?_cache.Get(path,width):Task.FromResult<BitmapSource?>(null);
+    public void CancelPending() => _cache.CancelPending();
     public Task<bool> ClearAsync() => _cache.ClearAsync();
 
     private static async Task<byte[]?> ReadLocal(string path, CancellationToken token)

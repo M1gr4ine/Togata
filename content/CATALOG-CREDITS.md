@@ -13,3 +13,9 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 Togata 对影片资料做了筛选、校对和排序，并为部分影片撰写中文梗概。合拍片列出一个主要制片地区，导演栏可能只列主要导演。年份和片长可能因发行地区或剪辑版本而异。
 
 片单只提供检索线索，不含电影文件或播放链接。数据集的许可不授予影片或图片的发行权。
+
+## 可选片源目录
+
+[片源索引](site-index.json)依据[索尼资源](https://suoniapi.com/)、[闪电资源](https://www.shandianzy.com/help/)、[鸭鸭资源](https://yayazy.com/)的公开分类资料整理。记录片名、年份、站内编号及可用的地区、类型和封面网址，省略播放地址、脚本和登录信息。站内原始分类使用“4K电影”，实际分辨率由播放器核对。海报属于相应权利人，按需从选中的站点或原精选资料来源读取。
+
+[选择来源与编目实测](https://github.com/M1gr4ine/Togata/blob/v1.5.0/docs/片源选择.md) · [可选 NASA 影像馆](stations/nasa.json)

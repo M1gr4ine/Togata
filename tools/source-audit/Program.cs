@@ -23,7 +23,8 @@ string? Option(string key)
 }
 var names = Option("--only")?.Split(',', StringSplitOptions.RemoveEmptyEntries);
 var file = Option("--sources") ?? "content/sources.json";
-var sources = JsonSerializer.Deserialize<Source[]>(File.ReadAllText(file))!;
+var sources = Imports.Rules(File.ReadAllText(file));
+var index = SiteIndex.Load(Path.GetDirectoryName(Path.GetFullPath(file))!,sources);
 using var http = Network.CreateClient();
 var json = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 var samples = new List<(string Name,int Year)> { ("小城之春",1948), ("马路天使",1937) };
@@ -31,18 +32,20 @@ if (args.Contains("--headers")) samples.Add(("星际穿越",2014));
 if (args.Contains("--animation"))
     samples = [("哪吒之魔童闹海",2025),("长安三万里",2023),("浪浪山小妖怪",2025)];
 
-await Parallel.ForEachAsync(sources.Where(s => names == null || names.Contains(s.name))
-    .DistinctBy(s => new Uri(s.url).Host).Take(16),
+await Parallel.ForEachAsync(sources.Where(s => names == null || names.Contains(s.Name))
+    .DistinctBy(s => new Uri(s.Url).Host).Take(16),
     new ParallelOptions { MaxDegreeOfParallelism = 3 }, async (s, token) =>
 {
-    var endpoint = new Uri(s.url);
+    var endpoint = new Uri(s.Url);
     if (endpoint.Scheme != "https" || endpoint.Query != "" || !Network.IsPublicHost(endpoint))
         throw new InvalidDataException("Audit only accepts public HTTPS endpoints without query parameters.");
     void Log(string test, object result) => Console.WriteLine(JsonSerializer.Serialize(new {
-        utc=DateTime.UtcNow, s.name, host=endpoint.Host, test, result
+        utc=DateTime.UtcNow, name=s.Name, host=endpoint.Host, test, result
     }, json));
-    var provider = new MacCmsProvider(http, s.url);
-    if (args.Contains("--catalog"))
+    var provider = new MacCmsProvider(http, s.Url);
+    if (s.DirectoryOnly)
+        Log("片源目录",new {count=index.Count(s)});
+    else if (args.Contains("--catalog"))
     {
         try
         {
@@ -72,7 +75,7 @@ await Parallel.ForEachAsync(sources.Where(s => names == null || names.Contains(s
         var key = $"{title} {year}";
         try
         {
-            var rows = await provider.SearchAsync(title,token);
+            var rows = await index.SearchAsync(http,s,title,year,token);
             var matching = rows.Where(f => f.Title == title && f.Year == year &&
                 f.DurationSeconds is 0 or >= 1200).ToArray();
             var urls = matching.SelectMany(f => f.Sources).Select(r => new Uri(r.Url))
@@ -83,7 +86,7 @@ await Parallel.ForEachAsync(sources.Where(s => names == null || names.Contains(s
             if (urls.Length == 0) continue;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(9));
-            var origin = new Origin(http);
+            var origin = new Togata.Streaming.Origin(http);
             var asset = await Manifest.CheckAsync(origin,urls[0].AbsoluteUri,1080,timeout.Token);
             if (asset.List.Duration < 1200 || asset.List.Parts.Length < 2)
                 throw new InvalidDataException("Too short for a film.");
@@ -144,4 +147,3 @@ static string Reason(Exception e) => e switch
     InvalidDataException => e.Message,
     _ => e.GetType().Name
 };
-record Source(string name, string url);

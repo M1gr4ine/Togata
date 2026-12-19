@@ -56,6 +56,10 @@ try {
         }
         & python -B tools/discover-check.py
         if ($LASTEXITCODE -ne 0) { throw 'Invalid film index.' }
+        & python -B tools/site-index.py
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid station search index.' }
+        & python -B tools/nasa-check.py
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid NASA station.' }
         & python -B tools/films-check.py
         if ($LASTEXITCODE -ne 0) { throw 'Invalid bundled film.' }
         & python -B tools/classics-check.py

@@ -174,7 +174,7 @@
       <Grid x:Name="Shade" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="5" Background="#A5000000" Visibility="Collapsed" MouseLeftButtonDown="CloseShade">
         <Border x:Name="Drawer" HorizontalAlignment="Right" Background="{DynamicResource Panel}" Width="490" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0">
           <Grid>
-            <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <DockPanel Margin="27,0,19,0">
           <Button x:Name="CloseDrawerButton" Style="{StaticResource Icon}" Click="DismissDrawer" DockPanel.Dock="Right" ToolTip="关闭 (Esc)" FontSize="15" AutomationProperties.Name="关闭侧栏"><local:LineIcon Kind="close" Width="20" Height="20"/></Button>
               <TextBlock x:Name="DrawerTitle" FontFamily="{DynamicResource PageFont}" Style="{StaticResource Heading}"/>
@@ -182,6 +182,7 @@
             <ScrollViewer x:Name="DrawerScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <StackPanel x:Name="DrawerBody" Margin="32,6,32,32"/>
             </ScrollViewer>
+            <ContentPresenter x:Name="DrawerActions" Grid.Row="2"/>
           </Grid>
         </Border>
       </Grid>

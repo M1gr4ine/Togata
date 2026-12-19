@@ -10,14 +10,42 @@ if (args is [var title,"--quality",var target,..]) {Environment.ExitCode=await Q
 string query=args.FirstOrDefault() ?? "小城之春";
 using var http=Network.CreateClient();
 using var hls=new HlsBuffer(http);
+var rules=Imports.Rules(File.ReadAllText("content/sources.json"));
 var search=new FilmSearch(http,async (u,grade,t) => {
     try{
         var p=await hls.CheckAsync(u,grade,t);
         return new CheckResult(p.Width,p.Height,p.DurationSeconds,p.LatencyMs,p.Measured,p.AvailableTiers);
     }
     catch(Exception e){Console.WriteLine("HLS "+new Uri(u).Host+" "+e.GetType().Name+" "+e.Message);throw;}
-});
-var rules=Imports.Rules(File.ReadAllText("content/sources.json"));
+}) {Sites=SiteIndex.Load("content",rules)};
+if(args is [_, "--sites", var selected])
+{
+    var names=selected.Split(',').ToHashSet();
+    var profile=new Profile();
+    profile.ChooseSites(rules,rules.Where(s=>names.Contains(s.Name)).Select(s=>s.Id),false);
+    var enabled=profile.EnabledRules(rules);
+    if(enabled.Length!=names.Count || names.Count==0) throw new ArgumentException("Unknown station");
+    using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(40));
+    int routes=0,done=0;
+    await foreach(var update in search.SearchAsync(query,enabled,false,timeout.Token,targetHeight:1080))
+    {
+        if(!names.Contains(update.Name)) throw new InvalidDataException("Unselected provider");
+        if(update.Movie is { } movie)
+        {
+            var s=movie.Sources.Single();
+            Console.WriteLine($"{update.Name}: {movie.Title} ({movie.Year}), {s.Width}×{s.Height}, measured={s.Measured}, duration={s.DurationSeconds}s");
+            if(!s.Verified || !FilmSearch.Matches(movie,query)) throw new InvalidDataException("Unverified movie");
+            routes++;
+        }
+        if(update.Completed)
+        {
+            Console.WriteLine($"{update.Name}: matched={update.Matched}, valid={update.Verified}, {update.Issue}");
+            done++;
+        }
+    }
+    Environment.ExitCode=routes>0 && done==enabled.Length ? 0 : 1;
+    return;
+}
 if(args.Contains("--check-warmup"))
 {
     var film=CinemaIndex.ReadFeatures("content").First(f=>f.Title==query);

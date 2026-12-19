@@ -81,6 +81,7 @@ public partial class MainWindow : Window
         _started = true;
         Navigate(Page.Discover);
         LayoutPage();
+        if (P.SelectedSites==null) ChooseSources();
         if (_desk.Store.Warning != null) Toast(_desk.Store.Warning);
         Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
         {
@@ -312,6 +313,7 @@ public partial class MainWindow : Window
             AddShelf("华语佳作",primary.Skip(8).Where(f=>CinemaIndex.InRegion(f.Region,"华语")),false,
                 ()=>{_channel="精选";_area="华语";_group="全部类型";_era="不限年代";_pageNumber=1;Navigate(Page.Library);});
         }
+        if (HasDirectory) AddShelf("片源目录",_desk.DirectoryFilms,false,()=>ChooseChannel("片源目录"));
         AddShelf("超高清放映",studio.Where(f=>f.Sources.Any(s=>s.Rank==2160)),true,()=>ShowCollection("4K"));
         if (HasFeatures) AddShelf("动画长片",_desk.Features.Skip(10).Where(f=>f.Genres.Contains("动画")),false,()=>ChooseChannel("精选","动画"));
         AddShelf("短片",studio.Where(f=>!f.Sources.Any(x=>x.Width>=3840)).Concat(studio.Where(f=>f.Id=="dailydweebs")),false,()=>ShowCollection("短片"));
@@ -455,8 +457,9 @@ public partial class MainWindow : Window
     private void EmptyActionClick(object sender,RoutedEventArgs e)
     {
         if(_page==Page.Library && _channel=="在线") ReloadPage();
-        else if(_page==Page.Library && _channel=="精选") ChooseChannel("在线");
-        else Navigate(_page==Page.Results?Page.Options:Page.Discover);
+        else if(_page==Page.Library) ChooseChannel(_channel);
+        else if(_page==Page.Results) ChooseSources();
+        else Navigate(Page.Discover);
     }
     public void FocusFilm(Film f,MovieSource? selected=null)
     {

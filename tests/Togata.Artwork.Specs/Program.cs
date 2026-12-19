@@ -117,6 +117,18 @@ await queue.ClearAsync();
 Check(await hero == null && (await Task.WhenAll(cards)).All(x => x == null), "clear invalidates all pending work");
 http.Release();
 Check(await queue.Get(C, 1024) == "1024" && Files().Length == 1, "fresh request works after cancellation");
+int priorC = http.Count(C);
+http.Block(4);
+const string former = "https://former.example.org/";
+var oldCards = Enumerable.Range(0, 32).Select(n => queue.Get($"{former}{n}.jpg", 394)).ToArray();
+await WaitFor(http.Arrived.Task);
+queue.CancelPending();
+Check((await Task.WhenAll(oldCards)).All(x => x == null), "source switch drops active and queued work");
+http.Release();
+Check(await queue.Get(C, 1024) == "1024" && http.Count(C) == priorC && Files().Length == 1,
+    "source switch leaves existing memory and disk caches alone");
+Check(await queue.Get(B, 394) == "394" && Enumerable.Range(0, 32).Sum(n => http.Count($"{former}{n}.jpg")) == 4,
+    "new shelf works without issuing queued requests for the old station");
 Check(await queue.ClearAsync() && Files().Length == 0, "no stale writes after clear");
 Directory.Delete(Path.Combine(root, "posters-v1"));
 Directory.Delete(root);

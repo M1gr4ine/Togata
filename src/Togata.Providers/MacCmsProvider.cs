@@ -21,8 +21,8 @@ public sealed partial class MacCmsProvider
     private static readonly Regex NonMovie = new(
         @"连续剧|連續劇|电视剧|電視劇|剧集|劇集|综艺|綜藝|短剧|短劇|微短剧|韩剧|韓劇|日剧|日劇|美剧|美劇|国产剧|國產劇|台剧|台劇|港剧|港劇|泰剧|泰劇|英剧|英劇|海外剧|欧美剧|日韩剧|動漫劇|动漫剧|番剧|番劇|网剧|網劇|網絡劇|网络剧|漫剧|漫劇|动态漫|動態漫|動漫連載|动漫连载|AI漫|AI短片|有声书|有聲書|广播剧|廣播劇|剧情解读|劇情解讀|影視解說|影视解说|综艺秀|演唱会|真人秀|讲解|講解|速看|混剪|影评|影評|电影剪辑|短视频|连续集|第\s*[一二三四五六七八九十0-9]+\s*季|(?:全|更新至|共)\s*\d+\s*[集期话話]|[Ss]\d{1,2}[Ee]\d+");
     private static readonly Regex TitleSuffix = new(
-        @"\s*[\[（(【]?\s*(?:国语版?|國語版?|粤语版?|粵語版?|原声版?|原聲版?|普通话版?|英语版?|日语版?|中字|中文字幕|高清|蓝光|正片|完整版|HD|BD|1080[Pp]|2160[Pp]|4K|(?:19|20)\d\d(?=[\]）)】]))\s*[\]）)】]?\s*$",
-        RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        @"\s*[\[（(【]?\s*(?:国语版?|國語版?|粤语版?|粵語版?|原声版?|原聲版?|普通话版?|英语版?|日语版?|中字|中文字幕|高清|蓝光|正片|完整版|UHD|HD|BD|1080P|1440P|2160P|2K|4K|(?:19|20)\d\d(?=[\]）)】]))\s*[\]）)】]?\s*$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
     private static readonly Regex Episodes = new(
         @"第\s*[0-9一二三四五六七八九十]+\s*[集话話期]|^E(?:P)?\d+|^S\d+E\d+|^(?:上|下)(?:集|部|篇)$|^Part\s*\d+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -57,6 +57,19 @@ public sealed partial class MacCmsProvider
         var rows = await ReadRowsAsync("pg=1&wd=" + Uri.EscapeDataString(query.Trim()), false, cancellationToken)
             .ConfigureAwait(false);
         return await ParseRowsAsync(rows,cancellationToken).ConfigureAwait(false);
+    }
+
+    public bool HasId(ProviderFilm film,int id) => film.Id==$"maccms:{_scope}:{id}";
+
+    public async Task<IReadOnlyList<ProviderFilm>> LookupAsync(IEnumerable<int> ids,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var requested=ids.Where(i=>i>0).Distinct().Take(24)
+            .Select(i=>i.ToString(CultureInfo.InvariantCulture)).ToHashSet(StringComparer.Ordinal);
+        if(requested.Count==0) return [];
+        var rows=await ReadRowsAsync("ids="+string.Join(',',requested),true,token).ConfigureAwait(false);
+        return await ParseRowsAsync(rows.Where(r=>requested.Contains(r.Text("vod_id")) &&
+            r.Text("vod_play_url").Length>0).ToArray(),token).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<ProviderFilm>> ParseRowsAsync(JsonElement[] rows,CancellationToken cancellationToken)

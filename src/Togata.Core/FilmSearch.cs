@@ -13,6 +13,7 @@ public sealed record SearchUpdate(string Name, Film? Movie = null, bool Complete
 
 public sealed class FilmSearch(HttpClient client, Func<string, int, CancellationToken, Task<CheckResult>> checkHls)
 {
+    public SiteIndex Sites { get; init; } = new();
     public FilmSearch(HttpClient client, Func<string, CancellationToken, Task<CheckResult>> legacy)
         : this(client,(url,_,ct)=>legacy(url,ct)) { }
 
@@ -64,6 +65,18 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
             (movie.SearchKey.Contains(q,StringComparison.Ordinal) || number && movie.TitleAndYear.Contains(q,StringComparison.Ordinal));
     }
 
+    // Return title cards before any provider finishes. Prefer richer feature
+    // metadata and reserve the first slots for exact matches, even on broad queries.
+    public static IEnumerable<Film> LocalCards(string text,IEnumerable<Film> features,IEnumerable<Film> directory)
+    {
+        if (!IsSearchTerm(text)) return [];
+        var matches=Matcher(text);
+        var title=Display.Key(SplitTitle(text).Title);
+        return features.Concat(directory).Where(matches).DistinctBy(f=>f.Identity)
+            .OrderByDescending(f=>Display.Key(f.Title)==title ||
+                (f.OriginalTitle.Length>0 && Display.Key(f.OriginalTitle)==title)).Take(30);
+    }
+
     public async IAsyncEnumerable<SearchUpdate> SearchAsync(string text, IReadOnlyList<SourceRule> rules,
         bool archive, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default,
         Film? exactFilm = null, int targetHeight=0)
@@ -90,7 +103,7 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
     private async Task Run(SourceRule? rule, string query, ChannelWriter<SearchUpdate> output, CancellationToken cancel,Film? exactFilm,int targetHeight)
     {
         string name = rule?.Name ?? "互联网档案馆";
-        string id = rule?.Id ?? nameof(Origin.Classics);
+        string id = rule?.Id ?? Catalog.ArchiveSearch;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(TimeSpan.FromSeconds(17));
         var token = timeout.Token;
@@ -99,7 +112,8 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
         try
         {
             var (title,year) = SplitTitle(query);
-            var cacheKey = id + ":" + title;
+            var expectedYear=exactFilm?.Year is >0 ? exactFilm.Year : year;
+            var cacheKey = id + ":" + expectedYear + ":" + title;
             if (!_cache.TryGetValue(cacheKey, out var cached) || DateTimeOffset.UtcNow - cached.Time > TimeSpan.FromMinutes(3))
             {
                 await _searchSlots.WaitAsync(token).ConfigureAwait(false);
@@ -107,7 +121,8 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
                 {
                     IReadOnlyList<ProviderFilm> result = rule == null
                         ? await new OpenFilmProvider(client).SearchAsync(title, token).ConfigureAwait(false)
-                        : await new MacCmsProvider(client, rule.Url).SearchAsync(title, token).ConfigureAwait(false);
+                        : await Sites.SearchAsync(client,rule,title,expectedYear,token)
+                            .ConfigureAwait(false);
                     if (_cache.Count >= 64) _cache.Clear();
                     cached = (DateTimeOffset.UtcNow, result);
                     _cache[cacheKey] = cached;

@@ -39,7 +39,7 @@ internal static class MpvOptions
         Set("volume-max", "100");
         Set("volume", "100");
         Set("screenshot-format", "png");
-        Set("user-agent", "Togata/1.4 (https://github.com/M1gr4ine/Togata)");
+        Set("user-agent", "Togata/1.5 (https://github.com/M1gr4ine/Togata)");
         Set("tls-verify", "yes");
         Set("network-timeout", "12");
         Set("hls-bitrate", "max");

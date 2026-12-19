@@ -14,10 +14,11 @@ void Check(bool condition, string label)
 
 await Mp4Checks.Run(Check);
 await QualityChecks.Run(Check);
+await SiteChecks.Run(Check);
 await Togata.App.PlayerPane.RunQualityChecks(Check);
 var folder = Path.GetFullPath("content");
 var list = Catalog.Load(folder);
-foreach(var (label,count) in new[]{("4K",39),("2K",12),("1080p",208),("720p",16)})
+foreach(var (label,count) in new[]{("4K",78),("2K",27),("1080p",224),("720p",16)})
 {
     var mode=QualityPolicy.ShelfGrade(label)!.Value;
     var shelf=list.Where(f=>QualityPolicy.ShelfRoute(f,mode,f.Sources)!=null).ToList();
@@ -34,7 +35,18 @@ Console.WriteLine($"featured={features.Count} studio/classics={list.Count} rules
 Check(features.Count>=1500 && features.All(f=>f.Indexed && f.Sources.Length==0 && f.Year>0 && f.Poster.Length>0),
     "featured catalogue is metadata only");
 Check(features.GroupBy(f=>f.Identity).All(g=>g.Count()==1) && features.GroupBy(f=>f.Id).All(g=>g.Count()==1),"unique catalogue identities");
-Check(rules.Count>=7 && rules.All(r=>r.Url.StartsWith("https://") && r.Id==Links.Hash(r.Url)),"seven HTTPS rules");
+Check(rules.Count==10 && rules.All(r=>r.Url.StartsWith("https://") && r.Id==Links.Hash(r.Url)),"ten HTTPS rules");
+var sites=SiteIndex.Load(folder,rules);
+var directory=sites.Browse(rules,features);
+Check(rules.Count(r=>r.DirectoryOnly)==3 && rules.Where(r=>r.DirectoryOnly).Select(sites.Count).SequenceEqual([635,139,216])
+    && directory.Count==638 && directory.All(f=>f.Indexed && f.Sources.Length==0),"complete normalized offline search index, no stored media links");
+Check(directory.Count(f=>f.Poster.Length>0)==636 && directory.Single(f=>f.Title=="星际穿越" && f.Year==2014).Poster.Length>0 &&
+    directory.Select(f=>f.Identity).Distinct().Count()==directory.Count,"local cover matches by exact title and year");
+var stationFilms=Catalog.ReadNasa(folder);
+Check(stationFilms.Count==28 && stationFilms.SelectMany(f=>f.Sources).Count()==51 &&
+    stationFilms.All(f=>f.Poster.Length>0 && f.Sources.Any(s=>s.Rank==2160) && f.Sources.All(s=>s.Provider==Catalog.Nasa.Id && Catalog.AllowsCache(s))
+        && f.Subtitles.Any(s=>s.Language=="en" && CaptionChoice.Trusted(f,s,stationFilms))) &&
+    !list.Any(f=>stationFilms.Any(n=>f.Identity==n.Identity)),"optional NASA station has independent measured media, art and trusted English captions");
 var lead=features.First(f=>f.Title=="流浪地球2");
 Check(lead.Year==2023 && lead.Backdrop.StartsWith("https://") && lead.Genres.Contains("科幻"),"feature art and year");
 Check(CinemaIndex.InPeriod(1997,"90 年代") && !CinemaIndex.InPeriod(2000,"90 年代")
@@ -136,6 +148,10 @@ Check(mark.Find([m])==m && mark.Find([m with{DurationSeconds=m.DurationSeconds*4
 var privacy=new Profile {Remember=false};
 Check(!privacy.Mark(mark) && privacy.Frames.Count==0 && library.Mark(mark) && !library.Mark(mark),"frame markers honor history preference and deduplicate");
 Directory.CreateDirectory(store.Folder);
+File.WriteAllText(Path.Combine(store.Folder,"library.json"),"""{"online":true,"disabled":["inactive"]}""");
+Check(store.Load().SelectedSites==null && store.LoadedExisting,"legacy site selection is offered first");
+store.Save(new Profile());
+Check(store.Load().SelectedSites==null && !store.LoadedExisting,"dismissing a fresh picker does not enable legacy defaults");
 var still=Directory.EnumerateFiles(Path.Combine(folder,"images"),"*.png",SearchOption.AllDirectories).First();
 File.Copy(still,mark.PathIn(store.Folder));
 Check(mark.Ready(store.Folder),"wait for completed PNG");
@@ -182,11 +198,11 @@ using (var release=new ManualResetEventSlim())
         store.Save(p);
     }, failures.Add);
     var data=new Profile{History=[..profile.History],Queries=["电影"],Custom=[..library.Custom],
-        Frames=[mark],Disabled=["hidden"],Watchlist=[m],Imports=[m],Volume=34};
+        Frames=[mark],Disabled=["hidden"],SelectedSites=["visible"],Watchlist=[m],Imports=[m],Volume=34};
     Task firstWrite=writer.SaveAsync(data);
     Check(writing.Wait(TimeSpan.FromSeconds(5)) && !firstWrite.IsCompleted, "save releases caller before storage completes");
     data.Queries.Clear();data.Custom.Clear();data.History.Clear();data.Frames.Clear();
-    data.Disabled.Clear();data.Watchlist.Clear();data.Imports.Clear();
+    data.Disabled.Clear();data.SelectedSites.Clear();data.Watchlist.Clear();data.Imports.Clear();
     for(int n=0;n<100;n++) { data.Volume=n; _=writer.SaveAsync(data); }
     var lastWrite=writer.SaveAsync(data);
     data.Volume=27;
@@ -195,7 +211,8 @@ using (var release=new ManualResetEventSlim())
     var initial=seen[0];
     Check(initial.Volume==34 && initial.Queries.Count==1 && initial.History.Count==1 &&
         initial.Frames.Count==1 && initial.Custom.Count==1 && initial.Disabled.Count==1 &&
-        initial.Watchlist.Count==1 && initial.Imports.Count==1,"save snapshots isolate every mutable collection");
+        initial.SelectedSites!.SetEquals(["visible"]) && initial.Watchlist.Count==1 && initial.Imports.Count==1,
+        "save snapshots isolate every mutable collection");
     var last=store.Load();
     Check(seen.Count==2 && last.Volume==99 && last.History.Count==0 && last.Queries.Count==0 &&
         last.Frames.Count==0 && failures.Count==0,"writer coalesces pending updates and flushes latest clear");
@@ -274,7 +291,7 @@ if (args.Contains("--live"))
         try
         {
             var q = args.Length > 1 ? args[1] : "小城之春";
-            var films = rule.Url=="archive" ? await new OpenFilmProvider(http).SearchAsync(q) : await new MacCmsProvider(http,rule.Url).SearchAsync(q);
+            var films = rule.Url=="archive" ? await new OpenFilmProvider(http).SearchAsync(q) : await sites.SearchAsync(http,rule,q,0,default);
             Console.WriteLine($"{rule.Name} {timer.ElapsedMilliseconds}ms " +
                 string.Join(" | ", films.Take(5).Select(f => $"{f.Title} ({f.Year}) {f.Sources.Count}x {new Uri(f.Sources[0].Url).Host}")));
         }

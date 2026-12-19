@@ -24,9 +24,29 @@ internal sealed class MovieDesk
     public Artwork Pictures { get; } = new();
     public List<Film> Films { get; }
     public IReadOnlyList<Film> Features => [];
+    public List<SourceRule> DefaultRules { get; } = [];
+    private readonly Dictionary<string,int> _counts=[];
+    public IEnumerable<SourceRule> AllRules => DefaultRules.Append(Catalog.Nasa);
+    public int NasaCount {get;}
+    public (bool LoadedExisting, bool Mock) Store => (false,true);
+    public Dictionary<string,string> Status { get; } = [];
+    public MovieDesk Finder => this;
+    public MovieDesk Sites => this;
+    public int Count(SourceRule rule) => _counts.GetValueOrDefault(rule.Id);
 
     public MovieDesk()
     {
+        using var stations=JsonDocument.Parse(File.ReadAllBytes(Path.Combine(App.ContentPath,"stations.json")));
+        NasaCount=stations.RootElement.GetProperty("nasa").GetInt32();
+        foreach (var row in stations.RootElement.GetProperty("rows").EnumerateArray())
+        {
+            var name=row.GetProperty("label").GetString()!;
+            var host=row.GetProperty("host").GetString()!;
+            if (Uri.CheckHostName(host)!=UriHostNameType.Dns) throw new InvalidDataException("Station hostname");
+            var rule=new SourceRule(name,"https://"+host+"/");
+            DefaultRules.Add(rule);
+            _counts.Add(rule.Id,row.GetProperty("count").GetInt32());
+        }
         var file = Path.Combine(App.ContentPath, "films.json");
         Films = JsonSerializer.Deserialize<List<Film>>(File.ReadAllBytes(file), JsonSerializerOptions.Web) ?? [];
         if (Films.Count != 16 || Films.Any(f => f.Indexed || f.Origin != Origin.Studio ||
@@ -94,9 +114,11 @@ public partial class MainWindow : UserControl
     private static void OpenPanel() => throw new NotSupportedException();
     private static void HideDrawer() => throw new NotSupportedException();
     private static void AbortMatch() { }
+    private void ApplySources(IEnumerable<string> ids,bool archive) => P.ChooseSites(_desk.AllRules,ids,archive);
     private void ShowDrawer(string title)
     {
         DrawerTitle.Text=title;
+        DrawerActions.Content=null;
         DrawerBody.Children.Clear();
         Shade.Visibility=Visibility.Visible;
     }

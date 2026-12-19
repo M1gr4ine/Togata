@@ -110,7 +110,11 @@ public sealed class PosterCache<T> where T : class
         try
         {
             Entry? cached;
-            lock (_gate) _frames.TryGetValue(path, out cached);
+            lock (_gate)
+            {
+                if (!Current(job)) return;
+                _frames.TryGetValue(path, out cached);
+            }
             var expires = _clock.GetUtcNow().AddMinutes(15).UtcTicks;
             if (cached != null && cached.Expires > _clock.GetUtcNow().UtcTicks)
             {
@@ -131,6 +135,7 @@ public sealed class PosterCache<T> where T : class
                 _files.Remove(path);
             }
 
+            lock (_gate) if (!Current(job)) return;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(job.Token);
             limit.CancelAfter(TimeSpan.FromSeconds(8));
             using var response = await Network.OpenAsync(_http, new Uri(path), limit.Token).ConfigureAwait(false);
@@ -210,7 +215,17 @@ public sealed class PosterCache<T> where T : class
         if (_frames.Remove(path, out var entry)) _bytes -= entry.Size;
     }
 
+    // A source switch invalidates both waiting and running requests. Keep already
+    // cached images so reopening the same shelf does not require another download.
+    public void CancelPending() => Invalidate(false);
+
     public Task<bool> ClearAsync()
+    {
+        Invalidate(true);
+        return Task.Run(_files.Clear);
+    }
+
+    private void Invalidate(bool clearFrames)
     {
         CancellationTokenSource old;
         lock (_gate)
@@ -219,12 +234,14 @@ public sealed class PosterCache<T> where T : class
             _lifetime = new CancellationTokenSource();
             foreach (var job in _flights.Values) job.Done.TrySetResult(null);
             _flights.Clear();
-            _frames.Clear();
-            _bytes = 0;
+            if (clearFrames)
+            {
+                _frames.Clear();
+                _bytes = 0;
+            }
         }
         old.Cancel();
         old.Dispose();
-        return Task.Run(_files.Clear);
     }
 }
 

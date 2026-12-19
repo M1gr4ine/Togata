@@ -18,6 +18,10 @@ public partial class MainWindow
     private List<Film> _catalogPage=[];
     private bool HasOnline => P.Online && _desk.ActiveRules.Length>0;
     private bool HasFeatures => HasOnline && _desk.Features.Count>0;
+    private SourceRule[] LiveRules => _desk.ActiveRules.Where(r=>!r.DirectoryOnly).ToArray();
+    private bool HasDirectory => _desk.DirectoryFilms.Count>0;
+    private string DefaultChannel => LiveRules.Length==0 && HasDirectory ? "片源目录" :
+        HasFeatures ? "精选" : LiveRules.Length>0 ? "在线" : "典藏";
 
     private void ChooseChannel(string channel,string genre="全部类型")
     {
@@ -33,7 +37,7 @@ public partial class MainWindow
         else _filter="";
         Navigate(Page.Library);
     }
-    private void SelectChannel(object sender,RoutedEventArgs e)=>ChooseChannel(HasFeatures?"精选":HasOnline?"在线":"典藏");
+    private void SelectChannel(object sender,RoutedEventArgs e)=>ChooseChannel(DefaultChannel);
 
     private void StopCatalog()
     {
@@ -48,9 +52,17 @@ public partial class MainWindow
         CinemaFilters.Visibility=Visibility.Visible;
         CinemaFilters.Children.Clear();
         ListTitle.Text="片库";
-        foreach (var name in new[]{"精选","在线","典藏","本机"})
+        var channels=new[]{"精选","在线","片源目录","典藏","本机"}.Where(name=>name switch
         {
-            if (name=="精选"&&!HasFeatures || name=="在线"&&!HasOnline) continue;
+            "精选"=>HasFeatures, "在线"=>LiveRules.Length>0, "片源目录"=>HasDirectory, _=>true
+        }).ToArray();
+        if (!channels.Contains(_channel))
+        {
+            _channel=DefaultChannel; _group="全部类型"; _filter="全部"; _pageNumber=1;
+            _area="不限地区"; _era="不限年代"; _order="默认顺序"; _filterPanel="";
+        }
+        foreach (var name in channels)
+        {
             var tab=TextTab(name,()=>ChooseChannel(name),name==_channel);
             tab.FontSize=15;
             tab.Padding=new(14,6,14,6);
@@ -140,21 +152,24 @@ public partial class MainWindow
         }
         var groups=_channel=="精选"?new[]{"全部类型","剧情","科幻","动作","动画","喜剧","爱情","犯罪","悬疑","战争","奇幻","冒险","恐怖","纪录"}:
             new[]{"全部类型"}.Concat(CinemaIndex.Genres);
-        Row("类型",groups,_group,value=>{_group=value;Changed();});
+        if (_channel!="片源目录" || _desk.DirectoryFilms.Any(f=>f.Genres.Length>0))
+            Row("类型",groups,_group,value=>{_group=value;Changed();});
         Row("地区",["不限地区","华语","香港","台湾","日本","韩国","美国","英国","法国","欧美","印度","其他"],_area,
             value=>{ _area=value; _pageNumber=1; Navigate(Page.Library); });
         Row("年代",["不限年代","近两年","2020 年代","2010 年代","2000 年代","90 年代","更早"],_era,
             value=>{ _era=value; _pageNumber=1; Navigate(Page.Library); });
-        Row("排序",["默认顺序","较新上映","较早上映","片长由短到长","片长由长到短"],_order,
-            value=>{ _order=value; if(_channel=="精选") _pageNumber=1; Navigate(Page.Library); });
+        Row("排序",_channel=="片源目录"?["默认顺序","较新上映","较早上映"]:
+            ["默认顺序","较新上映","较早上映","片长由短到长","片长由长到短"],_order,
+            value=>{ _order=value; if(_channel!="在线") _pageNumber=1; Navigate(Page.Library); });
         choices.Visibility=Visible(choices.Children.Count>0);
-        if (_channel=="精选")
+        if (_channel is "精选" or "片源目录")
         {
-            var selection=ArrangeMovies(_desk.Features.Where(f=>(_group=="全部类型" || f.Genres.Any(g=>g.Contains(_group))) && InFilters(f))).ToList();
+            var catalog=_channel=="精选"?_desk.Features:_desk.DirectoryFilms;
+            var selection=ArrangeMovies(catalog.Where(f=>(_group=="全部类型" || f.Genres.Any(g=>g.Contains(_group))) && InFilters(f))).ToList();
             _pages=Math.Max(1,(selection.Count+SheetSize-1)/SheetSize);
             _pageNumber=Math.Clamp(_pageNumber,1,_pages);
             _catalogPage=selection.Skip((_pageNumber-1)*SheetSize).Take(SheetSize).ToList();
-            ListSubtitle.Text=$"{selection.Count:N0} 部电影";
+            ListSubtitle.Text=_channel=="精选"?$"{selection.Count:N0} 部电影":$"{selection.Count:N0} 部    ·    点开匹配实际画质";
             DrawPage();
             return;
         }
@@ -228,7 +243,7 @@ public partial class MainWindow
     {
         var list=_channel=="在线"?ArrangeMovies(_catalogPage.Where(InFilters)).ToList():_catalogPage;
         if (_channel=="在线")
-            ListSubtitle.Text=_browseBusy ? $"正在汇集 {Math.Min(12,_desk.ActiveRules.Length)} 个片源    ·    {list.Count} 部" :
+            ListSubtitle.Text=_browseBusy ? $"正在汇集 {Math.Min(12,LiveRules.Length)} 个片源    ·    {list.Count} 部" :
                 list.Count==_catalogPage.Count ? $"本页 {list.Count} 部    ·    点开检查线路" :
                 $"本页 {_catalogPage.Count} 部中有 {list.Count} 部符合筛选";
         TopPager.Child=Pager();
@@ -237,8 +252,8 @@ public partial class MainWindow
         if (list.Count==0 && !_browseBusy)
         {
             EmptyTitle.Text=_channel=="在线" && _catalogPage.Count==0?"这一页暂时没有片目":"没有匹配这些条件的电影";
-            EmptyHint.Text=_channel=="在线"?"筛选只作用于当前页。可以换一页、选其他类型，或直接搜片名。":"试试调整地区、年代，或从在线片库里找找。";
-            EmptyAction.Content=_channel=="在线"?"重试本页":"打开在线片库";
+            EmptyHint.Text=_channel=="在线"?"筛选只作用于当前页。可以换一页、选其他类型，或直接搜片名。":"可以换个年代，或直接搜片名。";
+            EmptyAction.Content=_channel=="在线"?"重试本页":"清除筛选";
         }
     }
     private async void FetchPage()
@@ -255,7 +270,7 @@ public partial class MainWindow
         try
         {
             var now=Stopwatch.StartNew();
-            await foreach(var part in _desk.Index.BrowseAsync(_desk.ActiveRules,query,_pageNumber,token))
+            await foreach(var part in _desk.Index.BrowseAsync(LiveRules,query,_pageNumber,token))
             {
                 if(token.IsCancellationRequested) return;
                 pages.Add(part);
