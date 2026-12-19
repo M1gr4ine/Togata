@@ -1,0 +1,26 @@
+Local English → Simplified Chinese subtitle translation
+======================================================
+
+BergamotTranslatorSharp 0.7.0 by Freeesia, MPL-2.0
+https://github.com/Freeesia/BergamotTranslatorSharp/tree/e084db279f0d4314b31c7730cfc61ab03f235604
+The unmodified managed and Windows x64 native libraries are supplied by the
+BergamotTranslatorSharp package from NuGet. Corresponding source and build
+instructions are available at the link above, including the Bergamot and
+Marian dependency revisions. Upstream Bergamot project:
+https://github.com/browsermt/bergamot-translator
+
+NuGet package SHA-256
+E5726C239305D6E867F183F6C96A16A25C9B86C5ECF258615AD47006C3CA2228
+bergamot.dll SHA-256
+3AF596A8ACD9FA2A73CABC1FCECD552182C0B9E84FB79941DC7B8810FD36A40C
+
+Firefox Translations en-zh model, Mozilla contributors, MPL-2.0
+Unmodified exported parameters, lexical shortlist and vocabularies.
+Registry: https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json
+Training code: https://github.com/mozilla/translations
+License clarification: https://github.com/mozilla/translations/issues/1434#issuecomment-4734030816
+The original model inputs can be retrieved using the four public download URLs
+and SHA-256 values in translation-assets.json. The small config.txt file used
+to run them is part of Togata. The model and libraries are independent of the
+MIT-licensed player. See the accompanying MPL-2.0.txt for the license.
+No model, library or service endorsement is implied.
