@@ -21,13 +21,29 @@
 
 </details>
 
+## 选一档画质，接着看
+
+第一次打开，Togata 优先找 **1080p**。桌面在右上角，手机在主图右下角。想看更清楚的版本，点 **画质 → 按画质找片**，挑 **2K** 或 **4K**。从这里选片只对当次放映生效。也可以把首选画质固定到某一档，缺档时由你决定是否改播。
+
+[![电影刊物画质面板](docs/images/quality-editorial.png)](docs/images/quality-editorial.png) | [![Material 3 画质面板](docs/images/quality-material.png)](docs/images/quality-material.png)
+:--:|:--:
+**电影刊物**　·　同版换档，保留暂停位置 | **Material 3**　·　展开线路，查看尺寸和码率
+
+<sub>两张面板使用同一电影帧和三条示例线路检查排版。实际档位按片源显示。</sub>
+
+**[250 个影片版本](docs/精选片库.md)**　·　357 条线路　·　208 个可选 1080p　·　12 个可选 2K　·　39 个可选 4K。各档会重合，包含宽银幕与经典画幅。画质片单显示本次要播的档位，其他海报标出最高可选档。播放器显示实际解码画质。
+
+[看首页画质入口和按档找片的操作图](docs/画质与翻译.md#从画质入口找片)
+
 ## 今晚看什么
 
 | 你手上有 | 可以这样开始 |
 | --- | --- |
 | 一分钟 | 搜 **迪克西的日常**。原片和两条字幕都在包里，断网也能看。 |
 | 一个模糊的片名 | 试试 **小城之春 1948**。先按名字和年份找同一部电影，再按片长区分剪辑，换线时尽量接着看。 |
-| 一块好屏幕 | 打开 **充能**，按 <kbd>I</kbd> 查看实际分辨率、硬解、缓冲和丢帧。这部片的宽银幕版本为 3840 × 1608。 |
+| 一块好屏幕 | 选 4K 再打开 **充能**，按 <kbd>I</kbd> 查看实际分辨率、硬解、缓冲和丢帧。这部片的宽银幕版本为 3840 × 1608。 |
+| 想看 2K 长片 | 找 **糊涂观音兵**，原片 2560 × 1440。想中途切档，可以试 **双宿双飞**。 |
+| 想试中文翻译 | 找 **月球之旅**，听着旁白飞过环形山。需要更长的对白样片，试 **恐惧与欲望 · 初映版**。 |
 | 半小时，选不出来 | 在电脑上按 <kbd>Ctrl</kbd> + <kbd>R</kbd>，或在手机首页选最长片长。让 Togata 从看得完的片子里挑一部。 |
 | 一部自己的电影 | 在 Windows 上把它拖进来。同目录放一份 `片名.zh-Hans.srt`，也可以在播放途中再拖入字幕。 |
 
@@ -41,13 +57,13 @@
 
 **拖动有落点。** 预览时间跟着手走，松开后再定位。短时间连跳会优先处理最后一个目标。Windows 点总时长可换成剩余时间，手机双击左右两侧跳转 10 秒，长按临时两倍速，松手恢复。
 
-**对白与场外声。** 从 [11 部随片字幕短片](docs/片内字幕.md)开始，22 条中英轨道保留对白、说话人和不同程度的环境声提示。其他影片根据可用轨道优先匹配中文或 CC，支持内封字幕、HLS WebVTT 和本地导入。
+**对白与场外声。** 44 个影片版本附有字幕记录，含 [14 组随包中英字幕](docs/片内字幕.md)和 33 条在线文字轨。先用已有中文。只有英文 SRT 或 WebVTT 时，支持 AVX2 的 Windows 电脑可在本地翻成简体中文。Android 可按轨选择系统翻译，也可明确同意后使用自己的翻译服务。[使用条件与实测](docs/画质与翻译.md)
 
 **一起看，也可以安静看。** 弹幕默认关闭。按 <kbd>D</kbd> 尝试匹配公开弹幕，或指定 B 站视频、导入 XML 和弹弹play JSON。字幕与弹幕可以分开校时，滚动弹幕给下方字幕留出空间。内置 [32 条匹配索引](docs/弹幕索引.md)，具体内容由来源实时提供，可能为空。客户端不发言，也不内置第三方账号或密钥。
 
 **只想本地放映也行。** 搜索、浏览或预热时，应用会按设置向提供方请求片名、海报、播放清单或片头。可关闭在线搜索与预热。观看记录和留影保存在本机。
 
-> [精选长片](docs/精选片单.md)有 **1,562** 条影片资料，[典藏](docs/精选片库.md)有 **18** 部开放短片和 **23** 部经典电影。仅《迪克西的日常》随包附完整视频。在线检索使用[可配置的第三方目录](docs/片源实测.md)，会过滤明确标注付费、加密或需密码的条目。可用性、画质、字幕和地区权限随来源而变。请只播放你有权访问的内容。
+> [精选长片](docs/精选片单.md)有 **1,562** 条影片资料。典藏包含开放短片、电影档案、[海外公版作品](docs/海外公版.md)和[现代作品](docs/现代电影.md)。两处片名有重合。仅《迪克西的日常》随包附完整视频。在线检索使用[可配置的第三方目录](docs/片源实测.md)，会过滤明确标注付费、加密或需密码的条目。可用性、画质、字幕和地区权限随来源而变。请只播放你有权访问的内容。
 
 ## 放映机里有什么
 
@@ -60,7 +76,9 @@
 
 ### 看一眼秒表
 
-一次 Windows 实测中，《充能》先预热约 3 秒，点击后 **643 ms** 收到播放恢复事件，画面为 3840 × 1608，D3D11VA 硬解。冷启动、其他片源和手机的表现会不同。
+用同一个 Windows 播放器暂停并换档，测得《月球之旅》1080p 切到 4K 用 **564 ms**，《双宿双飞》2K 切到 1080p 用 **3,645 ms**。两次都留在原暂停位置。这里测的是静音无窗口解码恢复，网络、片源和设备会影响结果。[逐条数据与复现步骤](docs/画质与翻译.md)。
+
+此前一次 Windows 窗口实测中，《充能》先预热约 3 秒，点击后 **643 ms** 收到播放恢复事件，画面为 3840 × 1608，D3D11VA 硬解。冷启动、其他片源和手机的表现会不同。
 
 另一次独立的 20 轮无窗口测试，测量从最后一次提交跳转到解码管线恢复的时间。下表列出中位数，也保留变慢的一组。
 
@@ -89,7 +107,7 @@ python -m pip install pillow requests
 ./outputs/Togata/Togata.exe
 ```
 
-发布时保留整个 `outputs/Togata/`。只做离线回归可在首次构建完成后使用 `./tools/Build-Windows.ps1 -Offline -OnlyTest`。
+脚本会准备 libmpv 并校验 [Mozilla 英中模型的四个文件](tools/translation-assets.json)。模型合计约 48 MiB，翻译过程无需密钥。发布时保留整个 `outputs/Togata/`。只做离线回归可在首次构建完成后使用 `./tools/Build-Windows.ps1 -Offline -OnlyTest`。
 
 **Android**　首次构建时生成自己的签名密钥。
 
@@ -105,6 +123,7 @@ python -B android/build.py --new-key
 在项目根目录执行下列命令。每次换一个尚未使用的输出名，避免覆盖以前的对照图。
 
 ```powershell
+python -B tools/translation-prepare.py
 dotnet build Togata.slnx -c Release --artifacts-path artifacts/layout
 dotnet artifacts/layout/bin/Togata.Layout.Specs/release/Togata.Layout.Specs.dll --output-name home1
 dotnet artifacts/layout/bin/Togata.PlayerLayout.Specs/release/Togata.PlayerLayout.Specs.dll --output-name player1
@@ -112,7 +131,7 @@ dotnet artifacts/layout/bin/Togata.PlayerLayout.Specs/release/Togata.PlayerLayou
 
 PNG 和检查结果写入对应 DLL 旁边的同名子目录。测试使用开放电影素材和离线数据，在内存中排版，不启动播放器，不读取个人片库，也不捕获桌面。
 
-播放器的每张图旁有一份 JSON。查看 `missed` 能找到按钮和滑杆的哪些位置被其他控件挡住，`clipped` 列出意外裁掉的文字。另看 `states.json`，里面记录了切换外观、跨过一小时、用倍速面板加减速的结果。原生弹窗、真实鼠标拖动和手机触控需要另行测试。
+播放器的每张图旁有一份 JSON。查看 `missed` 能找到按钮和滑杆的哪些位置被其他控件挡住，`clipped` 列出意外裁掉的文字。另看 `states.json`，里面记录了切换外观、跨过一小时、选择五档画质和调整倍速的结果。原生弹窗、真实鼠标拖动和手机触控需要另行测试。
 
 </details>
 
@@ -121,7 +140,7 @@ PNG 和检查结果写入对应 DLL 旁边的同名子目录。测试使用开�
 
 在同一份干净的 Git 检出中构建完两个平台后，运行 `python -B tools/package.py`。脚本会检查桌面组件的提交号、两个平台的版本与随包素材，再生成 Windows 便携包、当前提交的源码包及包含 APK 的 SHA-256 清单。文件放在 `outputs/`，不会自动上传。
 
-想同时保留旧版时，Windows 构建可加 `-Folder Togata-1.3.0`，打包时加 `--versioned`。再次生成同名压缩包需显式加 `--replace`。
+想同时保留旧版时，Windows 构建可加 `-Folder Togata-1.4.0`，打包时加 `--versioned`。再次生成同名压缩包需显式加 `--replace`。
 
 </details>
 
@@ -130,9 +149,10 @@ PNG 和检查结果写入对应 DLL 旁边的同名子目录。测试使用开�
 - **灵感**　藤本树《炎拳》里爱拍电影的导演トガタ给了这个项目名字。[《再见绘梨》](https://books.shueisha.co.jp/items/contents.html?isbn=978-4-08-883167-1)给了它头像和「留影」的灵感。谢谢 [Kazumi](https://github.com/Predidit/Kazumi)、[KazumiRules](https://github.com/Predidit/KazumiRules) 和 [Kazumi 的弹幕实现](https://github.com/Predidit/Kazumi/blob/main/lib/request/apis/danmaku_api.dart)，让我想试试把搜片、选版和放映放进同一个窗口。
 - **检索与弹幕**　[LibreTV](https://github.com/LibreSpark/LibreTV)、[MacCMS V10](https://github.com/magicblack/maccms10)、[LunaTV 配置](https://github.com/hafrey1/LunaTV-config)、[vod-source](https://github.com/cms-player/vod-source) 提供接口与目录参考。[哔哩哔哩](https://www.bilibili.com/)的公开弹幕，以及[弹弹play 开放平台](https://doc.dandanplay.com/open/)的兼容数据格式，让同一幕能有不同的观众。使用兼容服务需自行取得许可。
 - **桌面放映**　[.NET](https://dotnet.microsoft.com/)、[WPF](https://github.com/dotnet/wpf)、[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass) 与 [zhongfly 的 Windows 构建](https://github.com/zhongfly/mpv-winbuild)。[本项目采用的版本与许可](native/win-x64/licenses/libmpv/NOTICE.txt)。
+- **字幕翻译**　[Mozilla Translations](https://github.com/mozilla/translations)、[Bergamot](https://github.com/browsermt/bergamot-translator)、[BergamotTranslatorSharp](https://github.com/Freeesia/BergamotTranslatorSharp) 与 [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate)。感谢 [Morevna 字幕协作团队](https://github.com/morevnaproject-org/subtitles-translation)。[本机模型和组件说明](native/win-x64/licenses/translation/NOTICE.txt)。
 - **移动放映**　[AndroidX](https://github.com/androidx/androidx)、[Media3](https://github.com/androidx/media)、[OkHttp](https://github.com/square/okhttp)、[Okio](https://github.com/square/okio)、[Kotlin](https://github.com/JetBrains/kotlin)、[Guava](https://github.com/google/guava) 和 [Public Suffix List](https://publicsuffix.org/)。[依赖与版本](android/deps.lock.json)。
 - **字形与工具**　[得意黑 Smiley Sans](https://github.com/atelier-anchor/smiley-sans) 让片名有了倾斜的笔画。[Pillow](https://github.com/python-pillow/Pillow)、[Requests](https://github.com/psf/requests)、[Robolectric](https://github.com/robolectric/robolectric) 与 [Cua](https://github.com/trycua/cua) 用于素材准备、构建或测试。
-- **银幕上的作品**　[Blender Studio](https://studio.blender.org/films/)、[Netflix Open Content](https://opencontent.netflix.com/)、[Internet Archive](https://archive.org/) 和 [Wikimedia Commons](https://commons.wikimedia.org/)。感谢创作者、译者、字幕贡献者和档案维护者。各片出处、许可与修改记录见[作品署名](content/CREDITS.md)。
+- **银幕上的作品**　[Blender Studio](https://studio.blender.org/films/)、[Netflix Open Content](https://opencontent.netflix.com/)、[Internet Archive](https://archive.org/)、[Wikimedia Commons](https://commons.wikimedia.org/)、[NASA SVS](https://science.nasa.gov/svs/)、[Morevna Project](https://morevnaproject.org/)、[Pepper & Carrot](https://www.peppercarrot.com/)、[Valkaama](https://www.valkaama.com/) 和 [Xiph](https://media.xiph.org/)。感谢创作者、译者、字幕贡献者和档案维护者。各片出处、许可与修改记录见[作品署名](content/CREDITS.md)。
 - **影片资料**　感谢 [Wikidata](https://www.wikidata.org/)、[TMDB](https://www.themoviedb.org/)、[Deng Fuping](https://www.kaggle.com/datasets/dengfuping/douban-movies-dataset)、[asaniczka](https://www.kaggle.com/datasets/asaniczka/tmdb-movies-dataset-2023-930k-movies)、[mechatronixs](https://www.kaggle.com/datasets/mechatronixs/tmdb-movies-dataset-20212025) 和 [alanvourch](https://www.kaggle.com/datasets/alanvourch/tmdb-movies-daily-updates)。完整来源见[数据与图片署名](content/CATALOG-CREDITS.md)。
 
 <img src="content/images/discover/tmdb.png" width="112" alt="TMDB">
