@@ -472,6 +472,24 @@ public final class Checks {
         System.out.println("PASS subtitle host and movie boundaries, language selection, translation payload, response shape and private text");
     }
     static void unit()throws Exception{
+        {
+        long gradeNow=System.currentTimeMillis();
+        JSONObject high=new JSONObject().put("url","https://example.org/high.mp4").put("width",3840).put("height",2160).put("durationSeconds",600);
+        JSONObject hd=new JSONObject().put("url","https://example.org/hd.mp4").put("width",1920).put("height",1080).put("durationSeconds",600);
+        JSONObject wrong=new JSONObject().put("url","https://example.org/other.mp4").put("width",1920).put("height",1440).put("durationSeconds",900);
+        JSONObject raw=new JSONObject().put("id","test:multi").put("title","多档测试").put("year",2020).put("durationSeconds",600);
+        JSONObject sd=new JSONObject().put("url","https://example.org/sd.mp4").put("width",854).put("height",480).put("durationSeconds",600);
+        Film multi=new Film(new JSONObject(raw.toString()).put("sources",new JSONArray().put(high).put(hd).put(high).put(wrong).put(sd)));
+        ok(Quality.available(multi,gradeNow).equals(Arrays.asList(2160,1080,480)));
+        ok(Quality.visible(multi,Quality.UHD,true,gradeNow)&&Quality.visible(multi,Quality.HD,true,gradeNow));
+        ok(!Quality.visible(multi,Quality.QHD,true,gradeNow)&&Quality.visible(multi,Quality.QHD,false,gradeNow));
+        Film pending=new Film(new JSONObject(raw.toString()).put("pending",true));
+        ok(!Quality.visible(pending,Quality.UHD,true,gradeNow)&&Quality.visible(pending,Quality.HD,false,gradeNow));
+        JSONObject online=new JSONObject(high.toString()).put("community",true).put("verifiedAt",gradeNow);
+        Film checked=new Film(new JSONObject(raw.toString()).put("sources",new JSONArray().put(online)));
+        ok(Quality.visible(checked,Quality.UHD,true,gradeNow)&&!Quality.visible(checked,Quality.UHD,true,gradeNow+180000));
+        ok(Quality.gradeLabel(4320).equals("8K")&&Quality.gradeLabel(1440).equals("2K"));
+        }
         String sonyEndpoint="https://suoniapi.com/api.php/provide/vod";
         String sonyImage="https://snzypic.vip/upload/vod/20261201-2/0123456789abcdef0123456789abcdef.jpg";
         ok(Find.indexedPoster(sonyEndpoint,sonyImage).equals(sonyImage));

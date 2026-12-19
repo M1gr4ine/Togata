@@ -48,10 +48,14 @@ final class Pick {
         budget.setText(max+" 分钟");
         if(reset||queue.isEmpty()){
             List<Film> pool=new ArrayList<>();
-            for(Film f:a.catalog)if(f.seconds>0&&f.seconds<=max*60)pool.add(f);
+            for(Film f:a.catalog)if(a.library.visible(f)&&f.seconds>0&&f.seconds<=max*60)pool.add(f);
             if(a.discovery.enabled())for(Film f:a.discovery.featured)
-                if(f.seconds>0&&f.seconds<=max*60)pool.add(f);
-            if(pool.isEmpty())return;
+                if(a.library.visible(f)&&f.seconds>0&&f.seconds<=max*60)pool.add(f);
+            if(pool.isEmpty()){
+                selected=null;queue.clear();scene.removeAllViews();
+                a.add(scene,a.pad(a.text("当前画质和时长内暂无影片，请调整条件。",15,a.DIM,false),20,20,20,20),F,W);
+                return;
+            }
             Collections.shuffle(pool);
             pool.sort(Comparator.comparingInt(f->f==selected?3:a.library.recent.containsKey(f.key())?2:a.library.saved(f)?0:1));
             queue.clear();queue.addAll(pool);
@@ -63,6 +67,7 @@ final class Pick {
         photo.setBackground(a.shape(a.BG,a.design.radius));photo.setClipToOutline(true);
         Still image=a.put(photo,new Still(a,f.id),F,F,MID);
         a.photo(image,f.backdrop,850);
+        a.qualityBadges(photo,f);
         a.add(scene,a.pad(a.heading(f.title,22),20,15,20,6),F,W);
         a.add(scene,a.pad(a.text(f.meta(),13,a.DIM,false),20,0,20,10),F,W);
         String summary=f.about.isEmpty()?Film.join(f.alt,f.data.optString("region"),f.director):f.about;

@@ -63,7 +63,7 @@ for pkg in 'java.lang java.lang.reflect java.util java.io java.net java.nio java
 print('Offline JVM framework checks, headless=true',flush=True)
 out=command('java',*java,*options,'-cp',cp,'org.junit.runner.JUnitCore','app.togata.FrameworkChecks',log='framework.log')
 print(out[-2300:])
-assert 'OK (20 tests)' in out
+assert 'OK (22 tests)' in out
 assert before==digest_app()
 (HERE/'tested-inputs.json').write_text(json.dumps(before,indent=2),encoding='utf-8')
 print('PASS unchanged APK and app sources',before[short(APK)])

@@ -11,6 +11,24 @@ enum Quality {
     Quality(int grade,String label){this.grade=grade;this.label=label;}
     static final List<Quality> FILTERS=Collections.unmodifiableList(Arrays.asList(UHD,QHD,HD,STANDARD));
 
+    // A directory label is not evidence of a stream's dimensions.
+    static List<Integer> available(Film film,long now){
+        Set<Integer> grades=new TreeSet<>(Collections.reverseOrder());
+        for(Source source:film.sources){
+            if(source.score()<=0 || source.community()&&!source.verified(now))continue;
+            if(!source.offline()&&!source.url.startsWith("https://"))continue;
+            if(film.seconds>0&&!Source.aligned(film.seconds,source.duration(film.seconds)))continue;
+            grades.add(source.score());
+        }
+        return new ArrayList<>(grades);
+    }
+    static boolean visible(Film film,Quality selected,boolean fixed,long now){
+        return !fixed || available(film,now).contains(selected.grade);
+    }
+    static String gradeLabel(int grade){
+        return grade==4320?"8K":grade==2160?"4K":grade==1440?"2K":grade+"p";
+    }
+
     // Only catalogue entries with actual dimensions and a matching cut qualify.
     // Keep each film in every grade it supplies, once per edition in that grade.
     boolean listed(Film film,Source s){

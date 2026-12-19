@@ -31,6 +31,7 @@ final class Discovery {
     boolean homeRequest;
     boolean loadingTitles=true;
     final Page curated=new Page();
+    Page locked;
     Comments.Shelves shelves;
     JSONArray feedData=new JSONArray();
     static class Page {
@@ -114,6 +115,12 @@ final class Discovery {
         });
     }
     void view(){
+        if(a.library.fixedQuality()){
+            locked=new Page();
+            for(Film f:byQuality.get(a.library.quality()))locked.map.putIfAbsent(f.id,f);
+            grid=a.add(a.items,a.col(),F,W);draw(locked);return;
+        }
+        locked=null;
         if(!enabled()){
             LinearLayout local=a.add(a.items,a.pad(a.col(),a.margin(),6,a.margin(),14),F,W);
             TextView quality=a.add(local,a.iconText("next","按画质找片",a.PAPER,16,true,this::qualityMenu),F,54);
@@ -204,6 +211,7 @@ final class Discovery {
         featured.removeIf(f->!f.id.startsWith("feature:"));
         curated.map.values().removeIf(f->!f.id.startsWith("feature:"));
     }
+    void resetQualityFilters(){number=1;region=decade=tag="";locked=null;}
     boolean needsReload(){return enabled()&&!genre.equals("精选")&&!pages.containsKey(key());}
     private static Set<String> regions(Film f){
         Set<String> found=new LinkedHashSet<>();
@@ -246,7 +254,7 @@ final class Discovery {
         names.add(0,byRegion?"全部地区":"全部年代");
         a.choices(byRegion?"按地区筛选":"按年代筛选",names.toArray(new String[0]),Math.max(0,names.indexOf(selected)),n->{
             String chosen=n==0?"":names.get(n);if(byRegion)region=chosen;else decade=chosen;
-            if(genre.equals("精选")||genre.equals("片源目录"))number=1;
+            if(p==locked||genre.equals("精选")||genre.equals("片源目录"))number=1;
             p.limit=30;draw(p);a.body.scrollTo(0,0);
         });
     }
@@ -269,7 +277,7 @@ final class Discovery {
     }
     private void shelf(Shelf shelf){
         if(shelves==null){a.notice("正在整理本地片单，请稍后再试");return;}
-        List<Film> films=shelf.films(shelves);
+        List<Film> films=shelf.films(shelves).stream().filter(a.library::visible).collect(java.util.stream.Collectors.toList());
         if(films.isEmpty()){a.notice("这份片单暂无影片");return;}
         String[] titles=new String[films.size()];
         for(int i=0;i<titles.length;i++){
@@ -289,7 +297,7 @@ final class Discovery {
     }
     void qualityMenu(){
         Sheet sheet=new Sheet(a,"按画质找片");
-        sheet.body("点影片按所选画质播放一次，保留原来的播放偏好。");
+        sheet.body(a.library.fixedQuality()?"选择其他档位会同步切换全局画质。":"点影片按所选画质播放一次，保留原来的播放偏好。");
         addQualityRows(sheet);
         sheet.show();
     }
@@ -299,7 +307,9 @@ final class Discovery {
             if(films.isEmpty())continue;
             String title=grade==Quality.QHD?"2K · 1440p":grade.label;
             sheet.row(title,films.size()+" 部",()->{
-                String note="仅本次按 "+grade.label+" 播放。档位按片源尺寸归类，能否播放取决于设备解码和网络。";
+                boolean fixed=a.library.fixedQuality();
+                if(fixed&&a.library.quality()!=grade)a.fixedQuality(grade);
+                String note=(fixed?"当前画质 "+grade.label+"。":"仅本次按 "+grade.label+" 播放。")+"档位按片源尺寸归类，能否播放取决于设备解码和网络。";
                 Sheet.options(a,Film.join(title,films.size()+" 部"),new GradeRows(a,grade,films),
                     -1,n->a.open(films.get(n),grade),note,false);
             });
@@ -330,7 +340,8 @@ final class Discovery {
             String details=grade.details(f);
             ((TextView)row.getChildAt(0)).setText(title);
             ((TextView)row.getChildAt(1)).setText(details);
-            row.setContentDescription(Film.join(title,details,"按 "+grade.label+" 播放一次"));
+            row.setContentDescription(Film.join(title,details,
+                a instanceof MainActivity && ((MainActivity)a).library.fixedQuality()?"播放 "+grade.label:"按 "+grade.label+" 播放一次"));
             return row;
         }
     }
@@ -338,13 +349,13 @@ final class Discovery {
         Sheet sheet=new Sheet(a,"筛选电影");
         addQualityRows(sheet);a.rule(sheet.content,20);
         for(Shelf shelf:Shelf.values())
-            sheet.row(shelf.title,shelves==null?"":shelf.films(shelves).size()+" 部",()->shelf(shelf));
+            sheet.row(shelf.title,shelves==null?"":shelf.films(shelves).stream().filter(a.library::visible).count()+" 部",()->shelf(shelf));
         a.rule(sheet.content,20);
         sheet.row("地区",region.isEmpty()?"全部":region,()->choose(page,true));
         sheet.row("年代",decade.isEmpty()?"全部":decade,()->choose(page,false));
-        if(genre.equals("片源目录"))sheet.row("类型",tag.isEmpty()?"全部":tag,()->chooseTag(page));
+        if(page==locked||genre.equals("片源目录"))sheet.row("类型",tag.isEmpty()?"全部":tag,()->chooseTag(page));
         if(!region.isEmpty()||!decade.isEmpty()||!tag.isEmpty())sheet.row("清除筛选","",()->{
-            region=decade=tag="";if(genre.equals("精选")||genre.equals("片源目录"))number=1;
+            region=decade=tag="";if(page==locked||genre.equals("精选")||genre.equals("片源目录"))number=1;
             page.limit=30;draw(page);a.body.scrollTo(0,0);
         });
         sheet.show();
@@ -362,10 +373,17 @@ final class Discovery {
     }
     private void draw(Page p){
         grid.removeAllViews();
+        boolean local=p==locked;
+        if(local){
+            LinearLayout grade=a.add(grid,a.pad(a.row(),a.margin(),0,a.margin(),0),F,48);
+            a.add(grade,a.single("只看 "+a.library.quality().label,15,a.RED,true),0,F,1);
+            a.add(grade,a.iconText("exit","取消",a.DIM,13,true,a::clearQuality),W,48);
+            a.add(grade,a.iconText("next","搜索",a.RED,13,true,a::enterSearch),W,48);
+        }
         List<Film> visible=new ArrayList<>();
         for(Film f:directorySelection(p.map.values(),region,decade,tag))
-            if(!genre.equals("精选")||supported(f))visible.add(f);
-        if(genre.equals("精选")||genre.equals("片源目录")){
+            if((local||!genre.equals("精选")||supported(f))&&a.library.visible(f))visible.add(f);
+        if(local||genre.equals("精选")||genre.equals("片源目录")){
             if(p.settled()){
                 p.max=Math.max(1,(visible.size()+29)/30);
                 number=Math.min(number,p.max);
@@ -376,8 +394,8 @@ final class Discovery {
         LinearLayout bar=a.add(grid,a.pad(a.row(),a.material?edge:edge-4,0,a.material?edge:4,0),F,W);
         LinearLayout filters=a.add(bar,a.row(),F,W);
         if(a.material){filters.setBackground(a.panel(28));a.pad(filters,8,0,2,0);}
-        TextView type=a.add(filters,a.iconText("down",genre,a.PAPER,17,true,this::genres),W,52);
-        type.setContentDescription("类型，"+genre);
+        TextView type=a.add(filters,a.iconText("down",local?(tag.isEmpty()?"全部类型":tag):genre,a.PAPER,17,true,local?()->chooseTag(p):this::genres),W,52);
+        type.setContentDescription("类型，"+(local?(tag.isEmpty()?"全部类型":tag):genre));
         a.gap(filters,10);
         boolean filtered=!region.isEmpty()||!decade.isEmpty()||!tag.isEmpty();
         TextView refine=a.add(filters,a.iconText("filter","筛选",filtered?a.RED:a.DIM,14,false,()->filters(p)),0,52,1);

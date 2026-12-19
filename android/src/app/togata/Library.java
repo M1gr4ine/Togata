@@ -7,9 +7,10 @@ import java.util.*;
 final class Library {
     final SharedPreferences prefs;
     final List<Film> catalog;
+    private final Map<String,Film> byIdentity=new HashMap<>(),byKey=new HashMap<>();
     final LinkedHashMap<String,Film> favorites=new LinkedHashMap<>(), recent=new LinkedHashMap<>();
     Library(SharedPreferences p,List<Film> catalog){
-        prefs=p;this.catalog=catalog;read("saved",favorites);read("recent",recent);
+        prefs=p;this.catalog=catalog;reindex();read("saved",favorites);read("recent",recent);
     }
     private Film entry(Film f){
         Film local=Routes.local(catalog,f);
@@ -43,6 +44,26 @@ final class Library {
     }
     Quality quality(){return Quality.read(prefs.getInt("quality",prefs.getInt("limit",1080)));}
     boolean fixedQuality(){return quality()!=Quality.AUTO&&prefs.contains("quality");}
+    void reindex(){
+        byIdentity.clear();byKey.clear();
+        for(Film f:catalog){
+            byIdentity.putIfAbsent(f.id+"\n"+f.key(),f);
+            byKey.putIfAbsent(f.key(),f);
+        }
+    }
+    Film present(Film film){
+        if(film.id.startsWith("modern:svs-")){
+            Film local=byIdentity.get(film.id+"\n"+film.key());
+            return local!=null?local:film.bookmark();
+        }
+        if(!film.sources.isEmpty())return film;
+        Film local=byIdentity.get(film.id+"\n"+film.key());
+        if(local!=null)return local;
+        local=byKey.get(film.key());
+        // A title/year match alone cannot establish which cut is on the card.
+        return local!=null&&Source.sameCut(local.seconds,film.seconds)?local:film;
+    }
+    boolean visible(Film film){return !fixedQuality()||Quality.visible(present(film),quality(),true,System.currentTimeMillis());}
     void quality(Quality q){prefs.edit().putInt("quality",q.grade).remove("limit").apply();}
     long position(Film f){return prefs.getLong("ms/"+f.key(),0);}
     int edition(Film f){return prefs.getInt("cut/"+f.key(),0);}

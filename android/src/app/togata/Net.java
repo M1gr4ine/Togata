@@ -31,7 +31,7 @@ final class Net {
         }).build();
     static final OkHttpClient client=transport.newBuilder()
         .addInterceptor(chain->{
-            Request req=chain.request().newBuilder().header("User-Agent","Togata/1.5.0 (Android; https://github.com/M1gr4ine/Togata)").build();
+            Request req=chain.request().newBuilder().header("User-Agent","Togata/1.5.1 (Android; https://github.com/M1gr4ine/Togata)").build();
             for(int redirect=0;redirect<=5;redirect++){
                 checkActive();
                 if(!req.method().equals("GET")||!safe(req.url()))throw new IOException("不是公开 HTTPS 地址");

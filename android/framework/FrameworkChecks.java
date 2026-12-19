@@ -38,7 +38,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.5.0",pkg.versionName);assertEquals(9,pkg.versionCode);
+        assertEquals("1.5.1",pkg.versionName);assertEquals(10,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));
@@ -86,6 +86,103 @@ public class FrameworkChecks {
             }
         }
         return null;
+    }
+    @Test public void fixedQualityFiltersAndBadges()throws Exception{
+        prefs.edit().putBoolean("sourcesChosen",true).putBoolean("online",false).commit();
+        ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class);
+        MainActivity a=c.create().start().resume().get();
+        try{
+            Film multi=a.catalog.stream().filter(f->Quality.available(f,System.currentTimeMillis()).containsAll(Arrays.asList(2160,1080))).findFirst().orElseThrow(AssertionError::new);
+            Film hd=a.catalog.stream().filter(f->Quality.visible(f,Quality.HD,true,System.currentTimeMillis())&&!Quality.visible(f,Quality.UHD,true,System.currentTimeMillis())).findFirst().orElseThrow(AssertionError::new);
+            a.library.toggle(multi);a.library.toggle(hd);
+            assertEquals(2,a.library.list(true).size());
+            TextView quick=qualityLabel(a.hero);assertNotNull(quick);assertTrue(quick.performClick());
+            android.app.Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            TextView choice=named(dialog.getWindow().getDecorView(),"4K");assertNotNull(choice);
+            assertTrue(((View)choice.getParent()).performClick());
+            assertTrue(a.library.fixedQuality());assertEquals(Quality.UHD,a.library.quality());
+            Film uncertain=new Film(new JSONObject(multi.bookmark().data.toString())
+                .put("id","web:unknown").put("pending",true).put("durationSeconds",0));
+            assertFalse(a.library.visible(uncertain));
+            Film otherCut=new Film(new JSONObject(uncertain.data.toString()).put("durationSeconds",multi.seconds+1000));
+            assertFalse(a.library.visible(otherCut));
+            Film same=new Film(new JSONObject(uncertain.data.toString()).put("durationSeconds",multi.seconds));
+            assertTrue(a.library.visible(same));
+            Film nasa=a.nasaCatalog.get(0);a.catalog.add(nasa);a.library.reindex();
+            a.library.toggle(nasa);a.library.watched(nasa);
+            assertTrue(a.library.visible(a.library.favorites.get(nasa.key())));
+            a.catalog.remove(nasa);a.library.reindex();
+            assertTrue(a.library.saved(nasa));assertTrue(a.library.recent.containsKey(nasa.key()));
+            assertFalse(a.library.visible(a.library.favorites.get(nasa.key())));
+            assertFalse(a.library.visible(a.library.recent.get(nasa.key())));
+            assertTrue(Quality.available(a.library.present(a.library.recent.get(nasa.key())),System.currentTimeMillis()).isEmpty());
+            a.library.toggle(nasa);a.library.recent.remove(nasa.key());
+            a.discovery.qualityMenu();
+            android.app.Dialog gradeSheet=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            TextView nextGrade=named(gradeSheet.getWindow().getDecorView(),"2K · 1440p");
+            assertNotNull(nextGrade);assertNotNull(named(gradeSheet.getWindow().getDecorView(),a.discovery.byQuality.get(Quality.QHD).size()+" 部"));
+            assertTrue(((View)nextGrade.getParent()).performClick());
+            assertTrue(a.library.fixedQuality());assertEquals(Quality.QHD,a.library.quality());
+            org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss();
+            a.fixedQuality(Quality.UHD);
+            a.show(4);
+            assertNotNull(a.discovery.locked);
+            assertEquals(a.discovery.byQuality.get(Quality.UHD).size(),a.discovery.locked.map.size());
+            assertTrue(a.discovery.locked.map.values().stream().allMatch(a.library::visible));
+            assertNotNull(named(a.items,"只看 4K"));
+            assertNotNull(named(a.items,a.discovery.byQuality.get(Quality.UHD).get(0).title));
+            assertNotNull(named(a.items,"取消"));assertNotNull(named(a.items,"搜索"));
+            a.discovery.rebuildShelves();
+            TextView filter=named(a.items,"筛选");assertNotNull(filter);assertTrue(filter.performClick());
+            android.app.Dialog filterSheet=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            View cc=named(filterSheet.getWindow().getDecorView(),"随片字幕");
+            assertNotNull(cc);
+            long visibleCc=a.discovery.shelves.captions.stream().filter(a.library::visible).count();
+            assertNotNull(named((View)cc.getParent(),visibleCc+" 部"));
+            filterSheet.dismiss();
+            assertTrue(named(a.items,"取消").performClick());assertFalse(a.library.fixedQuality());
+            assertNull(a.discovery.locked);
+            a.fixedQuality(Quality.UHD);
+            JSONArray manySources=new JSONArray();
+            for(int[] size:new int[][]{{7680,4320},{3840,2160},{2560,1440},{1920,1080},{1280,720},{854,480}})
+                manySources.put(new JSONObject().put("url","https://example.org/"+size[1]+".mp4")
+                    .put("width",size[0]).put("height",size[1]).put("durationSeconds",600));
+            Film many=new Film(new JSONObject().put("id","fixture:many").put("title","全部画质").put("year",2020)
+                .put("durationSeconds",600).put("sources",manySources));
+            assertFalse(a.spotlights.isEmpty());assertTrue(a.spotlights.stream().allMatch(a.library::visible));
+            assertEquals(2,a.library.list(true).size());
+            a.show(1);assertNotNull(named(a.items,multi.title));assertNull(named(a.items,hd.title));
+            a.enterSearch();a.field.setText(hd.title);a.search();
+            assertTrue(a.results.values().stream().noneMatch(f->f.key().equals(hd.key())));
+            a.field.setText(multi.title);a.search();
+            assertTrue(a.results.values().stream().anyMatch(f->f.key().equals(multi.key())));
+            android.widget.FrameLayout cover=a.poster(multi);
+            assertNotNull(named(cover,"4K"));assertNotNull(named(cover,"1080p"));
+            assertTrue(cover.getChildAt(cover.getChildCount()-1).getContentDescription().toString().contains("4K"));
+            for(Design look:Design.values()){
+                a.setDesign(look);a.show(0);
+                assertFalse(a.spotlights.isEmpty());assertTrue(a.spotlights.stream().allMatch(a.library::visible));
+                cover=a.poster(many);
+                for(int width:new int[]{64,75,120}){
+                    int w=a.dp(width),h=a.dp(Math.round(width*1.4f));
+                    cover.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
+                    cover.layout(0,0,w,h);
+                    View labels=cover.getChildAt(cover.getChildCount()-1);
+                    assertTrue(labels.getRight()<=cover.getWidth()&&labels.getBottom()<=cover.getHeight());
+                    ViewGroup wrap=(ViewGroup)labels;
+                    assertEquals(6,wrap.getChildCount());
+                    for(int i=0;i<wrap.getChildCount();i++){
+                        TextView tag=(TextView)wrap.getChildAt(i);
+                        assertTrue(tag.getRight()<=wrap.getWidth()&&tag.getBottom()<=wrap.getHeight());
+                        assertTrue(tag.getPaint().measureText(tag.getText().toString())+tag.getCompoundPaddingLeft()+tag.getCompoundPaddingRight()<=tag.getWidth()+1);
+                        assertEquals(0,tag.getLayout().getEllipsisCount(0));
+                    }
+                }
+            }
+            a.library.prefs.edit().remove("quality").apply();a.show(1);
+            assertNotNull(named(a.items,hd.title));
+            pass("fixed quality filters home and saved cards, preserves favorites, and shows all verified grades");
+        }finally{c.pause().stop().destroy();}
     }
     @Test public void lifecycleAndPreferences()throws Exception {
         // A new install must not contact any source until the user confirms.

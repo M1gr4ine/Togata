@@ -38,6 +38,7 @@ public final class MainActivity extends Style {
     String query="";
     private final Runnable preload=()->{
         if(foreground&&tab==0&&page==null&&discovery.curtain==null){
+            if(spotlights.isEmpty())return;
             Film f=spotlights.get(focus);
             if(f.pending())engine.release();else engine.warm(f);
         }
@@ -51,7 +52,7 @@ public final class MainActivity extends Style {
             List<Film> pool=new ArrayList<>(catalog);
             if(discovery.enabled())for(Film f:discovery.featured)if(discovery.supported(f))pool.add(f);
             pool.addAll(localIndexHits(query,9));
-            pool.removeIf(f->!terms.matches(f));
+            pool.removeIf(f->!terms.matches(f)||!library.visible(f));
             pool.sort(Comparator.comparingInt(terms::rank));
             for(Film f:pool){if(results.size()>=9)break;results.putIfAbsent(f.key(),f);}
         }
@@ -170,6 +171,7 @@ public final class MainActivity extends Style {
             }
         }
         providers=active;
+        library.reindex();
     }
     void chooseSources(){chooseSources(null);}
     private Set<String> recommendedSources(){
@@ -388,9 +390,9 @@ public final class MainActivity extends Style {
     }
     private void pickQuality(){
         Sheet s=new Sheet(this,"播放画质");
-        s.row("按画质找片","仅本次",discovery::qualityMenu);
+        s.row("按画质找片",library.fixedQuality()?"切换画质":"仅本次",discovery::qualityMenu);
         rule(s.content,20);
-        s.body("默认优先 1080p。下方选项会保存为播放偏好。");
+        s.body("默认优先 1080p。选择固定画质后，只显示有该画质的影片。");
         for(Quality q:Quality.values()){
             boolean current=library.quality()==q&&(q==Quality.AUTO||library.fixedQuality());
             String label=q==Quality.AUTO?"自动 · 最高可用":q==Quality.QHD?"2K · 1440p":q.label;
@@ -400,14 +402,25 @@ public final class MainActivity extends Style {
         }
         rule(s.content,20);
         s.row("1080p 优先",!library.fixedQuality()&&library.quality()==Quality.HD?"默认 · 已选":"默认",()->{
-            library.prefs.edit().remove("quality").remove("limit").apply();qualityChanged();
+            clearQuality();
         });
         s.show();
     }
     private void qualityChanged(){
         engine.release();
-        if(tab==0)spotlight();else notice("播放画质 · "+qualityLabel());
+        cancelSearch();
+        discovery.resetQualityFilters();
+        if(tab==3){
+            if(field!=null&&!field.getText().toString().trim().isEmpty())search();
+            else drawResults();
+        }else show(tab);
     }
+    void fixedQuality(Quality grade){
+        library.quality(grade);
+        qualityChanged();
+    }
+    void clearQuality(){library.prefs.edit().remove("quality").remove("limit").apply();qualityChanged();}
+    void choosePlaybackQuality(){pickQuality();}
     private void options(){
         boolean warm=library.prefs.getBoolean("warm",true),web=selectedCount>0;
         Sheet sheet=new Sheet(this,"放映设置");
@@ -456,8 +469,8 @@ public final class MainActivity extends Style {
     private void selectHighlights(){
         spotlights.clear();
         for(String id:new String[]{"charge","spring","sprite-fright","dailydweebs","big-buck-bunny","sintel"})
-            for(Film f:catalog)if(f.id.equals(id))spotlights.add(f);
-        if(discovery.enabled()){
+            for(Film f:catalog)if(f.id.equals(id)&&library.visible(f))spotlights.add(f);
+        if(discovery.enabled()&&!library.fixedQuality()){
             int slot=0;
             for(Film f:discovery.featured){
                 if(!discovery.supported(f))continue;
@@ -466,7 +479,8 @@ public final class MainActivity extends Style {
                 if(++slot==4)break;
             }
         }
-        focus=Math.floorMod(focus,spotlights.size());
+        if(spotlights.isEmpty())for(Film f:catalog)if(library.visible(f)){spotlights.add(f);if(spotlights.size()==6)break;}
+        focus=spotlights.isEmpty()?0:Math.floorMod(focus,spotlights.size());
     }
     private void home(){
         selectHighlights();
@@ -475,15 +489,18 @@ public final class MainActivity extends Style {
         FrameLayout outer=add(items,frame(),F,LayoutSpec.hero(width(),height()));
         hero=put(outer,frame(),F,F,MID,inset,0,inset,0);
         hero.setBackground(shape(BLACK,material?28:0));hero.setClipToOutline(true);
-        spotlight();
-        List<Film> more=library.list(false).stream().filter(f->library.position(f)>0).limit(9).collect(Collectors.toList());
+        if(spotlights.isEmpty()){
+            TextView empty=put(hero,pad(text("当前画质暂无影片，点此切换画质",16,WHITE,true),16,0,16,0),F,F,MID);
+            empty.setGravity(MID);tap(empty,this::pickQuality);
+        }else spotlight();
+        List<Film> more=library.list(false).stream().map(library::present).filter(library::visible).filter(f->library.position(f)>0).limit(9).collect(Collectors.toList());
         if(!more.isEmpty())shelf("接着看",more,true);
         if(discovery.enabled()&&!discovery.featured.isEmpty()){
-            List<Film> available=discovery.featured.stream().filter(discovery::supported).limit(16).collect(Collectors.toList());
+            List<Film> available=discovery.featured.stream().filter(discovery::supported).filter(library::visible).limit(16).collect(Collectors.toList());
             if(!available.isEmpty())shelf("长片选集",available,false);
         }else discovery.homeFeed();
-        List<Film> shorts=catalog.stream().filter(f->!f.classic()).collect(Collectors.toList());
-        List<Film> classics=catalog.stream().filter(Film::classic).collect(Collectors.toList());
+        List<Film> shorts=catalog.stream().filter(library::visible).filter(f->!f.classic()).collect(Collectors.toList());
+        List<Film> classics=catalog.stream().filter(library::visible).filter(Film::classic).collect(Collectors.toList());
         List<Film> chinese=new ArrayList<>(),world=new ArrayList<>();
         for(Film f:classics)(f.title.matches("小城之春|马路天使|铁扇公主|夜半歌声|十字街头|我这一辈子|白毛女|大路|恋爱与义务|红侠|渔光曲")?chinese:world).add(f);
         shelf("精选短片",shorts,false);shelf("华语经典",chinese,true);shelf("世界电影",world,true);
@@ -515,6 +532,7 @@ public final class MainActivity extends Style {
         LinearLayout info=put(hero,col(),F,W,BOTTOM,inset,0,inset,material?16:9);
         if(posterAllowed(f,f.backdrop))photo(bg,f.backdrop,1280);
         bg.setAlpha(.46f);bg.animate().alpha(1).setDuration(200).start();
+        qualityBadges(hero,f);
         if(!f.alt.isEmpty()&&!f.alt.equals(f.title)&&height()>=610){
             TextView alt=add(info,single(f.alt,15,0xffede9e2,false),F,W);
             original(alt,13);gap(info,3);
@@ -528,7 +546,7 @@ public final class MainActivity extends Style {
         LinearLayout summary=add(info,row(),F,48);
         add(summary,single(metadata,13,0xffeeeae5,false),0,F,1);
         gap(summary,6);
-        TextView quality=add(summary,iconText("down","画质 "+library.quality().label,WHITE,13,true,this::pickQuality),102,48);
+        TextView quality=add(summary,iconText("down",library.fixedQuality()?"只看 "+library.quality().label:"画质 "+library.quality().label,WHITE,13,true,this::pickQuality),102,48);
         quality.setContentDescription("播放画质，"+qualityLabel());
         quality.setTooltipText("选择播放画质");Transport.fit(quality,10,13);
         gap(info,4);
@@ -565,7 +583,7 @@ public final class MainActivity extends Style {
         LinearLayout card=add(row,tap(col(),()->open(f)),w,W);
         FrameLayout pic=add(card,frame(),F,h);
         if(!wide||!posterAllowed(f,f.backdrop))put(pic,poster(f),F,F,MID);
-        else put(pic,picture(f.backdrop,530,design.radius),F,F,MID);
+        else {put(pic,picture(f.backdrop,530,design.radius),F,F,MID);qualityBadges(pic,f);}
         card.setOnLongClickListener(v->{mark(f);return true;});
         long pos=library.position(f);
         if(pos>0&&f.seconds>0){
@@ -574,7 +592,7 @@ public final class MainActivity extends Style {
         }
         gap(card,9);add(card,display(single(f.title,material?14:15,PAPER,true)),F,W);
         String badge=f.badge();
-        String label=pos>0?time(pos):badge.equals("离线")||badge.endsWith("K")||wide&&badge.contains("×")?badge:"";
+        String label=pos>0?time(pos):badge.equals("离线")?"离线":"";
         String meta=Film.join(""+f.year,label,f.soundHint());
         gap(card,4);add(card,figure(single(meta,12,DIM,false)),F,W);
         card.setContentDescription(Film.join(f.title,meta,"播放"));
@@ -630,17 +648,55 @@ public final class MainActivity extends Style {
             ImageView im=put(box,new ImageView(this),F,F,MID);
             im.setScaleType(ImageView.ScaleType.CENTER_CROP);photo(im,f.poster,480);
         }
+        qualityBadges(box,f);
         return box;
     }
+    void qualityBadges(FrameLayout box,Film film){
+        List<Integer> grades=Quality.available(library.present(film),System.currentTimeMillis());
+        if(grades.isEmpty())return;
+        GradeBadges badges=put(box,new GradeBadges(),W,W,TOP|LEFT,6,6,6,0);
+        badges.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        List<String> labels=new ArrayList<>();
+        for(int value:grades){
+            String label=Quality.gradeLabel(value);labels.add(label);
+            boolean active=library.fixedQuality()&&library.quality().grade==value;
+            TextView badge=pad(single(label,10,WHITE,true),4,1,4,1);
+            badge.setBackground(shape(active?RED:0xc9000000,5));badges.addView(badge);
+        }
+        badges.setContentDescription("可用画质 "+String.join("、",labels));
+    }
+    private final class GradeBadges extends ViewGroup {
+        GradeBadges(){super(MainActivity.this);}
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            int available=MeasureSpec.getSize(widthSpec),x=0,y=0,line=0,used=0,gap=dp(2);
+            for(int i=0;i<getChildCount();i++){
+                View child=getChildAt(i);
+                child.measure(MeasureSpec.makeMeasureSpec(available,MeasureSpec.AT_MOST),MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED));
+                int w=child.getMeasuredWidth(),h=child.getMeasuredHeight();
+                if(x>0&&x+w>available){y+=line+gap;x=0;line=0;}
+                used=Math.max(used,x+w);x+=w+gap;line=Math.max(line,h);
+            }
+            setMeasuredDimension(resolveSize(used,widthSpec),resolveSize(y+line,heightSpec));
+        }
+        @Override protected void onLayout(boolean changed,int left,int top,int right,int bottom){
+            int x=0,y=0,line=0,gap=dp(2),available=right-left;
+            for(int i=0;i<getChildCount();i++){
+                View child=getChildAt(i);int w=child.getMeasuredWidth(),h=child.getMeasuredHeight();
+                if(x>0&&x+w>available){y+=line+gap;x=0;line=0;}
+                child.layout(x,y,x+w,y+h);x+=w+gap;line=Math.max(line,h);
+            }
+        }
+    }
     private void collection(){
-        List<Film> list=library.list(tab==1);
+        List<Film> list=library.list(tab==1).stream().map(library::present).filter(library::visible).collect(Collectors.toList());
         int inset=margin();
         if(list.isEmpty()){
             gap(items,Math.min(98,height()/9));
-            TextView title=add(items,pad(heading(tab==1?"还没有想看的电影":"还没有播放记录",22),inset,0,inset,0),F,W);
+            TextView title=add(items,pad(heading(library.fixedQuality()?"当前画质没有影片":tab==1?"还没有想看的电影":"还没有播放记录",22),inset,0,inset,0),F,W);
             add(items,pad(text(tab==1?"长按海报，把电影留到下次。":"看过的电影和进度会留在这里。",15,DIM,false),inset,12,inset,16),F,W);
             LinearLayout actions=add(items,pad(row(),inset,0,inset,0),F,W);
             add(actions,iconText("next","去找电影",RED,15,true,this::enterSearch),W,48);
+            if(library.fixedQuality())add(actions,iconText("down","切换画质",RED,15,true,this::pickQuality),W,48);
             return;
         }
         add(items,pad(figure(single(list.size()+" 部电影",14,DIM,false)),inset,4,inset,16),F,W);
@@ -662,7 +718,7 @@ public final class MainActivity extends Style {
         if(!f.director.isEmpty()){gap(meta,4);add(meta,single(f.director,12,DIM,false),F,W);}
         gap(meta,6);
         String detail=pos>0?"续播至 "+time(pos):f.pending()?"点开检查片源":
-            Film.join(f.badge(),f.soundHint(),f.sources.size()+" 路",f.subtitles.isEmpty()?"":f.subtitles.stream().anyMatch(s->Captions.rank(s.label+" "+s.data.optString("language"))<2)?"中文字幕":"CC");
+            Film.join(f.soundHint(),f.sources.size()+" 路",f.subtitles.isEmpty()?"":f.subtitles.stream().anyMatch(s->Captions.rank(s.label+" "+s.data.optString("language"))<2)?"中文字幕":"CC");
         add(meta,figure(single(detail,12,pos>0?RED:DIM,false)),F,W);
         add(cell,favorite(f,false),48,48);
         cell.setOnLongClickListener(v->{mark(f);if(tab!=1){if(tab==3)drawResults();else show(tab);}return true;});
@@ -696,10 +752,10 @@ public final class MainActivity extends Style {
         keyboard(false);cancelSearch();query=q;drafting=searchPaused=false;MovieQuery terms=new MovieQuery(q);
         done=failed=0;online=library.prefs.getBoolean("online",true)?providers.length():0;
         results.clear();body.scrollTo(0,0);
-        for(Film f:catalog)if(terms.matches(f))results.put(f.key(),f);
+        for(Film f:catalog)if(terms.matches(f)&&library.visible(f))results.put(f.key(),f);
         if(online>0)for(Film f:discovery.featured)
-            if(discovery.supported(f)&&terms.matches(f)&&f.exact(terms.norm))results.putIfAbsent(f.key(),f);
-        if(online>0)for(Film f:localIndexHits(q,24))results.putIfAbsent(f.key(),f);
+            if(discovery.supported(f)&&terms.matches(f)&&f.exact(terms.norm)&&library.visible(f))results.putIfAbsent(f.key(),f);
+        if(online>0)for(Film f:localIndexHits(q,24))if(library.visible(f))results.putIfAbsent(f.key(),f);
         final String lookup=discovery.queryTitle(terms,q);
         final Quality wanted=library.quality();
         drawResults();
@@ -726,9 +782,9 @@ public final class MainActivity extends Style {
         if(query.isEmpty()){
             status.setText("从这些电影开始");
             List<Film> picks=new ArrayList<>();
-            if(discovery.enabled())picks.addAll(discovery.featured.stream().filter(discovery::supported).limit(3).collect(Collectors.toList()));
+            if(discovery.enabled())picks.addAll(discovery.featured.stream().filter(discovery::supported).filter(library::visible).limit(3).collect(Collectors.toList()));
             for(String name:new String[]{"小城之春","充能","精灵惊魂","迪克西的日常","将军号","辛特尔"})
-                for(Film f:catalog)if(f.title.equals(name))picks.add(f);
+                for(Film f:catalog)if(f.title.equals(name)&&library.visible(f))picks.add(f);
             int cols=Math.min(5,LayoutSpec.columns(width())),limit=Math.min(picks.size(),cols*2);
             int gap=LayoutSpec.gutter(width()),w=Math.min(160,(width()-2*margin()-(cols-1)*gap-2)/cols);
             LinearLayout strip=null;
@@ -744,15 +800,19 @@ public final class MainActivity extends Style {
         }
         MovieQuery terms=new MovieQuery(query);
         String note=searchPaused?"搜索已暂停，点搜索重试":online==0?"随附片库":done<online?"正在检查线路  "+done+" / "+online:failed>0?failed+" 个站点未响应":"已查 "+done+" 个站点";
-        status.setText(drafting?(discovery.enabled()?"本地匹配  ·  点搜索查更多电影":"本地匹配"):Film.join(results.size()+" 部",note));
+        long visibleCount=results.values().stream().filter(library::visible).count();
+        status.setText(drafting?(discovery.enabled()?"本地匹配  ·  点搜索查更多电影":"本地匹配"):Film.join(visibleCount+" 部",note));
         if(done<online){
             ProgressBar progress=add(items,new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal),F,3);
             progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(RED));
         }
-        List<Film> films=new ArrayList<>(results.values());
+        List<Film> films=results.values().stream().filter(library::visible).collect(Collectors.toList());
         films.sort(Comparator.comparingInt(terms::rank).thenComparingInt(f->-f.sources.size()).thenComparingInt(f->-f.year));
         for(Film f:films)resultRow(f);
-        if(done==online&&films.isEmpty()&&!drafting&&!searchPaused)add(items,pad(text("没有找到可以播放的电影。试试完整片名，或稍后再搜。",15,PAPER,false),17,16,17,15),F,W);
+        if(done==online&&films.isEmpty()&&!drafting&&!searchPaused){
+            add(items,pad(text(library.fixedQuality()?"没有找到当前画质的电影。试试其他画质或完整片名。":"没有找到可以播放的电影。试试完整片名，或稍后再搜。",15,PAPER,false),17,16,17,15),F,W);
+            if(library.fixedQuality())add(items,pad(iconText("down","切换画质",RED,15,true,this::pickQuality),17,0,17,0),W,48);
+        }
     }
     void open(Film f){open(f,null);}
     void open(Film f,Quality once){
