@@ -83,7 +83,7 @@ def snapshot(head):
         check(not name.lower().endswith((".dll", ".exe", ".apk", ".zip", ".aab")), "Unexpected binary in HEAD")
         if name.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg")):
             check(name.startswith("content/images/") or name == "src/Togata.App/Assets/Eri.png" or
-                  re.fullmatch(r"docs/images/(((player|quality|picker|sites)-)?(editorial|material)\.png|danmaku\.png|masthead\.svg)", name),
+                  re.fullmatch(r"docs/images/(((player|quality|picker|sites|grade)-)?(editorial|material)\.png|danmaku\.png|masthead\.svg)", name),
                   "Unreviewed image in HEAD")
     batch = io.BytesIO(git("cat-file", "--batch", data=b"".join(oid + b"\n" for _, oid in rows.values())))
     source = {}
