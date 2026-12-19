@@ -446,6 +446,30 @@
         "width": 1280,
         "codec": "H.264",
         "bytes": 153020278
+      },
+      {
+        "url": "https://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_2160p_60fps_normal.mp4",
+        "label": "Sunflower 官方 · 4K 60fps",
+        "width": 3840,
+        "height": 2160,
+        "codec": "H.264",
+        "bytes": 673223862,
+        "audioCodec": "MP3 / AC-3",
+        "fps": 60,
+        "bitDepth": 8,
+        "durationSeconds": 635
+      },
+      {
+        "url": "https://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_native_60fps_normal.mp4",
+        "label": "Sunflower 官方 · 4000 宽 60fps",
+        "width": 4000,
+        "height": 2250,
+        "codec": "H.264",
+        "bytes": 831871244,
+        "audioCodec": "MP3 / AC-3",
+        "fps": 60,
+        "bitDepth": 8,
+        "durationSeconds": 635
       }
     ],
     "subtitles": [
@@ -660,6 +684,18 @@
         "width": 1718,
         "codec": "H.264",
         "bytes": 201297066
+      },
+      {
+        "url": "https://s3.amazonaws.com/download.opencontent.netflix.com/TechblogAssets/CosmosLaundromat/encodes/CosmosLaundromat_2048x858_24fps_SDR.mp4",
+        "label": "Netflix 官方 · SDR",
+        "width": 2048,
+        "height": 858,
+        "codec": "H.264",
+        "bytes": 491245034,
+        "audioCodec": "AAC",
+        "fps": 24,
+        "bitDepth": 8,
+        "durationSeconds": 730
       }
     ],
     "subtitles": [
@@ -1074,6 +1110,18 @@
         "audioCodec": "AAC",
         "fps": 59.94,
         "bitDepth": 8
+      },
+      {
+        "url": "https://s3.amazonaws.com/download.opencontent.netflix.com/TechblogAssets/Meridian/encodes/Meridian_3840x2160_5994fps_SDR.mp4",
+        "label": "Netflix 官方 · 4K SDR",
+        "width": 3840,
+        "height": 2160,
+        "codec": "H.264",
+        "bytes": 1299914020,
+        "audioCodec": "AAC",
+        "fps": 59.94,
+        "bitDepth": 8,
+        "durationSeconds": 719
       }
     ],
     "subtitles": [

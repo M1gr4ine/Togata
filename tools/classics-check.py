@@ -89,8 +89,8 @@ def probe(source, record, ffmpeg):
     check(video and audio and length and re.search(r"frame=\s*1\b", log), "missing audio, video or frame")
     seconds = int(length[1]) * 3600 + int(length[2]) * 60 + float(length[3])
     check(abs(seconds - duration) < 1.5 and f"{dims[0]}x{dims[1]}" in video[1], "duration or dimensions")
-    video_name = {"H.264": "h264", "H.265": "hevc", "VP9": "vp9"}[source["codec"]]
-    audio_name = {"AAC": "aac", "AC-3": "ac3", "E-AC-3": "eac3", "DTS-HD MA": "dts"}[source["audioCodec"]]
+    video_name = {"H.264": "h264", "H.265": "hevc", "VP9": "vp9", "AV1": "av1"}[source["codec"]]
+    audio_name = {"AAC": "aac", "Opus": "opus", "AC-3": "ac3", "E-AC-3": "eac3", "DTS-HD MA": "dts"}[source["audioCodec"]]
     check(video[1].startswith(video_name) and audio[1].startswith(audio_name), "unexpected codecs")
     print(f"206+206 {dims[0]}x{dims[1]} {seconds:.2f}s {video_name}/{audio_name} {url}", flush=True)
 

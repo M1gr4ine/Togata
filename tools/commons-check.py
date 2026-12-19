@@ -1,6 +1,7 @@
 """Validate the bundled Commons catalogue offline. No network or third-party modules."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import struct
@@ -362,13 +363,23 @@ def evidence(films, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, help="Also verify recorded samples, e.g. artifacts/international")
+    parser.add_argument("--added-evidence", type=Path, help="Also verify new sampled media and subtitles, e.g. artifacts")
     args = parser.parse_args()
     films = load(CONTENT / "commons.json")
-    digest, summary = validate(films)
+    spec = importlib.util.spec_from_file_location("commons_extra", Path(__file__).with_name("commons-extra-check.py"))
+    require(spec is not None and spec.loader is not None, "missing extra validation module")
+    extra_check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(extra_check)
+    old = [f for f in films if f["id"] not in extra_check.IDS]
+    added = [f for f in films if f["id"] in extra_check.IDS]
+    digest, summary = validate(old)
     if args.evidence:
-        evidence(films, args.evidence)
+        evidence(old, args.evidence)
     require(summary == EXPECTED and digest == BASELINE,
             f"reviewed set changed, observed EXPECTED={summary}, BASELINE={digest}")
+    extra_check.verify(added, old, sys.modules[__name__])
+    if args.added_evidence:
+        extra_check.evidence(added, args.added_evidence)
     print("Commons checks passed.")
 
 

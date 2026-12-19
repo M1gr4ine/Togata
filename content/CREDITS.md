@@ -227,12 +227,20 @@ Blender Foundation | studio.blender.org · CC BY-SA
 
 ## 经典电影画面
 
-[经典片清单](classics.json) 的 72 部影片来自 Internet Archive。各条的条目地址、出品信息、作者、公有领域声明和选帧时间用于追溯剧照。images/classics 下的画面取自这些版本，保留原始画幅，部分画面去掉了黑边。条目的权利声明由上传者或档案馆提供，未经逐国核实。重新使用前请核对所在地区及具体版本的权利状态。
+[经典片清单](classics.json) 的 90 部影片来自 Internet Archive。各条的条目地址、出品信息、作者、公有领域声明和选帧时间用于追溯剧照。images/classics 下的画面取自这些版本，保留原始画幅，部分画面去掉了黑边。条目的权利声明由上传者或档案馆提供，未经逐国核实。重新使用前请核对所在地区及具体版本的权利状态。
 
 ## 海外影片与补充版本
 
-- [开放影片](films.json)有 18 部短片，含 64 条网络线路与一份随包 MP4。补充的同版 WebM 来源包括 [Wikimedia Commons](https://commons.wikimedia.org/) 与 [Xiph](https://media.xiph.org/tearsofsteel/)。[逐条版本与画幅说明](https://github.com/M1gr4ine/Togata/blob/v1.4.0/docs/开放电影高清补充.md)。
-- [共享资源片单](commons.json)由 Wikidata 影片资料和 Wikimedia Commons 的文件记录整理。150 张预览帧来自各片 `website` 字段所指 File 页的 500 像素静态缩略图，使用原文件，另选帧时标注 `stillAtSeconds`。作者及版本按各片 `director` 与 `credit` 记录。公有领域标注来自平台。海外影片采用中文编辑译名，可能与发行用名不同。7 条 1080p 备用版本使用同一文件页列出的官方 WebM 转码。在线字幕保留原站链接，没有随包复制。
+- [开放影片](films.json)有 18 部短片，含 68 条网络线路与一份随包 MP4。补充的同版 WebM 来源包括 [Wikimedia Commons](https://commons.wikimedia.org/) 与 [Xiph](https://media.xiph.org/tearsofsteel/)。[逐条版本与画幅说明](https://github.com/M1gr4ine/Togata/blob/v1.5.0/docs/开放电影高清补充.md)。
+- [共享资源片单](commons.json)由 Wikidata 影片资料和 Wikimedia Commons 的文件记录整理。首批 150 张预览帧来自各片 `website` 字段所指 File 页的 500 像素静态缩略图，使用原文件，另选帧时标注 `stillAtSeconds`。作者及版本按各片 `director` 与 `credit` 记录。公有领域标注来自平台。海外影片采用中文编辑译名，可能与发行用名不同。23 条 1080p 备用版本使用同一文件页列出的官方 WebM 转码。新增 35 张缩略图的作者、文件页与许可见对应记录，含 Kuman Pictures 的《外来者》（CC BY 3.0）及其他开放许可影视作品。在线字幕保留原站链接，没有随包复制。
 - [现代作品](modern.json)的预览帧按放映画幅缩至 640 × 360。剧照对应的版本、时间、作者和原作页见清单。Tim Baumann 执导的 [Valkaama](https://www.valkaama.com/index.php?l=en&page=valkaama) 和相应剧照按 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 使用。四部科教短片及预览帧来自 NASA Goddard Space Flight Center，[媒体指引](https://www.nasa.gov/nasa-brand-center/images-and-media/)适用，NASA 未为本项目背书。音乐及其他署名作品权利各自保留。
 - Konstantin Dmitriev 编导的《莫列夫娜》和改编自 [David Revoy 漫画](https://www.peppercarrot.com/)的《小魔女与胡萝卜》由 [Morevna Project](https://morevnaproject.org/) 制作。所用画面和缩放预览帧适用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。
-- [随包的六个 SRT 文件](subtitles/modern/)对应《莫列夫娜》第 3、4 集与《小魔女与胡萝卜》第 6 集。英文来自 [Morevna Project 字幕协作团队](https://github.com/morevnaproject-org/subtitles-translation/tree/df5af1600a9fb11e30d77f8e5486e0b4bb327398/output)。Togata 使用 Mozilla 模型翻译，逐句校订简体中文并调整断行，时间码保持一致。英文和对应译稿均按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 提供。[分集来源和修改记录](https://github.com/M1gr4ine/Togata/blob/v1.4.0/docs/现代电影.md)。
+- [随包的六个 SRT 文件](subtitles/modern/)对应《莫列夫娜》第 3、4 集与《小魔女与胡萝卜》第 6 集。英文来自 [Morevna Project 字幕协作团队](https://github.com/morevnaproject-org/subtitles-translation/tree/df5af1600a9fb11e30d77f8e5486e0b4bb327398/output)。Togata 使用 Mozilla 模型翻译，逐句校订简体中文并调整断行，时间码保持一致。英文和对应译稿均按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 提供。[分集来源和修改记录](https://github.com/M1gr4ine/Togata/blob/v1.5.0/docs/现代电影.md)。
+
+
+## 1.5.0 新增来源
+
+- 《大雄兔》Sunflower 版本的 60 fps 视频来自 [Big Buck Bunny 3D](https://bbb3d.renderfarming.net/download.html)。© Blender Foundation 2008，Sunflower 版本 © Janus B. Kristensen 2013，[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。保留原版与衍生版本的制作人员署名。
+- 《子午线》《宇宙洗衣店》的备用编码取自 [Netflix Open Content](https://opencontent.netflix.com/)。影片许可和创作者以各项目原页为准，应用只提供地址。
+- [NASA 影像馆](stations/nasa.json)收录 NASA Goddard Scientific Visualization Studio 的 28 部科教短片。25 张封面按需从 NASA 读取，3 张来自 NASA 官方预览图并缩放。每条记录保留原页、节目与素材署名，详见 [NASA 媒体指引](https://www.nasa.gov/nasa-brand-center/images-and-media/)。
+- [Commons 本批作品、缩略图及更多署名](https://github.com/M1gr4ine/Togata/blob/v1.5.0/docs/海外公版.md)。档案馆新条目按各自的 `website` 和 `credit` 字段追溯，部分中文片名由本项目译写。
