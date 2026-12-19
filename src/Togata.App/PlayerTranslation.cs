@@ -5,8 +5,9 @@ namespace Togata.App;
 
 public partial class PlayerPane
 {
-    // mpv IDs, HLS payloads and translations all belong to one playback lease.
-    // An explicit request to translate, like the choice of original, survives a quality switch.
+    // Track IDs and HLS payloads belong to one playback lease. Only completed
+    // translations of byte-identical captions may follow a quality switch.
+    private FilmTranslation? _filmTranslation;
     private sealed record EnglishInput(Subtitle Source,string Path,byte[]? Data)
     {
         public Subtitle? Completed { get; set; }
@@ -109,7 +110,11 @@ public partial class PlayerPane
         var source=preview?_translatingSource:_englishTracks.Values.FirstOrDefault(t=>t.Completed==failed)?.Source;
         if (source==null) return false;
         if (preview) ClearPreview();
-        else _englishTracks[source.Url].Completed=null;
+        else
+        {
+            _englishTracks[source.Url].Completed=null;
+            _filmTranslation=null;
+        }
         _chosenSub=source;
         if (_loadedSubs.TryGetValue(source.Url,out int original)) _engine?.SelectSubtitle(original);
         InfoMessage(preview?"预览暂时不可用，翻译完成前保留英文":"译文加载失败，已恢复英文字幕");
@@ -129,6 +134,7 @@ public partial class PlayerPane
     private async Task TranslateEnglishAsync(EnglishInput input,double position,CancellationToken attempt)
     {
         var source=input.Source;
+        var translations=_filmTranslation??=new();
         var path=input.Path;
         var data=input.Data;
         var clock=Stopwatch.StartNew();
@@ -164,7 +170,7 @@ public partial class PlayerPane
                     data=new byte[(int)stream.Length];
                     await stream.ReadExactlyAsync(data,job.Token);
                 }
-                return await LocalTranslation.TranslateAsync(data,position,job.Token,async preview=>
+                return await translations.TranslateAsync(data,position,job.Token,async preview=>
                 {
                     if(!job.IsCancellationRequested)await Dispatcher.InvokeAsync(()=>Apply(preview,false));
                 });

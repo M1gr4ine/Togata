@@ -11,6 +11,7 @@ internal static class QualityRun
     public static async Task<int> Test(string name,int target,string[] options)
     {
         var list=Catalog.Load("content");
+        if(options.Contains("--nasa")) list.AddRange(Catalog.ReadNasa("content"));
         var film=list.Single(f=>f.Id==name||f.Title==name);
         var mode=QualityPolicy.Choices.Single(q=>q.Target()==target);
         var sources=MovieSource.RankFor(film.Sources,mode).Where(s=>mode.Matches(s)&&!s.Local&&!s.IsHls).ToArray();
@@ -48,6 +49,12 @@ internal static class QualityRun
         }
         var watch=Stopwatch.StartNew();
         string operation="open";
+        byte[]? translatedTrack=null;
+        var translations=new FilmTranslation();
+        byte[]? englishBytes=null;
+        TimedCaptions? translatedCues=null;
+        TimedCaptions? englishCues=null;
+        string? englishPath=null;
         try
         {
             player.Load(stream?.Url??src.Url,0,true);
@@ -67,6 +74,18 @@ internal static class QualityRun
                 if (track.Encoding=="windows-1252") original=System.Text.Encoding.Convert(
                     System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)!,System.Text.Encoding.UTF8,original);
                 var cues=TimedCaptions.Parse(original);
+                englishBytes=original;
+                englishCues=cues;
+                if(options.Contains("--cc-follow"))
+                {
+                    var folder=Path.GetFullPath(Path.Combine("artifacts","online-cc"));
+                    Directory.CreateDirectory(folder);
+                    var extension=new Uri(track.Url).AbsolutePath.EndsWith(".srt",StringComparison.OrdinalIgnoreCase)?".srt":".vtt";
+                    englishPath=Path.Combine(folder,Links.Hash(film.Id+track.Url)+extension);
+                    await File.WriteAllBytesAsync(englishPath,original,ct);
+                    player.AddSubtitle(englishPath);
+                    await Until(()=>player.State.Tracks.Any(t=>t.Type=="sub" && t.IsExternal && t.IsSelected));
+                }
                 int count=0;
                 async Task Add(byte[] bytes)
                 {
@@ -77,13 +96,14 @@ internal static class QualityRun
                     count++;
                 }
                 var sw=Stopwatch.StartNew();
-                var converted=await LocalTranslation.TranslateAsync(original,0,ct,async data=>
+                var converted=await translations.TranslateAsync(original,0,ct,async data=>
                 {
                     await Add(data);
                     Console.WriteLine($"first machine track {sw.ElapsedMilliseconds}ms");
                 });
                 await Add(converted);
                 var done=TimedCaptions.Parse(converted);
+                translatedTrack=converted;translatedCues=done;
                 if (cues.Cues.Count!=done.Cues.Count || !cues.Cues.Zip(done.Cues).All(x=>
                     x.First.Start==x.Second.Start && x.First.End==x.Second.End)) throw new InvalidDataException();
                 Console.WriteLine($"translated {done.Cues.Count} cues, {count} machine tracks, timing verified, {sw.ElapsedMilliseconds}ms");
@@ -129,12 +149,72 @@ internal static class QualityRun
                 player.Load(address,at,true);
                 var t=await changed.Task.WaitAsync(TimeSpan.FromSeconds(26),ct);
                 await Until(()=>player.State.Source==address && player.State.Width>0 && player.State.Duration>0);
+                Console.WriteLine($"switch initial pos={player.State.Position:F3}s");
+                if(at>0)
+                {
+                    var wait=Stopwatch.StartNew();
+                    while(Math.Abs(player.State.Position-at)>.55 && wait.ElapsedMilliseconds<12000)
+                    {
+                        await Task.Delay(100,ct);
+                    }
+                    Console.WriteLine($"switch settle={wait.ElapsedMilliseconds}ms pos={player.State.Position:F3}s");
+                }
                 var frame=player.State;
                 double delta=Math.Abs(at-frame.Position);
                 Console.WriteLine($"switched={desired.Title()} actual={frame.Width}x{frame.Height} at={at:F2}s restart={t.RestartMs:F1}ms error={delta*1000:F1}ms paused={frame.IsPaused}");
                 if (frame.Width!=next.Width || frame.Height!=next.Height || !frame.IsPaused ||
                     delta>.55 || !QualityPolicy.SameRendition(next.DurationSeconds,(int)Math.Round(frame.Duration)) ||
                     other?.IsFaulted==true) throw new InvalidDataException("Switch lost time, pause state, dimensions or cut");
+                if(options.Contains("--cc-follow"))
+                {
+                    operation="captions after switch";
+                    if(englishPath==null || englishBytes==null || englishCues==null || translatedCues==null || translatedTrack==null)
+                        throw new InvalidOperationException("--cc-follow requires --cc");
+                    var before=frame.Tracks.Where(t=>t.Type=="sub").ToArray();
+                    Console.WriteLine($"after switch embedded={before.Count(t=>!t.IsExternal)} external={before.Count(t=>t.IsExternal)}");
+                    if(before.Any(t=>t.IsExternal)) throw new InvalidDataException("Previous file's external subtitle remained");
+                    player.AddSubtitle(englishPath);
+                    await Until(()=>player.State.Tracks.Any(t=>t.Type=="sub" && t.IsExternal && t.IsSelected));
+                    var cue=translatedCues.Cues.Where(c=>c.Start>10000 && c.End-c.Start>=1600)
+                        .OrderBy(c=>Math.Abs(c.Start-at*1000)).First();
+                    var english=englishCues.Cues.Single(c=>c.Start==cue.Start && c.End==cue.End);
+                    double midpoint=(cue.Start+cue.End)/2000.0;
+                    player.Seek(midpoint,exact:true);
+                    await Until(()=>Math.Abs(player.State.Position-midpoint)<.6);
+                    static string Compact(string text)=>string.Concat(text.Where(ch=>!char.IsWhiteSpace(ch)));
+                    async Task<bool> HasCue(string expected)
+                    {
+                        var sw=Stopwatch.StartNew();
+                        while(sw.ElapsedMilliseconds<4000)
+                        {
+                            if(Compact(await player.ReadSubtitleAsync(ct)).Contains(Compact(expected),StringComparison.Ordinal))return true;
+                            await Task.Delay(50,ct);
+                        }
+                        return false;
+                    }
+                    if(!await HasCue(english.Text)) throw new InvalidDataException("English subtitle text mismatch");
+                    Console.WriteLine("English external track reloaded, selected, and matches cue text");
+                    async Task AddTranslated(byte[] data)
+                    {
+                        int count=player.State.Tracks.Count(t=>t.Type=="sub" && t.IsExternal);
+                        player.AddWebVtt(data);
+                        await Until(()=>player.State.Tracks.Count(t=>t.Type=="sub" && t.IsExternal)>count &&
+                            player.State.Tracks.Any(t=>t.Type=="sub" && t.IsExternal && t.IsSelected));
+                    }
+                    var reuse=Stopwatch.StartNew();
+                    var again=await translations.TranslateAsync(englishBytes,player.State.Position,ct,
+                        _=>throw new InvalidDataException("Repeated preview after a quality switch"));
+                    if(!translatedTrack.AsSpan().SequenceEqual(again)) throw new InvalidDataException("Changed CC");
+                    Console.WriteLine($"completed CC available after {reuse.Elapsed.TotalMilliseconds:F2}ms");
+                    await AddTranslated(again);
+                    var againCues=TimedCaptions.Parse(again);
+                    cue=againCues.Cues.Single(c=>c.Start==cue.Start && c.End==cue.End);
+                    var selected=player.State.Tracks.Single(t=>t.Type=="sub" && t.IsSelected);
+                    if(!await HasCue(cue.Text) || player.State.Tracks.Single(t=>t.Type=="sub" && t.IsSelected).Id!=selected.Id ||
+                        !player.State.IsPaused || player.State.Position*1000<cue.Start || player.State.Position*1000>cue.End)
+                        throw new InvalidDataException("Translated track not visible at its cue time");
+                    Console.WriteLine($"translated selected={selected.IsSelected} external={selected.IsExternal} cue={cue.Start}-{cue.End}ms pos={player.State.Position:F3}s text-matches=true");
+                }
                 player.Stop();
             }
             Console.WriteLine($"PASS headless decoder · {(relay?warm?"preheated":"cold relay":"direct")}");
@@ -147,4 +227,5 @@ internal static class QualityRun
         }
         finally {player.Stop();}
     }
+
 }

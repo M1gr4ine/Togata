@@ -92,7 +92,7 @@ public sealed class ProgressiveStream : IDisposable
                 await SendAsync(stream, "502 Bad Gateway", 0, "", token).ConfigureAwait(false);
                 return;
             }
-            if (ifRange != null && ifRange != Entry.ETag.ToString()) range = null;
+            if (ifRange != null && ifRange != Entry.Version.ToString()) range = null;
             long total = Entry.Total;
             if (!Bounds(total, range, out long start, out long end))
             {
@@ -101,7 +101,8 @@ public sealed class ProgressiveStream : IDisposable
                 return;
             }
             string partial = range == null ? "" : $"Content-Range: bytes {start}-{end}/{total}\r\n";
-            string headers = $"Accept-Ranges: bytes\r\nContent-Type: {Entry.Mime}\r\nETag: {Entry.ETag}\r\n{partial}";
+            string validator = Entry.Version.EntityTag!=null ? "ETag" : "Last-Modified";
+            string headers = $"Accept-Ranges: bytes\r\nContent-Type: {Entry.Mime}\r\n{validator}: {Entry.Version}\r\n{partial}";
             string status = range == null ? "200 OK" : "206 Partial Content";
             if (head)
             {

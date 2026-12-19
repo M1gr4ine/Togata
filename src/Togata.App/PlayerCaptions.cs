@@ -60,6 +60,7 @@ public partial class PlayerPane
     private void ResetCaptions()
     {
         StopTranslating(true);
+        _filmTranslation=null;
         _manualTranslation=false;
         ++_captionRequest;
         CancelCaptionRead();

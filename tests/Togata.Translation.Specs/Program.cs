@@ -35,7 +35,8 @@ var finished=TimedCaptions.Parse(await LocalTranslation.TranslateAsync(fixture,0
 Assert(finished.Cues.Count==2 && Chinese(finished.Cues[0].Text) && finished.Cues[1].Start==3000,"native model timing");
 var many=Bytes(string.Concat(Enumerable.Range(0,180).Select(j=>$"00:{j/60:00}:{j%60:00}.000 --> 00:{j/60:00}:{j%60:00}.900\nGood morning.\n\n")));
 int previews=0;
-var result=TimedCaptions.Parse(await LocalTranslation.TranslateAsync(many,100,default,p=>
+var session=new FilmTranslation();
+var result=TimedCaptions.Parse(await session.TranslateAsync(many,100,default,p=>
 {
     previews++;
     var partial=TimedCaptions.Parse(p);
@@ -43,6 +44,19 @@ var result=TimedCaptions.Parse(await LocalTranslation.TranslateAsync(many,100,de
     return Task.CompletedTask;
 }));
 Assert(previews==1 && result.Cues.All(c=>Chinese(c.Text)),"one preview then all cues");
+var reused=await session.TranslateAsync(many.ToArray(),30,default,_=>throw new InvalidDataException("repeated preview"));
+Assert(TimedCaptions.Parse(reused).Cues.SequenceEqual(result.Cues),"quality switch reuses exact completed CC");
+reused[0]=0;
+Assert((await session.TranslateAsync(many,0,default))[0]!=0,"a consumer cannot mutate a cached track");
+var changed=Bytes(Encoding.UTF8.GetString(many).Replace(".900\n",".850\n"));
+var retimed=await session.TranslateAsync(changed,0,default,_=>{previews++;return Task.CompletedTask;});
+Assert(previews==2 && TimedCaptions.Parse(retimed).Cues[0].End==850,"a timing edit invalidates the translated track");
+try
+{
+    await session.TranslateAsync(changed,0,new CancellationToken(true));
+    throw new Exception("cancelled cache hit returned");
+}
+catch(OperationCanceledException){ n++; }
 using var cancel=new CancellationTokenSource();
 try
 {

@@ -202,7 +202,7 @@ public partial class PlayerPane : UserControl
                 _transport="HLS";
                 pending.Faulted+=()=>TransportError(v);
             }
-            else if (!direct && !route.Local && route.Provider is ("Studio" or "Classics") &&
+            else if (!direct && !route.Local && Catalog.AllowsCache(route) &&
                 (_progressive=_desk.Mp4.TryOpenForPlayback(route.Url,
                     allowColdStart:Uri.TryCreate(route.Url,UriKind.Absolute,out var upstream) &&
                     upstream.Host is "assets.science.nasa.gov" or "svs.gsfc.nasa.gov"))!=null)
@@ -500,6 +500,7 @@ public partial class PlayerPane : UserControl
         _playing=false;
         _tick.Stop();
         ReleaseRoute();
+        _filmTranslation=null;
         _source=null;
         Standby.Source=null;
         Feedback.Visibility=Visibility.Collapsed;

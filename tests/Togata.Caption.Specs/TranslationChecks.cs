@@ -14,9 +14,9 @@ namespace Togata.Translation
             public readonly TaskCompletionSource<byte[]> Reply=new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         internal static readonly Channel<Call> Calls=Channel.CreateUnbounded<Call>();
-        public static Task<byte[]> TranslateAsync(byte[] data,double position,CancellationToken token,Func<byte[],Task> preview)
+        public static Task<byte[]> TranslateAsync(byte[] data,double position,CancellationToken token,Func<byte[],Task>? preview)
         {
-            var call=new Call(data,token,preview);
+            var call=new Call(data,token,preview??(_=>Task.CompletedTask));
             Calls.Writer.TryWrite(call);
             return call.Reply.Task;
         }
@@ -119,6 +119,23 @@ namespace Togata.App
             p.StopTranslating(true);p._version++;p._loadedSubs.Clear();
             await p.StartCaptionsAsync();
             Check(p._requests.Last()==b && p._manualTranslation,"same movie quality change reloads B");
+            var hold=new Hold();
+            var prior=SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(hold);
+            try { p.Loaded(b,8,22); }
+            finally { SynchronizationContext.SetSynchronizationContext(prior); }
+            if (p._translation!=null)
+            {
+                var dispatch=await hold.Posted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                dispatch();
+            }
+            var replay=p._requests.Last();
+            Check(!LocalTranslation.Calls.Reader.TryPeek(out _) && replay.Label=="简体中文 · 本机翻译" &&
+                replay.Url!=fullB.Url && p._machineCues[replay.Url].SequenceEqual(new byte[]{42}),
+                "same bytes on a new rendition reuse the finished translation with a fresh native track");
+            p.Loaded(replay,10,42);
+            p.StopTranslating(true);p._version++;p._loadedSubs.Clear();
+            await p.StartCaptionsAsync();
             var switched=await Launch(()=>p.Loaded(b,9,99));
             Check(switched.Call.Input.SequenceEqual(new byte[]{99}),"translation requested again using new lease");
             p.Dispatcher.Delay=true;
@@ -154,7 +171,7 @@ namespace Togata.App
             p._chosenSub=null;
             p.CaptionLoaded(a,7,a.Url,[123],version,p._attempt.Token);
             await oldVideo.Finish();
-            Check(p._chosenSub==null && p._englishTracks.Count==0 && p._loadedSubs.Count==0 &&
+            Check(p._chosenSub==null && p._filmTranslation==null && p._englishTracks.Count==0 && p._loadedSubs.Count==0 &&
                 !p._manualTranslation && p.Menu().Count==0,"old video cannot set captions on the next");
 
             var h=new PlayerPane();h.P.TranslateCaptions=false;

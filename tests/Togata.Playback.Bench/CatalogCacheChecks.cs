@@ -66,14 +66,14 @@ internal static class CatalogCacheChecks
     {
         const string wm = "https://upload.wikimedia.org/wikipedia/commons/1/17/Film.webm";
         const string nasa = "https://assets.science.nasa.gov/content/dam/science/cds/svs/a/film.mp4";
-        string[] valid = [wm, nasa, "https://svs.gsfc.nasa.gov/vis/a/film.mp4",
+        string[] valid = [wm, nasa, nasa.Replace(".mp4", ".webm"), "https://svs.gsfc.nasa.gov/vis/a/film.mp4",
             "https://video.blender.org/object-storage/web_videos/movie.mp4"];
         string[] invalid = ["http://127.0.0.1/film.mp4", "https://archive.org/download/film.mp4",
             "https://other.example/movie.webm", "https://upload.wikimedia.org/another/film.webm",
             "https://user@assets.science.nasa.gov/content/dam/science/cds/svs/film.mp4",
             "https://svs.gsfc.nasa.gov:8080/vis/film.mp4", "https://svs.gsfc.nasa.gov/vis/%2e%2e/video.mp4",
             wm.Replace(".org/", ".org.example/"), wm.Replace("https:", "http:"), wm + "?q=1", wm + "#movie",
-            wm.Replace(".webm", ".mp4"), nasa.Replace("svs/", "svs-copy/"), nasa.Replace(".mp4", ".webm")];
+            wm.Replace(".webm", ".mp4"), nasa.Replace("svs/", "svs-copy/"), nasa.Replace(".mp4", ".mkv")];
         Check(valid.All(ProgressiveCache.SupportsCatalogUrl) && !invalid.Any(ProgressiveCache.SupportsCatalogUrl),
             "catalogue caching is limited to HTTPS origins, paths and formats");
         using var cache = new ProgressiveCache([]);
@@ -89,6 +89,21 @@ internal static class CatalogCacheChecks
         Check(Read(wm, hex) == $"\"{hex}\"" && Read(nasa, hex) == null && Read(wm, "not-a-tag") == null
             && Read(wm, hex, hex) == null && Read(wm, "W/\"old\"") == null && Read(wm, "*") == null,
             "accept only a single strong tag or Commons' exact unquoted 32-hex form");
+        using var dated=new HttpResponseMessage();
+        var modified=new DateTimeOffset(2024,12,13,23,37,54,TimeSpan.Zero);
+        dated.Content.Headers.LastModified=modified;
+        Check(ProgressiveCache.Validator(dated,nasa)==null,"reject date validator without server date");
+        dated.Headers.Date=modified.AddSeconds(30);
+        Check(ProgressiveCache.Validator(dated,nasa)==null,"reject recent or ambiguous dates");
+        dated.Headers.Date=modified.AddDays(60);
+        var version=ProgressiveCache.Validator(dated,nasa);
+        Check(version?.Date==modified && version.EntityTag==null && version.ToString()==modified.ToString("R") &&
+            ProgressiveCache.Validator(dated,wm)==null && invalid.All(u=>ProgressiveCache.Validator(dated,u)==null),
+            "restrict date-based If-Range to registered NASA paths");
+        dated.Content.Headers.LastModified=modified.AddSeconds(1);
+        Check(!version!.Equals(ProgressiveCache.Validator(dated,nasa)),"reject changed last modification time");
+        dated.Headers.TryAddWithoutValidation("ETag","W/\"weak\"");
+        Check(ProgressiveCache.Validator(dated,nasa)==null,"no date fallback for weak entity tags");
     }
 
     private static async Task SeekCancellationAsync(ProgressiveCache cache, HttpClient http, RangeOrigin origin,

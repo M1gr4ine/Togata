@@ -58,7 +58,8 @@ public sealed class ProgressiveCache : IDisposable
         {
             "video.blender.org" => Match("/object-storage/web_videos/", ".mp4"),
             "upload.wikimedia.org" => Match("/wikipedia/commons/", ".webm"),
-            "assets.science.nasa.gov" => Match("/content/dam/science/cds/svs/", ".mp4"),
+            "assets.science.nasa.gov" => Match("/content/dam/science/cds/svs/", ".mp4") ||
+                                          Match("/content/dam/science/cds/svs/", ".webm"),
             "svs.gsfc.nasa.gov" => Match("/vis/", ".mp4"),
             _ => false
         };
@@ -220,12 +221,12 @@ public sealed class ProgressiveCache : IDisposable
             try
             {
                 using var response = await FetchAsync(_client, entry.Source, 0, PrefixSize - 1, null, token).ConfigureAwait(false);
-                var tag = StrongTag(response, entry.Source);
-                if (tag == null) return;
+                var version = Validator(response, entry.Source);
+                if (version == null) return;
                 long total = response.Content.Headers.ContentRange!.Length!.Value;
                 if (total <= PrefixSize || total > 64L * 1024 * 1024 * 1024) return;
                 entry.Total = total;
-                entry.ETag = tag;
+                entry.Version = version;
                 entry.Bytes = new byte[PrefixSize];
                 await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
                 for (int offset = 0; offset < PrefixSize; offset += BlockSize)
@@ -385,6 +386,23 @@ public sealed class ProgressiveCache : IDisposable
             ? tag : null;
     }
 
+    internal static RangeConditionHeaderValue? Validator(HttpResponseMessage response, string source)
+    {
+        if (response.Headers.NonValidated.Contains("ETag"))
+            return StrongTag(response,source) is { } tag ? new RangeConditionHeaderValue(tag) : null;
+
+        // A subset of NASA SVS masters return no ETag at all. RFC 9110
+        // 8.8.2.2 and 13.1.5 allow a strong Last-Modified in If-Range.
+        // Only accept dated, immutable-looking exports with a full day of
+        // clock separation. Never substitute a date for a weak/broken tag.
+        if (!SupportsCatalogUrl(source) || new Uri(source).Host!="assets.science.nasa.gov" ||
+            !response.Headers.NonValidated.TryGetValues("Date",out var dates) || dates.Count!=1 ||
+            !response.Content.Headers.NonValidated.TryGetValues("Last-Modified",out var times) || times.Count!=1 ||
+            response.Headers.Date is not { } date || response.Content.Headers.LastModified is not { } modified ||
+            date-modified < TimeSpan.FromDays(1)) return null;
+        return new RangeConditionHeaderValue(modified);
+    }
+
     internal static async Task<HttpResponseMessage> FetchAsync(HttpClient client, string source, long from,
         long to, Prefix? prefix, CancellationToken token)
     {
@@ -394,9 +412,9 @@ public sealed class ProgressiveCache : IDisposable
             VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
         };
         request.Headers.Range = new RangeHeaderValue(from, to);
-        request.Headers.UserAgent.ParseAdd("Togata/1.4 (https://github.com/M1gr4ine/Togata)");
+        request.Headers.UserAgent.ParseAdd("Togata/1.5 (https://github.com/M1gr4ine/Togata)");
         request.Headers.AcceptEncoding.ParseAdd("identity");
-        if (prefix != null) request.Headers.IfRange = new RangeConditionHeaderValue(prefix.ETag);
+        if (prefix != null) request.Headers.IfRange = prefix.Version;
         var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         var headers = response.Content.Headers;
         var range = headers.ContentRange;
@@ -408,7 +426,7 @@ public sealed class ProgressiveCache : IDisposable
                 headers.ContentType?.MediaType == "application/octet-stream") &&
             range.From == from && range.To == to && range.Length is long total && total > to &&
             headers.ContentLength == to - from + 1 && headers.ContentEncoding.All(s => s == "identity") &&
-            (prefix == null || (total == prefix.Total && prefix.ETag.Equals(StrongTag(response, source)))))
+            (prefix == null || (total == prefix.Total && prefix.Version.Equals(Validator(response, source)))))
             return response;
         response.Dispose();
         throw new InvalidDataException("源站范围、长度或版本已变化。");
@@ -429,7 +447,7 @@ public sealed class ProgressiveCache : IDisposable
         internal bool WebM { get; } = new Uri(source).AbsolutePath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase);
         internal string Mime => WebM ? "video/webm" : "video/mp4";
         internal long Total { get; set; }
-        internal EntityTagHeaderValue ETag { get; set; } = null!;
+        internal RangeConditionHeaderValue Version { get; set; } = null!;
         internal DateTimeOffset Expires { get; set; }
 
         private static TaskCompletionSource<bool> Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);

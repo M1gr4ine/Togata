@@ -186,10 +186,28 @@ public static class Catalog
         MaxDepth = 24, RespectNullableAnnotations = true
     };
 
-    public static List<Film> Load(string content)
+    public static List<Film> Load(string content) => LoadFiles(content,
+        [("films.json", Origin.Studio), ("classics.json", Origin.Classics),
+         ("commons.json", Origin.Classics), ("modern.json", Origin.Classics)]);
+
+    public static readonly SourceRule Nasa = new("NASA 影像馆", "https://science.nasa.gov/svs/");
+    public const string ArchiveSearch = "archive";
+
+    public static bool AllowsCache(MovieSource route) =>
+        route.Provider is "Studio" or "Classics" || route.Provider==Nasa.Id;
+
+    public static List<Film> ReadNasa(string content) =>
+        LoadFiles(content, [("stations/nasa.json", Origin.Classics)])
+            .Where(f => f.Id.StartsWith("modern:svs-",StringComparison.Ordinal) &&
+                f.Sources.All(s => Links.Web(s.Url,out var u) && u.Scheme=="https" && u.Host=="assets.science.nasa.gov" &&
+                    u.IsDefaultPort && u.AbsolutePath.StartsWith("/content/dam/science/cds/svs/",StringComparison.Ordinal) &&
+                    u.Query=="" && u.Fragment==""))
+            .Select(f => f with { Sources = f.Sources.Select(s=>s with { Provider=Nasa.Id }).ToArray() }).ToList();
+
+    private static List<Film> LoadFiles(string content, (string File, Origin Kind)[] files)
     {
         var result = new List<Film>();
-        foreach (var (file, kind) in new[] { ("films.json", Origin.Studio), ("classics.json", Origin.Classics), ("commons.json", Origin.Classics), ("modern.json", Origin.Classics) })
+        foreach (var (file, kind) in files)
         {
             string path = Path.Combine(content, file);
             if (!File.Exists(path)) continue;

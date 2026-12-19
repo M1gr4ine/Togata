@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 using Togata.Streaming;
 using static Togata.Playback.MpvNative;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Togata.Online")]
+
 namespace Togata.Playback;
 
 /// <summary>
@@ -207,6 +209,20 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     {
         MpvOptions.ValidateLocalPath(path);
         Queue(() => Command(_handle, "sub-add", path, "select"));
+    }
+
+    // Read the currently rendered cue on the same thread as load/seek/stop.
+    // This is an on-demand diagnostic. Do not poll cue text during normal playback.
+    internal Task<string> ReadSubtitleAsync(CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var cue = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Queue(() =>
+        {
+            try { cue.TrySetResult(Text("sub-text")); }
+            catch (Exception e) { cue.TrySetException(e); }
+        });
+        return cue.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellation);
     }
 
     public void Screenshot(string path)
