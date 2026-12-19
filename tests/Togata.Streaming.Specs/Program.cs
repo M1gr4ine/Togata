@@ -44,6 +44,7 @@ try
     var mock = new MockOrigin(chunks, list);
     using var origin = new HttpClient(mock);
     using var local = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false });
+    await QualityChecks.Run(local, dir.FullName, Run, Assert);
     await StartAndSeek.Run(local, chunks, list, Assert);
     await RangeChecks.Run(chunks[0], Assert);
     byte[] webVtt = await CaptionChecks.Run(local, chunks, list, Assert);

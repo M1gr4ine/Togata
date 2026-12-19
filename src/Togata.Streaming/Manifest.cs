@@ -25,7 +25,10 @@ internal sealed record Playlist(Uri[] Parts, string[] Lines, double Duration, lo
 }
 
 internal sealed record Asset(Playlist List, Sample Prefix, HlsInfo Info, CaptionSource[]? Subtitles = null);
-internal sealed record Variant(Uri Url, int Width, int Height, long Bandwidth, string? CaptionGroup = null);
+internal sealed record Variant(Uri Url, int Width, int Height, long Bandwidth, string? CaptionGroup = null)
+{
+    internal int Tier => VideoQuality.Tier(Width, Height);
+}
 
 /// A caption ID belongs to the current HlsStream. Network locations are never public.
 public sealed record HlsCaption(int Id, string Language, string Name, bool IsCc, bool Forced, bool IsDefault);
@@ -37,7 +40,7 @@ internal static class Manifest
     private static readonly Regex Attributes = new(
         """(?:^|,)([A-Z0-9-]+)=("[^"]*"|[^,"]+)""", RegexOptions.NonBacktracking);
 
-    internal static async Task<Asset> CheckAsync(Origin origin, string url, CancellationToken token)
+    internal static async Task<Asset> CheckAsync(Origin origin, string url, int targetHeight, CancellationToken token)
     {
         long start = Environment.TickCount64;
         var root = await origin.ManifestAsync(Origin.Resolve(url), token).ConfigureAwait(false);
@@ -45,26 +48,61 @@ internal static class Manifest
         bool master = lines.Any(x => x.StartsWith("#EXT-X-STREAM-INF:", StringComparison.Ordinal));
         List<CaptionSource>? tracks = null;
         Variant[] variants = master ? Variants(root.Url, lines, out tracks) : [new Variant(root.Url, 0, 0, 0)];
+
+        // Probe in order of promise. A master can overstate resolution or list several
+        // bitrates for the same tier. Keep the existing ceiling of four prefix probes.
+        int Score(int tier) => tier == 0 ? int.MinValue : targetHeight == 0 ? tier : -Math.Abs(tier - targetHeight);
+        var choices = variants.OrderByDescending(v => Score(v.Tier)).ThenByDescending(v => v.Width * v.Height)
+            .ThenByDescending(v => v.Bandwidth).DistinctBy(v => v.Url).ToArray();
+        var tiers = choices.ToDictionary(v => v.Url, v => v.Tier);
         Exception? last = null;
-        foreach (var variant in variants.Take(4))
+        Asset? best = null;
+        (bool Measured, int Score, int Pixels) rank = default;
+        using var search = CancellationTokenSource.CreateLinkedTokenSource(token);
+        foreach (var variant in choices.Take(4))
         {
             token.ThrowIfCancellationRequested();
+            if (rank.Measured && targetHeight == 0 && variant.Tier > 0 && variant.Tier < rank.Score)
+                break;
             try
             {
-                var media = master ? await origin.ManifestAsync(variant.Url, token).ConfigureAwait(false) : root;
+                var media = master ? await origin.ManifestAsync(variant.Url, search.Token).ConfigureAwait(false) : root;
                 var list = Parse(media.Url, master ? Lines(media.Text) : lines);
-                var prefix = await origin.ProbeAsync(list.Parts[0], token).ConfigureAwait(false);
-                var size = Transport.Dimensions(prefix.Data) ?? (variant.Width, variant.Height);
-                return new Asset(list, prefix, new HlsInfo(size.Item1, size.Item2, list.Duration,
-                    (int)(Environment.TickCount64 - start)), variant.CaptionGroup is not { } group ? null :
+                var prefix = await origin.ProbeAsync(list.Parts[0], search.Token).ConfigureAwait(false);
+                var actual = prefix.Dimensions;
+                var (width, height) = actual ?? (variant.Width, variant.Height);
+                int tier = tiers[variant.Url] = VideoQuality.Tier(width, height);
+                var candidate = (actual.HasValue, Score(tier), width * height);
+                if (best != null && candidate.CompareTo(rank) <= 0) continue;
+                // If the first playable rendition missed the target, don't let a
+                // stalled alternative consume the entire caller's startup deadline.
+                if (best == null) search.CancelAfter(TimeSpan.FromSeconds(2));
+                rank = candidate;
+                var info = new HlsInfo(width, height, list.Duration, 0)
+                {
+                    Measured = actual.HasValue, DeclaredWidth = variant.Width, DeclaredHeight = variant.Height
+                };
+                best = new Asset(list, prefix, info, variant.CaptionGroup is not { } group ? null :
                     tracks?.Where(t => t.Group == group).Select((t, i) => t with { Info = t.Info with { Id = i } }).ToArray());
+                if (actual.HasValue && (targetHeight == tier || targetHeight == 0 && tier == variant.Tier)) break;
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException)
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && search.IsCancellationRequested)
             {
+                break;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException or DecoderFallbackException)
+            {
+                tiers.Remove(variant.Url);
                 last = ex;
             }
         }
-        throw last ?? new InvalidDataException("未找到可播的 HLS 视频轨。");
+        token.ThrowIfCancellationRequested();
+        if (best == null) throw last ?? new InvalidDataException("未找到可播的 HLS 视频轨。");
+        return best with { Info = best.Info with
+        {
+            LatencyMs = (int)(Environment.TickCount64 - start),
+            AvailableTiers = tiers.Values.Where(t => t > 0).Distinct().OrderDescending().ToArray()
+        }};
     }
 
     internal static string[] Lines(string text)
@@ -120,7 +158,7 @@ internal static class Manifest
             }
             if (!external) choices.Add(new Variant(url, w, h, bandwidth, group));
         }
-        return choices.OrderByDescending(c => c.Width * c.Height).ThenByDescending(c => c.Bandwidth).ToArray();
+        return choices.ToArray();
     }
 
     private static string? Quoted(string? field) =>

@@ -32,6 +32,7 @@ public sealed class HlsStream : IDisposable
     private readonly SemaphoreSlim? _captionSlot;
 
     public string Url { get; }
+    public HlsInfo Info => _asset.Info;
     public IReadOnlyList<HlsCaption> Captions { get; } = [];
     public bool IsFaulted => Volatile.Read(ref _faulted) != 0;
     public event Action? Faulted;

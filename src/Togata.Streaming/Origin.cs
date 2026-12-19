@@ -4,13 +4,20 @@ using System.Text;
 
 namespace Togata.Streaming;
 
-internal sealed record Sample(byte[] Data, EntityTagHeaderValue? StrongTag, long Size);
+internal sealed record Sample(byte[] Data, EntityTagHeaderValue? StrongTag, long Size)
+{
+    internal (int Width, int Height)? Dimensions { get; } = Transport.Dimensions(Data);
+    internal bool HighResolution => IsHighResolution(Dimensions);
+    internal static bool IsHighResolution((int Width, int Height)? size) =>
+        size is { Height: >= 1440 } or { Width: >= 3840 };
+}
 
 /// The injected handler enforces public DNS destinations at connection time, disables
 /// automatic redirects, and has no cookies or credentials. URI checks are additional.
 internal sealed class Origin(HttpClient http)
 {
-    private const int MaxPart = 12 * 1024 * 1024;
+    internal const int MaxPart = 12 * 1024 * 1024;
+    private const int MaxHighPart = 32 * 1024 * 1024;
     private const int ProbeSize = 64 * 1024;
 
     internal static Uri Resolve(string value, Uri? basis = null)
@@ -100,22 +107,27 @@ internal sealed class Origin(HttpClient http)
                 throw new InvalidDataException("首分片范围异常。");
             size = r.Length ?? -1;
         }
-        if (size > MaxPart) throw new InvalidDataException("首分片过大。");
+        if (size > MaxHighPart) throw new InvalidDataException("首分片过大。");
         var data = await ReadAsync(response.Content, ProbeSize, true, token).ConfigureAwait(false);
         if (partial && data.Length != r!.To + 1 || size >= 0 && data.Length != Math.Min(size, ProbeSize))
             throw new InvalidDataException("首分片截断。");
         Transport.Verify(data, whole: size == data.Length, requireVideo: true);
         var tag = response.Headers.ETag;
-        return new Sample(data, partial && tag is { IsWeak: false } && tag.Tag != "*" ? tag : null, size);
+        var sample = new Sample(data, partial && tag is { IsWeak: false } && tag.Tag != "*" ? tag : null, size);
+        if (size > MaxPart && !sample.HighResolution) throw new InvalidDataException("首分片过大。");
+        return sample;
     }
 
-    internal async Task<byte[]> SegmentAsync(Uri uri, Sample? first, CancellationToken token, Action? onTail)
+    internal async Task<byte[]> SegmentAsync(Uri uri, Sample? first, CancellationToken token, Action? onTail,
+        bool highResolution = false)
     {
+        int limit = (first?.HighResolution ?? highResolution) ? MaxHighPart : MaxPart;
+        if (first?.Size > limit) throw new InvalidDataException("首分片过大。");
         if (first != null && first.Size == first.Data.Length) return first.Data;
         int offset = first is { StrongTag: not null, Size: > 0 } ? first.Data.Length : 0;
         EntityTagHeaderValue? tag = first?.StrongTag;
         long total = first?.Size ?? -1;
-        byte[]? data = null;
+        byte[] data = offset == 0 ? [] : first!.Data;
 
         // Some CDNs respond to a normal GET with a bounded prefix (206).
         // Never expose it alone. Continue only with exact, versioned ranges,
@@ -134,15 +146,26 @@ internal sealed class Origin(HttpClient http)
                 // Discard the old prefix instead of appending the response.
                 if (headers.ContentRange != null || (total > 0 && headers.ContentLength is long n && n != total))
                     throw new InvalidDataException("分片总长度不一致。");
-                data = await ReadAsync(response.Content, total > 0 ? checked((int)total) : MaxPart,
-                    false, token, onTail).ConfigureAwait(false);
-                if (total > 0 && data.Length != total) throw new InvalidDataException("分片数据不完整。");
+                data = [];
+                long length200 = headers.ContentLength ?? total;
+                if (length200 > limit) throw new InvalidDataException("播放源内容过大。");
+                if (length200 < 0)
+                {
+                    // Chunked, unknown-size bodies keep the original growth limit.
+                    data = await ReadAsync(response.Content, MaxPart, false, token).ConfigureAwait(false);
+                    break;
+                }
+                await using var body = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                data = await ReadPartAsync(body, data, 0, (int)length200, (int)length200, token, onTail)
+                    .ConfigureAwait(false);
+                if (!headers.ContentLength.HasValue && await body.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
+                    throw new InvalidDataException("分片长度超出约定范围。");
                 break;
             }
 
             var r = headers.ContentRange;
             if (r?.Unit != "bytes" || r.From is not long from || r.To is not long end ||
-                r.Length is not long size || size is <= 0 or > MaxPart || end >= size || end < from ||
+                r.Length is not long size || size <= 0 || size > limit || end >= size || end < from ||
                 (total > 0 && total != size) || (headers.ContentLength is long length && length != end - from + 1))
                 throw new InvalidDataException("分片范围或总长度异常。");
             bool whole = from == 0 && end == size - 1;
@@ -153,15 +176,14 @@ internal sealed class Origin(HttpClient http)
 
             total = size;
             tag = received;
-            if (whole) offset = 0;
-            if (data == null)
+            if (whole)
             {
-                data = new byte[(int)size];
-                if (offset != 0) first!.Data.CopyTo(data, 0);
+                offset = 0;
+                data = [];
             }
             int next = (int)end + 1;
             await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            await ReadExactAsync(stream, data.AsMemory(offset, next - offset), token,
+            data = await ReadPartAsync(stream, data, offset, next, (int)size, token,
                 next == size ? onTail : null).ConfigureAwait(false);
             if (await stream.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
                 throw new InvalidDataException("分片长度超出约定范围。");
@@ -171,6 +193,29 @@ internal sealed class Origin(HttpClient http)
         if (first != null && !data.AsSpan().StartsWith(first.Data))
             throw new InvalidDataException("首分片与探测样本不一致。");
         Transport.Verify(data);
+        return data;
+    }
+
+    // A verified rendition may still change resolution. For each oversized
+    // segment verify its own SPS before allocating or reading beyond 64 KiB.
+    // Tiny versioned ranges can supply this prefix over several responses.
+    private static async ValueTask<byte[]> ReadPartAsync(Stream stream, byte[] data, int offset, int next, int size,
+        CancellationToken token, Action? onTail)
+    {
+        if (size > MaxPart && data.Length <= ProbeSize)
+        {
+            Array.Resize(ref data, ProbeSize);
+            int stop = Math.Min(ProbeSize, next);
+            await stream.ReadExactlyAsync(data.AsMemory(offset, stop - offset), token).ConfigureAwait(false);
+            if (stop < ProbeSize) return data;
+            Transport.Verify(data, whole: false, requireVideo: true);
+            if (!Sample.IsHighResolution(Transport.Dimensions(data)))
+                throw new InvalidDataException("分片过大且无法确认高清尺寸。");
+            offset = stop;
+        }
+        token.ThrowIfCancellationRequested();
+        Array.Resize(ref data, size);
+        await ReadExactAsync(stream, data.AsMemory(offset, next - offset), token, onTail).ConfigureAwait(false);
         return data;
     }
 
@@ -197,8 +242,7 @@ internal sealed class Origin(HttpClient http)
         await stream.ReadExactlyAsync(destination, token).ConfigureAwait(false);
     }
 
-    private static async Task<byte[]> ReadAsync(HttpContent content, int cap, bool prefix, CancellationToken token,
-        Action? onTail = null)
+    private static async Task<byte[]> ReadAsync(HttpContent content, int cap, bool prefix, CancellationToken token)
     {
         var length = content.Headers.ContentLength;
         if (!prefix && length > cap) throw new InvalidDataException("播放源内容过大。");
@@ -206,7 +250,7 @@ internal sealed class Origin(HttpClient http)
         if (length.HasValue)
         {
             var exact = new byte[(int)Math.Min(cap, length.Value)];
-            await ReadExactAsync(stream, exact, token, onTail).ConfigureAwait(false);
+            await stream.ReadExactlyAsync(exact, token).ConfigureAwait(false);
             return exact;
         }
         using var result = new MemoryStream(16384);

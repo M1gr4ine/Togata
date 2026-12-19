@@ -2,44 +2,60 @@ using System.Net.Sockets;
 
 namespace Togata.Streaming;
 
-public sealed record HlsInfo(int Width, int Height, double DurationSeconds, int LatencyMs);
+public sealed record HlsInfo(int Width, int Height, double DurationSeconds, int LatencyMs)
+{
+    // Width/Height are the SPS dimensions when available, otherwise just the playlist claim.
+    public bool Measured { get; init; }
+    public int DeclaredWidth { get; init; }
+    public int DeclaredHeight { get; init; }
+
+    // Untested renditions are menu candidates only. Recheck each new target before playback.
+    public int[] AvailableTiers { get; init; } = [];
+}
 
 public sealed class HlsBuffer : IDisposable
 {
+    private readonly record struct Request(string Url, int TargetHeight);
+
     private readonly object _gate = new();
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Origin _origin;
-    private readonly Shared<string, Asset> _checks;
+    private readonly Shared<Request, Asset> _checks;
     private readonly Shared<(Asset, int), byte[]> _segments;
     private readonly SemaphoreSlim _oneWarmup = new(1, 1);
     private CancellationTokenSource? _preheat;
-    private string? _warmingUrl;
+    private Request? _warming;
     private Asset? _warmingAsset;
     private HlsStream? _active;
-    private (string Url, Asset Movie, long Expires)? _focused;
+    private (Request Key, Asset Movie, long Expires)? _focused;
     private bool _disposed;
 
     public HlsBuffer(HttpClient http)
     {
         ArgumentNullException.ThrowIfNull(http);
         _origin = new Origin(http);
-        _checks = new Shared<string, Asset>(8, 4, 90, 14, _shutdown.Token);
-        _segments = new Shared<(Asset, int), byte[]>(4, 3, 90, 22, _shutdown.Token);
+        _checks = new Shared<Request, Asset>(8, 4, 90, 14, _shutdown.Token);
+        // Keep the original four-part / 48 MiB maximum even for 32 MiB segments.
+        _segments = new Shared<(Asset, int), byte[]>(4, 3, 90, 22, _shutdown.Token,
+            static bytes => bytes.LongLength, 4L * Origin.MaxPart);
     }
 
-    private Task<Asset> LoadAsync(string url, CancellationToken token) =>
-        _checks.GetAsync(url, ct => Manifest.CheckAsync(_origin, url, ct), token);
+    private Task<Asset> LoadAsync(Request key, CancellationToken token) =>
+        _checks.GetAsync(key, ct => Manifest.CheckAsync(_origin, key.Url, key.TargetHeight, ct), token);
 
-    public async Task<HlsInfo> CheckAsync(string url, CancellationToken token = default)
+    public Task<HlsInfo> CheckAsync(string url, CancellationToken token = default) => CheckAsync(url, 0, token);
+
+    public async Task<HlsInfo> CheckAsync(string url, int targetHeight, CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(url);
-        var plan = await LoadAsync(url, token).ConfigureAwait(false);
+        ArgumentOutOfRangeException.ThrowIfNegative(targetHeight);
+        var plan = await LoadAsync(new(url, targetHeight), token).ConfigureAwait(false);
         return plan.Info;
     }
 
     internal Task<byte[]> ReadAsync(Asset asset, int index, CancellationToken token, Action? onTail = null) =>
         _segments.GetAsync((asset, index), ct => _origin.SegmentAsync(asset.List.Parts[index],
-            index == 0 ? asset.Prefix : null, ct, onTail), token);
+            index == 0 ? asset.Prefix : null, ct, onTail, asset.Prefix.HighResolution), token);
 
     internal Task<byte[]>? JoinAsync(Asset asset, int index, CancellationToken token) =>
         _segments.JoinAsync((asset, index), token);
@@ -58,7 +74,8 @@ public sealed class HlsBuffer : IDisposable
 
     private async Task WarmStartAsync(Asset asset, CancellationTokenSource source)
     {
-        if (asset.List.Parts.Length == 1)
+        // A second large part could evict the first before the player opens.
+        if (asset.List.Parts.Length == 1 || asset.Prefix.HighResolution && asset.Prefix.Size is < 0 or > Origin.MaxPart)
         {
             await ReadAsync(asset, 0, source.Token).ConfigureAwait(false);
             return;
@@ -84,9 +101,14 @@ public sealed class HlsBuffer : IDisposable
         }
     }
 
-    public async Task<bool> PreheatAsync(string url, CancellationToken token = default, Action<string>? onFailure = null)
+    public Task<bool> PreheatAsync(string url, CancellationToken token = default, Action<string>? onFailure = null) =>
+        PreheatAsync(url, 0, token, onFailure);
+
+    public async Task<bool> PreheatAsync(string url, int targetHeight, CancellationToken token = default,
+        Action<string>? onFailure = null)
     {
-        if (string.IsNullOrWhiteSpace(url) || token.IsCancellationRequested) return false;
+        if (string.IsNullOrWhiteSpace(url) || targetHeight < 0 || token.IsCancellationRequested) return false;
+        var key = new Request(url, targetHeight);
         using var source = CancellationTokenSource.CreateLinkedTokenSource(token, _shutdown.Token);
         source.CancelAfter(TimeSpan.FromSeconds(24));
         lock (_gate)
@@ -94,7 +116,7 @@ public sealed class HlsBuffer : IDisposable
             if (_disposed) return false;
             _preheat?.Cancel();
             _preheat = source;
-            _warmingUrl = url;
+            _warming = key;
             _warmingAsset = null;
         }
         try
@@ -102,7 +124,7 @@ public sealed class HlsBuffer : IDisposable
             await _oneWarmup.WaitAsync(source.Token).ConfigureAwait(false);
             try
             {
-                var asset = await LoadAsync(url, source.Token).ConfigureAwait(false);
+                var asset = await LoadAsync(key, source.Token).ConfigureAwait(false);
                 lock (_gate)
                 {
                     if (_disposed || source.IsCancellationRequested) return false;
@@ -112,7 +134,7 @@ public sealed class HlsBuffer : IDisposable
                 lock (_gate)
                 {
                     if (_disposed || source.IsCancellationRequested) return false;
-                    _focused = (url, asset, Environment.TickCount64 + 90_000);
+                    _focused = (key, asset, Environment.TickCount64 + 90_000);
                     return true;
                 }
             }
@@ -133,7 +155,7 @@ public sealed class HlsBuffer : IDisposable
                 if (ReferenceEquals(_preheat, source))
                 {
                     _preheat = null;
-                    _warmingUrl = null;
+                    _warming = null;
                     _warmingAsset = null;
                 }
             }
@@ -145,20 +167,42 @@ public sealed class HlsBuffer : IDisposable
         lock (_gate) _preheat?.Cancel();
     }
 
-    public HlsStream? TryOpen(string url)
+    // A failed signed child URL may appear in every rendition of one master.
+    // Evict future opens, but let an already leased stream finish on its own asset.
+    public void Forget(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            if (_focused?.Key.Url == url) _focused = null;
+            if (_warming?.Url == url)
+            {
+                _warming = null;
+                _warmingAsset = null;
+                _preheat?.Cancel();
+            }
+            _checks.ForgetWhere(key => key.Url == url);
+        }
+    }
+
+    public HlsStream? TryOpen(string url) => TryOpen(url, 0);
+
+    public HlsStream? TryOpen(string url, int targetHeight)
     {
         lock (_gate)
         {
-            if (_disposed || string.IsNullOrEmpty(url)) return null;
-            var asset = _checks.Peek(url);
-            if (asset == null && _warmingUrl == url) asset = _warmingAsset;
-            if (asset == null && _focused is { } focus && focus.Url == url && focus.Expires > Environment.TickCount64)
+            if (_disposed || string.IsNullOrEmpty(url) || targetHeight < 0) return null;
+            var key = new Request(url, targetHeight);
+            var asset = _checks.Peek(key);
+            if (asset == null && _warming == key) asset = _warmingAsset;
+            if (asset == null && _focused is { } focus && focus.Key == key && focus.Expires > Environment.TickCount64)
                 asset = focus.Movie;
             if (asset == null) return null;
             try
             {
                 var next = new HlsStream(this, asset);
-                if (_warmingUrl != url) _preheat?.Cancel();
+                if (_warming != key) _preheat?.Cancel();
                 _active?.Dispose();
                 return _active = next;
             }
@@ -185,7 +229,8 @@ public sealed class HlsBuffer : IDisposable
 /// Coalesce identical work. Cancellation stops the upstream request only when
 /// its last consumer leaves, e.g. a warm-up can hand off to an active player.
 internal sealed class Shared<TKey, TValue>(int capacity, int parallelism, int ttlSeconds,
-    int timeoutSeconds, CancellationToken shutdown) where TKey : notnull where TValue : class
+    int timeoutSeconds, CancellationToken shutdown, Func<TValue, long>? weight = null, long budget = long.MaxValue)
+    where TKey : notnull where TValue : class
 {
     private sealed class Job(CancellationTokenSource source, Task<TValue> task)
     {
@@ -196,7 +241,8 @@ internal sealed class Shared<TKey, TValue>(int capacity, int parallelism, int tt
 
     private readonly SemaphoreSlim _slots = new(parallelism, parallelism);
     private readonly Dictionary<TKey, Job> _pending = [];
-    private readonly Dictionary<TKey, (TValue Value, long Expires)> _cache = [];
+    private readonly Dictionary<TKey, (TValue Value, long Expires, long Order)> _cache = [];
+    private long _order;
 
     internal TValue? Peek(TKey key)
     {
@@ -212,6 +258,16 @@ internal sealed class Shared<TKey, TValue>(int capacity, int parallelism, int tt
     internal void Clear()
     {
         lock (_pending) _cache.Clear();
+    }
+
+    internal void ForgetWhere(Func<TKey, bool> matches)
+    {
+        lock (_pending)
+        {
+            foreach (var key in _cache.Keys.Where(matches).ToArray()) _cache.Remove(key);
+            foreach (var key in _pending.Keys.Where(matches).ToArray())
+                if (_pending.Remove(key, out var job)) job.Source.Cancel();
+        }
     }
 
     internal async Task<TValue> GetAsync(TKey key, Func<CancellationToken, Task<TValue>> load, CancellationToken token)
@@ -259,7 +315,8 @@ internal sealed class Shared<TKey, TValue>(int capacity, int parallelism, int tt
             lock (_pending)
             {
                 last = --current.Waiters == 0;
-                if (last) _pending.Remove(key);
+                // A retry can already own this key while an invalidated request unwinds.
+                if (last && _pending.GetValueOrDefault(key) == current) _pending.Remove(key);
             }
             if (last)
             {
@@ -288,8 +345,16 @@ internal sealed class Shared<TKey, TValue>(int capacity, int parallelism, int tt
                 lock (_pending)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (_cache.Count >= capacity) _cache.Remove(_cache.MinBy(x => x.Value.Expires).Key);
-                    _cache[key] = (value, Environment.TickCount64 + ttlSeconds * 1000L);
+                    if (!_pending.TryGetValue(key, out var owner) || owner.Source.Token != token)
+                        throw new OperationCanceledException(token);
+                    long remaining = budget - (weight?.Invoke(value) ?? 0);
+                    if (remaining >= 0)
+                    {
+                        while (_cache.Count >= capacity ||
+                               weight != null && _cache.Values.Sum(x => weight(x.Value)) > remaining)
+                            _cache.Remove(_cache.MinBy(x => x.Value.Order).Key);
+                        _cache[key] = (value, Environment.TickCount64 + ttlSeconds * 1000L, ++_order);
+                    }
                 }
                 return value;
             }
