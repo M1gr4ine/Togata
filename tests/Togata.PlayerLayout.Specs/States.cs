@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Togata.App;
 
 // All transitions use this one detached pane. The sole raised events are WPF
-// routed clicks on the local speed controls and the local time toggle.
+// routed clicks on the local speed, quality and time controls.
 public partial class PlayerPane
 {
     internal bool CheckStates(string output)
@@ -21,7 +21,7 @@ public partial class PlayerPane
         static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
         double[] presets = [.5, .75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
         double current = 1;
-        int calls = 0;
+        int calls = 0, gradeCalls = 0;
         Button[] Options() => Displayed<Button>(SheetList).ToArray();
         void Open(double initial)
         {
@@ -170,6 +170,33 @@ public partial class PlayerPane
             Click(EndButton);
             Check("time", ClockEnd.Text == "01:00" && Name(EndButton).Contains("剩余"), "restore duration");
 
+            ShowRoutes(3);
+            Check("gradeLabel", RouteText.Text=="画质" && Name(LineButton).Contains("3 条"),
+                "line count only in accessible name and tooltip");
+            var sample = new MovieSource { Url="https://fixture.invalid/main.m3u8", Measured=true,
+                Width=1920, Height=1080, TargetHeight=1080, AvailableTiers=[720,1080,1440,2160] };
+            _menuAnchor = LineButton;
+            foreach (var mode in QualityPolicy.Choices)
+            {
+                Sheet.IsOpen = true;
+                SheetList.Children.Clear();
+                int before=gradeCalls;
+                QualityMode? picked=null;
+                GradeMenu([sample], QualityMode.Hd, choice=>{gradeCalls++; picked=choice;});
+                var keys=Options();
+                Check("gradeOptions", keys.Length==5 && keys.All(k=>k.IsEnabled) &&
+                    keys.Where(k=>k.Tag is "active").Select(k=>k.CommandParameter).SequenceEqual([QualityMode.Hd]) &&
+                    keys.Select(k=>k.CommandParameter).OfType<QualityMode>().SequenceEqual(QualityPolicy.Choices),
+                    "one HD mark, four other measured or probeable variants");
+                var key=keys.FirstOrDefault(k=>Equals(k.CommandParameter,mode));
+                if (key?.IsEnabled==true) Click(key);
+                Check("gradeClick", !Sheet.IsOpen && gradeCalls==before+1 && picked==mode, mode.Title());
+            }
+            SheetList.Children.Clear();
+            GradeMenu([sample with {AvailableTiers=[1080]}],QualityMode.Hd,_=>gradeCalls++);
+            Check("gradeDisabled", Options().Where(b=>b.IsEnabled).Select(b=>b.CommandParameter).OfType<QualityMode>()
+                    .SequenceEqual([QualityMode.Hd, QualityMode.Highest]), "no fictitious quality choices");
+
             foreach (double preset in presets) { Open(1); Pick(preset, preset, false); }
             Open(1);
             for (double v = .75; v >= .5; v -= .25) Pick("step-down", v, true);
@@ -183,7 +210,7 @@ public partial class PlayerPane
         }
         File.WriteAllText(Path.Combine(output, "states.json"), JsonSerializer.Serialize(new
         {
-            kind = "Detached WPF routed events", instances = 1, rateCallbacks = calls, checks = totals.Values.Sum(),
+            kind = "Detached WPF routed events", instances = 1, rateCallbacks = calls, qualityCallbacks = gradeCalls, checks = totals.Values.Sum(),
             totals, failures
         }, new JsonSerializerOptions { WriteIndented = true }));
         return failures.Count == 0;

@@ -66,7 +66,7 @@ public partial class MainWindow
         return box;
     }
 
-    internal async void Details(Film film,bool refresh=false,bool noMatch=false)
+    internal async void Details(Film film,bool refresh=false,bool noMatch=false,QualityMode? shelfGrade=null)
     {
         if (InPlayer || _leaving) return;
         bool pending=film.Indexed && !noMatch && HasOnline;
@@ -75,7 +75,9 @@ public partial class MainWindow
         double scroll=refresh?DrawerScroll.VerticalOffset:0;
         ShowDrawer("影片详情");
         _detail=film;
-        _desk.Warm(film,0);
+        var ordered=_desk.Sources(film,shelfGrade);
+        var oneTime=shelfGrade is { } grade ? QualityPolicy.ShelfRoute(film,grade,ordered) : null;
+        if(shelfGrade==null || oneTime!=null) _desk.Warm(film,0,oneTime);
         var art=new Border { Height=205, Background=BrushOf("Raised"), CornerRadius=new(_skin.Art) };
         RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
         bool wide=film.Backdrop.Length>0 || film.Origin==Origin.Classics;
@@ -110,12 +112,28 @@ public partial class MainWindow
             top.Children.Add(info);
             DrawerBody.Children.Add(top);
         }
-        var actions=new WrapPanel { Margin=new(0,20,0,13) };
+        if(film.Origin!=Origin.Personal)
+        {
+            var qualityBar=QualityBar(film,shelfGrade); qualityBar.Margin=new(0,16,0,6);
+            DrawerBody.Children.Add(qualityBar);
+            var note=Label(shelfGrade!=null
+                ? oneTime==null ? "此档暂不可用，请选择其他画质。" : $"本次播放 {oneTime.Width} × {oneTime.Height}，保留首选画质 {P.Quality.Title()}。"
+                : pending?"正在核对各线路画质…":QualityNote(P,ordered),"Small",true);
+            note.Margin=new(2,0,0,1); DrawerBody.Children.Add(note);
+        }
+        var actions=new WrapPanel { Margin=new(0,14,0,13) };
         var resume=P.Find(film)?.Resume ?? 0;
-        actions.Children.Add(ActionButton(resume>0?"继续 "+Display.Time(resume):"立即播放",()=>Play(film),"Strong"));
-        var save=ActionButton(P.IsSaved(film)?"移出想看":"加入想看",()=> { ToggleSaved(film); Details(film,true,noMatch); },"Secondary");
+        var alternate=shelfGrade!=null ? oneTime : QualityPolicy.ManualAlternative(P,film,ordered);
+        string actionText=oneTime!=null ? (resume>0?"继续 ":"播放 ")+oneTime.Quality :
+            alternate!=null ? "改播 "+alternate.Quality :
+            resume>0 ? "继续 "+Display.Time(resume) : "立即播放";
+        var play=ActionButton(actionText,()=>Play(film,alternate),"Strong");
+        if (alternate!=null) play.ToolTip=$"仅本次播放 {alternate.Width} × {alternate.Height}，保留首选画质 {P.Quality.Title()}";
+        play.IsEnabled=shelfGrade!=null ? oneTime!=null : ordered.Count!=0 || pending;
+        actions.Children.Add(play);
+        var save=ActionButton(P.IsSaved(film)?"移出想看":"加入想看",()=> { ToggleSaved(film); Details(film,true,noMatch,shelfGrade); },"Secondary");
         save.Margin=new(10,0,0,0); actions.Children.Add(save);
-        if(resume>0) actions.Children.Add(ActionButton("从头播放",()=>Play(film,null,true),"Link"));
+        if(resume>0 && play.IsEnabled) actions.Children.Add(ActionButton(alternate==null?"从头播放":"从头播 "+alternate.Quality,()=>Play(film,alternate,true),"Link"));
         DrawerBody.Children.Add(actions);
         if (film.Description.Length>0)
         {
@@ -124,7 +142,6 @@ public partial class MainWindow
             synopsis.ToolTip=film.Description.Length>160 ? new TextBlock { Text=film.Description,MaxWidth=415,TextWrapping=TextWrapping.Wrap } : null;
             DrawerBody.Children.Add(synopsis);
         }
-        var ordered=_desk.Sources(film);
         if (pending)
         {
             AddHeading("正在查找播放线路");
@@ -148,7 +165,7 @@ public partial class MainWindow
             btn.Background=BrushOf("Raised");
             btn.HorizontalContentAlignment=HorizontalAlignment.Stretch;
             var line=new DockPanel();
-            var q=Label(source.Quality.Length>0?source.Quality:source.IsHls?"HLS":"原片");
+            var q=Label(source.KnownSize?source.Quality:source.IsHls?"HLS":"原片");
             q.FontWeight=FontWeights.SemiBold;
             q.Foreground=BrushOf(source==ordered[0]?"Accent":"Bright");
             q.Margin=new(12,0,2,0); DockPanel.SetDock(q,Dock.Right);
@@ -156,7 +173,9 @@ public partial class MainWindow
             var text=new StackPanel();
             string label=source.Label;
             string cut=Catalog.SameCut(film.DurationSeconds,source.DurationSeconds)?"":"片长差异 · "+Display.Runtime(source.DurationSeconds);
-            string sub=Display.Join(source==ordered[0]?"首选":"",cut,source.Format,Display.Size(source.Bytes),
+            string sub=Display.Join(shelfGrade!=null ? source==oneTime?"本次播放":"" :
+                source==ordered[0] && (!P.QualityLocked||P.Quality.Matches(source))?"首选":"",cut,source.Format,Display.Size(source.Bytes),
+                source.Megabits>0?$"{source.Megabits:0.##} Mb/s":"",
                 source.StartupMs>0?"探测 "+Display.Elapsed(source.StartupMs):"",
                 source.Width>0 && source.Height>0?$"{source.Width}×{source.Height}":"");
             text.Children.Add(Label(label));
@@ -302,14 +321,15 @@ public partial class MainWindow
             var choose=ActionButton(_skin.Title,ShowLooks,"Secondary");
             AutomationProperties.SetName(choose,"切换外观");
             Entry("外观","按 Ctrl + 1 或 Ctrl + 2 切换。",choose);
-            var quality=new WrapPanel();
-            foreach(var (mode,text) in new[]{(QualityMode.Highest,"最高"),(QualityMode.Hd,"1080p"),(QualityMode.Economy,"720p")})
-                quality.Children.Add(TextTab(text,()=>{P.Quality=mode;_desk.CancelWarm();_desk.Save();BuildSettings();},P.Quality==mode));
-            Entry("首选画质","播放时可以切换线路，按 I 查看实际分辨率。",quality);
+            var quality=QualityBar();
+            quality.Width=316;
+            Entry("首选画质","默认优先 1080p。手动选择固定档时只匹配该档，按 I 可看实际尺寸。",quality);
             Entry("提前准备片头","在发现页和停留的海报上查找片源。只预读一部影片的片头或前两个视频分片。",
                 Toggle("提前准备片头",P.Warmup,v=>{P.Warmup=v;if(!v)_desk.CancelWarm();}));
             Entry("自动选择字幕","优先简体、其他中文，再选 CC。本机视频也会查找同名字幕。",
                 Toggle("自动选择字幕",P.ShowChineseSubtitles,v=>P.ShowChineseSubtitles=v));
+            Entry("英文 CC 自动翻译","没有中文时，在本机把英文 SRT 或 VTT 翻成简体中文。保留原字幕可供切换。",
+                Toggle("英文 CC 自动翻译",P.TranslateCaptions,v=>P.TranslateCaptions=v));
             Entry("自动显示弹幕","有匹配版本时读取哔哩哔哩的公开弹幕。播放中按 D 开关。",
                 Toggle("自动显示弹幕",P.ShowComments,v=>P.ShowComments=v));
             Entry("弹幕来源与屏蔽词",P.CommentService.Length>0 ? "已配置兼容弹幕库。可在播放器中按片名搜索。" : "指定 B 站视频、导入文件，或接入自己的弹幕库。",ActionButton("管理",CommentSettings,"Link"));

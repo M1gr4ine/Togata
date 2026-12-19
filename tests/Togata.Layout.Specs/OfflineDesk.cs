@@ -36,7 +36,7 @@ internal sealed class MovieDesk
             throw new InvalidDataException("Unexpected fixture");
     }
 
-    public List<MovieSource> Sources(Film film) => MovieSource.RankFor(film.Sources, Profile.Quality).ToList();
+    public List<MovieSource> Sources(Film film,QualityMode? grade=null) => MovieSource.RankFor(film.Sources, grade??Profile.Quality).ToList();
 }
 
 internal sealed class Artwork
@@ -63,6 +63,9 @@ public partial class FilmTile
     // Detached visuals have no Loaded notification. Get() completes synchronously.
     internal void BindOfflinePicture() => LoadPicture();
     internal Border Still => Picture;
+    internal string Badge => ResText.Text;
+    internal void SelectPoster() => Hit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    internal void SelectInfo() => Info.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 }
 
 // This class is a detached UserControl. Its name lets us compile FilmTile and
@@ -82,16 +85,28 @@ public partial class MainWindow : UserControl
     internal bool Searching => false;
     private Brush BrushOf(string key) => (Brush)Browse.FindResource(key);
 
-    // Event targets preserved for the source controls. No interactive code is linked.
+    // Event targets record arguments in memory only. No actual playback, profile
+    // writes, window, navigation or platform input is linked.
+    private MovieSource? _chosen;
+    private QualityMode? _detailsGrade, _preference;
+    private string? _collection;
     private static void Navigate(Page page) => throw new NotSupportedException();
     private static void OpenPanel() => throw new NotSupportedException();
     private static void HideDrawer() => throw new NotSupportedException();
+    private static void AbortMatch() { }
+    private void ShowDrawer(string title)
+    {
+        DrawerTitle.Text=title;
+        DrawerBody.Children.Clear();
+        Shade.Visibility=Visibility.Visible;
+    }
+    private void SetQuality(QualityMode mode,bool picked=true) => _preference=mode;
     private static void ShowLooks() => throw new NotSupportedException();
     private static void OpenSearch() => throw new NotSupportedException();
     private static void ShowDraw() => throw new NotSupportedException();
     private static void ChooseChannel(string channel) => throw new NotSupportedException();
-    private static void ShowCollection(string filter) => throw new NotSupportedException();
-    public void FocusFilm(Film film) => throw new NotSupportedException();
-    public void Details(Film film) => throw new NotSupportedException();
-    public void Play(Film film) => throw new NotSupportedException();
+    private void ShowCollection(string filter) => _collection=filter;
+    public void FocusFilm(Film film,MovieSource? selected=null) => throw new NotSupportedException();
+    public void Details(Film film,QualityMode? shelfGrade=null) => _detailsGrade=shelfGrade;
+    public void Play(Film film,MovieSource? selected=null) => _chosen=selected;
 }

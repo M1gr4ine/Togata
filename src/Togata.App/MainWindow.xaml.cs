@@ -137,6 +137,7 @@ public partial class MainWindow : Window
     {
         _channel=filter=="本机与片单"?"本机":"典藏";
         _filter=filter;
+        _pageNumber=1;
         Navigate(Page.Library);
     }
 
@@ -311,11 +312,14 @@ public partial class MainWindow : Window
             AddShelf("华语佳作",primary.Skip(8).Where(f=>CinemaIndex.InRegion(f.Region,"华语")),false,
                 ()=>{_channel="精选";_area="华语";_group="全部类型";_era="不限年代";_pageNumber=1;Navigate(Page.Library);});
         }
-        AddShelf("超高清放映",studio.Where(f=>f.Sources.Any(s=>s.Width>=3840)),true,()=>ShowCollection("4K"));
+        AddShelf("超高清放映",studio.Where(f=>f.Sources.Any(s=>s.Rank==2160)),true,()=>ShowCollection("4K"));
         if (HasFeatures) AddShelf("动画长片",_desk.Features.Skip(10).Where(f=>f.Genres.Contains("动画")),false,()=>ChooseChannel("精选","动画"));
         AddShelf("短片",studio.Where(f=>!f.Sources.Any(x=>x.Width>=3840)).Concat(studio.Where(f=>f.Id=="dailydweebs")),false,()=>ShowCollection("短片"));
         AddShelf("华语经典",classics.Where(f=>ChineseTitles.Contains(f.Title)),true,()=>ShowCollection("华语经典"));
-        AddShelf("海外馆藏",classics.Where(f=>!ChineseTitles.Contains(f.Title)),true,()=>ShowCollection("长片"));
+        AddShelf("4K 经典电影",classics.Where(f=>f.Sources.Any(s=>s.Rank==2160)).OrderByDescending(f=>f.HasAudio && f.Subtitles.Length>0),true,()=>ShowCollection("4K"));
+        AddShelf("2K 影厅",classics.Where(f=>f.Sources.Any(s=>s.Rank==1440)).OrderByDescending(f=>f.HasAudio && f.Subtitles.Length>0),true,()=>ShowCollection("2K"));
+        AddShelf("海外馆藏",classics.Where(f=>!ChineseTitles.Contains(f.Title)),true,()=>ShowCollection("海外"));
+        AddShelf("带字幕的长片",classics.Where(f=>f.DurationSeconds>=2400 && f.Subtitles.Length>0),true,()=>ShowCollection("随片字幕"));
     }
 
     private void AddShelf(string name, IEnumerable<Film> available, bool wide, Action more)
@@ -413,11 +417,12 @@ public partial class MainWindow : Window
         if ((Movies.Tag is true) != wide) Movies.Children.Clear();
         Movies.Tag=wide;
         var reuse=Movies.Children.OfType<FilmTile>().GroupBy(c=>c.Movie.Id).ToDictionary(x=>x.Key,x=>x.First());
+        var grade=_page==Page.Library && _channel=="典藏" ? QualityPolicy.ShelfGrade(_filter) : null;
         int index=0;
         foreach (var movie in films.DistinctBy(f=>f.Id))
         {
-            if (!reuse.TryGetValue(movie.Id,out var tile)) tile=new FilmTile(this,_desk,movie,wide);
-            else tile.Refresh(movie);
+            if (!reuse.TryGetValue(movie.Id,out var tile)) tile=new FilmTile(this,_desk,movie,wide,grade);
+            else { tile.ShelfGrade=grade; tile.Refresh(movie); }
             if (index>=Movies.Children.Count || Movies.Children[index]!=tile)
             {
                 if (Movies.Children.Contains(tile)) Movies.Children.Remove(tile);
@@ -453,12 +458,12 @@ public partial class MainWindow : Window
         else if(_page==Page.Library && _channel=="精选") ChooseChannel("在线");
         else Navigate(_page==Page.Results?Page.Options:Page.Discover);
     }
-    public void FocusFilm(Film f)
+    public void FocusFilm(Film f,MovieSource? selected=null)
     {
         if (InPlayer || _leaving || Shade.Visibility==Visibility.Visible) return;
         _lastHover=Environment.TickCount64;
         if (f.Indexed) FocusIndex(f);
-        else { if(!_taking&&!_detailsRequested) AbortMatch(); _desk.Warm(f,350); }
+        else { if(!_taking&&!_detailsRequested) AbortMatch(); _desk.Warm(f,350,selected); }
     }
 
     private void ToggleSaved(Film f)

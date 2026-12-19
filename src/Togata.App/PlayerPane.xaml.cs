@@ -93,10 +93,11 @@ public partial class PlayerPane : UserControl
         catch (Exception e) { App.Log("mpv init " + e.GetBaseException().GetType().Name); }
     }
 
-    public void Open(Film film, MovieSource? selected, bool fromStart,long start,double? startAt=null)
+    public void Open(Film film, MovieSource? selected, bool fromStart,long start,double? startAt=null,bool manual=false,double? markDuration=null)
     {
         if (_movie!=null) StopMovie();
         _movie=film;
+        ConfigureQuality(film,selected,manual);
         ApplyPlayerLook(P.Appearance);
         _tried.Clear();
         _click=start;
@@ -106,9 +107,11 @@ public partial class PlayerPane : UserControl
         _subsOff=!P.ShowChineseSubtitles;
         ResetCaptions();
         ResetComments();
-        _resume=fromStart ? 0 : startAt ?? P.Find(film)?.Resume ?? 0;
-        if (selected?.DurationSeconds>0 && (!Catalog.SameCut(film.DurationSeconds,selected.DurationSeconds) ||
-            _resume>=selected.DurationSeconds)) _resume=0;
+        var history=P.Find(film);
+        var initial=selected ?? _desk.Sources(film).First();
+        double previous=(startAt.HasValue ? markDuration : history?.Duration)??0;
+        _resume=fromStart ? 0 : QualityPolicy.ResumeAt(startAt ?? history?.Resume ?? 0,
+            previous>0?previous:film.DurationSeconds,initial.DurationSeconds);
         TitleLabel.Text=film.Title;
         TitleLabel.ToolTip=film.Year>0 ? $"{film.Title} ({film.Year})" : film.Title;
         RefreshHeart();
@@ -116,7 +119,7 @@ public partial class PlayerPane : UserControl
         Reveal();
         Standby.Source=null;
         LoadStill(film);
-        Start(selected ?? _desk.Sources(film).First(),false);
+        Start(initial,false);
     }
 
     private async void LoadStill(Film film)
@@ -142,15 +145,16 @@ public partial class PlayerPane : UserControl
         _stall=0;
         _tried.Add(route.Url);
         _source=route;
+        _awaitingSize=false;
         _playing=_finished=_failed=_paused=_loadQueued=false;
         _loadedSubs.Clear();
         _addingSub=null;
         _state=new();
         _clickMs=_loadMs=0;
         _transport=route.Local ? "本机文件" : "直连";
-        ShowStill(_resume>=3 ? "从 "+Display.Time(_resume)+" 继续" : "正在开场",Display.Join(route.Label,route.Quality),false);
+        ShowStill(_resume>=3 ? "从 "+Display.Time(_resume)+" 继续" : "正在开场",Display.Join(route.Label,route.KnownSize?route.Quality:""),false);
         PlayState.Text=_pauseRequested?"就绪后暂停":"正在载入";
-        LiveBadge.Content=route.Quality.Length==0?"播放信息":route.Quality;
+        LiveBadge.Content=!route.KnownSize?"播放信息":route.Quality;
         LiveBadge.ToolTip="实际画质和起播耗时 (I)";
         string credit=_movie.Origin switch
         {
@@ -176,23 +180,35 @@ public partial class PlayerPane : UserControl
             if (route.Local && !File.Exists(route.Url)) { Fail("文件已移动或删除"); return; }
             if (route.IsHls)
             {
-                var pending=_desk.Hls.TryOpen(route.Url);
+                int target=_autoChoice || _strictTier ? _playQuality.Target() : route.TargetHeight;
+                var pending=_desk.Hls.TryOpen(route.Url,target);
                 if (pending==null)
                 {
-                    await _desk.Hls.CheckAsync(route.Url,token);
+                    await _desk.Hls.CheckAsync(route.Url,target,token);
                     if (token.IsCancellationRequested) return;
-                    pending=_desk.Hls.TryOpen(route.Url);
+                    pending=_desk.Hls.TryOpen(route.Url,target);
                 }
                 if (pending==null) { Fail("分段视频暂时不可用"); return; }
                 _hls=pending;
+                var info=pending.Info;
+                if (!ValidVariant(route,(int)Math.Round(info.DurationSeconds)))
+                { Fail("清单与正片的片长不符，请重新选择线路。",false); return; }
+                _source=route with {Width=info.Width,Height=info.Height,Measured=info.Measured,
+                    TargetHeight=target, AvailableTiers=info.AvailableTiers,DurationSeconds=(int)Math.Round(info.DurationSeconds)};
+                ReplaceRoute(_source);
+                if (_strictTier && info.Measured && !_playQuality.Matches(_source))
+                { Fail("这条线路的实际画质与选择不符，请切换画质。",false); return; }
                 _address=pending.Url;
                 _transport="HLS";
                 pending.Faulted+=()=>TransportError(v);
             }
-            else if (!direct && P.Warmup && !route.Local && (_progressive=_desk.Mp4.TryOpenForPlayback(route.Url))!=null)
+            else if (!direct && !route.Local && route.Provider is ("Studio" or "Classics") &&
+                (_progressive=_desk.Mp4.TryOpenForPlayback(route.Url,
+                    allowColdStart:Uri.TryCreate(route.Url,UriKind.Absolute,out var upstream) &&
+                    upstream.Host is "assets.science.nasa.gov" or "svs.gsfc.nasa.gov"))!=null)
             {
                 _address=_progressive.Url;
-                _transport="片头缓存";
+                _transport="分段缓存";
                 _progressive.Faulted+=()=>TransportError(v);
             }
             var player=await engine;
@@ -229,9 +245,11 @@ public partial class PlayerPane : UserControl
         _loadMs=timing.RestartMs;
         _playing=true;
         _lastCommit=Now;
-        Intermission.Visibility=Visibility.Hidden;
-        Surface.Visibility=Visibility.Visible;
         var s=_engine.State;
+        if(!DecodedSize(s))return;
+        _awaitingSize=_strictTier && (s.Width<=0 || s.Height<=0);
+        Intermission.Visibility=_awaitingSize?Visibility.Visible:Visibility.Hidden;
+        Surface.Visibility=_awaitingSize?Visibility.Hidden:Visibility.Visible;
         App.Log($"playing path={_transport} click={_clickMs:F1} load={_loadMs:F1} parsed={timing.FileLoadedMs:F1} video={s.Width}x{s.Height} hw={s.HardwareDecoder} codec={s.VideoCodec} pos={s.Position:F2} duration={s.Duration:F1} drop={s.DroppedFrames}");
         UpdateTransport(true,s.Duration>0 || Position.IsEnabled);
         CaptureButton.IsEnabled=!_capturing;
@@ -257,6 +275,16 @@ public partial class PlayerPane : UserControl
             return;
         }
         if (_engine?.State is not { } state || state.Source!=_address) return;
+        if (_awaitingSize || state.Width!=_state.Width || state.Height!=_state.Height || _state.Duration<=0 && state.Duration>0)
+        {
+            if(!DecodedSize(state)) return;
+            if (_awaitingSize)
+            {
+                if (Now-_attemptStart>14500) Fail("没有读到视频尺寸，请手动确认画质。",false);
+                return;
+            }
+            Intermission.Visibility=Visibility.Hidden; Surface.Visibility=Visibility.Visible;
+        }
         UpdateState(state);
         if (state.IsBuffering && !state.IsPaused && !_pauseRequested && !_scrub.Dragging)
         {
@@ -301,7 +329,7 @@ public partial class PlayerPane : UserControl
         if(selected!=_captionOn) IndicateCaption(_captionOn=selected);
         if (s.Width!=old.Width || s.Height!=old.Height || s.HardwareDecoder!=old.HardwareDecoder)
         {
-            LiveBadge.Content=Display.Join(Display.Resolution(s.Width,s.Height), Hardware(s) ? "硬解" : "软解");
+            LiveBadge.Content=Display.Join(QualityPolicy.Name(VideoQuality.Tier(s.Width,s.Height)), Hardware(s) ? "硬解" : "软解");
             LiveBadge.ToolTip=s.Width>0 ? $"{s.Width} × {s.Height}   播放信息 (I)" : "播放信息 (I)";
         }
         if (!_scrub.HoldsPosition) ShowPosition(s.Position,s.Duration);
@@ -356,19 +384,20 @@ public partial class PlayerPane : UserControl
         App.Log("ended");
     }
 
-    private void Fail(string reason)
+    private void Fail(string reason,bool retry=true)
     {
         if (!Busy || _source==null) return;
         if (_scrub.Pending is { } request) _resume=request.Target;
         App.Log($"fallback path={_transport} pos={_resume:F1} reason={reason}");
-        Commit();
-        if (_progressive!=null)
+        if(retry) Commit();
+        if (retry && _progressive!=null)
         {
             InfoMessage("缓存连接中断，正在重连原片");
             Start(_source,true);
             return;
         }
         _desk.Finder.Forget(_source.Url);
+        if (_source.IsHls) _desk.Hls.Forget(_source.Url);
         var next=CompatibleRoute();
         if (next!=null)
         {
@@ -410,47 +439,21 @@ public partial class PlayerPane : UserControl
         }
     }
 
-    public void MergeAvailable(IReadOnlyList<Film> films)
-    {
-        if (_movie==null) return;
-        var more=films.FirstOrDefault(x=>x.Identity==_movie.Identity);
-        if (more==null || more.Sources.All(s=>_movie.Sources.Any(old=>old.Url==s.Url))) return;
-        _movie=Catalog.Merge([_movie,more]).Single();
-        RefreshLines();
-        if (Sheet.IsOpen && _menuAnchor==LineButton) RenderLines();
-        var best=CompatibleRoute();
-        if (best==null) return;
-        if (_failed) Start(best,false);
-        else if (_playing && best.Rank>_source?.Rank) InfoMessage("发现更高清的 "+best.Quality+" 版本，可在「线路」切换");
-    }
-
-    private MovieSource? CompatibleRoute()
-    {
-        if (_movie==null) return null;
-        return _desk.Sources(_movie).FirstOrDefault(s=>!_tried.Contains(s.Url) && SameEdition(s));
-    }
-
-    private bool SameEdition(MovieSource route)
-    {
-        if (route.Url==_source?.Url) return true;
-        int duration=_state.Duration>0 ? (int)Math.Round(_state.Duration)
-            : _source?.DurationSeconds>0 ? _source.DurationSeconds : _movie?.DurationSeconds??0;
-        return Catalog.SameCut(duration,route.DurationSeconds);
-    }
-
     private void RefreshLines()
     {
         if (_movie==null) return;
         int n=_desk.Sources(_movie).Count;
         ShowRoutes(n);
-        OtherSources.Visibility=n>1?Visibility.Visible:Visibility.Collapsed;
+        OtherSources.Visibility=n>1 || _source?.AvailableTiers.Length>1?Visibility.Visible:Visibility.Collapsed;
         ShowRate(_speed);
     }
 
     private void ReleaseRoute()
     {
         Interlocked.Increment(ref _version);
+        _changingGrade?.Cancel();
         _attempt?.Cancel();
+        StopTranslating(true);
         CancelCaptionRead();
         CancelCommentLoad();
         _shownComments=0;

@@ -192,7 +192,7 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     public void SetCommentDelay(double seconds) => SetNumber("secondary-sub-delay",Math.Clamp(seconds,-600,600));
     public void SetCaptionDelay(double seconds) => SetNumber("sub-delay",Math.Clamp(seconds,-600,600));
 
-    // Only the streaming parser's rewritten WebVTT is passed in memory.
+    // Rewritten playlist captions and locally translated WebVTT stay in memory.
     // Do not expose a playlist's locations or the cue text as a track title.
     public void AddWebVtt(ReadOnlyMemory<byte> data)
     {

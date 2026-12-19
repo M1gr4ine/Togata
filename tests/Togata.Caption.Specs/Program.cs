@@ -15,6 +15,9 @@ public partial class PlayerPane
         public void SelectSubtitle(int id) => Selections.Add(id);
     }
 
+    private sealed class Desk { public List<Film> Films=Catalog.Load("content"); }
+    private readonly Desk _desk=new();
+    private readonly Profile P=new();
     private readonly Engine _engine=new();
     private int _version;
     private readonly CancellationTokenSource _attempt=new();
@@ -133,7 +136,7 @@ public partial class PlayerPane
         pending._loadedSubs[bundled.Url]=8;
         pending._addingSub=null;
         await again;
-        Check(pending._requests.SequenceEqual([bundled]),"off to on resolves pending file");
+        Check(pending._requests.Count==0 && pending._engine.Selections.Last()==8,"off to on resolves pending file");
         pending._requests.Clear();
         pending._loadedSubs.Clear();
         pending._addingSub=bundled.Url;
@@ -191,6 +194,31 @@ public partial class PlayerPane
         other.PreparePlaylistCaptions([(2,"en","English",true,false,false)]);
         await other.StartCaptionsAsync();
         Check(other._requests.Count==1 && other._requests.Single().Label.Contains("CC"),"playlist CC fallback");
+        var catalog=new PlayerPane();
+        var trusted=catalog._desk.Films.SelectMany(f=>f.Subtitles.Select(sub=>(f,sub)))
+            .Where(z=>Links.IsPublicWeb(z.sub.Url)).ToArray();
+        Check(trusted.Length>=20,"trusted subtitle fixtures");
+        foreach(var (film,sub) in trusted)
+        {
+            Check(CaptionChoice.Trusted(film,sub,catalog._desk.Films),"shipped "+film.Id);
+            Check(!CaptionChoice.Trusted(film with {Origin=Origin.Personal},sub,catalog._desk.Films),"personal copy");
+            Check(!CaptionChoice.Trusted(film,sub with {Url=sub.Url+"?changed"},catalog._desk.Films),"foreign URL");
+        }
+        var movie=trusted.First(x=>x.f.Subtitles.Length==1 && x.sub.Language=="en").f;
+        catalog._movie=movie;
+        catalog._source=movie.Sources[0];
+        await catalog.StartCaptionsAsync();
+        Check(catalog._requests.Last().Language=="en","English trusted caption fallback");
+        catalog._engine.State=new(){Tracks=[zh]};
+        await catalog.StartCaptionsAsync();
+        Check(catalog._requests.Count==1 && catalog._engine.Selections.Last()==2,"Chinese before automatic translation");
+        var bilingual=trusted.First(x=>x.sub.Language=="zh").f;
+        catalog._movie=bilingual;
+        catalog._source=bilingual.Sources[0];
+        catalog._engine.State=new();
+        await catalog.StartCaptionsAsync();
+        Check(catalog._requests.Last().Language=="zh","prefer published Chinese to machine translation");
+        await TranslationChecks();
         Console.WriteLine($"PASS {_checks} caption checks");
     }
 

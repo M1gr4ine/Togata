@@ -8,7 +8,9 @@ using Togata.Playback;
 
 try
 {
-    if (args.Contains("--pause-intent")) await CheckPauseAsync(Path.GetFullPath(args[0]));
+    if (args is ["--catalog-probe", var preset]) await CatalogCacheChecks.ProbeAsync(preset);
+    else if (args is ["--catalog-cache", var root]) await CatalogCacheChecks.RunAsync(root);
+    else if (args.Contains("--pause-intent")) await CheckPauseAsync(Path.GetFullPath(args[0]));
     else if (args.Contains("--burst")) await BurstChecks.RunAsync(Path.GetFullPath(args[0]), int.Parse(args[1]));
     else if (args.Contains("--fallback")) await CheckFallbackAsync(Path.GetFullPath(args[0]));
     else if (args.Contains("--online")) await CacheChecks.OnlineAsync(args);

@@ -8,7 +8,7 @@ using System.Runtime.CompilerServices;
 
 namespace Togata.Playback;
 
-/// <summary>Bounded in-memory fast-start MP4 prefixes for a fixed set of public links.</summary>
+/// <summary>Bounded MP4 and WebM prefixes for explicitly registered catalogue URLs.</summary>
 public sealed class ProgressiveCache : IDisposable
 {
     internal const int PrefixSize = 4 * 1024 * 1024;
@@ -38,15 +38,40 @@ public sealed class ProgressiveCache : IDisposable
 
     public ProgressiveCache(IEnumerable<string> publicSources) : this(publicSources, false) { }
 
+    // This is only an eligibility check. A URL must also be registered, byte
+    // for byte, by the owner of the bundled catalogue. Never follow redirects.
+    public static bool SupportsCatalogUrl(string source)
+    {
+        if (string.IsNullOrWhiteSpace(source) || source.Length > 2048 ||
+            !source.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            source.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '\\' or '?' or '#' or '@') ||
+            !Uri.TryCreate(source, UriKind.Absolute, out var uri) || !uri.IsDefaultPort ||
+            uri.UserInfo.Length != 0 || source.Contains("/./") || source.Contains("/../") ||
+            source.Contains("%2f", StringComparison.OrdinalIgnoreCase) ||
+            source.Contains("%5c", StringComparison.OrdinalIgnoreCase) ||
+            source.Contains("%2e", StringComparison.OrdinalIgnoreCase)) return false;
+        string path = uri.AbsolutePath;
+        bool Match(string prefix, string extension) => path.StartsWith(prefix, StringComparison.Ordinal)
+            && path.EndsWith(extension, StringComparison.OrdinalIgnoreCase) && !path.Contains("//")
+            && path.Length - path.LastIndexOf('/') > extension.Length + 1;
+        return uri.Host switch
+        {
+            "video.blender.org" => Match("/object-storage/web_videos/", ".mp4"),
+            "upload.wikimedia.org" => Match("/wikipedia/commons/", ".webm"),
+            "assets.science.nasa.gov" => Match("/content/dam/science/cds/svs/", ".mp4"),
+            "svs.gsfc.nasa.gov" => Match("/vis/", ".mp4"),
+            _ => false
+        };
+    }
+
     internal ProgressiveCache(IEnumerable<string> publicSources, bool testLoopback)
     {
         _allowed = new HashSet<string>(StringComparer.Ordinal);
         foreach (string link in publicSources)
         {
-            if (Uri.TryCreate(link, UriKind.Absolute, out var uri) &&
-                uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 &&
-                uri.AbsolutePath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) &&
-                (testLoopback || !uri.IsLoopback) && !link.Any(char.IsControl))
+            if (SupportsCatalogUrl(link) || testLoopback && Uri.TryCreate(link, UriKind.Absolute, out var uri) &&
+                uri.Scheme == "http" && uri.Host == "127.0.0.1" && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 &&
+                Path.GetExtension(uri.AbsolutePath) is ".mp4" or ".webm" && !link.Any(char.IsControl))
                 _allowed.Add(link);
         }
     }
@@ -55,11 +80,10 @@ public sealed class ProgressiveCache : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed || cancellationToken.IsCancellationRequested) return Task.FromResult(false);
+            if (_disposed || cancellationToken.IsCancellationRequested || !_allowed.Contains(source)) return Task.FromResult(false);
             if (FindReady(source) != null) return Task.FromResult(true);
             if (_pending?.Source == source) return JoinAsync(_pending.Complete.Task, cancellationToken);
             DropPending();
-            if (!_allowed.Contains(source)) return Task.FromResult(false);
             return Begin(source, cancellationToken).Complete.Task;
         }
     }
@@ -117,37 +141,48 @@ public sealed class ProgressiveCache : IDisposable
     public ProgressiveStream? TryOpen(string source) => Open(source, forPlayback: false);
 
     /// <summary>
-    /// Join an in-flight prefix once its origin headers are verified. For a cold
-    /// request, return null so the player can open the original URL immediately.
+    /// Join a partial download only after the first playable block. Cold or stalled
+    /// connections yield immediately to the player's normal direct path.
     /// </summary>
     public ProgressiveStream? TryOpenForPlayback(string source) => Open(source, forPlayback: true);
 
-    private ProgressiveStream? Open(string source, bool forPlayback)
+    /// <summary>For an explicit play request, hand back the relay immediately.
+    /// The first GET can consume each verified block before the prefix finishes.</summary>
+    public ProgressiveStream? TryOpenForPlayback(string source, bool allowColdStart) =>
+        Open(source, forPlayback: true, allowColdStart);
+
+    private ProgressiveStream? Open(string source, bool forPlayback, bool allowColdStart = false)
     {
         lock (_gate)
         {
             if (_disposed || !_allowed.Contains(source)) return null;
             var entry = FindReady(source);
             if (entry == null && _pending?.Source == source) entry = _pending;
-            if (entry == null) return null;
-            if (!entry.Ready.Task.IsCompletedSuccessfully)
+            if (entry == null && allowColdStart)
             {
-                if (!forPlayback) return null;
-                if (!entry.HeadersAccepted)
-                {
-                    // A simultaneous hover has no reusable bytes yet. Avoid
-                    // competing with the player's direct download.
-                    DropPending();
-                    return null;
-                }
+                DropPending();
+                entry = Begin(source, CancellationToken.None);
+                entry.PlaybackOnly = true;
+            }
+            if (entry == null) return null;
+            if (!allowColdStart && (!entry.Ready.Task.IsCompletedSuccessfully || !entry.Ready.Task.Result))
+            {
+                if (forPlayback && _pending == entry) DropPending();
+                return null;
             }
             try
             {
                 var next = new ProgressiveStream(_client, entry, Invalidate, Release);
-                _active?.Dispose();
+                var prior = _active;
+                if (prior?.Entry == entry) _active = null;
+                prior?.Dispose();
                 return _active = next;
             }
-            catch (SocketException) { return null; }
+            catch (SocketException)
+            {
+                if (_pending == entry) DropPending();
+                return null;
+            }
         }
     }
 
@@ -157,6 +192,7 @@ public sealed class ProgressiveCache : IDisposable
         {
             _ready.Remove(entry);
             if (_pending == entry) DropPending();
+            if (!entry.Complete.Task.IsCompleted) entry.Stop.Cancel();
         }
     }
 
@@ -166,7 +202,8 @@ public sealed class ProgressiveCache : IDisposable
         {
             if (stream != _active) return;
             _active = null;
-            if (_pending != stream.Entry && !stream.Entry.Complete.Task.IsCompleted)
+            if (_pending == stream.Entry && stream.Entry.PlaybackOnly) DropPending();
+            else if (_pending != stream.Entry && !stream.Entry.Complete.Task.IsCompleted)
                 stream.Entry.Stop.Cancel();
         }
     }
@@ -183,14 +220,12 @@ public sealed class ProgressiveCache : IDisposable
             try
             {
                 using var response = await FetchAsync(_client, entry.Source, 0, PrefixSize - 1, null, token).ConfigureAwait(false);
-                var tag = response.Headers.ETag;
-                if (tag == null || tag.IsWeak || tag.Tag == "*" || response.Headers.CacheControl?.NoStore == true)
-                    return;
+                var tag = StrongTag(response, entry.Source);
+                if (tag == null) return;
                 long total = response.Content.Headers.ContentRange!.Length!.Value;
                 if (total <= PrefixSize || total > 64L * 1024 * 1024 * 1024) return;
                 entry.Total = total;
                 entry.ETag = tag;
-                entry.HeadersAccepted = true;
                 entry.Bytes = new byte[PrefixSize];
                 await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
                 for (int offset = 0; offset < PrefixSize; offset += BlockSize)
@@ -198,7 +233,8 @@ public sealed class ProgressiveCache : IDisposable
                     await input.ReadExactlyAsync(entry.Bytes.AsMemory(offset, BlockSize), token).ConfigureAwait(false);
                     entry.Blocks[offset / BlockSize].SetResult(true);
                     if (entry.Ready.Task.IsCompleted) continue;
-                    bool? fastStart = IsFastStart(entry.Bytes.AsSpan(0, offset + BlockSize));
+                    bool? fastStart = entry.WebM ? IsWebM(entry.Bytes.AsSpan(0, offset + BlockSize), total)
+                        : IsFastStart(entry.Bytes.AsSpan(0, offset + BlockSize));
                     if (fastStart == false) return;
                     if (fastStart == true) entry.Ready.SetResult(true);
                 }
@@ -243,7 +279,8 @@ public sealed class ProgressiveCache : IDisposable
             if (bytes.Length < 8) return null;
             ulong size = BinaryPrimitives.ReadUInt32BigEndian(bytes);
             ReadOnlySpan<byte> kind = bytes.Slice(4, 4);
-            if (i == 0 && !kind.SequenceEqual("ftyp"u8)) return false;
+            if (i == 0 && (!kind.SequenceEqual("ftyp"u8) || bytes.Length < 12 || bytes[8..11].SequenceEqual("M4A"u8)
+                || bytes[8..11].SequenceEqual("M4B"u8) || bytes[8..11].SequenceEqual("M4P"u8))) return false;
             if (kind.SequenceEqual("mdat"u8)) return false;
             if (size == 1)
             {
@@ -259,6 +296,95 @@ public sealed class ProgressiveCache : IDisposable
         return false;
     }
 
+    // The EBML signature also occurs on Matroska and audio-only WebM. Require
+    // a webm DocType and the movie's video track before the first Cluster.
+    internal static bool IsWebM(ReadOnlySpan<byte> data, long total)
+    {
+        int at = 0;
+        if (!Element(data, ref at, out int id, out long size) || id != 0x1a45dfa3 ||
+            size > 4096 || size > data.Length - at) return false;
+        int end = at + (int)size;
+        bool webm = false;
+        while (at < end)
+        {
+            if (!Element(data[..end], ref at, out id, out size) || size > end - at) return false;
+            if (id == 0x4282)
+            {
+                if (webm || !data.Slice(at, (int)size).SequenceEqual("webm"u8)) return false;
+                webm = true;
+            }
+            at += (int)size;
+        }
+        if (!webm || !Element(data, ref at, out id, out size) || id != 0x18538067 || size != total - at)
+            return false;
+        bool info = false, video = false;
+        for (int count = 0; count < 64 && Element(data, ref at, out id, out size); count++)
+        {
+            if (size <= 0 || size > data.Length - at) return false;
+            if (id == 0x1549a966) info = true;
+            if (id == 0x1654ae6b) video = VideoTrack(data.Slice(at, (int)size));
+            if (id == 0x1f43b675) break;
+            if (info && video) return true;
+            at += (int)size;
+        }
+        return false;
+    }
+
+    private static bool VideoTrack(ReadOnlySpan<byte> tracks)
+    {
+        int at = 0;
+        for (int i = 0; i < 64 && Element(tracks, ref at, out int id, out long length); i++)
+        {
+            if (length > tracks.Length - at) return false;
+            int end = at + (int)length;
+            if (id == 0xae)
+            {
+                bool video = false, codec = false;
+                for (int j = 0; j < 128 && at < end; j++)
+                {
+                    if (!Element(tracks[..end], ref at, out id, out length) || length > end - at) return false;
+                    var value = tracks.Slice(at, (int)length);
+                    if (id == 0x83) video = value is [1];
+                    if (id == 0x86) codec = value.StartsWith("V_"u8);
+                    at += (int)length;
+                }
+                if (video && codec && at == end) return true;
+            }
+            at = end;
+        }
+        return false;
+    }
+
+    // EBML element IDs keep their leading marker. Lengths strip it. Only
+    // finite sized elements can be used for a range-validated file prefix.
+    private static bool Element(ReadOnlySpan<byte> data, ref int at, out int id, out long size)
+    {
+        id = 0;
+        size = 0;
+        if (at >= data.Length || data[at] < 16) return false;
+        int count = System.Numerics.BitOperations.LeadingZeroCount((uint)data[at]) - 23;
+        if (data.Length - at <= count) return false;
+        while (count-- > 0) id = (id << 8) | data[at++];
+        if (data[at] == 0) return false;
+        count = System.Numerics.BitOperations.LeadingZeroCount((uint)data[at]) - 23;
+        if (data.Length - at < count) return false;
+        size = data[at++] & (0xff >> count);
+        for (int i = 1; i < count; i++) size = (size << 8) | data[at++];
+        return size != (1L << (7 * count)) - 1;
+    }
+
+    internal static EntityTagHeaderValue? StrongTag(HttpResponseMessage response, string source)
+    {
+        if (!response.Headers.NonValidated.TryGetValues("ETag", out var values) || values.Count != 1) return null;
+        string value = values.First();
+        // Commons returns an unquoted 32-hex version. Quote only this exact
+        // provider form for If-Range and compare it again on every response.
+        if (value.Length == 32 && value.All(char.IsAsciiHexDigit) &&
+            new Uri(source).Host == "upload.wikimedia.org") value = "\"" + value + "\"";
+        return EntityTagHeaderValue.TryParse(value, out var tag) && !tag.IsWeak && tag.Tag is not ("*" or "\"\"")
+            ? tag : null;
+    }
+
     internal static async Task<HttpResponseMessage> FetchAsync(HttpClient client, string source, long from,
         long to, Prefix? prefix, CancellationToken token)
     {
@@ -268,16 +394,21 @@ public sealed class ProgressiveCache : IDisposable
             VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
         };
         request.Headers.Range = new RangeHeaderValue(from, to);
-        request.Headers.UserAgent.ParseAdd("Togata/1.0");
+        request.Headers.UserAgent.ParseAdd("Togata/1.4 (https://github.com/M1gr4ine/Togata)");
         request.Headers.AcceptEncoding.ParseAdd("identity");
         if (prefix != null) request.Headers.IfRange = new RangeConditionHeaderValue(prefix.ETag);
         var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         var headers = response.Content.Headers;
         var range = headers.ContentRange;
+        string mime = prefix?.Mime ?? (request.RequestUri!.AbsolutePath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase)
+            ? "video/webm" : "video/mp4");
         if (response.StatusCode == HttpStatusCode.PartialContent && range?.Unit == "bytes" &&
+            response.Headers.CacheControl?.NoStore != true &&
+            (string.Equals(headers.ContentType?.MediaType, mime, StringComparison.OrdinalIgnoreCase) ||
+                headers.ContentType?.MediaType == "application/octet-stream") &&
             range.From == from && range.To == to && range.Length is long total && total > to &&
             headers.ContentLength == to - from + 1 && headers.ContentEncoding.All(s => s == "identity") &&
-            (prefix == null || (total == prefix.Total && prefix.ETag.Equals(response.Headers.ETag))))
+            (prefix == null || (total == prefix.Total && prefix.ETag.Equals(StrongTag(response, source)))))
             return response;
         response.Dispose();
         throw new InvalidDataException("源站范围、长度或版本已变化。");
@@ -294,7 +425,9 @@ public sealed class ProgressiveCache : IDisposable
         internal TaskCompletionSource<bool>[] Blocks { get; } =
             Enumerable.Range(0, PrefixSize / BlockSize).Select(_ => Signal()).ToArray();
         internal byte[] Bytes { get; set; } = [];
-        internal volatile bool HeadersAccepted;
+        internal bool PlaybackOnly { get; set; }
+        internal bool WebM { get; } = new Uri(source).AbsolutePath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase);
+        internal string Mime => WebM ? "video/webm" : "video/mp4";
         internal long Total { get; set; }
         internal EntityTagHeaderValue ETag { get; set; } = null!;
         internal DateTimeOffset Expires { get; set; }

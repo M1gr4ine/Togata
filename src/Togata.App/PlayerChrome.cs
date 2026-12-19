@@ -11,7 +11,7 @@ public partial class PlayerPane : UserControl
     private bool _remaining;
     private Button? _menuAnchor;
     private string? _look;
-    private int _clockSecond=-1, _durationSecond=-1, _routeCount;
+    private int _clockSecond=-1, _durationSecond=-1;
     private static readonly FontFamily MagazineClock=new("Bahnschrift, Segoe UI");
     private static readonly FontFamily Magazine=new(
         new Uri(Path.Combine(App.ContentPath,"fonts")+Path.DirectorySeparatorChar),
@@ -128,7 +128,7 @@ public partial class PlayerPane : UserControl
         }
         ClockInBar.Visibility=ShowWhen(below);
         ClockInBar.Margin=new Thickness(slim?8:16,0,0,0);
-        RouteText.Text=slim || _routeCount<2?"线路":$"线路 {_routeCount}";
+        RouteText.Text="画质";
         ClockNow.Margin=new Thickness(below?0:5,0,below?7:9,0);
         ClockNow.TextAlignment=below?TextAlignment.Right:TextAlignment.Left;
         EndButton.HorizontalContentAlignment=below?HorizontalAlignment.Left:HorizontalAlignment.Right;
@@ -167,9 +167,9 @@ public partial class PlayerPane : UserControl
     }
     internal void ShowRoutes(int count)
     {
-        _routeCount=count;
-        RouteText.Text=count>1 && ActualWidth>=1040?$"线路 {count}":"线路";
-        AutomationProperties.SetName(LineButton,count>1?$"播放线路，共 {count} 条":"播放线路");
+        RouteText.Text="画质";
+        LineButton.ToolTip=count>1 ? $"切换画质和线路   ·   {count} 条线路" : "画质与线路";
+        AutomationProperties.SetName(LineButton,count>1?$"画质与线路，共 {count} 条":"画质与线路");
     }
     internal void IndicateComments(bool on,bool loading)
     {
@@ -290,6 +290,26 @@ public partial class PlayerPane : UserControl
         button.Click+=(_,_)=> { Sheet.IsOpen=false; click(); };
         SheetList.Children.Add(button);
     }
+    internal void GradeMenu(IEnumerable<MovieSource> routes,QualityMode current,Action<QualityMode> select)
+    {
+        var sources=routes.ToArray();
+        var row=new UniformGrid {Columns=5,Rows=1,Margin=new Thickness(0,2,0,8)};
+        foreach (var mode in QualityPolicy.Choices)
+        {
+            bool active=mode==current;
+            bool available=sources.Any(s=>s.KnownSize && mode.Matches(s) || mode.CanTry(s) && s.IsHls);
+            var b=new Button {Style=(Style)FindResource("Tool"),Content=mode.Title(), MinWidth=57,
+                Margin=new Thickness(2),Height=40,Padding=new Thickness(3,0,3,0),FontSize=13,
+                CommandParameter=mode,IsEnabled=available,Tag=active?"active":null,
+                Background=(Brush)FindResource(active?"SelectedSurface":"Deck"),
+                ToolTip=mode.Hint()+(available?"":"   ·   暂无同版线路")};
+            AutomationProperties.SetName(b,mode.Hint()+(active?"，已选中":""));
+            b.Click+=(_,_)=> { Sheet.IsOpen=false; select(mode); };
+            row.Children.Add(b);
+        }
+        SheetList.Children.Add(row);
+    }
+
     internal static readonly double[] Rates=[0.5,0.75,1,1.25,1.5,1.75,2,2.5,3];
     private Button? _rateFocus;
     internal void RateMenu(double current,Action<double> select)

@@ -84,7 +84,7 @@ await Parallel.ForEachAsync(sources.Where(s => names == null || names.Contains(s
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(9));
             var origin = new Origin(http);
-            var asset = await Manifest.CheckAsync(origin,urls[0].AbsoluteUri,timeout.Token);
+            var asset = await Manifest.CheckAsync(origin,urls[0].AbsoluteUri,1080,timeout.Token);
             if (asset.List.Duration < 1200 || asset.List.Parts.Length < 2)
                 throw new InvalidDataException("Too short for a film.");
             var raw = asset.Prefix.Data;

@@ -8,7 +8,7 @@ using Togata.Providers;
 namespace Togata.Core;
 
 public enum Origin { Studio, Classics, Community, Personal }
-public enum QualityMode { Highest, Hd, Economy }
+public enum QualityMode { Highest, Hd, Economy, Qhd, Uhd }
 
 public sealed record MovieSource
 {
@@ -26,28 +26,24 @@ public sealed record MovieSource
     public string Provider { get; init; } = "";
     public int StartupMs { get; init; }
     public bool Verified { get; init; }
+    public bool Measured { get; init; }
+    // An HLS master alone is not a playback cache key. Persist the selected variant with history.
+    public int TargetHeight { get; init; }
+    [JsonIgnore] public int[] AvailableTiers { get; init; } = [];
     [JsonIgnore] public bool Local => Path.IsPathFullyQualified(Url);
     [JsonIgnore] public bool IsHls => Links.Web(Url, out var u) && u.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase);
-    [JsonIgnore] public string Quality => Display.Resolution(Width, Height);
+    [JsonIgnore] public string Quality => Width>0 && Height>0 ? QualityPolicy.Name(Rank) : Display.Resolution(Width,Height);
     [JsonIgnore] public string Format => Display.Join(Codec, Hdr.Length>0 ? "HDR "+Hdr : "",
         BitDepth>8 ? BitDepth+" bit" : "", Fps>0 ? $"{Fps:0.##} fps" : "", AudioCodec);
-    [JsonIgnore] public int Rank => Width >= 7680 ? 4320 : Width >= 3840 ? 2160 :
-        Height >= 1080 ? Height : Width >= 1920 ? 1080 : Height;
+    [JsonIgnore] public int Rank => VideoQuality.Tier(Width,Height);
+    [JsonIgnore] public bool KnownSize => Width>0 && Height>0 && (Measured || Local);
+    [JsonIgnore] public double Megabits => DurationSeconds>0 && Bytes>0 ? Bytes / 125000d / DurationSeconds : 0;
 
     public static IEnumerable<MovieSource> RankFor(IEnumerable<MovieSource> sources, QualityMode mode, Func<string,int>? warmPriority=null)
-    {
-        var limit = mode switch { QualityMode.Economy => 720, QualityMode.Hd => 1080, _ => int.MaxValue };
-        return sources.OrderByDescending(s => s.Local)
-            .ThenByDescending(s => s.Rank <= limit)
-            .ThenByDescending(s => s.Rank <= limit ? s.Rank : -s.Rank)
-            .ThenByDescending(s => (long)s.Width * s.Height)
-            .ThenByDescending(s => s.Verified)
-            .ThenByDescending(s => warmPriority?.Invoke(s.Url)??0)
-            .ThenBy(s => s.StartupMs > 0 ? s.StartupMs : int.MaxValue);
-    }
+        => QualityPolicy.Rank(sources, mode, warmPriority);
 }
 
-public sealed record Subtitle(string Label, string Url);
+public sealed record Subtitle(string Label, string Url, string Language="",string Encoding="");
 
 public sealed record Film
 {
@@ -68,8 +64,10 @@ public sealed record Film
     public MovieSource[] Sources { get; init; } = [];
     public Subtitle[] Subtitles { get; init; } = [];
     public Origin Origin { get; init; }
-    [JsonIgnore] public string Meta => Display.Join(Year > 0 ? Year.ToString() : "", Display.Runtime(DurationSeconds), Region, string.Join(" / ", Genres.Take(3)));
-    [JsonIgnore] public string Badge => Sources.MaxBy(s => s.Rank)?.Quality ?? "";
+    [JsonIgnore] public bool HasAudio => Sources.Any(s=>s.AudioCodec.Length>0);
+    [JsonIgnore] public bool SilentCopy => Id.StartsWith("commons:",StringComparison.Ordinal) && !HasAudio;
+    [JsonIgnore] public string Meta => Display.Join(Year > 0 ? Year.ToString() : "", Display.Runtime(DurationSeconds), SilentCopy?"无声轨":"",Region, string.Join(" / ", Genres.Take(3)));
+    [JsonIgnore] public string Badge => Sources.Where(s=>s.KnownSize).MaxBy(s => s.Rank)?.Quality ?? "";
     // Cache derived keys outside the record. Copies made with 'with' have their own keys.
     private sealed class Keys(Film f)
     {
@@ -191,7 +189,7 @@ public static class Catalog
     public static List<Film> Load(string content)
     {
         var result = new List<Film>();
-        foreach (var (file, kind) in new[] { ("films.json", Origin.Studio), ("classics.json", Origin.Classics) })
+        foreach (var (file, kind) in new[] { ("films.json", Origin.Studio), ("classics.json", Origin.Classics), ("commons.json", Origin.Classics), ("modern.json", Origin.Classics) })
         {
             string path = Path.Combine(content, file);
             if (!File.Exists(path)) continue;
@@ -206,7 +204,8 @@ public static class Catalog
                     string full = Path.GetFullPath(Path.Combine(content, value));
                     return full.StartsWith(folder, StringComparison.OrdinalIgnoreCase) && File.Exists(full) ? full : "";
                 }
-                var sources = f.Sources.Select(s => s with { Url = Resolve(s.Url, "videos"), Provider = kind.ToString() })
+                var sources = f.Sources.Select(s => s with { Url = Resolve(s.Url, "videos"), Provider = kind.ToString(),
+                    Measured = s.Width>0 && s.Height>0, DurationSeconds=s.DurationSeconds>0 ? s.DurationSeconds : f.DurationSeconds })
                     .Where(s => s.Url.Length > 0).DistinctBy(s => s.Url).ToArray();
                 if (sources.Length == 0) continue;
                 result.Add(f with
@@ -232,11 +231,13 @@ public static class Catalog
             var first = sorted[0];
             bool indexed=sorted.All(f=>f.Indexed);
             var routes=sorted.Where(f=>indexed || !f.Indexed).SelectMany(x => x.Sources).GroupBy(s=>s.Url)
-                .Select(g=>g.OrderByDescending(s=>s.Verified).ThenByDescending(s=>s.Width).First()).ToArray();
+                .Select(g=>g.OrderByDescending(s=>s.KnownSize).ThenByDescending(s=>s.Verified).ThenByDescending(s=>s.Width).First()).ToArray();
             var runtime=PreferredRuntime(sorted, routes);
             return first with
             {
                 Indexed=indexed, Sources=routes,
+                Subtitles=sorted.Where(f=>f==first || MatchingTimeline(runtime,f.DurationSeconds))
+                    .SelectMany(f=>f.Subtitles).DistinctBy(s=>s.Url).ToArray(),
                 OriginalTitle=sorted.FirstOrDefault(f=>f.OriginalTitle.Length>0)?.OriginalTitle ?? "",
                 Backdrop=sorted.FirstOrDefault(f=>f.Backdrop.Length>0)?.Backdrop ?? "",
                 Region = sorted.FirstOrDefault(f => f.Region.Length>0)?.Region ?? "",
@@ -252,6 +253,8 @@ public static class Catalog
     }
 
     private static bool FileBacked(string path) => path.Length>0 && Path.IsPathFullyQualified(path);
+
+    public static bool MatchingTimeline(int a,int b) => a>0 && b>0 && Math.Abs((long)a-b)<=3;
 
     public static bool SameCut(int a,int b) => a<=0 || b<=0 ||
         Math.Abs((long)a-b)<=Math.Max(90, Math.Max(a,b)*0.065);

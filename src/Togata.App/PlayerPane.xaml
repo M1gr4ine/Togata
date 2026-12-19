@@ -351,9 +351,9 @@
             <Border x:Name="FormatGroup" Background="{DynamicResource Cluster}" CornerRadius="25">
               <StackPanel Orientation="Horizontal">
                 <Button Style="{StaticResource Tool}" x:Name="LineButton" Padding="10,0" Click="SourcesClick"
-                        ToolTip="播放线路和画质" AutomationProperties.Name="播放线路">
+                        ToolTip="切换画质和线路" AutomationProperties.Name="画质与线路">
                   <StackPanel Orientation="Horizontal">
-                    <TextBlock x:Name="RouteText" Text="线路"/>
+                    <TextBlock x:Name="RouteText" Text="画质"/>
                     <Path x:Name="RouteArrow" Style="{StaticResource Stroke}" Margin="2,0,0,0" Width="16" RenderTransformOrigin=".5,.5" Data="M4,10 L8,14 L12,10"/>
                   </StackPanel>
                 </Button>

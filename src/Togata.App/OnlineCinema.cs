@@ -65,7 +65,7 @@ public partial class MainWindow
         }
         if (_channel=="典藏")
         {
-            foreach(string category in new[]{"全部","4K","长片","华语经典","短片","随片字幕","弹幕索引"})
+            foreach(string category in new[]{"全部","4K","2K","1080p","720p","海外","有声轨","长片","华语经典","短片","随片字幕","弹幕索引"})
                 Suggestions.Children.Add(TextTab(category,()=>ShowCollection(category),category==_filter));
             if(_filter=="弹幕索引")
             {
@@ -74,17 +74,26 @@ public partial class MainWindow
                 RenderMovies(indexed,false);
                 return;
             }
-            var list=_desk.Films.Where(f=>_filter switch
+            var grade=QualityPolicy.ShelfGrade(_filter);
+            var list=_desk.Films.Where(f=>grade is { } target
+                ? QualityPolicy.ShelfRoute(f,target,f.Sources)!=null : _filter switch
             {
-                "4K"=>f.Sources.Any(s=>s.Width>=3840),
+                "有声轨"=>f.HasAudio,
+                "海外"=>f.Origin==Origin.Classics && !ChineseTitles.Contains(f.Title),
                 "长片"=>f.DurationSeconds>=2400,
                 "华语经典"=>f.Origin==Origin.Classics && ChineseTitles.Contains(f.Title),
                 "短片"=>f.DurationSeconds is >0 and <2400,
-                "随片字幕"=>f.Subtitles.Any(s=>CaptionChoice.IsDrivePath(s.Url)),
+                "随片字幕"=>f.Subtitles.Length>0,
                 _=>true
             }).ToList();
-            ListSubtitle.Text=_filter=="随片字幕"?$"{list.Count} 部随附中英字幕。开播后可在字幕菜单切换。":$"开放电影与银幕经典    {list.Count} 部";
-            RenderMovies(list,false);
+            if(grade!=null) list=list.OrderByDescending(f=>f.HasAudio).ThenByDescending(f=>f.Subtitles.Length>0).ToList();
+            _pages=Math.Max(1,(list.Count+SheetSize-1)/SheetSize);
+            _pageNumber=Math.Clamp(_pageNumber,1,_pages);
+            _catalogPage=list.Skip((_pageNumber-1)*SheetSize).Take(SheetSize).ToList();
+            ListSubtitle.Text=grade!=null?$"{list.Count} 部   ·   点海报以 {_filter} 播放，仅限本次":
+                _filter=="有声轨"?$"{list.Count} 部标有音轨，部分默片仅有配乐":
+                _filter=="随片字幕"?$"{list.Count} 部有字幕，含在线 CC":$"开放电影与银幕经典    {list.Count} 部";
+            DrawPage();
             return;
         }
         void Changed()
@@ -305,7 +314,7 @@ public partial class MainWindow
     private CancellationTokenSource? _matching;
     private Film? _seed,_verified;
     private long _matchStart;
-    private double? _matchPosition;
+    private double? _matchPosition, _matchDuration;
     private bool _taking, _detailsRequested, _startedHere, _restartHere;
     private readonly DispatcherTimer _choose = new(){Interval=TimeSpan.FromMilliseconds(530)};
     private string MatchId=>_seed?.Identity??"";
@@ -316,7 +325,7 @@ public partial class MainWindow
         _matching?.Dispose();
         _matching=null;
         _seed=_verified=null;
-        _matchPosition=null;
+        _matchPosition=_matchDuration=null;
         _taking=_detailsRequested=_startedHere=_restartHere=false;
         if (Resolving!=null) Resolving.Visibility=Visibility.Collapsed;
     }
@@ -326,7 +335,7 @@ public partial class MainWindow
         if (!HasOnline || !P.Warmup || _taking || _detailsRequested || _startedHere || InPlayer) return;
         Resolve(f,delay,false,false,false);
     }
-    private void Resolve(Film f,int delay,bool play,bool details,bool restart,double? startAt=null)
+    private void Resolve(Film f,int delay,bool play,bool details,bool restart,double? startAt=null,double? markDuration=null)
     {
         if (play||details) _delay.Stop();
         if (!HasOnline)
@@ -343,6 +352,7 @@ public partial class MainWindow
             _matchStart=Environment.TickCount64;
             _seed=f;
             _matchingDelay=delay>0;
+            _matchComplete=false;
             resuming=false;
         }
         if (play||details)
@@ -352,19 +362,20 @@ public partial class MainWindow
             _detailsRequested=details;
             _restartHere=restart;
             _matchPosition=startAt;
-            if (_verified==null && play)
+            _matchDuration=markDuration;
+            if (play && (_verified==null || !_matchComplete))
             {
                 MatchTitle.Text=f.Title;
-                MatchCaption.Text=Display.Join(f.Year>0?f.Year.ToString():"", "正在查找可播放的版本");
+                MatchCaption.Text=Display.Join(f.Year>0?f.Year.ToString():"", "正在匹配 "+(P.Quality==QualityMode.Highest?"最高可用画质":P.Quality.Title()));
                 Resolving.Visibility=Visibility.Visible;
                 if (!App.BackgroundCheck) CancelMatchButton.Focus();
             }
-            else if (_verified!=null) PresentVerified(true);
+            if (_verified!=null) PresentVerified(_matchComplete);
         }
         if (!resuming) _=CollectAsync(f,delay,_matching!.Token);
     }
     private long _matchClick;
-    private bool _matchingDelay;
+    private bool _matchingDelay, _matchComplete;
     private async Task CollectAsync(Film f,int delay,CancellationToken token)
     {
         try
@@ -372,13 +383,13 @@ public partial class MainWindow
             if(delay>0) await Task.Delay(delay,token);
             if(token.IsCancellationRequested) return;
             _matchingDelay=false;
-            await foreach(var item in _desk.Finder.ResolveAsync(f,_desk.ActiveRules,token))
+            await foreach(var item in _desk.Finder.ResolveAsync(f,_desk.ActiveRules,token,P.Quality.Target()))
             {
                 if (token.IsCancellationRequested) return;
                 _verified=item;
                 if (_page==Page.Discover && HeroMovie.Identity==item.Identity)
                 {
-                    HeroQuality.Text=_desk.Sources(item).FirstOrDefault()?.Quality ?? "";
+                    HeroQuality.Text=item.Badge;
                     HeroTag.Visibility=HeroQuality.Text.Length>0 ? Visibility.Visible:Visibility.Collapsed;
                 }
                 if (!_startedHere && !InPlayer && P.Warmup) _desk.Warm(item,0);
@@ -388,6 +399,7 @@ public partial class MainWindow
         catch(OperationCanceledException) when(token.IsCancellationRequested) { return; }
         catch(Exception e){ App.Log("match "+e.GetType().Name); }
         if (token.IsCancellationRequested) return;
+        _matchComplete=true;
         if (_verified!=null) PresentVerified(true);
         else
         {
@@ -413,8 +425,26 @@ public partial class MainWindow
         }
         if (_taking)
         {
-            var first=_desk.Sources(_verified).FirstOrDefault();
-            if (first==null) return;
+            var routes=_desk.Sources(_verified);
+            var first=routes.FirstOrDefault(s=>P.Quality.Matches(s) && Catalog.SameCut(_verified.DurationSeconds,s.DurationSeconds));
+            if (P.QualityLocked && first==null)
+            {
+                _choose.Stop();
+                string available=QualityPolicy.Available(routes);
+                MatchCaption.Text=Display.Join(available.Length>0?"已找到 "+available:"","正在查找 "+P.Quality.Title());
+                if (!_matchComplete) return;
+                _taking=false;
+                Resolving.Visibility=Visibility.Collapsed;
+                Details(_verified);
+                Toast("没有核实到 "+P.Quality.Title()+" 的同版正片，请手动选其他画质。");
+                return;
+            }
+            first??=routes.FirstOrDefault();
+            if (first==null)
+            {
+                if (_matchComplete) { AbortMatch();Toast("没有可用的线路"); }
+                return;
+            }
             if (!Catalog.SameCut(_verified.DurationSeconds,first.DurationSeconds))
             {
                 if (!ready) return;
@@ -425,14 +455,14 @@ public partial class MainWindow
                 Toast("片长有差异，请在详情中确认版本。");
                 return;
             }
-            if (!ready && first.Width<3840 && P.Quality==QualityMode.Highest)
+            if (!ready && (P.Quality==QualityMode.Highest ? first.Rank<2160 || !first.KnownSize : !P.Quality.Matches(first)))
             {
                 if(!_choose.IsEnabled)
                 {
                     _choose.Interval=TimeSpan.FromMilliseconds(first.Rank>=1080?420:810);
                     _choose.Start();
                 }
-                MatchCaption.Text=Display.Join(first.Quality,"正在比较画质");
+                MatchCaption.Text=Display.Join(first.KnownSize?first.Quality:"",P.Quality==QualityMode.Highest?"正在比较画质":"正在匹配 "+P.Quality.Title());
                 return;
             }
             _choose.Stop();
@@ -441,7 +471,7 @@ public partial class MainWindow
             Resolving.Visibility=Visibility.Collapsed;
             double wait=Stopwatch.GetElapsedTime(_matchClick).TotalMilliseconds;
             App.Log($"match selected after={wait:F0} width={first.Width} count={_verified.Sources.Length}");
-            Play(_verified,first,_restartHere,_matchClick,_matchPosition);
+            Play(_verified,first,_restartHere,_matchClick,_matchPosition,_matchDuration);
         }
         else if (_detailsRequested || _detail?.Identity==_verified.Identity && Shade.Visibility==Visibility.Visible)
         {

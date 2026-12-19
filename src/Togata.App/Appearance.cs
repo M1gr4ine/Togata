@@ -163,6 +163,22 @@ public partial class MainWindow
             }
             RailTabs.Children.Add(b);
         }
+        var quality=ActionButton("",ShowQuality,"Flat");
+        quality.Height=40;
+        quality.Margin=new Thickness(0,0,6,0);
+        var qualityLine=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12,0,11,0)};
+        var gradeLabel=Label("画质");
+        gradeLabel.FontSize=12; gradeLabel.Opacity=0.8;gradeLabel.Margin=new Thickness(0,0,8,0);
+        var tier=Label(P.Quality.Title());
+        tier.FontSize=14; tier.FontWeight=FontWeights.SemiBold;
+        qualityLine.Children.Add(gradeLabel);
+        qualityLine.Children.Add(tier);
+        qualityLine.Children.Add(new LineIcon("down",13){Margin=new Thickness(7,0,0,0)});
+        quality.Content=qualityLine;
+        if(Material)quality.Background=Paint("#F4E2DA");
+        quality.ToolTip=P.Quality.Hint()+"   ·   更改播放画质";
+        AutomationProperties.SetName(quality,"播放画质，"+P.Quality.Title());
+        Utilities.Children.Add(quality);
         if(!searching && !Material) HeaderItem(Utilities,"search","搜索",OpenSearch,"搜索电影   Ctrl + K");
         if(searching) HeaderItem(Utilities,"back","退出搜索",()=>Navigate(Page.Discover));
         HeaderItem(Utilities,"dice","帮我挑一部",ShowDraw,"按时间挑一部   Ctrl + R");

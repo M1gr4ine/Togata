@@ -56,14 +56,14 @@ internal sealed class MovieDesk : IDisposable
         try { Features=CinemaIndex.ReadFeatures(App.ContentPath); }
         catch (Exception e) when (e is IOException or ArgumentException or InvalidDataException or System.Text.Json.JsonException)
         { Features=[]; App.Log("catalog "+e.GetType().Name); }
-        Pictures = new Artwork(Http, Features);
+        Pictures = new Artwork(Http, Features.Concat(Films).ToArray());
         Hls = new HlsBuffer(Http);
-        Mp4 = new ProgressiveCache(Films.Where(f => f.Origin == Core.Origin.Studio).SelectMany(f => f.Sources)
-            .Where(s => !s.Local && new Uri(s.Url).IdnHost == "video.blender.org").Select(s => s.Url));
-        Finder = new FilmSearch(Http, async (url, ct) =>
+        Mp4 = new ProgressiveCache(Films.SelectMany(f => f.Sources)
+            .Where(s => !s.Local && UseSegmentCache(s.Url)).Select(s => s.Url));
+        Finder = new FilmSearch(Http, async (url, target, ct) =>
         {
-            var info = await Hls.CheckAsync(url, ct).ConfigureAwait(false);
-            return new(info.Width, info.Height, info.DurationSeconds, info.LatencyMs);
+            var info = await Hls.CheckAsync(url, target, ct).ConfigureAwait(false);
+            return new(info.Width, info.Height, info.DurationSeconds, info.LatencyMs,info.Measured,info.AvailableTiers);
         });
     }
 
@@ -71,22 +71,30 @@ internal sealed class MovieDesk : IDisposable
         ? DefaultRules.Concat(Profile.Custom).Where(r => !Profile.Disabled.Contains(r.Id)).DistinctBy(r => r.Id).Take(40).ToArray()
         : [];
 
-    public List<MovieSource> Sources(Film f)
+    public List<MovieSource> Sources(Film f,QualityMode? choice=null)
     {
         if (f.Indexed) return [];
         var eligible = f.Sources.Where(s => s.Provider.Length == 0 || s.Provider is "Studio" or "Classics"
             || Profile.Online && !Profile.Disabled.Contains(s.Provider) &&
                DefaultRules.Concat(Profile.Custom).Any(x => x.Id == s.Provider));
         long now=Environment.TickCount64;
-        return MovieSource.RankFor(eligible, Profile.Quality, url=>_routing.Priority(url,now))
+        return MovieSource.RankFor(eligible, choice??Profile.Quality, url=>_routing.Priority(url,now))
             .OrderByDescending(s=>Catalog.SameCut(f.DurationSeconds,s.DurationSeconds)).ToList();
     }
+
+    // WebM requests often jump between the header and a cue table at EOF.
+    // On Commons, direct playback avoids speculative range requests and extra round trips.
+    private static bool UseSegmentCache(string url) =>
+        ProgressiveCache.SupportsCatalogUrl(url) && new Uri(url).Host!="upload.wikimedia.org";
 
     public void Warm(Film f, int delayMs, MovieSource? explicitSource = null)
     {
         if (_disposed || !Profile.Warmup) return;
         var src = explicitSource ?? Sources(f).FirstOrDefault();
-        if (src == null || src.Local || !src.IsHls && f.Origin != Core.Origin.Studio) return;
+        if (src == null || src.Local) return;
+        if (!src.IsHls && (src.Provider is not ("Studio" or "Classics") ||
+            !UseSegmentCache(src.Url))) return;
+        if (explicitSource==null && Profile.QualityLocked && !Profile.Quality.CanTry(src)) return;
         if (explicitSource==null && !Catalog.SameCut(f.DurationSeconds,src.DurationSeconds)) return;
         if (!_routing.TryBegin(src.Url,Environment.TickCount64)) return;
         _warm?.Cancel();
@@ -102,7 +110,7 @@ internal sealed class MovieDesk : IDisposable
             if (delay > 0) await Task.Delay(delay, token).ConfigureAwait(false);
             var sw = Stopwatch.StartNew();
             string why="";
-            var success = src.IsHls ? await Hls.PreheatAsync(src.Url,token,reason=>why=reason.All(char.IsAsciiLetter)?reason:"rejected").ConfigureAwait(false)
+            var success = src.IsHls ? await Hls.PreheatAsync(src.Url,src.TargetHeight,token,reason=>why=reason.All(char.IsAsciiLetter)?reason:"rejected").ConfigureAwait(false)
                                     : await Mp4.PreheatAsync(src.Url, token).ConfigureAwait(false);
             if (!token.IsCancellationRequested)
             {

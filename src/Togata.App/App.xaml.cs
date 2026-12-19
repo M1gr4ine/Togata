@@ -11,6 +11,20 @@ using System.Text;
 
 namespace Togata.App;
 
+internal static class Bootstrap
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        // The isolated subtitle worker must not construct even a hidden WPF
+        // application, a mutex, or open the user's media library.
+        if (args is [Translation.Worker.Argument]) return Translation.Worker.Run();
+        var app=new App();
+        app.InitializeComponent();
+        return app.Run();
+    }
+}
+
 public partial class App : Application
 {
     private Mutex? _instance;

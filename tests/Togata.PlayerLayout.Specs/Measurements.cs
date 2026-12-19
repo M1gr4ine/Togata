@@ -136,12 +136,14 @@ public partial class PlayerPane
         var forward = Bounds(ForwardButton);
         double playOffset = play.X + play.Width / 2 - width / 2d;
         double gapDelta = play.Left - rewind.Right - (forward.Left - play.Right);
-        bool menu = scene == "-menu";
+        bool quality=scene.StartsWith("-quality",StringComparison.Ordinal);
+        bool menu = scene == "-menu" || quality;
+        var gradeButtons=hits.Where(h=>h.button.CommandParameter is QualityMode).ToArray();
         var sheet = menu ? Bounds(MenuSurface) : new Rect();
         var rateButtons = hits.Where(h => h.button.CommandParameter is double).ToArray();
         var rows = rateButtons.GroupBy(h => Math.Round(h.r.Y)).ToArray();
         var audio = Bounds(AudioButton);
-        var speed = Bounds(SpeedButton);
+        var speed = Bounds(quality?LineButton:SpeedButton);
         var sample = new Size(360, 240);
         var relative = LocateMenu(AudioButton, sample, AudioButton.RenderSize)[0].Point;
         var audioMenu = new Rect(AudioButton.TranslatePoint(relative, this), sample);
@@ -175,7 +177,11 @@ public partial class PlayerPane
                 audioMenu.Left < audio.Right && audioMenu.Right > audio.Left,
             ["menu"] = !menu || (viewport.Contains(sheet) && sheet.Bottom <= speed.Top + 1 &&
                 sheet.Left < speed.Right && sheet.Right > speed.Left),
-            ["rateGrid"] = !menu || (rateButtons.Length == 9 && rows.Length == 3 && rows.All(row => row.Count() == 3) &&
+            ["gradeLabel"] = RouteText.Text=="画质" && AutomationProperties.GetName(LineButton).Contains("3 条"),
+            ["gradeGrid"] = !quality || (gradeButtons.Length==5 && gradeButtons.All(h=>sheet.Contains(h.r) &&
+                (h.button.Tag is "active")==Equals(h.button.CommandParameter,QualityMode.Hd) &&
+                h.r.Width>=54 && h.r.Height>=38) && gradeButtons.Select(h=>h.button.CommandParameter).Distinct().Count()==5),
+            ["rateGrid"] = scene!="-menu" || (rateButtons.Length == 9 && rows.Length == 3 && rows.All(row => row.Count() == 3) &&
                 rateButtons.All(h => sheet.Contains(h.r) && (h.button.Tag is "active") == Equals(h.button.CommandParameter, rate)) &&
                 hits.Count(h => h.button.CommandParameter is "step-up" or "step-down" && sheet.Contains(h.r)) == 2)
         };

@@ -17,6 +17,7 @@ public partial class PlayerPane
     private sealed record CaptionItem(int Id,Subtitle File,int Rank);
     private CaptionItem[] _playlistTracks=[];
     private readonly HashSet<int> _badCaptions=[];
+    private readonly HashSet<string> _badCatalogCaptions=[];
     private CancellationTokenSource? _captionReading;
     private int _readingId;
 
@@ -25,6 +26,7 @@ public partial class PlayerPane
     private void PreparePlaylistCaptions(IEnumerable<(int Id,string Language,string Name,bool IsCc,bool Forced,bool IsDefault)> list)
     {
         _badCaptions.Clear();
+        _badCatalogCaptions.Clear();
         _playlistTracks=list.Select(track=>
         {
             string clean=Display.Limit(track.Name,80);
@@ -33,12 +35,13 @@ public partial class PlayerPane
                 track.IsCc&&!clean.Contains("CC",StringComparison.OrdinalIgnoreCase)?"CC":"",
                 track.Forced?"Forced":"");
             int rank=CaptionChoice.Rank(track.Language,label);
-            return new CaptionItem(track.Id,new Subtitle(label,HlsTrackPrefix+_version+"/"+track.Id),
+            return new CaptionItem(track.Id,new Subtitle(label,HlsTrackPrefix+_version+"/"+track.Id,track.Language),
                 rank==0?0:rank*2+(track.IsDefault?1:0));
         }).ToArray();
         if (_manualCaption is {} previous && previous.Url.StartsWith(HlsTrackPrefix,StringComparison.Ordinal))
         {
-            var match=_playlistTracks.FirstOrDefault(x=>x.File.Label==previous.Label);
+            var match=_playlistTracks.FirstOrDefault(x=>x.File.Label==previous.Label &&
+                x.File.Language.Equals(previous.Language,StringComparison.OrdinalIgnoreCase));
             if (match!=null) _manualCaption=match.File;
         }
     }
@@ -56,6 +59,9 @@ public partial class PlayerPane
 
     private void ResetCaptions()
     {
+        StopTranslating(true);
+        _manualTranslation=false;
+        ++_captionRequest;
         CancelCaptionRead();
         _playlistTracks=[];
         _badCaptions.Clear();
@@ -76,6 +82,8 @@ public partial class PlayerPane
 
     private void ChooseCaptionTrack(MediaTrack? track)
     {
+        StopTranslating(false);
+        ++_captionRequest;
         CancelCaptionRead();
         _manualTrack=track;
         _manualTrackSource=_source?.Url;
@@ -86,6 +94,7 @@ public partial class PlayerPane
 
     private void ChooseCaptionFile(Subtitle file)
     {
+        StopTranslating(false);
         _manualTrack=null;
         _manualTrackSource=null;
         _subsOff=false;
@@ -93,6 +102,32 @@ public partial class PlayerPane
         if (sub==null) _pickedCaptions.Add(file);
         _manualCaption=sub ?? file;
         if (_playing) _=LoadCaptionAsync(_manualCaption);
+    }
+
+    private bool UseLoadedCaption(Subtitle sub)
+    {
+        if (!_loadedSubs.TryGetValue(sub.Url,out int trackId)) return false;
+        _engine?.SelectSubtitle(trackId);
+        BeginTranslation(sub);
+        return true;
+    }
+
+    // mpv can finish adding a file after a later menu click. Remember its input
+    // for re-selection, but only let the current request drive what is displayed.
+    private void CaptionLoaded(Subtitle sub,int id,string path,byte[]? text,int version,CancellationToken token)
+    {
+        if (token.IsCancellationRequested || version!=_version || !_playing || _engine==null) return;
+        _loadedSubs[sub.Url]=id;
+        RememberEnglish(sub,path,text);
+        if (_subsOff) _engine.SelectSubtitle(0);
+        else if (_manualTrack!=null) _engine.SelectSubtitle(_manualTrack.Id);
+        else if (_chosenSub!=sub)
+            _engine.SelectSubtitle(_chosenSub==null?0:_loadedSubs.GetValueOrDefault(_chosenSub.Url));
+        else if (_englishTracks.Values.Any(input=>input.Completed==sub))
+            InfoMessage("简体中文  ·  本机翻译");
+        else BeginTranslation(sub);
+        // The native player now owns this rendered track. Further selections use its ID.
+        _machineCues.Remove(sub.Url);
     }
 
     private async Task LoadCaptionAsync(Subtitle file)
@@ -114,7 +149,8 @@ public partial class PlayerPane
             }
             // Re-select a just-loaded file after Off → On, without retrying
             // the same failed load or adding the file twice.
-            if (!samePending || _loadedSubs.ContainsKey(file.Url)) UseSubtitle(file);
+            if (token.IsCancellationRequested || request!=_captionRequest || !_playing || _subsOff || _chosenSub!=file) return;
+            if ((!samePending || _loadedSubs.ContainsKey(file.Url)) && !UseLoadedCaption(file)) UseSubtitle(file);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
@@ -177,13 +213,16 @@ public partial class PlayerPane
         Subtitle? external=null;
         foreach (var file in AvailableCaptions())
         {
-            // Only the current stream's selected, validated subtitle group
-            // may load automatically from the network. Never fetch a URL
-            // supplied by a playlist import or a movie record.
+            // The current HLS lease and the immutable, shipped catalogue are
+            // the only sources of automatically fetched subtitle addresses.
             var hls=_playlistTracks.FirstOrDefault(x=>x.File==file);
             if (hls!=null && (_badCaptions.Count>=2 || _badCaptions.Contains(hls.Id))) continue;
-            if (hls==null && !CaptionChoice.IsDrivePath(file.Url)) continue;
+            if (_badCatalogCaptions.Contains(file.Url) || hls==null && !CaptionChoice.IsDrivePath(file.Url)
+                && !CaptionChoice.Trusted(_movie,file,_desk.Films)) continue;
             int rank=hls?.Rank??CaptionChoice.FileRank(file)*2;
+            if (P.TranslateCaptions && CaptionChoice.English(file) && (hls!=null || file.Url.EndsWith(".srt",StringComparison.OrdinalIgnoreCase)
+                || file.Url.EndsWith(".vtt",StringComparison.OrdinalIgnoreCase) || file.Language=="en"))
+                rank=Math.Max(rank,450);
             if (rank<=best) continue;
             external=file;
             best=rank;

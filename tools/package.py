@@ -83,7 +83,7 @@ def snapshot(head):
         check(not name.lower().endswith((".dll", ".exe", ".apk", ".zip", ".aab")), "Unexpected binary in HEAD")
         if name.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg")):
             check(name.startswith("content/images/") or name == "src/Togata.App/Assets/Eri.png" or
-                  re.fullmatch(r"docs/images/((player-)?(editorial|material)\.png|danmaku\.png|masthead\.svg)", name),
+                  re.fullmatch(r"docs/images/(((player|quality|picker)-)?(editorial|material)\.png|danmaku\.png|masthead\.svg)", name),
                   "Unreviewed image in HEAD")
     batch = io.BytesIO(git("cat-file", "--batch", data=b"".join(oid + b"\n" for _, oid in rows.values())))
     source = {}
@@ -97,7 +97,7 @@ def snapshot(head):
 
 def same(data, blob, name):
     # Only these text assets have legacy CRLF checkouts under * text=auto eol=lf.
-    if data != blob and name.endswith((".json", ".txt", ".md", ".vtt")):
+    if data != blob and name.endswith((".json", ".txt", ".md", ".vtt", ".srt")):
         data = data.replace(b"\r\n", b"\n")
     check(data == blob, f"Different from HEAD: {name}")
 
@@ -160,6 +160,18 @@ def verify_builds(out, source, *, versioned=False, head=None):
                   f"Rebuild {name} from the current Git revision")
     terms = {"licenses/Togata-MIT.txt": "LICENSE"}
     terms.update({n[15:]: n for n in source if n.startswith("native/win-x64/licenses/libmpv/") and n.endswith(".txt")})
+    terms.update({n[15:]: n for n in source if n.startswith("native/win-x64/licenses/translation/") and n.endswith(".txt")})
+    terms["licenses/translation/translation-assets.json"] = "tools/translation-assets.json"
+    terms["translation/enzh/config.txt"] = "tools/translation-config.txt"
+    models = json.loads(source["tools/translation-assets.json"])
+    check(len(models) == 4 and "BergamotTranslatorSharp/0.7.0" in modules, "Unexpected translation package")
+    check(sha256(win["bergamot.dll"]).upper() == "3AF596A8ACD9FA2A73CABC1FCECD552182C0B9E84FB79941DC7B8810FD36A40C",
+          "Unexpected native translation library")
+    for item in models:
+        filename = "translation/enzh/" + item["file"]
+        check(win[filename].stat().st_size == item["size"] and sha256(win[filename]).lower() == item["sha256"],
+              "Incorrect model bytes")
+        required.add(filename)
     for path, key in terms.items():
         same(win[path].read_bytes(), source[key], path)
     digest = sha256(win["libmpv-2.dll"])
@@ -172,7 +184,7 @@ def verify_builds(out, source, *, versioned=False, head=None):
     for path in win:
         check(path in required or path in terms or path.lower() in dotnet or path.startswith("content/")
               or path == "使用说明.md" or re.fullmatch(r"(zh-Hans|en)/[\w.]+\.resources\.dll", path),
-              "Unexpected Windows file")
+              f"Unexpected Windows file {path}")
         check(win[path].stat().st_size > 0, "Empty Windows file")
     return win
 

@@ -41,9 +41,47 @@ public static class CaptionChoice
         return rank + (cc ? 1 : 0) - (partial ? 175 : 0);
     }
 
+    public static bool English(Subtitle file)
+    {
+        var hint=Display.Limit(file.Language+" "+file.Label,512);
+        if (Rank(file.Language,file.Label)>=300 || Regex.IsMatch(hint,@"(?i)\b(songs?|forced|signs?|commentary)\b|仅特效|歌曲|解说"))
+            return false;
+        return Regex.IsMatch(hint,@"(?i)(?:^|[^a-z])(?:en|eng|english)(?:$|[^a-z])|英文|英语");
+    }
+
+    // A URL in an import, user playlist or old watch entry is never itself a
+    // reason to request it. Require a record from the shipped catalogue as well.
+    public static bool Trusted(Film? film,Subtitle file,IEnumerable<Film> catalog)
+    {
+        if (film is not { Origin:Origin.Classics or Origin.Studio } || !Links.Web(file.Url,out var u) ||
+            u.Scheme!="https" || !u.IsDefaultPort || u.Fragment.Length!=0) return false;
+        var record=catalog.FirstOrDefault(f=>f.Id==film.Id && f.Origin==film.Origin);
+        if(record==null || !record.Subtitles.Contains(file) || !film.Sources.Any(s=>record.Sources.Any(r=>r.Url==s.Url)))return false;
+        if(record.Id.StartsWith("commons:",StringComparison.Ordinal))
+        {
+            if (u.Host!="commons.wikimedia.org" || u.AbsolutePath!="/w/api.php")return false;
+            var query=new Dictionary<string,string>();
+            foreach(var item in u.Query.TrimStart('?').Split('&'))
+            {
+                var pair=item.Split('=',2);
+                if(pair.Length!=2 || pair[0] is not ("title" or "action" or "trackformat" or "lang" or "origin") ||
+                    !query.TryAdd(pair[0],Uri.UnescapeDataString(pair[1])))return false;
+            }
+            return query.GetValueOrDefault("action")=="timedtext" && query.GetValueOrDefault("trackformat")=="vtt" &&
+                query.GetValueOrDefault("lang")==file.Language && query.GetValueOrDefault("origin","*")=="*" &&
+                record.Sources.Any(r=>Links.Web(r.Url,out var uri) && uri.Host=="upload.wikimedia.org" &&
+                    query.GetValueOrDefault("title")=="File:"+Uri.UnescapeDataString(uri.Segments[^1]));
+        }
+        if (Path.GetExtension(u.AbsolutePath).ToLowerInvariant() is not (".srt" or ".vtt"))return false;
+        if (u.Host=="archive.org" && u.Segments.Length==4 && u.Segments[1]=="download/" && u.Query.Length==0)
+            return record.Sources.Any(r=>Links.Web(r.Url,out var uri) && uri.Host==u.Host &&
+                uri.Segments.Length>=4 && uri.Segments[1]==u.Segments[1] && uri.Segments[2]==u.Segments[2]);
+        return u.Host is "assets.science.nasa.gov" or "www.eso.org" or "www.valkaama.com";
+    }
+
     private const string SameName = "同名字幕";
     public static int FileRank(Subtitle file) =>
-        file.Label.StartsWith(SameName+" · ",StringComparison.Ordinal) ? 100 : Rank("",file.Label);
+        file.Label.StartsWith(SameName+" · ",StringComparison.Ordinal) ? 100 : Rank(file.Language,file.Label);
 
     // Called on a worker only for a movie explicitly opened from a local disk.
     // Check path components from the root to avoid following a link to a share.

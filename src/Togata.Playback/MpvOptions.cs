@@ -39,7 +39,7 @@ internal static class MpvOptions
         Set("volume-max", "100");
         Set("volume", "100");
         Set("screenshot-format", "png");
-        Set("user-agent", "Togata/1.0");
+        Set("user-agent", "Togata/1.4 (https://github.com/M1gr4ine/Togata)");
         Set("tls-verify", "yes");
         Set("network-timeout", "12");
         Set("hls-bitrate", "max");
@@ -57,6 +57,18 @@ internal static class MpvOptions
         // machines on auto and cap software decode at eight on larger hosts.
         if (Environment.ProcessorCount > 8) Set("vd-lavc-threads", "8");
 
+        // The movie frame has its own aspect ratio (including non-square
+        // samples). Keep it intact. Limit bright/dark fringes on EWA enlargement
+        // without sharpening or applying antiringing to the reduction filter.
+        Set("keepaspect", "yes");
+        Set("panscan", "0");
+        Set("scale", "ewa_lanczossharp");
+        Set("cscale", "ewa_lanczos");
+        Set("scale-antiring", "0.35");
+        Set("cscale-antiring", "0.30");
+        Set("dscale", "mitchell");
+        Set("correct-downscaling", "yes");
+        Set("sigmoid-upscaling", "yes");
         if (headless)
         {
             Set("vo", "null");
@@ -73,11 +85,6 @@ internal static class MpvOptions
         Set("d3d11-output-csp", "auto");
         Set("d3d11-warp", "auto");
         Set("hwdec", "d3d11va,d3d11va-copy");
-        Set("scale", "ewa_lanczossharp");
-        Set("cscale", "ewa_lanczos");
-        Set("dscale", "mitchell");
-        Set("correct-downscaling", "yes");
-        Set("sigmoid-upscaling", "yes");
         Set("target-colorspace-hint", "auto");
         Set("tone-mapping", "auto");
         Set("dither-depth", "auto");

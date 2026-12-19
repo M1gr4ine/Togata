@@ -64,6 +64,7 @@ internal static class CacheChecks
             var ready = new TaskCompletionSource<PlaybackStart>(TaskCreationOptions.RunContinuationsAsynchronously);
             mpv.PlaybackStarted += start => ready.TrySetResult(start);
             mpv.Error += message => ready.TrySetException(new InvalidOperationException(message));
+            mpv.SetMuted(true);
             mpv.Load(lease.Url);
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
             Require(mpv.State.Width == 1920, "loopback playback");

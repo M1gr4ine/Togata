@@ -38,7 +38,10 @@ var auto=CommentProvider.Find(index,charge,263);
 var indexedFilms=CommentProvider.IndexedMovies(index,movies,CinemaIndex.ReadFeatures("content"));
 Assert(index.Count>=32 && indexedFilms.Count==index.DistinctBy(row=>row.Id).Count(),"public comment collection uses catalog IDs and years");
 Assert(CommentProvider.IndexedMovies(index,movies,[]).Count==23,"disabled online library hides external entries");
-Assert(movies.Count(f=>f.Subtitles.Any(s=>CaptionChoice.IsDrivePath(s.Url)))==11,"local caption collection");
+var bilingual=movies.Where(f=>f.Subtitles.Any(s=>CaptionChoice.IsDrivePath(s.Url))).ToArray();
+Assert(bilingual.Length==14 && bilingual.Count(f=>f.Origin==Origin.Studio)==11 &&
+       bilingual.All(f=>f.Subtitles.Count(s=>CaptionChoice.IsDrivePath(s.Url))==2),
+    "local bilingual caption collection includes the three modern productions");
 Assert(CommentProvider.IndexedMovies(index,[charge with {Origin=Origin.Personal},charge with {Year=2004}],[]).Count==0,"ignore private and mismatched index rows");
 Assert(index.Count>=3 && auto.Any(x=>x.Cid==925448643 && x.SameLength(262.7)),"match known release and duration");
 Assert(!auto[0].SameLength(283) && CommentProvider.Find(index,charge with { Year=1985 },263).Count==0 &&

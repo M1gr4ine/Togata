@@ -22,6 +22,7 @@
     <Page Include="$(Inputs)Styles.xaml" Link="Styles.xaml" />
     <Resource Include="$(Studio)/Assets/Eri.png" Link="Assets/Logo.png" />
     <Content Include="$(Inputs)films.json" Link="content/films.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(Inputs)tiers.json" Link="content/tiers.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(Data)/fonts/SmileySans-Oblique.ttf;$(Data)/fonts/OFL.txt"
              Link="content/fonts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(Data)/images/*.jpg" Link="content/images/%(Filename)%(Extension)"

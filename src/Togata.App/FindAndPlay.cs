@@ -130,7 +130,7 @@ public partial class MainWindow
         var diagnostics = new List<string>();
         try
         {
-            await foreach (var update in _desk.Finder.SearchAsync(text,rules,P.UseArchive,token))
+            await foreach (var update in _desk.Finder.SearchAsync(text,rules,P.UseArchive,token,targetHeight:P.Quality.Target()))
             {
                 if (token.IsCancellationRequested || !Searching) return;
                 if (update.Movie!=null)
@@ -274,16 +274,34 @@ public partial class MainWindow
         Toast($"已新增 {P.Imports.Count-count} 部影片");
     }
 
-    internal void Play(Film movie,MovieSource? selected=null,bool fromStart=false,long clickStart=0,double? startAt=null)
+    internal void Play(Film movie,MovieSource? selected=null,bool fromStart=false,long clickStart=0,double? startAt=null,double? markDuration=null)
     {
         if (_leaving) return;
         _delay.Stop();
-        if (movie.Indexed) { Resolve(movie,0,true,false,fromStart,startAt); return; }
+        if (movie.Indexed) { Resolve(movie,0,true,false,fromStart,startAt,markDuration); return; }
         var available=_desk.Sources(movie);
         if (available.Count==0 || selected!=null && !available.Contains(selected))
         {
             Toast("这部影片的片源已停用，请重新搜索或到片源设置启用。");
             return;
+        }
+        bool manual=selected!=null && clickStart==0;
+        if (selected==null && movie.Origin!=Origin.Personal)
+        {
+            var exact=available.FirstOrDefault(s=>P.Quality.Matches(s) && Catalog.SameCut(movie.DurationSeconds,s.DurationSeconds));
+            if (exact==null && movie.Origin==Origin.Community && HasOnline &&
+                (_verified?.Identity!=movie.Identity || !_matchComplete))
+            {
+                Resolve(movie with {Indexed=true},0,true,false,fromStart,startAt,markDuration);
+                return;
+            }
+            if (exact==null && P.QualityLocked)
+            {
+                Details(movie);
+                Toast("未核实到 "+P.Quality.Title()+" 的同版片源，可以手动选择其他画质。");
+                return;
+            }
+            selected=exact;
         }
         if (selected==null && !Catalog.SameCut(movie.DurationSeconds,available[0].DurationSeconds))
         {
@@ -310,7 +328,7 @@ public partial class MainWindow
         Player.Visibility=Visibility.Visible;
         if (!App.BackgroundCheck) Keyboard.Focus(Player);
         Title=movie.Title+"   ·   Togata";
-        Player.Open(movie,selected,fromStart,clickStart,startAt);
+        Player.Open(movie,selected,fromStart,clickStart,startAt,manual,markDuration);
         _=Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>
         {
             if (InPlayer && !_leaving && IsActive && !App.BackgroundCheck) Keyboard.Focus(Player);

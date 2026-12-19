@@ -523,28 +523,25 @@ public partial class PlayerPane
     }
     private void SourcesClick(object sender,RoutedEventArgs e)
     {
-        if (_movie==null || !Menu("播放线路",LineButton)) return;
+        if (_movie==null || !Menu("画质与线路",LineButton)) return;
         RenderLines();
     }
     private void RenderLines()
     {
         if (_movie==null) return;
         SheetList.Children.Clear();
-        foreach(var s in _desk.Sources(_movie))
+        var routes=_desk.Sources(_movie,_playQuality);
+        var current=_playing && _source is {KnownSize:true} && !_playQuality.Matches(_source)
+            ? ForSource(_source) : _playQuality;
+        GradeMenu(routes.Where(SameEdition),current,SwitchGrade);
+        foreach(var s in routes)
         {
             bool active=s.Url==_source?.Url;
-            string size=s.Width>0&&s.Height>0 ? $"{s.Width} × {s.Height}" : s.Quality;
+            string size=s.KnownSize ? $"{s.Width} × {s.Height}" : "待核实";
             string metric=s.StartupMs>0 ? Display.Elapsed(s.StartupMs) : "";
             string cut=SameEdition(s)?"":"从头播放 · "+Display.Runtime(s.DurationSeconds);
-            Option(s.Label.Length==0?"视频源":s.Label,()=>
-            {
-                if (active && _playing) return;
-                _click=Stopwatch.GetTimestamp();
-                Commit();
-                _tried.Clear();
-                ClearNotice();
-                Start(s,false);
-            },active,Display.Join(size,s.Format,cut,metric));
+            Option(Display.Join(s.KnownSize?s.Quality:"",s.Label.Length==0?"视频源":s.Label),()=>ManualLine(s),
+                active,Display.Join(size,s.Format,s.Megabits>0?$"{s.Megabits:0.##} Mb/s":"",cut,metric));
         }
         if (_movie.Sources.Any(s=>s.StartupMs>0)) Caption("时间为探测耗时。切换到片长差异较大的版本会从头播放。");
     }
@@ -566,6 +563,7 @@ public partial class PlayerPane
         if (_movie==null || !Menu("字幕",SubButton)) return;
         var tracks=_state.Tracks.Where(t=>t.Type=="sub").ToArray();
         Option("关闭字幕",()=>ChooseCaptionTrack(null),!tracks.Any(t=>t.IsSelected));
+        TranslationMenu();
         foreach(var sub in AvailableCaptions())
             Option(sub.Label,()=>ChooseCaptionFile(sub),tracks.Any(t=>t.IsSelected && _loadedSubs.GetValueOrDefault(sub.Url)==t.Id));
         foreach(var t in tracks.Where(t=>!_loadedSubs.ContainsValue(t.Id)))
@@ -593,7 +591,6 @@ public partial class PlayerPane
         if (!_playing || _engine==null || _attempt==null || _addingSub==sub.Url) return;
         _subsOff=false;
         _chosenSub=sub;
-        if (_loadedSubs.TryGetValue(sub.Url,out int trackId)) { _engine.SelectSubtitle(trackId); return; }
         string path=sub.Url;
         int v=_version;
         var token=_attempt.Token;
@@ -606,7 +603,8 @@ public partial class PlayerPane
         try
         {
             byte[]? text=null;
-            if(hls!=null)
+            if(_machineCues.TryGetValue(sub.Url,out var machine)) text=machine;
+            else if(hls!=null)
             {
                 var lease=_hls??throw new InvalidDataException();
                 text=await lease.ReadCaptionAsync(hls.Id,reading.Token);
@@ -615,16 +613,22 @@ public partial class PlayerPane
             {
                 var uri=new Uri(path);
                 var ext=Path.GetExtension(uri.AbsolutePath).ToLowerInvariant();
+                if (uri.Host=="commons.wikimedia.org" && CaptionChoice.Trusted(_movie,sub,_desk.Films))ext=".vtt";
                 if (ext is not (".vtt" or ".srt")) throw new InvalidDataException();
                 var folder=Path.Combine(App.DataPath,"subtitles");
                 Directory.CreateDirectory(folder);
-                path=Path.Combine(folder,Links.Hash(sub.Url)+ext);
+                path=Path.Combine(folder,Links.Hash(sub.Url+"\n"+sub.Encoding)+ext);
                 if (!File.Exists(path))
                 {
                     reading.CancelAfter(9000);
                     using var response=await Network.OpenAsync(_desk.Http,uri,reading.Token);
                     var bytes=await Network.ReadLimitedAsync(response.Content,2*1024*1024,reading.Token);
-                    if (bytes.Length==0 || bytes.Contains((byte)0) || !System.Text.Encoding.UTF8.GetString(bytes).Contains("-->"))
+                    if (sub.Encoding=="windows-1252" && _movie?.Id=="archive:valkaama" && CaptionChoice.Trusted(_movie,sub,_desk.Films))
+                    {
+                        var cp=System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)??throw new InvalidDataException();
+                        bytes=System.Text.Encoding.Convert(cp,System.Text.Encoding.UTF8,bytes);
+                    }
+                    if (bytes.Length==0 || bytes.Length>2*1024*1024 || bytes.Contains((byte)0) || !System.Text.Encoding.UTF8.GetString(bytes).Contains("-->"))
                         throw new InvalidDataException();
                     string temp=path+"."+Guid.NewGuid().ToString("N");
                     try
@@ -644,12 +648,10 @@ public partial class PlayerPane
             for(int i=0;i<24;i++)
             {
                 await Task.Delay(80,token);
+                if (token.IsCancellationRequested || v!=_version || !_playing) return;
                 var track=_engine.State.Tracks.FirstOrDefault(t=>t.Type=="sub" && t.IsExternal && !old.Contains(t.Id));
                 if (track==null) continue;
-                _loadedSubs[sub.Url]=track.Id;
-                if (_subsOff) _engine.SelectSubtitle(0);
-                else if (_manualTrack!=null) _engine.SelectSubtitle(_manualTrack.Id);
-                else if (_chosenSub!=null && _chosenSub!=sub && _loadedSubs.TryGetValue(_chosenSub.Url,out int newer)) _engine.SelectSubtitle(newer);
+                CaptionLoaded(sub,track.Id,path,text,v,token);
                 App.Log($"subtitle loaded external={track.Id} hls={hls!=null}");
                 return;
             }
@@ -660,7 +662,9 @@ public partial class PlayerPane
             if (request==_readingId && !token.IsCancellationRequested && _chosenSub==sub && !_subsOff && _manualTrack==null)
             {
                 App.Log("sub "+e.GetType().Name);
-                fallback=hls!=null && _manualCaption==null && _badCaptions.Add(hls.Id);
+                if (RestoreAfterTranslationError(sub)) return;
+                fallback=_manualCaption==null && (hls!=null ? _badCaptions.Add(hls.Id) :
+                    _badCatalogCaptions.Count<3 && CaptionChoice.Trusted(_movie,sub,_desk.Films) && _badCatalogCaptions.Add(sub.Url));
                 if (!fallback) InfoMessage("字幕读取失败，影片将继续播放。");
             }
         }

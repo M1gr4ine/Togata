@@ -88,7 +88,7 @@ public partial class MainWindow
             Toast("原版本已不在片库，画面仍保存在图片文件夹。");
             return;
         }
-        Play(film,startAt:mark.Position);
+        Play(film,startAt:mark.Position,markDuration:mark.Duration);
     }
     private async Task LoadFrame(FrameMark mark,Border border,TextBlock caption)
     {

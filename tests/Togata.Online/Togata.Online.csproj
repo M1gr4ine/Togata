@@ -7,6 +7,7 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/Togata.Translation/Togata.Translation.csproj"/>
     <ProjectReference Include="../../src/Togata.Core/Togata.Core.csproj"/>
     <ProjectReference Include="../../src/Togata.Playback/Togata.Playback.csproj"/>
     <ProjectReference Include="../../src/Togata.Streaming/Togata.Streaming.csproj"/>

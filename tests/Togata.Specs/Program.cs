@@ -12,8 +12,22 @@ void Check(bool condition, string label)
     passed++;
 }
 
+await Mp4Checks.Run(Check);
+await QualityChecks.Run(Check);
+await Togata.App.PlayerPane.RunQualityChecks(Check);
 var folder = Path.GetFullPath("content");
 var list = Catalog.Load(folder);
+foreach(var (label,count) in new[]{("4K",39),("2K",12),("1080p",208),("720p",16)})
+{
+    var mode=QualityPolicy.ShelfGrade(label)!.Value;
+    var shelf=list.Where(f=>QualityPolicy.ShelfRoute(f,mode,f.Sources)!=null).ToList();
+    Check(shelf.Count==count && mode.Title()==label && shelf.DistinctBy(f=>f.Id).Count()==count,$"exact {label} catalogue shelf count");
+    Check(shelf.All(f=>QualityPolicy.ShelfRoute(f,mode,MovieSource.RankFor(f.Sources,mode)) is { } line &&
+        line.KnownSize && line.Quality==label && f.Sources.Contains(line) && Catalog.SameCut(f.DurationSeconds,line.DurationSeconds)),
+        $"each {label} card can open a measured source from its own edition");
+}
+Check(QualityPolicy.ShelfGrade("全部")==null && QualityPolicy.ShelfGrade("短片")==null,
+    "ordinary shelves release the temporary quality choice");
 var rules = Imports.Rules(File.ReadAllText(Path.Combine(folder,"sources.json")));
 var features=CinemaIndex.ReadFeatures(folder);
 Console.WriteLine($"featured={features.Count} studio/classics={list.Count} rules={rules.Count}");

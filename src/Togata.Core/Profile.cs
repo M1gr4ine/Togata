@@ -22,7 +22,10 @@ public sealed record Progress(Film Movie, double Position, double Duration, Date
 
 public sealed class Profile
 {
-    public QualityMode Quality { get; set; } = QualityMode.Highest;
+    public QualityMode Quality { get; set; } = QualityMode.Hd;
+    public bool QualityPicked { get; set; }
+    [JsonIgnore] public bool QualityLocked => QualityPicked && Quality!=QualityMode.Highest;
+    public bool TranslateCaptions { get; set; } = true;
     public bool Warmup { get; set; } = true;
     public bool ShowChineseSubtitles { get; set; } = true;
     public bool ShowComments { get; set; }
@@ -200,6 +203,9 @@ public sealed class ProfileFile(string folder)
                 profile.Imports.Any(BadMovie) || profile.Watchlist.Any(BadMovie) ||
                 profile.History.Any(h => h is null || BadMovie(h.Movie) || !double.IsFinite(h.Position) || !double.IsFinite(h.Duration)))
                 throw new InvalidDataException("片库中有残缺记录。");
+            // Versions up to 1.3 stored Highest even when the picker had never been used.
+            if (!profile.QualityPicked && profile.Quality==QualityMode.Highest) profile.Quality=QualityMode.Hd;
+            if (profile.Quality==QualityMode.Economy) profile.QualityPicked=true;
             profile.Frames=profile.Frames.Where(x=>x is {Valid:true}).DistinctBy(x=>x.Name).Take(500).ToList();
             return profile;
         }

@@ -11,13 +11,17 @@ public partial class FilmTile : UserControl
     private string _image = "";
     internal ImageSource? Preview => (Picture.Background as ImageBrush)?.ImageSource;
 
-    internal FilmTile(MainWindow owner, MovieDesk desk, Film film, bool wide)
+    internal QualityMode? ShelfGrade { get; set; }
+    private MovieSource? _oneTime;
+
+    internal FilmTile(MainWindow owner, MovieDesk desk, Film film, bool wide, QualityMode? grade=null)
     {
         InitializeComponent();
         _owner = owner;
         _desk = desk;
         Movie = film;
         _wide = wide;
+        ShelfGrade = grade;
         Hit.GotKeyboardFocus += (_,_) => FocusRing.Visibility=Visibility.Visible;
         Hit.LostKeyboardFocus += (_,_) => FocusRing.Visibility=Visibility.Collapsed;
         if(owner.Look=="material")
@@ -42,9 +46,11 @@ public partial class FilmTile : UserControl
         NameLabel.Text = Movie.Title;
         Fallback.Text = Movie.Title;
         SavedMark.Visibility=!IsMouseOver && _desk.Profile.IsSaved(Movie) ? Visibility.Visible : Visibility.Collapsed;
-        var sources = _desk.Sources(Movie);
-        var best = sources.FirstOrDefault();
+        var sources = _desk.Sources(Movie,ShelfGrade);
+        _oneTime=ShelfGrade is { } grade ? QualityPolicy.ShelfRoute(Movie,grade,sources) : null;
+        var best = _oneTime ?? sources.Where(s=>s.KnownSize).MaxBy(s=>s.Rank);
         ResText.Text = best?.Quality ?? "";
+        Resolution.ToolTip=best!=null?$"{(_oneTime==null?"最高画质":"本次播放")}   {best.Width} × {best.Height}":null;
         Resolution.Visibility = ResText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var progress = _desk.Profile.Find(Movie);
         Meter.Visibility = TimeFlag.Visibility = progress == null ? Visibility.Collapsed : Visibility.Visible;
@@ -57,11 +63,11 @@ public partial class FilmTile : UserControl
         string year = Movie.Year > 0 ? Movie.Year.ToString() : "";
         Metadata.Text = Movie.Indexed ? Display.Join(year, Movie.Genres.FirstOrDefault(),Display.Runtime(Movie.DurationSeconds)) :
             Display.Join(year, Display.Runtime(Movie.DurationSeconds),
-            Movie.Origin == Origin.Community || sources.Count > 1 && _owner.Searching
+            Movie.SilentCopy ? "无声轨" : Movie.Origin == Origin.Community || sources.Count > 1 && _owner.Searching
                 ? $"{sources.Count} 条线路" : Movie.Genres.FirstOrDefault() ?? (best?.Local == true ? "本地" : "网络影片"));
-        AutomationProperties.SetName(Hit, "播放 " + Movie.Title + " " + year);
+        AutomationProperties.SetName(Hit, (_oneTime==null?"播放 ":_oneTime.Quality+" 播放 ") + Movie.Title + " " + year);
         AutomationProperties.SetName(Info, Movie.Title + " 详情与线路");
-        Hit.ToolTip = Display.Join(Movie.Title, Movie.Meta);
+        Hit.ToolTip = Display.Join(Movie.Title, Movie.Meta, _oneTime==null?"":"本次播放 "+_oneTime.Quality);
         if (_image.Length>0) LoadPicture();
     }
 
@@ -95,7 +101,7 @@ public partial class FilmTile : UserControl
         Tint.Visibility=PlayMark.Visibility=Visibility.Visible;
         SavedMark.Visibility=Visibility.Collapsed;
         Info.Opacity=1;
-        _owner.FocusFilm(Movie);
+        _owner.FocusFilm(Movie,_oneTime);
     }
 
     private void LeftTile(object sender, MouseEventArgs e)
@@ -106,7 +112,11 @@ public partial class FilmTile : UserControl
         if (!Hit.IsKeyboardFocused) FocusRing.Visibility = Visibility.Collapsed;
     }
 
-    private void PlayClick(object sender, RoutedEventArgs e) => _owner.Play(Movie);
-    private void InfoClick(object sender, RoutedEventArgs e) => _owner.Details(Movie);
-    private void RightClick(object sender, MouseButtonEventArgs e) { e.Handled = true; _owner.Details(Movie); }
+    private void PlayClick(object sender, RoutedEventArgs e)
+    {
+        if(ShelfGrade!=null && _oneTime==null) { _owner.Details(Movie); return; }
+        _owner.Play(Movie,_oneTime);
+    }
+    private void InfoClick(object sender, RoutedEventArgs e) => _owner.Details(Movie,shelfGrade:ShelfGrade);
+    private void RightClick(object sender, MouseButtonEventArgs e) { e.Handled = true; _owner.Details(Movie,shelfGrade:ShelfGrade); }
 }

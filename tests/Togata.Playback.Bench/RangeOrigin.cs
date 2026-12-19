@@ -20,11 +20,16 @@ internal sealed class RangeOrigin : IAsyncDisposable
     public int Version { get; set; } = 1;
     public TaskCompletionSource<bool>? ResumePrefix { get; set; }
 
-    public RangeOrigin(string root)
+    public TaskCompletionSource PrefixHeaders { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public SemaphoreSlim StalledSeek { get; } = new(0);
+    public SemaphoreSlim AbandonedSeek { get; } = new(0);
+
+    public RangeOrigin(string root, byte[]? webm = null)
     {
         foreach (string name in new[] { "1080p-h264.mp4", "2160p-hevc10.mp4", "stream.m3u8",
                      "segment0.ts", "segment1.ts", "segment2.ts", "segment3.ts" })
             _fixtures["/" + name] = File.ReadAllBytes(Path.Combine(root, name));
+        if (webm != null) _fixtures["/catalog.webm"] = webm;
         _listener.Start();
         _fixtures["/playlist.m3u"] = _fixtures["/fake.m3u8"] =
             Encoding.ASCII.GetBytes("#EXTM3U\n" + Base + "unexpected.mp4\n");
@@ -91,18 +96,33 @@ internal sealed class RangeOrigin : IAsyncDisposable
             }
             string type = Path.GetExtension(path) switch
             {
+                ".webm" => "video/webm",
                 ".m3u8" => "application/vnd.apple.mpegurl",
                 ".m3u" => "audio/x-mpegurl",
                 ".ts" => "video/mp2t",
                 _ => "video/mp4"
             };
+            if (first[1].EndsWith("?wrong-mime")) type = "video/mp4";
             int length = to - from + 1;
+            if (first[1].EndsWith("?seek") && from >= Togata.Playback.ProgressiveCache.PrefixSize && length == 1234)
+            {
+                StalledSeek.Release();
+                try { _ = await stream.ReadAsync(new byte[1], token); }
+                finally { AbandonedSeek.Release(); }
+                return;
+            }
             string tag = first[1].EndsWith("?weak") ? "W/" : "";
             string policy = first[1].EndsWith("?no-store") ? "Cache-Control: no-store\r\n" : "";
             string header = $"HTTP/1.1 {status}\r\nContent-Type: {type}\r\nETag: {tag}\"rev-{Version}\"\r\nAccept-Ranges: bytes\r\n{policy}" +
                             $"{contentRange}Content-Length: {length}\r\nConnection: close\r\n\r\n";
             await stream.WriteAsync(Encoding.ASCII.GetBytes(header), token);
             if (first[0] != "GET") return;
+            if (first[1].EndsWith("?no-body"))
+            {
+                PrefixHeaders.TrySetResult();
+                _ = await stream.ReadAsync(new byte[1], token);
+                return;
+            }
             if (first[1].EndsWith("?tail"))
             {
                 var head = new byte[Togata.Playback.ProgressiveCache.BlockSize];

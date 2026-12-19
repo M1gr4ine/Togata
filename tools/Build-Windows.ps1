@@ -38,6 +38,9 @@ try {
         throw 'Unexpected FFmpeg.'
     }
     if (!$Offline) { & (Join-Path $PSScriptRoot 'engine-prepare.ps1') -WithFfmpeg:$runChecks }
+    if ($Offline) { & python -B tools/translation-prepare.py --offline }
+    else { & python -B tools/translation-prepare.py }
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to verify offline translation files.' }
     $flags=@('-c','Release','-m:2','--nologo','-v:quiet')
     if ($Offline) { $flags+=@('--source',$packages,'-p:NuGetAudit=false') }
     if ($runChecks) {
@@ -45,7 +48,7 @@ try {
         & $sdk build Togata.slnx @flags --artifacts-path $testRoot
         if ($LASTEXITCODE -ne 0) { throw 'Solution failed to build.' }
         $env:FFMPEG=$ffmpeg
-        foreach ($name in 'Togata.Specs','Togata.Providers.Specs','Togata.Artwork.Specs','Togata.Scrub.Specs','Togata.Streaming.Specs','Togata.Comments.Specs','Togata.Caption.Specs') {
+        foreach ($name in 'Togata.Specs','Togata.Providers.Specs','Togata.Artwork.Specs','Togata.Scrub.Specs','Togata.Streaming.Specs','Togata.Comments.Specs','Togata.Caption.Specs','Togata.Translation.Specs') {
             $program=Join-Path $testRoot "bin/$name/release/$name.dll"
             if (!(Test-Path -LiteralPath $program)) { throw "Missing test $program" }
             & $sdk $program | Tee-Object -FilePath (Join-Path $testRoot "$name.log")
@@ -55,6 +58,12 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Invalid film index.' }
         & python -B tools/films-check.py
         if ($LASTEXITCODE -ne 0) { throw 'Invalid bundled film.' }
+        & python -B tools/classics-check.py
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid archive film manifest.' }
+        & python -B tools/modern-check.py
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid modern film manifest.' }
+        & python -B tools/commons-check.py
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid international film manifest.' }
         & python -B tools/comments-check.py
         if ($LASTEXITCODE -ne 0) { throw 'Invalid comment index.' }
     }
@@ -85,7 +94,7 @@ try {
             $guide.Replace('(../content/','(content/').Replace('(../native/win-x64/licenses/','(licenses/') |
                 Set-Content -LiteralPath (Join-Path $dest '使用说明.md') -Encoding utf8NoBOM -NoNewline
         }
-        foreach ($file in 'Togata.exe','Togata.dll','Togata.Playback.dll','Togata.Streaming.dll','libmpv-2.dll') {
+        foreach ($file in 'Togata.exe','Togata.dll','Togata.Playback.dll','Togata.Streaming.dll','Togata.Translation.dll','libmpv-2.dll','bergamot.dll') {
             $hash=(Get-FileHash -LiteralPath (Join-Path $dest $file)).Hash
             Write-Output "$hash  $file"
         }

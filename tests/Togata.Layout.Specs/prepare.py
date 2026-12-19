@@ -34,12 +34,24 @@ for film in json.loads((content / "films.json").read_text(encoding="utf-8-sig"))
                                   "durationSeconds", "description", "credit", "poster", "backdrop")}
     if (item["poster"], item["backdrop"]) != (f"images/{key}-poster.jpg", f"images/{key}.jpg"):
         raise ValueError("Only known local studio stills are permitted")
-    item["sources"] = [{"width": s.get("width", 0), "height": s["height"]} for s in film["sources"]]
+    item["sources"] = [{"width": s.get("width", 0), "height": s["height"], "measured": True} for s in film["sources"]]
     fixtures.append(item)
 images = {f"{k}{suffix}.jpg" for k in ids for suffix in ("", "-poster")}
 if {p.name for p in (content / "images").glob("*.jpg")} != images or len(fixtures) != len(ids):
     raise ValueError("Review changed stills and catalogue before publication")
 save("films.json", json.dumps(fixtures, ensure_ascii=False, indent=2))
+
+# Only integers and a measurement flag are needed to exercise real shelf counts.
+# Do not embed media URLs or retrieve any catalogue images in the layout test.
+tiers = []
+for source in ("films", "classics", "commons", "modern"):
+    movies = json.loads((content / (source + ".json")).read_text(encoding="utf-8-sig"))
+    for film in movies:
+        tiers.append(dict(durationSeconds=int(film["durationSeconds"]), sources=[
+            dict(width=int(s.get("width", 0)), height=int(s.get("height", 0)), measured=True,
+                 durationSeconds=int(s.get("durationSeconds", film["durationSeconds"])))
+            for s in film["sources"]]))
+save("tiers.json", json.dumps(tiers))
 
 p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 x = "http://schemas.microsoft.com/winfx/2006/xaml"
@@ -79,6 +91,8 @@ save("Styles.xaml", et.tostring(styles, encoding="unicode"))
 # fail closed when the production code changes instead of rendering stale duplicates.
 source = (app / "MainWindow.xaml.cs").read_text(encoding="utf-8-sig")
 look = (app / "Appearance.cs").read_text(encoding="utf-8-sig")
+picker = (app / "QualityPicker.cs").read_text(encoding="utf-8-sig")
+drawer = (app / "DetailsAndSettings.cs").read_text(encoding="utf-8-sig")
 
 
 def between(text, first, last):
@@ -102,6 +116,8 @@ home += between(source, "    private void BuildShelves()", "        var classics
 home += between(source, '        AddShelf("超高清放映"', '        if (HasFeatures) AddShelf("动画长片"')
 home += between(source, '        AddShelf("短片"', '        AddShelf("华语经典"') + "    }\n"
 home += between(source, "    private void AddShelf(", "    private IEnumerable<Film> BrowseMovies")
+home += between(drawer, "    private void Divider()", "    private TextBox Input(")
+home += between(picker, "    private void ShowQuality()", "    private UniformGrid QualityBar(")
 home += "}\n"
 for forbidden in ("_desk.Save", "_desk.Warm", "WindowInterop", "SystemParameters", "HttpClient", "Network.",
                   "Dispatcher.", "Application.Run", "MessageBox", "Process.", ".Show(", ".Activate(", "DllImport"):

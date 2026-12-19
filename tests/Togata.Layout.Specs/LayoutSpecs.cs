@@ -129,6 +129,9 @@ public partial class MainWindow
         }).ToArray();
         var checks = new Dictionary<string,bool>
         {
+            ["qualityPicker"] = P.Quality==QualityMode.Hd && Utilities.Children.OfType<Button>().Any(b=>
+                System.Windows.Automation.AutomationProperties.GetName(b)=="播放画质，1080p" &&
+                b.ActualWidth>84 && b.ActualHeight>=38 && new Rect(size).Contains(Bounds(b))),
             ["offline"] = !HasFeatures && !P.Online && !P.Warmup && P.History.Count == 0,
             ["noWindow"] = Application.Current.Windows.Count == 0 && PresentationSource.FromVisual(this) == null,
             ["theme"] = Look == look && Material == (SearchBox.Visibility == Visibility.Visible),
@@ -145,12 +148,69 @@ public partial class MainWindow
                     Math.Abs(pair.First.Y - pair.Second.Y) <= 1),
             ["allLocal"] = _shelves.All(s => s.Panel.Children.OfType<FilmTile>().All(t => t.Preview != null))
         };
+        // URL-free fixture. Carry a single card across shelves, just like a
+        // reused library tile, with all four resolutions available on it.
+        var film=HeroMovie with { Sources=[
+            new(){Width=3840,Height=1608,Measured=true},
+            new(){Width=2560,Height=1440,Measured=true},
+            new(){Width=1920,Height=1080,Measured=true},
+            new(){Width=1280,Height=720,Measured=true}] };
+        var tiers=JsonSerializer.Deserialize<Film[]>(File.ReadAllBytes(Path.Combine(App.ContentPath,"tiers.json")),
+            JsonSerializerOptions.Web) ?? [];
+        if(tiers.Any(f=>f.Sources.Any(s=>s.Url.Length!=0))) throw new InvalidDataException("Unexpected address");
+        _desk.Films.Clear();
+        _desk.Films.AddRange(tiers);
+        ShowQuality();
+        Layout();
+        var rows=DrawerBody.Children.OfType<Button>().ToList();
+        var buttons=DrawerBody.Children.OfType<System.Windows.Controls.Primitives.UniformGrid>()
+            .Single().Children.OfType<Button>().ToList();
+        var actions=rows.Concat(buttons).ToList();
+        var area=Bounds(DrawerScroll);
+        checks["pickerCounts"]=buttons.Select(b=>b.Content as string).SequenceEqual(
+            new[]{"4K   ·   39 部","2K   ·   12 部","1080p   ·   208 部","720p   ·   16 部"});
+        checks["pickerButtons"]=rows.Count==5 && buttons.Count==4 && actions.All(b=>
+            b.ActualHeight>=40 && b.ActualWidth>=100 && area.Contains(Bounds(b)) &&
+            actions.All(other=>other==b || !Bounds(b).IntersectsWith(Bounds(other))));
+        var card=new FilmTile(this,_desk,film,true);
+        foreach(var mode in QualityPolicy.Choices)
+        {
+            _preference=null;
+            rows[QualityPolicy.Choices.ToList().IndexOf(mode)].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            checks["select"+mode]=_preference==mode;
+            if(mode==QualityMode.Highest) continue;
+            _collection=null;
+            _preference=null;
+            var button=buttons.Single(b=>AutomationProperties.GetName(b).StartsWith("浏览 "+mode.Title()+" "));
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            card.ShelfGrade=QualityPolicy.ShelfGrade(_collection??"");
+            card.Refresh(film);
+            _chosen=null; _detailsGrade=null;
+            card.SelectPoster();
+            card.SelectInfo();
+            checks["play"+mode]=button.IsEnabled && _collection==mode.Title() && _preference==null &&
+                card.Badge==mode.Title() && _chosen?.Rank==mode.Target() && _detailsGrade==mode &&
+                P.Quality==QualityMode.Hd && !P.QualityPicked;
+        }
+        card.ShelfGrade=null;
+        card.Refresh(film);
+        card.SelectPoster();
+        card.SelectInfo();
+        checks["clearShelf"]=card.Badge=="4K" && _chosen==null && _detailsGrade==null;
+        var picker=new RenderTargetBitmap(width,exportHeight,96,96,PixelFormats.Pbgra32);
+        picker.Render(this);
+        var pickerPng=new PngBitmapEncoder();
+        pickerPng.Frames.Add(BitmapFrame.Create(picker));
+        using(var file=File.Open(Path.Combine(output,look+"-picker.png"),FileMode.CreateNew,FileAccess.Write))
+            pickerPng.Save(file);
         var report = new
         {
             kind = "WPF detached static layout", screenshot = false, look, width, height, exportHeight, dpi = 96,
             title = HeroTitle.Text, fontRequest = HeroTitle.FontFamily.Source, fontSize = HeroTitle.FontSize,
             titleWidth, availableWidth = HeroTitle.ActualWidth, fonts, heroHeight = Hero.ActualHeight,
-            bodyWidth = Body.ActualWidth, firstRow = first, checks
+            bodyWidth = Body.ActualWidth, firstRow = first, checks,
+            pickerFixture = "packaged stills and anonymous catalogue size records; separate synthetic poster callbacks",
+            pickerButtons=actions.Select(b=>new { name=AutomationProperties.GetName(b), bounds=Bounds(b).ToString() })
         };
         File.WriteAllText(Path.Combine(output, look + ".json"),
             JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));

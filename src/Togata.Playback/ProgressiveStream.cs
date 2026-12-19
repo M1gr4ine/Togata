@@ -8,7 +8,7 @@ using static Togata.Playback.ProgressiveCache;
 
 namespace Togata.Playback;
 
-/// <summary>A cancellable loopback lease for a single allowed MP4, including a prefix still in flight.</summary>
+/// <summary>A cancellable loopback lease for one registered movie, including a prefix still in flight.</summary>
 public sealed class ProgressiveStream : IDisposable
 {
     private readonly HttpClient _client;
@@ -19,7 +19,7 @@ public sealed class ProgressiveStream : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(4, 4);
     private readonly string _host;
-    private readonly string _path = "/" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) + ".mp4";
+    private readonly string _path;
     private long _cachedBytes, _upstreamBytes;
     private int _disposed, _faulted;
 
@@ -32,6 +32,7 @@ public sealed class ProgressiveStream : IDisposable
 
     internal ProgressiveStream(HttpClient client, Prefix prefix, Action<Prefix> invalidate, Action<ProgressiveStream> release)
     {
+        _path = "/" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) + (prefix.WebM ? ".webm" : ".mp4");
         _client = client;
         Entry = prefix;
         _invalidate = invalidate;
@@ -49,7 +50,8 @@ public sealed class ProgressiveStream : IDisposable
             while (!token.IsCancellationRequested)
             {
                 var socket = await _listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
-                if (!_slots.Wait(0)) { socket.Dispose(); continue; }
+                if (!await _slots.WaitAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false))
+                { socket.Dispose(); continue; }
                 _ = ServeAsync(socket, token);
             }
         }
@@ -77,8 +79,15 @@ public sealed class ProgressiveStream : IDisposable
             }
             request.CancelAfter(Timeout.InfiniteTimeSpan);
             _ = CancelOnDisconnectAsync(client.Client, request, token);
-            if (IsFaulted || !await Entry.Ready.Task.WaitAsync(token).ConfigureAwait(false))
+            bool ready = false;
+            if (!IsFaulted)
             {
+                try { ready = await Entry.Ready.Task.WaitAsync(TimeSpan.FromSeconds(4), token).ConfigureAwait(false); }
+                catch (TimeoutException) { }
+            }
+            if (!ready)
+            {
+                if (token.IsCancellationRequested || client.Client.Poll(0, SelectMode.SelectRead)) return;
                 Fail();
                 await SendAsync(stream, "502 Bad Gateway", 0, "", token).ConfigureAwait(false);
                 return;
@@ -92,7 +101,7 @@ public sealed class ProgressiveStream : IDisposable
                 return;
             }
             string partial = range == null ? "" : $"Content-Range: bytes {start}-{end}/{total}\r\n";
-            string headers = $"Accept-Ranges: bytes\r\nContent-Type: video/mp4\r\nETag: {Entry.ETag}\r\n{partial}";
+            string headers = $"Accept-Ranges: bytes\r\nContent-Type: {Entry.Mime}\r\nETag: {Entry.ETag}\r\n{partial}";
             string status = range == null ? "200 OK" : "206 Partial Content";
             if (head)
             {
@@ -123,7 +132,7 @@ public sealed class ProgressiveStream : IDisposable
                 {
                     int position = (int)offset;
                     int block = position / BlockSize;
-                    if (!await Entry.Blocks[block].Task.WaitAsync(token).ConfigureAwait(false))
+                    if (!await Entry.Blocks[block].Task.WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false))
                         throw new InvalidDataException("片头传输中断。");
                     int count = (int)Math.Min(end + 1, (block + 1) * BlockSize) - position;
                     await WriteAsync(stream, Entry.Bytes.AsMemory(position, count), request).ConfigureAwait(false);
@@ -154,9 +163,9 @@ public sealed class ProgressiveStream : IDisposable
                     }
                 }
             }
-            catch (Exception e) when (e is HttpRequestException or InvalidDataException or OperationCanceledException)
+            catch (Exception e) when (e is HttpRequestException or InvalidDataException or OperationCanceledException or TimeoutException)
             {
-                if (token.IsCancellationRequested) return;
+                if (token.IsCancellationRequested || client.Client.Poll(0, SelectMode.SelectRead)) return;
                 Fail();
                 if (!sentHeaders) await SendAsync(stream, "502 Bad Gateway", 0, "", token).ConfigureAwait(false);
             }

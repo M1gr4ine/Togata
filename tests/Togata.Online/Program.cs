@@ -4,14 +4,16 @@ using Togata.Core;
 using Togata.Playback;
 using Togata.Streaming;
 
+if (args is [Togata.Translation.Worker.Argument]){Environment.ExitCode=Togata.Translation.Worker.Run();return;}
 Console.OutputEncoding=Encoding.UTF8;
+if (args is [var title,"--quality",var target,..]) {Environment.ExitCode=await QualityRun.Test(title,int.Parse(target),args);return;}
 string query=args.FirstOrDefault() ?? "小城之春";
 using var http=Network.CreateClient();
 using var hls=new HlsBuffer(http);
-var search=new FilmSearch(http,async (u,t) => {
+var search=new FilmSearch(http,async (u,grade,t) => {
     try{
-        var p=await hls.CheckAsync(u,t);
-        return new CheckResult(p.Width,p.Height,p.DurationSeconds,p.LatencyMs);
+        var p=await hls.CheckAsync(u,grade,t);
+        return new CheckResult(p.Width,p.Height,p.DurationSeconds,p.LatencyMs,p.Measured,p.AvailableTiers);
     }
     catch(Exception e){Console.WriteLine("HLS "+new Uri(u).Host+" "+e.GetType().Name+" "+e.Message);throw;}
 });
@@ -134,9 +136,12 @@ if(args.Contains("--repeat"))
     Console.WriteLine($"5 repeats median first={repeats.OrderBy(x=>x.First).ElementAt(2).First:F3}ms all={repeats.OrderBy(x=>x.Full).ElementAt(2).Full:F3}ms");
     return;
 }
+bool gradeTrial=args.Contains("--play-1080");
+if(gradeTrial && query!="小城之春") throw new ArgumentException("The HLS decoder trial is limited to the 1948 sample.");
+var playMode=gradeTrial ? QualityMode.Hd : QualityMode.Highest;
 var timer=Stopwatch.StartNew();
 var movies=new List<Film>();
-await foreach(var e in search.SearchAsync(query,rules,true))
+await foreach(var e in search.SearchAsync(gradeTrial?"小城之春 1948":query,rules,!gradeTrial,targetHeight:playMode.Target()))
 {
     if(e.Movie is { } f)
     {
@@ -147,20 +152,22 @@ await foreach(var e in search.SearchAsync(query,rules,true))
     else Console.WriteLine($"{timer.ElapsedMilliseconds}ms {e.Name} matched {e.Matched}, verified {e.Verified} {e.Issue}");
 }
 foreach(var f in Catalog.Merge(movies,query)) Console.WriteLine($"merged {f.Title} {f.Year} • {f.Sources.Length}");
-if(args.Contains("--play"))
+if(args.Contains("--play") || gradeTrial)
 {
-    var candidates=movies.Where(f=> f.Sources[0].IsHls && f.Year==1948 && f.Title=="小城之春").ToArray();
+    var candidates=MovieSource.RankFor(movies.Where(f=>f.Year==1948 && f.Title=="小城之春")
+        .SelectMany(f=>f.Sources).Where(s=>s.IsHls && s.Verified && playMode.Matches(s))
+        .DistinctBy(s=>s.Url),playMode).ToArray();
     if (candidates.Length==0) throw new InvalidDataException("No 1948 HLS candidate");
     using var player=new MpvPlayer(0,headless:true,headlessGpu:true);
+    player.SetMuted(true);
     int count=0;
-    foreach (var item in candidates)
+    foreach (var s in candidates)
     {
-        var s=item.Sources[0];
         Console.WriteLine($"prepare {s.Label}");
         var watch=Stopwatch.StartNew();
-        bool warm=await hls.PreheatAsync(s.Url);
+        bool warm=await hls.PreheatAsync(s.Url,playMode.Target());
         Console.WriteLine($"warm={warm} took {watch.ElapsedMilliseconds}ms");
-        using var stream=hls.TryOpen(s.Url);
+        using var stream=hls.TryOpen(s.Url,playMode.Target());
         if(stream==null) continue;
         var started=new TaskCompletionSource<PlaybackStart>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Start(PlaybackStart p){if(p.Source==stream.Url) started.TrySetResult(p);}
@@ -175,11 +182,21 @@ if(args.Contains("--play"))
             await Task.Delay(3800);
             Console.WriteLine($"restart={first.RestartMs:0.0}ms, {player.State.Width}x{player.State.Height} {player.State.VideoCodec} {player.State.HardwareDecoder} position={player.State.Position:0.0}s duration={player.State.Duration:0}s");
             if (player.State.Position < 2 || player.State.Width<=0 || player.State.Duration<1800) throw new InvalidDataException("frame validation");
+            if (gradeTrial && (s.Width!=player.State.Width || s.Height!=player.State.Height ||
+                !QualityPolicy.SameRendition(s.DurationSeconds,(int)Math.Round(player.State.Duration))))
+                throw new InvalidDataException("measured variant did not match decoder size or duration");
+            watch.Restart();
             player.Seek(120,true);
             for (var i=0;i<100 && player.State.Position<119;i++) await Task.Delay(120);
+            long landed=watch.ElapsedMilliseconds;
             await Task.Delay(1300);
-            Console.WriteLine($"after seek={player.State.Position:0.0}s buffering={player.State.IsBuffering} fault={stream.IsFaulted}");
-            if(player.State.Position>=119 && !stream.IsFaulted) count++;
+            Console.WriteLine($"after seek={player.State.Position:0.0}s observed={landed}ms buffering={player.State.IsBuffering} fault={stream.IsFaulted}");
+            if(player.State.Position>=119 && !stream.IsFaulted &&
+              (!gradeTrial || !player.State.IsBuffering && player.State.Position is >=120 and <=125))
+            {
+                count++;
+                if(gradeTrial)break;
+            }
         }
         catch(Exception ex){Console.WriteLine(ex.Message);}
         finally {player.PlaybackStarted-=Start;player.Error-=Failed;player.Stop();await Task.Delay(250);}
