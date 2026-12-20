@@ -705,6 +705,7 @@ public partial class PlayerPane
         Stat("色彩",Display.Join(s.PixelFormat,s.ColorPrimaries,s.ColorTransfer));
         Stat("声音",s.AudioCodec.ToUpperInvariant());
         Stat("缓冲",$"{s.CacheSeconds:0.0} 秒");
+        ShowBtStats(s);
         Stat("丢帧",s.DroppedFrames.ToString());
         Stat("线路",Display.Join(_transport,_source?.Label));
         Stat("起播",Display.Elapsed(_clickMs));

@@ -354,6 +354,7 @@ public partial class PlayerPane : UserControl
             Start(route,false,Position.Maximum,verifySeek:true);
             return;
         }
+        SampleBtStats();
         UpdateState(state);
         UpdateSpeech(state);
         if (state.IsBuffering && !state.IsPaused && !_pauseRequested && !_scrub.Dragging)
@@ -392,7 +393,8 @@ public partial class PlayerPane : UserControl
         }
         HoldScreen(s.IsPlaying);
         string status=_scrub.Pending is { } pending && SeekNow-pending.ReleasedMs>350 ? "定位中" :
-            s.IsBuffering ? "缓冲中" : s.IsPaused ? "已暂停" : "";
+            s.IsBuffering && _torrent!=null && !s.IsPaused && !_pauseRequested && !_scrub.HoldsPosition
+                ? $"缓冲 {s.CacheSeconds:0.#}秒" : s.IsBuffering ? "缓冲中" : s.IsPaused ? "已暂停" : "";
         if (PlayState.Text!=status) PlayState.Text=status;
         SetPlayButton(s.IsPaused);
         bool selected=_speechMode!=null || s.Tracks.Any(t=>t.Type=="sub" && t.IsSelected);

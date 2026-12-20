@@ -43,7 +43,10 @@ public partial class PlayerPane
                 return null;
             }
             _openingBt=null;
-            return _torrent=stream;
+            _torrent=stream;
+            ResetBtStats();
+            SampleBtStats();
+            return stream;
         }
 
         _btTasks.RemoveAll(t=>t.IsCompleted);
@@ -61,6 +64,7 @@ public partial class PlayerPane
     private void CloseTorrent()
     {
         _openingBt=null;
+        ResetBtStats();
         if(_torrent==null)return;
         _btTasks.Add(ReleaseTorrent(_torrent));
         _torrent=null;
