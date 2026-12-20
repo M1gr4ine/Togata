@@ -50,7 +50,8 @@ public partial class MainWindow
         int tested=0;
         var matched=new HashSet<string>();
         int offset=manual?_gradeOffset:0;
-        if(manual) _gradeOffset=(_gradeOffset+2)%50;
+        var upgrades=manual?_desk.Samples.UpgradeQueue().ToArray():[];
+        if(manual) _gradeOffset=(_gradeOffset+2)%Math.Max(50,upgrades.Length);
         _scanNote="正在核对已选片源…";
         UpdateGradeCounts();
         try
@@ -65,11 +66,15 @@ public partial class MainWindow
                 if(site.DirectoryOnly)
                     candidates=_desk.Finder.Sites.Browse([site],_desk.Features).Skip(offset);
                 else if (_desk.DefaultRules.Contains(site))
-                    candidates=_desk.Features.Skip(20+offset+tested*4);
+                {
+                    int skip=offset+tested*2;
+                    candidates=upgrades.Length==0?_desk.Features.Skip(20+skip):
+                        upgrades.Skip(skip%upgrades.Length).Concat(upgrades.Take(skip%upgrades.Length));
+                }
                 else
                 {
                     var page=new List<Film>();
-                    await foreach(var feed in _desk.Index.BrowseAsync([site],"剧情",1+offset/20,ct))
+                    await foreach(var feed in _desk.Index.BrowseAsync([site],"剧情",1+offset%50/20,ct))
                         page.AddRange(feed.Films);
                     candidates=page.Skip(offset%20).Concat(_desk.Features.Skip(offset));
                 }
@@ -81,7 +86,8 @@ public partial class MainWindow
                     {
                         ct.ThrowIfCancellationRequested();
                         if (_gradeScan!=scan || InPlayer || _leaving) return;
-                        if(!movie.Sources.Any(s=>s.Verified && s.KnownSize && Catalog.SameCut(movie.DurationSeconds,s.DurationSeconds))) continue;
+                        if(movie.DurationSeconds<3600 || !movie.Sources.Any(s=>s.Verified && s.KnownSize &&
+                            s.DurationSeconds>=3600 && Catalog.SameCut(movie.DurationSeconds,s.DurationSeconds)))continue;
                         _desk.Samples.Add(movie,_desk.Eligible(movie));
                         _desk.Grades.Remember(movie);
                         matched.Add(movie.Identity);

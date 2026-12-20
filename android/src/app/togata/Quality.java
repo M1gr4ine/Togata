@@ -175,7 +175,7 @@ final class Measurements {
         if(grade==Quality.AUTO||!f.longEnough()||seconds<900||seconds>86400)return false;
         Entry entry=entries.get(f.key());
         if(entry==null){
-            if(entries.size()>=512)return false;
+            if(entries.size()>=4096)return false;
             entry=new Entry(f.pending()?f:f.bookmark(),seconds);
             entries.put(f.key(),entry);
         }else if(!Source.sameCut(entry.seconds,seconds))return false;

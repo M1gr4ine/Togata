@@ -25,6 +25,42 @@ var search=new FilmSearch(http,async (u,grade,t) => {
     }
     catch(Exception e){Console.WriteLine("HLS "+new Uri(u).Host+" "+e.GetType().Name+" "+e.Message);throw;}
 }) {Sites=SiteIndex.Load("content",rules)};
+if(args is ["--upgrade-play",var movieName,var siteName])
+{
+    // Re-resolve a long film against the selected station, without accepting
+    // untrusted command-line network locations or touching a user's profile.
+    var film=CinemaIndex.ReadFeatures("content").Single(f=>f.Title==movieName && f.DurationSeconds>=3600);
+    var site=rules.Single(s=>s.Name==siteName);
+    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(48));
+    var ct=deadline.Token;
+    MovieSource? edition=null;
+    await foreach(var result in search.ResolveAsync(film,[site],ct,2160))
+    {
+        edition=result.Sources.FirstOrDefault(s=>s.Provider==site.Id && s.IsHls && s.Verified &&
+            s.Rank==2160 && s.DurationSeconds>=3600 && Catalog.SameCut(film.DurationSeconds,s.DurationSeconds));
+        if(edition!=null)break;
+    }
+    if(edition==null)throw new InvalidDataException("No current matching UHD edition");
+    using var stream=hls.TryOpen(edition.Url,2160)??throw new InvalidDataException("HLS source not prepared");
+    await using var player=new MpvPlayer(0,headless:true,headlessGpu:true);
+    player.SetMuted(true);
+    var start=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    player.PlaybackStarted+=_=>start.TrySetResult();
+    player.Error+=_=>start.TrySetException(new IOException("Player error"));
+    player.Load(stream.Url);
+    await start.Task.WaitAsync(ct);
+    while(player.State.Position<.25 || player.State.Width==0 || player.State.Duration==0)await Task.Delay(35,ct);
+    var state=player.State;
+    Console.WriteLine($"{film.Title} {site.Name} {state.Width}x{state.Height} {state.VideoCodec} {state.Duration:F1}s");
+    if(VideoQuality.Tier(state.Width,state.Height)!=2160 || !Catalog.SameCut(film.DurationSeconds,(int)state.Duration))
+        throw new InvalidDataException("Unexpected decoded size or duration");
+    double positionGoal=state.Duration*.82;
+    player.Seek(positionGoal,true);
+    while(player.State.Position<positionGoal+.25 || !player.State.IsPlaying || player.State.IsBuffering)await Task.Delay(40,ct);
+    if(Math.Abs(player.State.Position-positionGoal)>2 || stream.IsFaulted)throw new InvalidDataException("Seek missed");
+    Console.WriteLine($"PASS selected 4K at 82%, target={positionGoal:F2} playing={player.State.Position:F2}");
+    return;
+}
 if(args is ["--grade-sample"] or ["--grade-extras"])
 {
     // Emit only measured metadata. A future play still requires a fresh search.

@@ -128,6 +128,12 @@ public sealed class StationGrades
         _cards.TryGetValue(card.Identity,out var sample) && Catalog.SameCut(card.DurationSeconds,sample.Card.DurationSeconds)
         ? sample.Tiers.OrderDescending().ToArray():[];
 
+    // A manual upgrade check only considers public long films. Never derive
+    // provider queries from history, favorites, or personal video files.
+    public IEnumerable<Film> UpgradeQueue()=>_cards.Values
+        .Where(x=>x.Card.DurationSeconds>=3600 && x.Tiers.Count>0 && x.Tiers.Max()<=1080)
+        .OrderBy(x=>x.Tiers.Max()).ThenByDescending(x=>x.Card.Year).Select(x=>x.Card);
+
     public void Add(Film movie,IEnumerable<MovieSource> active)
     {
         if (movie.Origin!=Origin.Community || movie.Indexed || !Catalog.Browseable(movie)) return;
@@ -135,7 +141,7 @@ public sealed class StationGrades
         if (tiers.Length==0) return;
         if (!_cards.TryGetValue(movie.Identity,out var entry))
         {
-            if (_cards.Count>=512) return;
+            if (_cards.Count>=4096) return;
             // Measurements live only for this station selection. Never carry
             // stale playback URLs or subtitles into a later search.
             _cards[movie.Identity]=entry=(movie with {Indexed=true,Sources=[],Subtitles=[]},[]);

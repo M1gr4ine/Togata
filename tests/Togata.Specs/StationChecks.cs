@@ -78,8 +78,24 @@ internal static class StationChecks
         var features=CinemaIndex.ReadFeatures(path);
         var samples=new StationGrades();
         samples.Reset(data,sources,features);
-        check(data.Length==243 && samples.Cards.Count()==111 && samples.Cards.All(f=>f.Indexed && f.Sources.Length==0),
+        var previous=new StationGrades();
+        previous.Reset(data.Take(243),sources,features);
+        var additions=data.Skip(243).ToArray();
+        check(previous.Cards.Count()==111 && additions.Length==560 && samples.Cards.Count()==326 &&
+            additions.All(x=>x.Seconds>=3600 && features.Any(f=>f.Title==x.Title && f.Year==x.Year &&
+                f.DurationSeconds>=3600 && samples.For(f).Contains(VideoQuality.Tier(x.Width,x.Height)))) &&
+            samples.Cards.All(f=>f.Indexed && f.Sources.Length==0),
             $"selected public measurements carry no playback URLs, sample cards={samples.Cards.Count()}");
+        var queue=samples.UpgradeQueue().ToArray();
+        check(queue.Length>0 && queue.All(f=>f.DurationSeconds>=3600 && samples.For(f).Max()<=1080) &&
+            queue.Select(f=>samples.For(f).Max()).SequenceEqual(queue.Select(f=>samples.For(f).Max()).Order()),
+            "long films with only lower-tier routes are rechecked first");
+        foreach(var name in new[]{"西虹市首富","冰雪奇缘"})
+        {
+            var upgrade=features.Single(f=>f.Title==name);
+            check(!previous.For(upgrade).Contains(2160) && samples.For(upgrade).Contains(2160),
+                name+" has a new measured 4K source");
+        }
         foreach(var tier in QualityPolicy.Choices.Where(m=>m!=QualityMode.Highest))
         {
             var baseline=samples.Shelf(tier,local,f=>f.Sources);
@@ -95,7 +111,14 @@ internal static class StationChecks
                 QualityMode.Uhd=>(56,59), QualityMode.Qhd=>(26,26), QualityMode.Hd=>(290,315),
                 QualityMode.Economy=>(43,46), _=>throw new InvalidOperationException()
             };
-            check((baseline.Count,more.Count)==counts && more.DistinctBy(f=>f.Identity).Count()==more.Count && more.All(f=>f.Indexed?
+            var oldLocal=previous.Shelf(tier,local,f=>f.Sources);
+            var oldMore=previous.Shelf(tier,local.Concat(extra),f=>f.Sources);
+            var grown=samples.Cards.Where(f=>samples.For(f).Contains(tier.Target()) &&
+                !previous.For(f).Contains(tier.Target())).Select(f=>f.Identity).ToHashSet();
+            check((oldLocal.Count,oldMore.Count)==counts &&
+                baseline.Count==counts.Item1+grown.Except(oldLocal.Select(f=>f.Identity)).Count() &&
+                more.Count==counts.Item2+grown.Except(oldMore.Select(f=>f.Identity)).Count() &&
+                more.DistinctBy(f=>f.Identity).Count()==more.Count && more.All(f=>f.Indexed?
                 samples.For(f).Contains(tier.Target()):QualityPolicy.HasGrade(f,tier,f.Sources)),
                 $"grade {tier.Title()} base={local.Count(f=>QualityPolicy.HasGrade(f,tier,f.Sources))} with-sites={baseline.Count} with-foreign={more.Count} each counted film matches");
         }
