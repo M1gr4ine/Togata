@@ -324,6 +324,7 @@ public partial class PlayerPane : UserControl
         {
             if(_source?.TorrentInput!=null)
             {
+                ShowBtProgress();
                 if(Now-_attemptStart>120000)ShowFailure("BT 连接超时，可能没有活跃节点。请换一个版本。");
             }
             else if (Now-_attemptStart>14500) Fail("这条线路连接超时");

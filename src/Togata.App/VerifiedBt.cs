@@ -101,6 +101,7 @@ public partial class MainWindow
     internal void ForgetBt(BtMeasurement row)
     {
         _btReady.Remove(row.Fingerprint);
+        _btStartup.Remove(row.Fingerprint);
         _desk.SetBtMeasurements(_desk.BtMeasurements.Where(r=>r.Fingerprint!=row.Fingerprint));
         UpdateGradeCounts();
     }

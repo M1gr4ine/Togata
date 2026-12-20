@@ -230,7 +230,7 @@ public partial class MainWindow
         if(film!=null)DrawerBody.Children.Add(Paragraph(option.Name));
         DrawerBody.Children.Add(Paragraph(option.Description));
         DrawerBody.Children.Add(Paragraph("点「开始 BT 播放」后会连接公开 P2P 网络，目录资源还会使用公共 Tracker。其他节点可见你的 IP，播放时可能上传已收到的分片。只播放有权分享的内容。"));
-        DrawerBody.Children.Add(Paragraph("先检查清单，视频分片通过系统扫描后再缓存和解码。只播放最大的可用视频。临时文件可能占用整片大小的磁盘空间，退出播放时清理。本次不会写入想看或播放历史。"));
+        DrawerBody.Children.Add(Paragraph("只选正片，跳过样片和附件。安全检查通过后才会缓存和播放视频分片。临时文件可能占用整片大小的磁盘空间，退出播放时清理。本次不会写入想看或播放历史。"));
         var actions=new WrapPanel();
         actions.Children.Add(ActionButton("开始 BT 播放",()=>StartBt(option,film,listing),"Strong"));
         actions.Children.Add(ActionButton("返回",back,"Link"));

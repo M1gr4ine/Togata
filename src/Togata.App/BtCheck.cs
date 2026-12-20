@@ -7,6 +7,30 @@ public partial class MainWindow
     private Task _btChecking=Task.CompletedTask;
     private readonly HashSet<string> _btTried=[];
     private const long ProbeBytes=64L*1024*1024;
+    private readonly Dictionary<string,BtStartup> _btStartup=[];
+    internal BtStartup? RecentBt(BtOption option)
+    {
+        if(BtMeasurement.FingerprintOf(option.Magnet) is not {} key)return null;
+        return _btStartup.TryGetValue(key,out var start) && start.Fresh?start:null;
+    }
+    private bool _expiringStarts;
+    private void KeepStartup(string key,BtStartup start)
+    {
+        if(_btStartup.Count>=8)_btStartup.Remove(_btStartup.First().Key);
+        _btStartup[key]=start;
+        if(!_expiringStarts)_=ExpireStarts();
+    }
+    private async Task ExpireStarts()
+    {
+        _expiringStarts=true;
+        while(_btStartup.Count>0)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30));
+            foreach(var item in _btStartup.Where(pair=>!pair.Value.Fresh).ToArray())
+                _btStartup.Remove(item.Key);
+        }
+        _expiringStarts=false;
+    }
 
     internal async Task<byte[]> ReadBtManifest(BtOption option,CancellationToken token)
     {
@@ -46,7 +70,7 @@ public partial class MainWindow
             status.Text=$"已核验 {VerifiedBtMovies.Count} 部  ·  优先升级 {upgrades} 个版本\n先补 1080p 及以下长片缺少的 4K / 2K，再检查其他版本。";
             DrawerBody.Children.Add(Paragraph("只收录 60 分钟以上、音视频实际播放且分辨率和片长吻合的版本。结果保存在本机，有效期 30 天。"));
             DrawerBody.Children.Add(Paragraph(BtNotice));
-            DrawerBody.Children.Add(Paragraph("先检查清单，分片通过系统扫描后再缓存和试播。每项最多接收 64 MiB 节点数据，另有网络和节点发现开销。关闭面板即停止，已核验的结果保留。"));
+            DrawerBody.Children.Add(Paragraph("只选正片并跳过附件，扫描后再缓存和试播。每项最多接收 64 MiB 节点数据，另有网络和节点发现开销。关闭面板即停止，已核验的结果保留。"));
             var actions=new WrapPanel();
             var progress=Paragraph("");
             var stop=ActionButton("停止核验",()=>work.Cancel(),"Link");
@@ -120,18 +144,28 @@ public partial class MainWindow
                         .OrderByDescending(o=>o.Seeds??0).FirstOrDefault();
                     if(option==null)continue;
                     var metadata=await ReadBtManifest(option,ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(60));
+                    BtStartup? startup=null;
                     var row=await Task.Run(async ()=>
                     {
                         var root=Path.Combine(Path.GetTempPath(),"Togata","probe");
                         var stream=await TorrentPlayback.OpenProbeAsync(
                             TorrentPlayback.DirectoryMagnet(option.Magnet),root,ProbeBytes-metadata.Length,ct,status,metadata);
                         Togata.Playback.PlayerState state;
-                        await using(stream)state=await BtDecoder.SampleAsync(stream,ct);
+                        await using(stream)
+                        {
+                            state=await BtDecoder.SampleAsync(stream,ct);
+                            startup=await stream.CaptureStartupAsync();
+                        }
                         if(stream.SafetyRejected)throw new BtSafetyException("系统防护未放行视频分片。");
                         return BtMeasurement.Observe(listing,option,state.Width,state.Height,(int)state.Duration,DateTimeOffset.UtcNow);
                     },ct);
                     token.ThrowIfCancellationRequested();
-                    if(row!=null && AddBt(row,option)){passed=true;matched++;}
+                    if(row!=null && AddBt(row,option))
+                    {
+                        passed=true;matched++;
+                        if(startup!=null)KeepStartup(row.Fingerprint,startup);
+                    }
                     break; // at most one peer session per queue entry
                 }
             }
