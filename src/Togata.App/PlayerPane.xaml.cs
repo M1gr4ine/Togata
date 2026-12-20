@@ -62,7 +62,7 @@ public partial class PlayerPane : UserControl
         player.Error+=message=>Dispatch(player.State.Source,()=>
         {
             if (!_playing || message.StartsWith("无法播放影片") || message.StartsWith("不支持自动展开"))
-                Fail("视频读取失败");
+                Fail(_source?.TorrentInput!=null?"播放器未能读取 BT 视频，可在「画质」换源。":"视频读取失败");
             else InfoMessage(message);
         });
         player.Ended+=()=>Dispatch(player.State.Source,Ended);
@@ -94,10 +94,11 @@ public partial class PlayerPane : UserControl
         catch (Exception e) { App.Log("mpv init " + e.GetBaseException().GetType().Name); }
     }
 
-    public void Open(Film film, MovieSource? selected, bool fromStart,long start,double? startAt=null,bool manual=false,double? markDuration=null,QualityMode? once=null)
+    internal void Open(Film film, MovieSource? selected, bool fromStart,long start,double? startAt=null,bool manual=false,double? markDuration=null,QualityMode? once=null,BtRouteContext? btRoutes=null)
     {
         if (_movie!=null) StopMovie();
         _movie=film;
+        _btRoutes=btRoutes;
         ConfigureQuality(film,selected,manual,once);
         ApplyPlayerLook(P.Appearance);
         _tried.Clear();
@@ -258,7 +259,7 @@ public partial class PlayerPane : UserControl
             else if(route.BtEdition is {} edition)
             {
                 if(e is BtReleaseChangedException)_owner.ForgetBt(edition.Measurement);
-                ShowFailure(e is BtReleaseChangedException?"该 BT 版本已变更，已撤下对应画质。":"BT 连接失败，可返回影片详情选择其他线路。");
+                ShowFailure(e is BtReleaseChangedException?"该 BT 版本已变更，已撤下对应画质。":"BT 连接失败，可在「画质」选择其他线路。");
             }
             else if(route.TorrentInput!=null)ShowFailure(e is InvalidDataException?"请使用含有可播放视频的有效公开种子，暂不支持私有种子":"BT 节点或资源不可用，请换一个版本重试。");
             else Fail(route.IsHls ? "未能读取这条未加密线路" : "无法打开影片");
@@ -325,7 +326,7 @@ public partial class PlayerPane : UserControl
             if(_source?.TorrentInput!=null)
             {
                 ShowBtProgress();
-                if(Now-_attemptStart>120000)ShowFailure("BT 连接超时，可能没有活跃节点。请换一个版本。");
+                if(Now-_attemptStart>120000)ShowFailure(BtStartupTimeout());
             }
             else if (Now-_attemptStart>14500) Fail("这条线路连接超时");
             return;
@@ -524,7 +525,7 @@ public partial class PlayerPane : UserControl
         if (_movie==null) return;
         int n=_desk.Sources(_movie).Count;
         ShowRoutes(n);
-        OtherSources.Visibility=n>1 || _source?.AvailableTiers.Length>1?Visibility.Visible:Visibility.Collapsed;
+        ShowOtherSources(n,_source);
         ShowRate(_speed);
     }
 
@@ -532,6 +533,7 @@ public partial class PlayerPane : UserControl
     {
         Interlocked.Increment(ref _version);
         _changingGrade?.Cancel();
+        _btLookup?.Cancel();
         _attempt?.Cancel();
         StopSpeech();
         StopTranslating(true);
@@ -579,6 +581,7 @@ public partial class PlayerPane : UserControl
         Commit();
         App.Log($"exit playing={_playing} finished={_finished} pos={_resume:F2} drop={_state.DroppedFrames}");
         _movie=null;
+        _btRoutes=null;
         ClearComments();
         _playing=false;
         _tick.Stop();

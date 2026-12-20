@@ -291,7 +291,7 @@ public partial class MainWindow
         Toast($"已新增 {P.Imports.Count-count} 部影片");
     }
 
-    internal void Play(Film movie,MovieSource? selected=null,bool fromStart=false,long clickStart=0,double? startAt=null,double? markDuration=null,QualityMode? once=null)
+    internal void Play(Film movie,MovieSource? selected=null,bool fromStart=false,long clickStart=0,double? startAt=null,double? markDuration=null,QualityMode? once=null,BtRouteContext? btRoutes=null)
     {
         if (_leaving) return;
         _delay.Stop();
@@ -352,7 +352,7 @@ public partial class MainWindow
         Player.Visibility=Visibility.Visible;
         if (!App.BackgroundCheck) Keyboard.Focus(Player);
         Title=movie.Title+"   ·   Togata";
-        Player.Open(movie,selected,fromStart,clickStart,startAt,manual,markDuration,once);
+        Player.Open(movie,selected,fromStart,clickStart,startAt,manual,markDuration,once,btRoutes);
         _=Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>
         {
             if (InPlayer && !_leaving && IsActive && !App.BackgroundCheck) Keyboard.Focus(Player);

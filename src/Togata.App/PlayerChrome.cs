@@ -266,7 +266,7 @@ public partial class PlayerPane : UserControl
         double dy=Math.Clamp(y,inset,Math.Max(inset,ActualHeight*scale-popup.Height-inset))-top;
         return [new CustomPopupPlacement(new Point(dx,dy),PopupPrimaryAxis.Horizontal)];
     }
-    private void Option(string name,Action click,bool active=false,string? detail=null)
+    private void Option(string name,Action click,bool active=false,string? detail=null,bool keepOpen=false,Panel? parent=null)
     {
         var row=new DockPanel();
         if (active)
@@ -287,9 +287,17 @@ public partial class PlayerPane : UserControl
         row.Children.Add(label);
         var button=new Button { Content=row,Style=(Style)FindResource("SheetOption"),Tag=active?"active":null };
         AutomationProperties.SetName(button,Display.Join(name,detail,active?"已选中":null));
-        button.Click+=(_,_)=> { Sheet.IsOpen=false; click(); };
-        SheetList.Children.Add(button);
+        button.Click+=(_,_)=> { if(!keepOpen)Sheet.IsOpen=false; click(); };
+        (parent??SheetList).Children.Add(button);
     }
+    internal void ShowOtherSources(int count,MovieSource? source)
+    {
+        OtherSources.Visibility=ShowWhen(source?.TorrentInput!=null || count>1 || source?.AvailableTiers.Length>1);
+    }
+
+    internal void BtOptionButton(BtOption option,Action confirm,Panel parent) =>
+        Option(option.Description,confirm,detail:Display.Limit(option.Name,100),keepOpen:true,parent:parent);
+
     internal void GradeMenu(IEnumerable<MovieSource> routes,QualityMode current,Action<QualityMode> select)
     {
         var sources=routes.ToArray();

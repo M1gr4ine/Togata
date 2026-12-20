@@ -50,7 +50,9 @@ public partial class MainWindow
                 ct.ThrowIfCancellationRequested();
                 var option=options.Where(o=>o.Quality==target.Quality).OrderByDescending(o=>o.Seeds??0).FirstOrDefault();
                 if(option==null)continue;
-                StartBt(option,target.Film,listing);
+                var context=new BtRouteContext(target.Film,film);
+                context.Remember(options,listing);
+                StartBt(option,context,listing);
                 return;
             }
             status.Text="该版本暂时没有可用的入口，可返回详情选择其他线路。";

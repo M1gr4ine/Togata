@@ -123,7 +123,7 @@ public partial class MainWindow
         return option;
     }
 
-    private const string BtNotice="连接公开 P2P 网络和公共 Tracker 后，节点可见你的 IP，也可能上传已收到的分片。请只使用有权分享的内容。";
+    internal const string BtNotice="连接公开 P2P 网络和公共 Tracker 后，节点可见你的 IP，也可能上传已收到的分片。请只使用有权分享的内容。";
 
     private bool TryVerifiedBt(Film movie,MovieSource? selected,QualityMode? once)
     {
@@ -147,7 +147,8 @@ public partial class MainWindow
             if(remember){P.DirectVerifiedBt=true;_desk.Save();}
             var session=edition.PlaybackSession(movie);
             _btViewing=null;
-            Play(session,session.Sources[0]);
+            var title=BtTitles.FirstOrDefault(t=>t.Listings.Contains(edition.Listing));
+            Play(session,session.Sources[0],btRoutes:new(title,movie));
         }
         if(P.DirectVerifiedBt){Start(false);return true;}
         AbortMatch();

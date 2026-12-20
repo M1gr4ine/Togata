@@ -197,6 +197,25 @@ public partial class PlayerPane
             Check("gradeDisabled", Options().Where(b=>b.IsEnabled).Select(b=>b.CommandParameter).OfType<QualityMode>()
                     .SequenceEqual([QualityMode.Hd, QualityMode.Highest]), "no fictitious quality choices");
 
+            SheetList.Children.Clear();
+            UpdateTransport(false,false);
+            ShowOtherSources(1,sample with {AvailableTiers=[]});
+            Check("btFailure",!Shown(OtherSources),"ordinary single route has no alternatives");
+            ShowOtherSources(1,new MovieSource {Url="bt:fixture",TorrentInput="bt:fixture"});
+            Check("btFailure",Shown(OtherSources) && LineButton.IsEnabled && OtherSources.IsEnabled,
+                "BT failure retains quality and alternate buttons without a first frame");
+            Sheet.IsOpen=true;
+            var group=new StackPanel();
+            SheetList.Children.Add(group);
+            int confirmations=0;
+            BtOptionButton(new BtOption("片源测试","Rutor","2160p","fixture",8),()=>confirmations++,group);
+            var route=group.Children.OfType<Button>().Single();
+            Check("btChoice",Name(route).Contains("标称 4K") && Name(route).Contains("Rutor") && confirmations==0,
+                "site quality is labelled and displaying it does not start a connection");
+            Click(route);
+            Check("btChoice",confirmations==1 && Sheet.IsOpen,"BT selection keeps the confirmation sheet open");
+            UpdateTransport(true,true);
+
             foreach (double preset in presets) { Open(1); Pick(preset, preset, false); }
             Open(1);
             for (double v = .75; v >= .5; v -= .25) Pick("step-down", v, true);

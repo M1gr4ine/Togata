@@ -427,7 +427,12 @@ public partial class PlayerPane
     private void CloseMenu(object sender,RoutedEventArgs e) => Sheet.IsOpen=false;
     private void FocusMenuOption()
     {
-        var rows=SheetList.Children.OfType<Button>();
+        var rows=SheetList.Children.OfType<FrameworkElement>().SelectMany(child=>child switch
+        {
+            Button button=>new[]{button}.AsEnumerable(),
+            StackPanel panel=>panel.Children.OfType<Button>(),
+            _=>Enumerable.Empty<Button>()
+        });
         (_rateFocus??rows.FirstOrDefault(b=>b.Tag as string=="active")??rows.FirstOrDefault()??MenuClose).Focus();
     }
     private void MenuKey(object sender,KeyEventArgs e)
@@ -497,6 +502,7 @@ public partial class PlayerPane
     private void SheetClosed(object? sender,EventArgs e)
     {
         if (Sheet.IsOpen) return;
+        _btLookup?.Cancel();
         if(_menuAnchor is {} anchor && Mouse.LeftButton==MouseButtonState.Pressed &&
             new Rect(anchor.RenderSize).Contains(Mouse.GetPosition(anchor)))
         {
@@ -509,9 +515,9 @@ public partial class PlayerPane
         Reveal();
         if (_movie!=null && !_closing && !App.BackgroundCheck && _owner.IsActive) Focus();
     }
-    private void Caption(string text)
+    private void Caption(string text,Panel? parent=null)
     {
-        SheetList.Children.Add(new TextBlock {Text=text,Margin=new Thickness(9,5,8,7),FontSize=12,
+        (parent??SheetList).Children.Add(new TextBlock {Text=text,Margin=new Thickness(9,5,8,7),FontSize=12,
             TextWrapping=TextWrapping.Wrap,Foreground=(Brush)FindResource("Subtle")});
     }
     private void ShowQuick(object sender,MouseButtonEventArgs e)
@@ -534,6 +540,7 @@ public partial class PlayerPane
     {
         if (_movie==null) return;
         SheetList.Children.Clear();
+        if(_source?.TorrentInput!=null){RenderBtLines();return;}
         var routes=_desk.Sources(_movie,_playQuality);
         var current=_playing && _source is {KnownSize:true} && !_playQuality.Matches(_source)
             ? ForSource(_source) : _playQuality;

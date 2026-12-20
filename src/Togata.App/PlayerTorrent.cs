@@ -7,6 +7,16 @@ public partial class PlayerPane
     private TorrentPlayback? _torrent;
     private BtProbeStatus? _openingBt;
 
+    private string BtStartupTimeout()
+    {
+        if(_torrent!=null)return "已读取正片片头，等待首帧超时。可能仍在等后续分片或处理视频。";
+        if(_openingBt is not {} status)return "获取 BT 版本信息超时。";
+        App.Log($"BT timeout phase={status.Stage} peers={status.Found} connected={status.Connected} pieces={status.VerifiedPieces}");
+        return status.Stage=="video"
+            ? "等待片头超时。"+status.TimeoutMessage+$"\n发现 {status.Found} 个节点  ·  已握手 {status.Connected} 次  ·  已校验 {status.VerifiedPieces} 个分片"
+            : status.TimeoutMessage;
+    }
+
     private void ShowBtProgress()
     {
         if(_openingBt is not {} status || _torrent!=null)return;

@@ -99,6 +99,34 @@ internal static class BtVerificationChecks
             QualityPolicy.ShelfRoute(movie,QualityMode.Qhd,all)?.BtEdition!=null,
             "verified BT upgrades populate 4K and 2K badges and shelf routes");
         var indexed=movie with {Indexed=true,Origin=Origin.Community,Sources=[]};
+        var direct=movie with {Sources=[existingHd]};
+        check(ReferenceEquals(BtRouteMatch.LibraryCard(Title(listing),[indexed,direct]),direct) &&
+            ReferenceEquals(BtRouteMatch.LibraryCard(Title(listing),[indexed]),indexed),
+            "BT library matching accepts indexed cards and prefers a resolved direct card for the same identity");
+        check(BtRouteMatch.LibraryCard(Title(listing),[movie with {Origin=Origin.Personal}])==null &&
+            BtRouteMatch.LibraryCard(Title(listing),[movie with {Year=2023}])==null &&
+            BtRouteMatch.LibraryCard(Title(listing),[movie with {DurationSeconds=0}])==null &&
+            BtRouteMatch.LibraryCard(Title(listing),[movie with {DurationSeconds=7291}])==null &&
+            BtRouteMatch.LibraryCard(Title(listing with {DurationSeconds=0}),[movie])==null,
+            "BT library matching requires non-personal exact year and known close feature lengths");
+        check(BtRouteMatch.LibraryCard(Title(listing),[movie,movie with {Id="other",Title="另一片名"}])==null &&
+            BtRouteMatch.LibraryCard(Title(listing),[movie,movie with {Id="other",DurationSeconds=7270}])==null &&
+            BtRouteMatch.LibraryCard(Title(listing),[movie with {Title="毫不相关",OriginalTitle="Unrelated"}])==null,
+            "ambiguous identities, conflicting cuts and unrelated names never attach BT to a library card");
+        var current=new MovieSource {TorrentOption=option,TorrentInput=option.Magnet,Width=3840,Height=2160};
+        var same=Option("2160p",'b') with {Seeds=3};
+        var sameFast=Option("2160p",'c') with {Seeds=30};
+        var lower=Option("1080p",'d') with {Seeds=200};
+        var choices=BtRouteMatch.Alternatives(current,[(option,listing),(same,listing),(sameFast,listing),
+            (same with {Provider="another",Magnet=same.Magnet+"&tr=https://example.org",Seeds=1},listing),
+            (lower,listing),(Option("2160p",'e') with {Magnet="bad"},listing)]);
+        check(choices.Select(x=>x.Option.Magnet).SequenceEqual([sameFast.Magnet,same.Magnet,lower.Magnet]),
+            "BT alternatives exclude current and invalid hashes, deduplicate and prefer same grade then reported seeders");
+        var base32=Option() with {Magnet="magnet:?xt=urn:btih:"+new string('A',32)};
+        var zero=Option(hash:'0');
+        check(BtRouteMatch.Alternatives(new MovieSource {TorrentInput=zero.Magnet},[(base32,listing)]).Count==0 &&
+            BtRouteMatch.Alternatives(new MovieSource {BtEdition=new BtEdition(listing,uhd)},[(option,listing)]).Count==0,
+            "BT alternatives filter current base32 or measured release by canonical fingerprint");
         var session=routes[0].BtEdition!.PlaybackSession(indexed);
         var stream=session.Sources.Single();
         check(session.Origin==Origin.Personal && !session.Indexed && session.Id.StartsWith("bt:") &&
@@ -177,6 +205,14 @@ internal static class BtVerificationChecks
             where Catalog.SameCut(f.DurationSeconds,s.Seconds)
             select (Film:f,Tier:VideoQuality.Tier(s.Width,s.Height))).ToArray();
         var real=BtDirectory.Read(content);
+        var ballerina=real.Single(t=>t.Listings.Any(l=>l.Imdb=="tt7181546"));
+        var rules=Imports.Rules(File.ReadAllText(Path.Combine(content,"sources.json"))).ToArray();
+        var directory=SiteIndex.Load(content,rules).Browse(rules,features);
+        var realCard=BtRouteMatch.LibraryCard(ballerina,Catalog.Load(content).Concat(features).Concat(directory));
+        check(ballerina.Year==2025 && ballerina.Listings.Any(l=>l.Provider=="YTS") &&
+            ballerina.Listings.Any(l=>l.Provider=="Rutor") && realCard is {Year:2025} &&
+            realCard.Title=="疾速追杀：芭蕾杀姬",
+            "real Ballerina YTS and Rutor directory matches its original library card");
         var plans=BtVerifiedIndex.Plan(real,sampleGrades,[]).ToArray();
         int up4=plans.Count(x=>x.Upgrade && x.Quality=="2160p");
         int up2=plans.Count(x=>x.Upgrade && x.Quality=="1440p");
