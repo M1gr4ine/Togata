@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using MonoTorrent;
-using MonoTorrent.BEncoding;
 using MonoTorrent.Client;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Togata.Torrent.Specs")]
@@ -41,6 +40,15 @@ public sealed class TorrentPlayback : IAsyncDisposable
     private readonly Task server;
     private readonly string temporary;
     private ProbeBudget? budget;
+    private BtSafety? safety;
+    private CancellationTokenSource? refused;
+    private volatile bool rejected;
+    private void Reject()
+    {
+        rejected=true;
+        _=Task.Run(async ()=>{try{await DisposeAsync();}catch(IOException){}});
+    }
+    public bool SafetyRejected=>rejected;
     private readonly TaskCompletionSource cleanupDone=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int disposed;
     public Uri Address { get; }
@@ -67,17 +75,19 @@ public sealed class TorrentPlayback : IAsyncDisposable
         server=ServeAsync();
     }
 
-    public static Task<TorrentPlayback> OpenAsync(string input, string temporaryRoot, CancellationToken cancellationToken)
-        =>OpenCoreAsync(input,temporaryRoot,cancellationToken,null);
+    public static Task<TorrentPlayback> OpenAsync(string input, string temporaryRoot, CancellationToken cancellationToken,ReadOnlyMemory<byte> preflight=default)
+        =>OpenCoreAsync(input,temporaryRoot,cancellationToken,null,preflight:preflight);
 
     /// <summary>Bound all received peer-connection bytes. DHT and tracker discovery packets are not included.</summary>
-    public static Task<TorrentPlayback> OpenProbeAsync(string input,string temporaryRoot,long maxBytes,CancellationToken cancellationToken)
+    public static Task<TorrentPlayback> OpenProbeAsync(string input,string temporaryRoot,long maxBytes,CancellationToken cancellationToken,
+        BtProbeStatus? status=null,ReadOnlyMemory<byte> preflight=default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
-        return OpenCoreAsync(input,temporaryRoot,cancellationToken,null,maxBytes);
+        return OpenCoreAsync(input,temporaryRoot,cancellationToken,null,maxBytes,status:status,preflight:preflight);
     }
 
-    internal static async Task<TorrentPlayback> OpenCoreAsync(string input, string temporaryRoot, CancellationToken cancellationToken, string? offlineFixture,long? probeBytes=null,Func<TorrentManager,Task>? onStarted=null)
+    internal static async Task<TorrentPlayback> OpenCoreAsync(string input, string temporaryRoot, CancellationToken cancellationToken, string? offlineFixture,long? probeBytes=null,Func<TorrentManager,Task>? onStarted=null,
+        Func<ClientEngine,CancellationToken,Task>? onMetadata=null,BtProbeStatus? status=null,ReadOnlyMemory<byte> preflight=default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(temporaryRoot);
@@ -87,6 +97,7 @@ public sealed class TorrentPlayback : IAsyncDisposable
         string work=Path.Combine(root,"togata-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
         var budget=probeBytes is long limit?new ProbeBudget(limit,cancellationToken):null;
+        if(status!=null)status.Budget=budget;
         var settings=new EngineSettingsBuilder {
             CacheDirectory=Path.Combine(work,"cache"), AllowPortForwarding=false, AllowLocalPeerDiscovery=false,
             MaximumUploadRate=128*1024,
@@ -105,14 +116,24 @@ public sealed class TorrentPlayback : IAsyncDisposable
             .WithPeerConnectionCreator("ipv4",uri=>budget.Wrap(defaults.CreatePeerConnection(uri)??throw new IOException("Unsupported peer")))
             .WithPeerConnectionCreator("ipv6",uri=>budget.Wrap(defaults.CreatePeerConnection(uri)??throw new IOException("Unsupported peer")));
         ClientEngine engine;
-        try{engine=new ClientEngine(settings.ToSettings(),factories);}
+        BtSafety? scanner=null;
+        var reject=new CancellationTokenSource();
+        try
+        {
+            scanner=new BtSafety();
+            factories=BtScannedWriter.Attach(factories,scanner,reject.Cancel);
+            engine=new ClientEngine(settings.ToSettings(),factories);
+        }
         catch
         {
+            scanner?.Dispose();
+            reject.Dispose();
             budget?.Dispose();
             await CleanDirectory(work);
             throw;
         }
         TorrentManager? manager=null;
+        Stream? opened=null;
         try
         {
             var torrentSettingsBuilder=new TorrentSettingsBuilder {
@@ -123,36 +144,45 @@ public sealed class TorrentPlayback : IAsyncDisposable
             // smallest finite setting. The engine rate limit remains in force.
             if(budget!=null)torrentSettingsBuilder.UploadSlots=1;
             var torrentSettings=torrentSettingsBuilder.ToSettings();
+            using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(budget?.Token??cancellationToken,reject.Token);
+            var ct=lifetime.Token;
+            MagnetLink? safe=null;
+            byte[] metadata;
             if(input.StartsWith("magnet:?",StringComparison.OrdinalIgnoreCase))
             {
-                var safe=SanitizeMagnet(input);
-                manager=await engine.AddStreamingAsync(safe,Path.Combine(work,"data"),torrentSettings);
+                safe=SanitizeMagnet(input);
+                if(status!=null)status.Stage="metadata";
+                // The metadata-only manager stops before requesting media pieces.
+                // Reuse the same engine and peer budget for both stages.
+                var received=preflight;
+                if(received.IsEmpty)
+                {
+                    var fetch=engine.DownloadMetadataAsync(safe,ct);
+                    if(onStarted!=null && onMetadata!=null)await onMetadata(engine,ct);
+                    received=await fetch.WaitAsync(ct);
+                }
+                if(received.Length is <=0 or >8388608)throw new BtSafetyException("种子信息大小异常。");
+                metadata=received.ToArray();
             }
             else
             {
                 var path=Path.GetFullPath(input);
                 var info=new FileInfo(path);
                 if(!info.Exists || info.Length is <=0 or >8388608)throw new InvalidDataException("种子文件不存在或超过 8 MB。");
-                var metadata=BEncodedValue.Decode<BEncodedDictionary>(await File.ReadAllBytesAsync(path,cancellationToken));
-                metadata.Remove("announce");
-                metadata.Remove("announce-list");
-                metadata.Remove("url-list");
-                metadata.Remove("httpseeds");
-                var torrent=MonoTorrent.Torrent.Load(metadata);
-                if(torrent.IsPrivate)throw new InvalidDataException("暂不支持需要专用服务器的私有种子。");
-                if(offlineFixture!=null)
-                {
-                    if(torrent.Files.Count!=1 || torrent.Files[0].Path!=Path.GetFileName(offlineFixture))throw new InvalidDataException();
-                    Directory.CreateDirectory(Path.Combine(work,"data"));
-                    File.Copy(offlineFixture,Path.Combine(work,"data",torrent.Files[0].Path));
-                }
-                manager=await engine.AddStreamingAsync(torrent,Path.Combine(work,"data"),torrentSettings);
+                metadata=await File.ReadAllBytesAsync(path,ct);
             }
-            await manager.StartAsync();
-            if(onStarted!=null)await onStarted(manager);
-            await manager.WaitForMetadataAsync().WaitAsync(budget?.Token??cancellationToken);
-            if(manager.Torrent?.IsPrivate==true)
-                throw new InvalidDataException("暂不支持需要专用服务器的私有种子。");
+            ct.ThrowIfCancellationRequested();
+            if(status!=null)status.Stage="manifest";
+            scanner.Scan(metadata,metadata.Length,"metadata.torrent");
+            var torrent=BtManifest.Inspect(metadata,safe);
+            if(offlineFixture!=null)
+            {
+                if(torrent.Files.Count!=1 || torrent.Files[0].Path!=Path.GetFileName(offlineFixture))throw new InvalidDataException();
+                Directory.CreateDirectory(Path.Combine(work,"data"));
+                File.Copy(offlineFixture,Path.Combine(work,"data",torrent.Files[0].Path));
+            }
+            ct.ThrowIfCancellationRequested();
+            manager=await engine.AddStreamingAsync(torrent,Path.Combine(work,"data"),torrentSettings);
             var file=manager.Files.Where(f=>VideoExtensions.Contains(Path.GetExtension(f.Path)) && f.Length>0)
                 .OrderByDescending(f=>f.Length).FirstOrDefault()
                 ?? throw new InvalidDataException("种子里没有可播放的视频。");
@@ -161,17 +191,36 @@ public sealed class TorrentPlayback : IAsyncDisposable
                 (budget?.Token??cancellationToken).ThrowIfCancellationRequested();
                 await manager.SetFilePriorityAsync(other,Priority.DoNotDownload);
             }
-            var stream=await manager.StreamProvider!.CreateStreamAsync(file,false,budget?.Token??cancellationToken);
-            var playback=new TorrentPlayback(engine,manager,stream,file.Path,file.Length,work){budget=budget};
+            ct.ThrowIfCancellationRequested();
+            if(status!=null)status.Stage="video";
+            await manager.StartAsync();
+            if(onStarted!=null)await onStarted(manager);
+            opened=await manager.StreamProvider!.CreateStreamAsync(file,false,ct);
+            // Validate the real header before opening the decoder, even if the
+            // first HTTP request would be for a range at the end of the file.
+            var header=new byte[(int)Math.Min(8192,file.Length)];
+            await opened.ReadExactlyAsync(header.AsMemory(),ct);
+            scanner.Scan(header,header.Length,file.Path);
+            BtSafety.CheckHeader(file.Path,header);
+            opened.Seek(0,SeekOrigin.Begin);
+            ct.ThrowIfCancellationRequested();
+            if(status!=null)status.Stage="decode";
+            var playback=new TorrentPlayback(engine,manager,opened,file.Path,file.Length,work){budget=budget,safety=scanner,refused=reject};
+            reject.Token.Register(playback.Reject);
             if(budget!=null)budget.Token.Register(()=>_ = Task.Run(async ()=>await playback.DisposeAsync()));
             return playback;
         }
         catch
         {
+            try{opened?.Dispose();}catch(IOException){}
             if(manager!=null)try{await manager.StopAsync(TimeSpan.FromSeconds(2));}catch(Exception){}
             engine.Dispose();
+            scanner.Dispose();
             budget?.Dispose();
+            bool rejectedByScanner=reject.IsCancellationRequested;
+            reject.Dispose();
             try{await CleanDirectory(work);}catch(IOException){}catch(UnauthorizedAccessException){}
+            if(rejectedByScanner)throw new BtSafetyException("系统防护未放行视频分片，已停止接收。");
             throw;
         }
     }
@@ -291,6 +340,8 @@ public sealed class TorrentPlayback : IAsyncDisposable
                         {
                             int count=await stream.ReadAsync(buffer.AsMemory(0,(int)Math.Min(buffer.Length,remaining)),read.Token);
                             if(count==0)break;
+                            if(rejected)return;
+                            safety?.Scan(buffer,count,Name);
                             await network.WriteAsync(buffer.AsMemory(0,count),read.Token);
                             remaining-=count;
                         }
@@ -301,6 +352,10 @@ public sealed class TorrentPlayback : IAsyncDisposable
                 {
                     lock(requestGate)if(activeRead==read)activeRead=null;
                 }
+            }
+            catch(BtSafetyException)
+            {
+                Reject();
             }
             catch(Exception e) when(e is IOException or SocketException or OperationCanceledException or ObjectDisposedException){}
         }
@@ -317,18 +372,20 @@ public sealed class TorrentPlayback : IAsyncDisposable
             try{await server;}
             finally
             {
-            try
-            {
-                stream.Dispose();
-                await manager.StopAsync(TimeSpan.FromSeconds(2));
-            }
-            finally
-            {
-                engine.Dispose();
-                budget?.Dispose();
-                stopping.Dispose();
-                await CleanDirectory(temporary);
-            }
+                try
+                {
+                    stream.Dispose();
+                    await manager.StopAsync(TimeSpan.FromSeconds(2));
+                }
+                finally
+                {
+                    engine.Dispose();
+                    safety?.Dispose();
+                    refused?.Dispose();
+                    budget?.Dispose();
+                    stopping.Dispose();
+                    await CleanDirectory(temporary);
+                }
             }
             cleanupDone.TrySetResult();
         }

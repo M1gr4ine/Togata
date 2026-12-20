@@ -9,6 +9,8 @@ static void Check(bool condition, string message)
     if(!condition)throw new Exception(message);
     Console.WriteLine("PASS "+message);
 }
+ManifestChecks.Run(Check);
+await ScanChecks.Run(Check);
 Check(TorrentPlayback.TryRange("bytes=25-49",100,out var start,out var end) && start==25 && end==49,"bounded range");
 Check(TorrentPlayback.TryRange("bytes=-20",100,out start,out end) && start==80 && end==99,"suffix range");
 Check(TorrentPlayback.TryRange("bytes=95-",100,out start,out end) && start==95 && end==99,"open range");
@@ -49,6 +51,7 @@ try
     var data=args is ["--playback",var supplied]
         ? await File.ReadAllBytesAsync(supplied)
         : Enumerable.Range(0,1024*1024).Select(i=>(byte)(i%251)).ToArray();
+    if(args is not ["--playback",_])"\0\0\0\u0018ftypisom"u8.CopyTo(data);
     await File.WriteAllBytesAsync(movie,data);
     await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only).CreateAsync(new MonoTorrent.TorrentFileSource(movie),torrent);
     using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -138,13 +141,30 @@ using var seedEngine=new MonoTorrent.Client.ClientEngine(new MonoTorrent.Client.
     CacheDirectory=Path.Combine(seedDir,"cache"),
     ListenEndPoints=new(){{"ipv4",new IPEndPoint(IPAddress.Loopback,port)}}
 }.ToSettings());
+// Test-only peer injection into MonoTorrent's private metadata manager.
+async Task LocalMetadata(MonoTorrent.Client.ClientEngine client,CancellationToken token)
+{
+    var field=client.GetType().GetField("allTorrents",BindingFlags.Instance|BindingFlags.NonPublic)!;
+    while(true)
+    {
+        await Task.Delay(25,token);
+        var entries=(System.Collections.IEnumerable)field.GetValue(client)!;
+        var download=entries.Cast<MonoTorrent.Client.TorrentManager>().FirstOrDefault();
+        if(download==null || download.State==MonoTorrent.Client.TorrentState.Stopped)continue;
+        if(await download.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))return;
+    }
+}
 MonoTorrent.Client.TorrentManager? seeder=null;
 try
 {
     string seedVideo=Path.Combine(seedDir,"budget.mp4"), metafile=Path.Combine(isolation,"budget.torrent");
     bool feature=args is ["--feature"];
     var testBytes=feature?await File.ReadAllBytesAsync("artifacts/bt-dev/feature-test.mp4",clock.Token):new byte[6*1024*1024];
-    if(!feature)new Random(42).NextBytes(testBytes);
+    if(!feature)
+    {
+        new Random(42).NextBytes(testBytes);
+        "\0\0\0\u0018ftypisom"u8.CopyTo(testBytes);
+    }
     await File.WriteAllBytesAsync(seedVideo,testBytes,clock.Token);
     await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only).CreateAsync(new MonoTorrent.TorrentFileSource(seedVideo),metafile);
     var metadata=await MonoTorrent.Torrent.LoadAsync(metafile);
@@ -156,7 +176,7 @@ try
         await TorrentPlayback.OpenCoreAsync(privateFile,downloadDir,clock.Token,null,1024*1024,_=>Task.CompletedTask);
         throw new Exception("private torrent accepted");
     }
-    catch(InvalidDataException){}
+    catch(BtSafetyException){}
     Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"reject private torrent and clean up");
     var privateMetadata=await MonoTorrent.Torrent.LoadAsync(privateFile);
     var privateSeed=await seedEngine.AddAsync(privateMetadata,seedDir,
@@ -170,10 +190,10 @@ try
         try
         {
             await TorrentPlayback.OpenCoreAsync(privateMagnet,downloadDir,clock.Token,null,1024*1024,
-                async m=>{if(!await m.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))throw new Exception();});
+                async m=>{if(!await m.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))throw new Exception();},LocalMetadata);
             throw new Exception("private magnet accepted");
         }
-        catch(InvalidDataException){}
+        catch(BtSafetyException){}
         Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"reject private magnet metadata and clean up");
     }
     finally{await privateSeed.StopAsync(TimeSpan.FromSeconds(2));}
@@ -182,6 +202,17 @@ try
     await seeder.StartAsync();
     while(seeder.State!=MonoTorrent.Client.TorrentState.Seeding)await Task.Delay(20,clock.Token);
     var magnet="magnet:?xt=urn:btih:"+metadata.InfoHashes.V1!.ToHex();
+    var suppliedMetadata=await File.ReadAllBytesAsync(metafile,clock.Token);
+    var mismatch=new BtProbeStatus();
+    try
+    {
+        await TorrentPlayback.OpenCoreAsync(hashOnly,downloadDir,clock.Token,null,1024*1024,
+            _=>throw new Exception("mismatched listing started downloading"),status:mismatch,preflight:suppliedMetadata);
+        throw new Exception("mismatched directory manifest accepted");
+    }
+    catch(BtSafetyException){}
+    Check(mismatch.Stage=="manifest" && mismatch.Received==0 && mismatch.Sent==0 &&
+        Directory.GetDirectories(downloadDir,"togata-*").Length==0,"reject wrong directory manifest before a peer transfer");
     try
     {
         await TorrentPlayback.OpenProbeAsync(magnet,downloadDir,0,clock.Token);
@@ -215,7 +246,7 @@ try
             {
                 if(!await manager.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))
                     throw new Exception("local fixture peer rejected");
-            });
+            },preflight:suppliedMetadata);
         var state=await Togata.App.BtDecoder.SampleAsync(featurePlayback,clock.Token);
         Check(state.Position>=.35 && state.Width==3840 && state.Height==1608 &&
             state.VideoCodec.Length>0 && state.AudioCodec.Length>0 && state.Duration>=3600,
@@ -242,7 +273,7 @@ try
     }
     const long maximum=1024*1024;
     var session=await TorrentPlayback.OpenCoreAsync(magnet,downloadDir,clock.Token,null,maximum,
-        async manager=>{if(!await manager.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))throw new Exception();});
+        async manager=>{if(!await manager.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))throw new Exception();},LocalMetadata);
     try
     {
         try
