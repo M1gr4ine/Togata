@@ -27,6 +27,12 @@ public sealed partial class MacCmsProvider
         @"第\s*[0-9一二三四五六七八九十]+\s*[集话話期]|^E(?:P)?\d+|^S\d+E\d+|^(?:上|下)(?:集|部|篇)$|^Part\s*\d+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Quality = new(@"(?<!\d)(2160|1440|1080|720|576|540|480|360|240)[pPiI](?!\d)");
+    private static readonly Regex ClaimedGrade = new(
+        @"(?<!\d)(?:[248]\s*K|(?:4320|2160|1440|1080|720|576|540|480|360|240)[pi])(?!\d)|超高清|高清|蓝光|(?<![a-z])(?:UHD|FHD|HD|BD)(?![a-z])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex EarlyCopy = new(
+        @"抢先版|搶先版|枪版|槍版|枪先版|抢鲜版|TC版|CAM版|TS版|(?<![a-z])(?:HD)?(?:TC|CAM)(?![a-z])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public MacCmsProvider(HttpClient client, string endpoint)
     {
@@ -161,7 +167,8 @@ public sealed partial class MacCmsProvider
             free.ValueText().ToLowerInvariant() is not ("" or "1" or "true" or "yes" or "免费" or "免費"))
             return false;
         foreach (var field in new[] { "vod_name", "vod_sub", "type_name", "vod_class", "vod_remarks", "vod_tag", "vod_version", "vod_state" })
-            if (!(field=="vod_name" && item.Text(field) is "爱的成人式" or "预告犯") && Excluded(item.Text(field))) return false;
+            if (!(field=="vod_name" && item.Text(field) is "爱的成人式" or "预告犯") &&
+                (Excluded(item.Text(field)) || EarlyCopy.IsMatch(item.Text(field)))) return false;
         return !Excluded(item.Field("type").Text("type_name"));
     }
 
@@ -221,22 +228,29 @@ public sealed partial class MacCmsProvider
         for (int index = 0; index < Math.Min(lines.Length, 24); index++)
         {
             var name = index < names.Length ? Clean(names[index], 48) : "";
-            if (Excluded(name)) continue;
+            if (Excluded(name) || EarlyCopy.IsMatch(name)) continue;
             if (name.Length == 0) name = $"线路 {index + 1}";
             var variants = lines[index].Split('#', 17, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             if (variants.Length > 16) continue;
-            foreach (var pair in variants)
+            for (int version=0;version<variants.Length;version++)
             {
+                var pair=variants[version];
                 if (pair.Length > 8704) continue;
                 var split = pair.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                     || pair.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? -1 : pair.IndexOf('$');
                 var label = split > 0 ? Clean(pair[..split], 48) : "";
                 var address = pair[(split + 1)..].Trim();
-                if (Excluded(label) ||
+                if (Excluded(label) || EarlyCopy.IsMatch(label) ||
                     (variants.Length > 1 && label.All(char.IsAsciiDigit)) ||
                     !MediaUrl(address, out var media) || Excluded(Uri.UnescapeDataString(media.AbsolutePath))) continue;
-                var display = label.Length > 0 && label != name ? $"{name} · {label}" : name;
-                int.TryParse(Quality.Match(display).Groups[1].Value, out int height);
+                // Use the site's claim only to order probes. The player shows measured
+                // grades separately, including for lines branded "4K" that are 1080p.
+                int.TryParse(Quality.Match(name+" "+label).Groups[1].Value, out int height);
+                string line=ClaimedGrade.IsMatch(name) || name.Equals("m3u8",StringComparison.OrdinalIgnoreCase)
+                    ? $"线路 {index+1}" : name;
+                string edition=ClaimedGrade.Replace(label,"").Trim(' ','-','_','·','[',']','【','】','(',')','（','）');
+                if (edition.Length==0 && variants.Length>1) edition=$"版本 {version+1}";
+                var display = edition.Length > 0 && edition != line ? $"{line} · {edition}" : line;
                 yield return new ProviderStream { Url = address, Label = display, Height = height };
             }
         }

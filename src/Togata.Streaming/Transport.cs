@@ -44,8 +44,10 @@ internal static class Transport
 
     // Collect elementary video payloads from PES packets. Skip transport headers,
     // adaptation fields and other PIDs so SPS may straddle packet boundaries.
-    internal static (int, int)? Dimensions(ReadOnlySpan<byte> bytes)
+    internal static (int, int)? Dimensions(ReadOnlySpan<byte> bytes) => Dimensions(bytes,out _);
+    internal static (int, int)? Dimensions(ReadOnlySpan<byte> bytes,out string codec)
     {
+        codec="";
         Span<byte> stream = new byte[bytes.Length];
         int video = -1, count = 0;
         for (int p = 0; p + 188 <= bytes.Length; p += 188)
@@ -82,7 +84,12 @@ internal static class Transport
                 }
                 rbsp[n++] = stream[i];
             }
-            try { return hevc ? ParseHevcSps(rbsp[..n]) : ParseSps(rbsp[..n]); }
+            try
+            {
+                var size=hevc ? ParseHevcSps(rbsp[..n]) : ParseSps(rbsp[..n]);
+                codec=hevc?"H.265":"H.264";
+                return size;
+            }
             catch (InvalidDataException) { return null; }
         }
         return null;

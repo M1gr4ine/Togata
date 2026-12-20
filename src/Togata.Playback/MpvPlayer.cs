@@ -74,12 +74,13 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     }
 
     public void Load(string source, double startSeconds = 0) => Load(source,startSeconds,false);
-    public void Load(string source, double startSeconds, bool paused)
+    public void Load(string source, double startSeconds, bool paused, bool torrent=false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         bool hls = MpvOptions.ValidateSource(source);
         var relay = hls ? HlsStream.Find(source) : null;
         var options = new List<string>();
+        if(torrent)options.Add("network-timeout=85");
         if (startSeconds != 0) options.Add("start=" + Number(Math.Max(0, startSeconds)));
         if (hls)
         {
@@ -121,6 +122,20 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     public void SetMuted(bool muted) => Queue(() => Set("mute", muted ? "yes" : "no"));
     public void SetSpeed(double speed) => SetNumber("speed", Math.Clamp(speed, 0.25, 4));
     public void SelectAudio(int id) => SetNumber("aid", id);
+    // This overlay is independent of primary subtitles and the secondary comment track.
+    internal volatile int SpeechOverlayCount;
+    public void ShowSpeech(string? text)
+    {
+        string safe=string.IsNullOrWhiteSpace(text)?"":new string(text.Take(160)
+            .Select(c=>c switch {'\\'=>'＼','{'=>'｛','}'=>'｝',_=>char.IsControl(c)?' ':c}).ToArray()).Trim();
+        var data=safe.Length==0?"":@"{\an2\pos(640,639)\q0\fnMicrosoft YaHei\fs34\b1\bord2\shad1\1c&HFFFFFF&\3c&H000000&}"+safe;
+        Queue(()=>
+        {
+            try {Command(_handle,"osd-overlay","73",data.Length==0?"none":"ass-events",data,"1280","720","10"); SpeechOverlayCount++;}
+            catch(InvalidOperationException){ /* unavailable OSD must not stop playback */ }
+        },key:"speech-osd");
+    }
+
     public void SelectSubtitle(int id) => Queue(() => Set("sid", id == 0 ? "no" : Number(id)));
 
     // mpv/libass renders timed events in the video texture. Seeking, changing speed,

@@ -24,6 +24,8 @@ internal static class QualityChecks
         using var http = new HttpClient(origin);
         using var buffer = new HlsBuffer(http);
         var highest = await buffer.CheckAsync(Master);
+        check(highest.Codec=="H.264" && highest.OpeningKbps==samples[2160].Length*8/1000 &&
+            highest.Discontinuities==0,"report the full first segment rate and parsed codec separately from declared bandwidth");
         check(highest is { Measured:true, Width:3840, Height:1608, DeclaredWidth:3840, DeclaredHeight:2160 }
             && highest.AvailableTiers.SequenceEqual([2160,1440,1080,720])
             && highest.MeasuredTiers.SequenceEqual([2160])
@@ -56,6 +58,8 @@ internal static class QualityChecks
         check(origin.Calls("/main.m3u8") == 5 && origin.Calls("/1440.m3u8") == 1 &&
             origin.Calls("/2160.m3u8") == 2 && buffer.TryOpen(Master,0)?.Info == highest,
             "repeated targets keep independent checks and old auto overload never adopts the last choice");
+        var interrupted=await buffer.CheckAsync(Master+"?reset");
+        check(interrupted.Discontinuities==1,"discontinuity markers stay observable on playable VOD");
         await WrongClaims(samples, check);
         await Revisions(samples, check);
         await Cancellation(samples, check);
@@ -274,7 +278,8 @@ internal static class QualityChecks
                     _ => tier
                 };
                 var duration=url.Query=="?different" && tier==1440 ? 10 : 1;
-                return Text($"#EXTM3U\n#EXT-X-TARGETDURATION:{duration}\n#EXTINF:{duration},\n{actual}.a.ts\n#EXTINF:{duration},\n{actual}.b.ts\n#EXT-X-ENDLIST");
+                var reset=url.Query=="?reset"?"#EXT-X-DISCONTINUITY\n":"";
+                return Text($"#EXTM3U\n#EXT-X-TARGETDURATION:{duration}\n#EXTINF:{duration},\n{actual}.a.ts\n{reset}#EXTINF:{duration},\n{actual}.b.ts\n#EXT-X-ENDLIST");
             }
             if (Stall && path == "/720.b.ts")
             {

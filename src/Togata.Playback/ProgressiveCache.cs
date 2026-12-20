@@ -61,6 +61,7 @@ public sealed class ProgressiveCache : IDisposable
             "assets.science.nasa.gov" => Match("/content/dam/science/cds/svs/", ".mp4") ||
                                           Match("/content/dam/science/cds/svs/", ".webm"),
             "svs.gsfc.nasa.gov" => Match("/vis/", ".mp4"),
+            "images-assets.nasa.gov" => Match("/video/", ".mp4"),
             _ => false
         };
     }
@@ -220,22 +221,22 @@ public sealed class ProgressiveCache : IDisposable
             await _oneDownload.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                using var response = await FetchAsync(_client, entry.Source, 0, PrefixSize - 1, null, token).ConfigureAwait(false);
+                using var response = await FetchAsync(_client, entry.Source, 0, entry.Limit - 1, null, token).ConfigureAwait(false);
                 var version = Validator(response, entry.Source);
                 if (version == null) return;
                 long total = response.Content.Headers.ContentRange!.Length!.Value;
-                if (total <= PrefixSize || total > 64L * 1024 * 1024 * 1024) return;
+                if (total <= entry.Limit || total > 64L * 1024 * 1024 * 1024) return;
                 entry.Total = total;
                 entry.Version = version;
-                entry.Bytes = new byte[PrefixSize];
+                entry.Bytes = new byte[entry.Limit];
                 await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-                for (int offset = 0; offset < PrefixSize; offset += BlockSize)
+                for (int offset = 0; offset < entry.Limit; offset += BlockSize)
                 {
                     await input.ReadExactlyAsync(entry.Bytes.AsMemory(offset, BlockSize), token).ConfigureAwait(false);
                     entry.Blocks[offset / BlockSize].SetResult(true);
                     if (entry.Ready.Task.IsCompleted) continue;
                     bool? fastStart = entry.WebM ? IsWebM(entry.Bytes.AsSpan(0, offset + BlockSize), total)
-                        : IsFastStart(entry.Bytes.AsSpan(0, offset + BlockSize));
+                        : IsFastStart(entry.Bytes.AsSpan(0, offset + BlockSize), entry.Limit);
                     if (fastStart == false) return;
                     if (fastStart == true) entry.Ready.SetResult(true);
                 }
@@ -273,7 +274,7 @@ public sealed class ProgressiveCache : IDisposable
 
     // null means the next block could complete the index. Reject malformed
     // or tail-indexed files early so the player can use the original URL.
-    private static bool? IsFastStart(ReadOnlySpan<byte> bytes)
+    private static bool? IsFastStart(ReadOnlySpan<byte> bytes, int limit)
     {
         for (int i = 0; i < 256; i++)
         {
@@ -289,7 +290,7 @@ public sealed class ProgressiveCache : IDisposable
                 size = BinaryPrimitives.ReadUInt64BigEndian(bytes[8..]);
                 if (size < 16) return false;
             }
-            if (size < 8 || size > PrefixSize) return false;
+            if (size < 8 || size > (ulong)limit) return false;
             if (size > (ulong)bytes.Length) return null;
             if (kind.SequenceEqual("moov"u8)) return size > 16;
             bytes = bytes[(int)size..];
@@ -436,12 +437,15 @@ public sealed class ProgressiveCache : IDisposable
     // its completion, including when cancellation interrupts a partial read.
     internal sealed class Prefix(string source)
     {
+        // Long NASA documentary exports can carry a 4.9 MB front index.
+        // Other catalogue sources keep the original prefix and request sizes.
+        internal int Limit => Blocks.Length * BlockSize;
         internal string Source { get; } = source;
         internal CancellationTokenSource Stop { get; } = new(TimeSpan.FromSeconds(20));
         internal TaskCompletionSource<bool> Ready { get; } = Signal();
         internal TaskCompletionSource<bool> Complete { get; } = Signal();
         internal TaskCompletionSource<bool>[] Blocks { get; } =
-            Enumerable.Range(0, PrefixSize / BlockSize).Select(_ => Signal()).ToArray();
+            Enumerable.Range(0, (new Uri(source).Host=="images-assets.nasa.gov"?6*1024*1024:PrefixSize) / BlockSize).Select(_ => Signal()).ToArray();
         internal byte[] Bytes { get; set; } = [];
         internal bool PlaybackOnly { get; set; }
         internal bool WebM { get; } = new Uri(source).AbsolutePath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase);

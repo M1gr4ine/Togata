@@ -112,7 +112,10 @@ public sealed class ProgressiveStream : IDisposable
 
             // Let the continuation start while libmpv consumes the prefix.
             long tailStart = Math.Max(start, Entry.Bytes.Length);
-            long tailEnd = Math.Min(end, tailStart + PrefixSize - 1);
+            // High-bitrate UHD films consume a 4 MiB range in less than half
+            // a second. Stream longer bounded ranges without buffering the body.
+            int rangeSize = Entry.Total >= 20L*1024*1024*1024 && Entry.Limit>PrefixSize ? PrefixSize*4 : PrefixSize;
+            long tailEnd = Math.Min(end, tailStart + rangeSize - 1);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(12));
             Task<HttpResponseMessage>? pending = end >= tailStart
@@ -129,7 +132,7 @@ public sealed class ProgressiveStream : IDisposable
                 }
                 await SendAsync(stream, status, end - start + 1, headers, token).ConfigureAwait(false);
                 sentHeaders = true;
-                for (long offset = start; offset <= end && offset < PrefixSize;)
+                for (long offset = start; offset <= end && offset < Entry.Bytes.Length;)
                 {
                     int position = (int)offset;
                     int block = position / BlockSize;
@@ -157,7 +160,7 @@ public sealed class ProgressiveStream : IDisposable
                         response = null;
                         if (tailEnd == end) break;
                         tailStart = tailEnd + 1;
-                        tailEnd = Math.Min(end, tailStart + PrefixSize - 1);
+                        tailEnd = Math.Min(end, tailStart + rangeSize - 1);
                         bodyDeadline.CancelAfter(TimeSpan.FromSeconds(12));
                         response = await FetchAsync(_client, Source, tailStart, tailEnd, Entry, bodyDeadline.Token)
                             .ConfigureAwait(false);

@@ -6,7 +6,10 @@ namespace Togata.Streaming;
 
 internal sealed record Sample(byte[] Data, EntityTagHeaderValue? StrongTag, long Size)
 {
-    internal (int Width, int Height)? Dimensions { get; } = Transport.Dimensions(Data);
+    private readonly ((int Width, int Height)? Size,string Codec) _video = Inspect(Data);
+    private static ((int,int)?,string) Inspect(byte[] data) => (Transport.Dimensions(data,out var codec),codec);
+    internal (int Width, int Height)? Dimensions => _video.Size;
+    internal string Codec => _video.Codec;
     internal bool HighResolution => IsHighResolution(Dimensions);
     internal static bool IsHighResolution((int Width, int Height)? size) =>
         size is { Height: >= 1440 } or { Width: >= 3840 };

@@ -8,6 +8,9 @@ public sealed record HlsInfo(int Width, int Height, double DurationSeconds, int 
     public bool Measured { get; init; }
     public int DeclaredWidth { get; init; }
     public int DeclaredHeight { get; init; }
+    public string Codec { get; init; } = "";
+    public int Discontinuities { get; init; }
+    public int OpeningKbps { get; init; }
 
     // Untested renditions are menu candidates only. Recheck each new target before playback.
     public int[] AvailableTiers { get; init; } = [];

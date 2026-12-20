@@ -12,6 +12,9 @@ public sealed record SourceRule
     public string Name { get; }
     public string Url { get; }
     public bool DirectoryOnly { get; init; }
+    public bool FeatureOnly { get; init; }
+    public bool Recommended { get; init; }
+    [JsonIgnore] public int MinimumSeconds => FeatureOnly ? 3600 : 1200;
     [JsonIgnore] public string Id { get; }
 }
 
@@ -27,6 +30,7 @@ public sealed class Profile
     public bool QualityPicked { get; set; }
     [JsonIgnore] public bool QualityLocked => QualityPicked && Quality!=QualityMode.Highest;
     [JsonIgnore] public QualityMode? FilterGrade => QualityLocked ? Quality : null;
+    public bool AutoSpeech { get; set; }
     public bool TranslateCaptions { get; set; } = true;
     public bool Warmup { get; set; } = true;
     public bool ShowChineseSubtitles { get; set; } = true;
@@ -140,6 +144,7 @@ public sealed class Profile
         Film Replace(Film f)
         {
             if (f.Origin is not (Origin.Classics or Origin.Studio) || !byId.TryGetValue(f.Id,out var current)) return ForLibrary(f);
+            if(Catalog.Station(current)==Catalog.Recent)return current;
             var retained=f.Sources.Where(s=>s.Verified && s.Provider.Length>0 && s.Provider is not ("Studio" or "Classics")
                 && Links.IsPublicWeb(s.Url) && s.Url.StartsWith("https://",StringComparison.OrdinalIgnoreCase));
             return current with { Sources=current.Sources.Concat(retained).DistinctBy(s=>s.Url).ToArray() };
@@ -259,7 +264,15 @@ public sealed class ProfileFile(string folder)
         {
             using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(file, profile, Catalog.Json);
+                // A film can outlive the public download signature. Persist a catalogue
+                // key and recover current URLs on startup, leaving the playing copy intact.
+                static Film Portable(Film film)=>Catalog.Station(film)==Catalog.Recent &&
+                    film.Sources.Any(s=>s.Url.Contains('?'))
+                    ? film with {Indexed=true,Sources=[]} : film;
+                var saved=profile.Snapshot();
+                saved.Watchlist=saved.Watchlist.Select(Portable).ToList();
+                saved.History=saved.History.Select(h=>h with {Movie=Portable(h.Movie)}).ToList();
+                JsonSerializer.Serialize(file, saved, Catalog.Json);
                 file.Flush();
             }
             File.Move(temp, _path, true);
@@ -289,7 +302,9 @@ public static class Imports
             if (url.Length == 0) url = Get("api");
             if (name.Length is 0 or > 50 || name.Any(char.IsControl) || !IsEndpoint(url)) continue;
             if (obj.TryGetProperty("type", out var type) && type.ToString() is not ("1" or "0" or "vod" or "api")) continue;
-            result.Add(new(name, url) { DirectoryOnly=Get("indexCategory").Length>0 });
+            result.Add(new(name, url) { DirectoryOnly=Get("indexCategory").Length>0,
+                Recommended=obj.TryGetProperty("recommended",out var pick) && pick.ValueKind==JsonValueKind.True,
+                FeatureOnly=obj.TryGetProperty("featureOnly",out var feature) && feature.ValueKind==JsonValueKind.True });
         }
         return result.DistinctBy(s => s.Id).Take(40).ToArray();
     }

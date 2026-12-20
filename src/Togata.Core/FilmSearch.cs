@@ -6,7 +6,8 @@ using Togata.Providers;
 namespace Togata.Core;
 
 public sealed record CheckResult(int Width, int Height, double DurationSeconds, int LatencyMs,
-    bool Measured=true, int[]? AvailableTiers=null, long Bytes=0, int[]? MeasuredTiers=null, string MasterRevision="");
+    bool Measured=true, int[]? AvailableTiers=null, long Bytes=0, int[]? MeasuredTiers=null, string MasterRevision="",
+    string Codec="", int Discontinuities=0, int OpeningKbps=0);
 
 public sealed record SearchUpdate(string Name, Film? Movie = null, bool Completed = false,
     string? Issue = null, int Matched = 0, int Verified = 0);
@@ -113,29 +114,46 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
         {
             var (title,year) = SplitTitle(query);
             var expectedYear=exactFilm?.Year is >0 ? exactFilm.Year : year;
-            var cacheKey = id + ":" + expectedYear + ":" + title;
-            if (!_cache.TryGetValue(cacheKey, out var cached) || DateTimeOffset.UtcNow - cached.Time > TimeSpan.FromMinutes(3))
-            {
-                await _searchSlots.WaitAsync(token).ConfigureAwait(false);
-                try
-                {
-                    IReadOnlyList<ProviderFilm> result = rule == null
-                        ? await new OpenFilmProvider(client).SearchAsync(title, token).ConfigureAwait(false)
-                        : await Sites.SearchAsync(client,rule,title,expectedYear,token)
-                            .ConfigureAwait(false);
-                    if (_cache.Count >= 64) _cache.Clear();
-                    cached = (DateTimeOffset.UtcNow, result);
-                    _cache[cacheKey] = cached;
-                }
-                finally { _searchSlots.Release(); }
-            }
             var matches=Matcher(query);
-            var movies = cached.Films.Select(item => Film.FromProvider(item,
-                rule == null ? Origin.Classics : Origin.Community, id, name))
-                .Where(f => f.Sources.Length!=0 && (exactFilm!=null ? CinemaIndex.SameTitle(f,exactFilm) :
-                    (year==0 || f.Year==year) && (rule==null || matches(f))))
-                .OrderByDescending(f => Display.Key(f.Title) == Display.Key(title))
-                .ThenByDescending(f => f.Year).Take(7).ToArray();
+            var exactIndex=exactFilm!=null && rule!=null && Sites.IsIndexed(rule);
+            async Task<Film[]> Lookup(string term, CancellationToken lookupToken, bool original=false)
+            {
+                var cacheKey = id + (exactIndex ? ":exact:" : ":") + expectedYear + ":" + term;
+                if (!_cache.TryGetValue(cacheKey, out var cached) || DateTimeOffset.UtcNow - cached.Time > TimeSpan.FromMinutes(3))
+                {
+                    await _searchSlots.WaitAsync(lookupToken).ConfigureAwait(false);
+                    try
+                    {
+                        IReadOnlyList<ProviderFilm> result = rule == null
+                            ? await new OpenFilmProvider(client).SearchAsync(term, lookupToken).ConfigureAwait(false)
+                            : await Sites.SearchAsync(client,rule,term,expectedYear,lookupToken,exactIndex).ConfigureAwait(false);
+                        lookupToken.ThrowIfCancellationRequested();
+                        if (_cache.Count >= 64) _cache.Clear();
+                        cached = (DateTimeOffset.UtcNow, result);
+                        _cache[cacheKey] = cached;
+                    }
+                    finally { _searchSlots.Release(); }
+                }
+                var key=Display.Key(term);
+                return cached.Films.Select(item => Film.FromProvider(item,
+                    rule == null ? Origin.Classics : Origin.Community, id, name))
+                    .Where(f=>rule==null || f.DurationSeconds<=0 || f.DurationSeconds>=rule.MinimumSeconds)
+                    .Where(f => f.Sources.Length!=0 && (exactFilm!=null ? CinemaIndex.SameTitle(f,exactFilm) :
+                        (year==0 || f.Year==year) && (rule==null || matches(f))))
+                    .Where(f=>!original || Display.Key(f.Title)==key && Catalog.SameCut(exactFilm!.DurationSeconds,f.DurationSeconds))
+                    .OrderByDescending(f => Display.Key(f.Title) == key)
+                    .ThenByDescending(f => f.Year).Take(7).ToArray();
+            }
+            var movies=await Lookup(title,token).ConfigureAwait(false);
+            // Retry a clean miss once per site, inside the original deadline. Never use free-form
+            // provider subtitles, a search-box string or a partial directory match as a second query.
+            bool retry=movies.Length==0 && rule!=null && exactFilm!=null && query==exactFilm.Title && CanRetryOriginal(exactFilm);
+            if (retry)
+            {
+                using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+                budget.CancelAfter(TimeSpan.FromSeconds(4));
+                movies=await Lookup(exactFilm!.OriginalTitle.Trim(),budget.Token,true).ConfigureAwait(false);
+            }
             matched = movies.Length;
             // Test each provider's closest match first. A single noisy catalogue cannot
             // consume every slot before the other providers have even replied.
@@ -148,7 +166,9 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
                 {
                     if (i > 0 && Cached(src,targetHeight)==null) await Task.Delay(350 * i, token).ConfigureAwait(false);
                     var playable = await ProbeAsync(movie, src, token,targetHeight).ConfigureAwait(false);
-                    if (playable == null) return;
+                    if (playable == null || rule!=null && playable.DurationSeconds>0 && playable.DurationSeconds<rule.MinimumSeconds ||
+                        retry && exactFilm!.DurationSeconds>0 &&
+                        (playable.DurationSeconds<=0 || !Catalog.SameCut(exactFilm.DurationSeconds,playable.DurationSeconds))) return;
                     Interlocked.Increment(ref valid);
                     output.TryWrite(new(name, playable));
                 }
@@ -176,6 +196,16 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
         return await ProbeAsync(movie with {Indexed=false},source,token,targetHeight).ConfigureAwait(false);
     }
 
+    private static bool CanRetryOriginal(Film seed)
+    {
+        var title=seed.OriginalTitle;
+        return seed.Indexed && seed.Id.StartsWith("feature:",StringComparison.Ordinal) &&
+            seed.Year>=1880 && seed.Year<=DateTime.UtcNow.Year+1 && IsSearchTerm(title) &&
+            title.All(c=>char.IsLetterOrDigit(c) || " -'’!?,·".Contains(c)) &&
+            Display.Key(title).Length>=2 && Display.Key(title)!=Display.Key(seed.Title) &&
+            !title.Contains("localhost",StringComparison.OrdinalIgnoreCase);
+    }
+
     // A catalogue page can already carry a direct route. Check those in parallel with
     // independent indexes, without asking that same provider for the same film again.
     public async IAsyncEnumerable<Film> ResolveAsync(Film seed,IReadOnlyList<SourceRule> rules,
@@ -190,7 +220,8 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
         async Task Direct(MovieSource s)
         {
             var f=await CheckCandidateAsync(seed,s,ct,targetHeight).ConfigureAwait(false);
-            if (f!=null) candidates.Writer.TryWrite(f);
+            if (f!=null && (f.DurationSeconds<=0 || f.DurationSeconds>=rules.First(r=>r.Id==s.Provider).MinimumSeconds))
+                candidates.Writer.TryWrite(f);
         }
         async Task Search(IEnumerable<SourceRule> providers,string title)
         {
@@ -240,7 +271,8 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
             int duration=hit.DurationSeconds>0 ? hit.DurationSeconds : movie.DurationSeconds;
             return movie with { Sources=[source with { Width=hit.Width, Height=hit.Height, Verified=true,
                 CheckedUntil=hit.CheckedUntil, Measured=hit.Measured, MasterRevision=hit.MasterRevision, AvailableTiers=hit.AvailableTiers, MeasuredTiers=hit.MeasuredTiers, TargetHeight=hit.TargetHeight,
-                Bytes=hit.Bytes, StartupMs=hit.StartupMs, DurationSeconds=duration }], DurationSeconds=duration };
+                Bytes=hit.Bytes, Codec=hit.Codec, Discontinuities=hit.Discontinuities, OpeningKbps=hit.OpeningKbps,
+                StartupMs=hit.StartupMs, DurationSeconds=duration }], DurationSeconds=duration };
         }
         await _probeSlots.WaitAsync(token).ConfigureAwait(false);
         try
@@ -274,6 +306,8 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
             var validated = source with
             {
                 Width = check.Width, Height = check.Height, Verified = true, StartupMs = check.LatencyMs,
+                Codec=check.Codec.Length>0 ? check.Codec : source.Codec,
+                Discontinuities=check.Discontinuities, OpeningKbps=check.OpeningKbps,
                 CheckedUntil=Environment.TickCount64+55_000, Measured=check.Measured, MasterRevision=check.MasterRevision, AvailableTiers=check.AvailableTiers??[], MeasuredTiers=check.MeasuredTiers??[],
                 TargetHeight=source.IsHls?targetHeight:0, Bytes=check.Bytes>0?check.Bytes:source.Bytes,
                 DurationSeconds=runtime

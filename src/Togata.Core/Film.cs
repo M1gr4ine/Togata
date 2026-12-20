@@ -28,6 +28,7 @@ public sealed record MovieSource
     public bool Verified { get; init; }
     public bool Measured { get; init; }
     // An HLS master alone is not a playback cache key. Persist the selected variant with history.
+    [JsonIgnore] public string? TorrentInput { get; init; }
     public int TargetHeight { get; init; }
     [JsonIgnore] public string MasterRevision { get; init; } = "";
     [JsonIgnore] internal int[] RelatedTiers { get; init; } = [];
@@ -35,6 +36,15 @@ public sealed record MovieSource
     [JsonIgnore] public int[] AvailableTiers { get; init; } = [];
     // Only samples from the current HLS check may vouch for another rendition.
     [JsonIgnore] public int[] MeasuredTiers { get; init; } = [];
+    [JsonIgnore] public int Discontinuities { get; init; }
+    [JsonIgnore] public int OpeningKbps { get; init; }
+    // A timestamp reset is legal HLS. Only treat frequent resets as a tie-breaker
+    // within one quality grade. They neither prove an ad nor invalidate a film.
+    [JsonIgnore] public bool FrequentResets => Discontinuities>=20 && DurationSeconds>0 &&
+        (long)Discontinuities*60>=DurationSeconds;
+    [JsonIgnore] public string RateLabel => Megabits>0 ? $"{Megabits:0.##} Mb/s" :
+        OpeningKbps>0 ? $"首段 {OpeningKbps/1000d:0.##} Mb/s" : "";
+    [JsonIgnore] public string TimelineLabel => FrequentResets ? $"时间轴重置 {Discontinuities} 次" : "";
     [JsonIgnore] public bool Local => Path.IsPathFullyQualified(Url);
     [JsonIgnore] public bool IsHls => Links.Web(Url, out var u) && u.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase);
     [JsonIgnore] public string Quality => Width>0 && Height>0 ? QualityPolicy.Name(Rank) : Display.Resolution(Width,Height);
@@ -54,6 +64,7 @@ public sealed record Film
 {
     public string Id { get; init; } = "";
     public string Title { get; init; } = "";
+    public string Language { get; init; } = "";
     public string OriginalTitle { get; init; } = "";
     public string Director { get; init; } = "";
     public string Region { get; init; } = "";
@@ -184,7 +195,7 @@ public static class Display
     public static string Elapsed(double ms) => ms < 1000 ? $"{ms:0} 毫秒" : $"{ms / 1000:0.00} 秒";
 }
 
-public static class Catalog
+public static partial class Catalog
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -199,7 +210,7 @@ public static class Catalog
     public const string ArchiveSearch = "archive";
 
     public static bool AllowsCache(MovieSource route) =>
-        route.Provider is "Studio" or "Classics" || route.Provider==Nasa.Id;
+        route.Provider is "Studio" or "Classics" || route.Provider==Nasa.Id || route.Provider==Documentaries.Id || route.Provider==Recent.Id;
 
     public static List<Film> ReadNasa(string content) =>
         LoadFiles(content, [("stations/nasa.json", Origin.Classics)])

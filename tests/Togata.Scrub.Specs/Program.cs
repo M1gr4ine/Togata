@@ -95,6 +95,21 @@ Check(!scrub.Reconcile(10,false,28300) && scrub.Complete(10,220,28332),
     "new target cannot reuse previous restart evidence");
 
 var switching=new PlayerScrub();
+var remote=new PlayerScrub();
+remote.Queue(1707.77,3558,0);
+remote.Take(3558,10);
+Check(!remote.Expire(9670,true) && remote.RetryAt(43,false,13509,1)==null && remote.RetryAt(43,false,13510,1) is {Target:1707.77} &&
+    remote.CarryOver(43,true,3558)==1707.77,"stale remote MP4 clock preserves the requested time through reconnect");
+Check(remote.RetryAt(1707.79,false,13511,0)==null && remote.RetryAt(1711,false,13511,1)==null &&
+    remote.RetryAt(1707.77,true,13511,0)!=null,"respect a paused or moving recovered clock, not a buffering estimate");
+remote.Begin();
+Check(remote.RetryAt(43,false,13512,0)==null && !remote.Expire(13512),"never reopen under a new drag");
+remote.Release(3379.96,3558,13520);
+remote.Take(3558,13521);
+Check(remote.RetryAt(43,false,13522,0)==null && remote.RetryAt(43,false,27021,0) is {Target:3379.96},
+    "last release wins even while paused");
+remote.Reset();
+Check(remote.RetryAt(43,false,32000,1)==null,"one timeout cannot start a reopen loop");
 Check(switching.CarryOver(33.25,true,180)==33.25 &&
     switching.CarryOver(33.25,false,250)==0,"same cut resumes, different edition starts over");
 switching.Queue(127,180,100);

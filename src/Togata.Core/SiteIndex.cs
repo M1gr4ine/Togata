@@ -65,6 +65,8 @@ public sealed class SiteIndex
     public int Count(SourceRule rule) => _sites.TryGetValue(rule.Url,out var rows)
         ? rows.Sum(g=>g.Count()) : 0;
 
+    internal bool IsIndexed(SourceRule rule) => rule.DirectoryOnly || _sites.ContainsKey(rule.Url);
+
     // Catalogue records are leads, never playable routes or proof of quality.
     // Take art only from a matching year, so a remake keeps its own cover.
     public IReadOnlyList<Film> Browse(IEnumerable<SourceRule> selected,IEnumerable<Film> features)
@@ -92,7 +94,7 @@ public sealed class SiteIndex
     }
 
     public async Task<IReadOnlyList<ProviderFilm>> SearchAsync(HttpClient client,SourceRule rule,
-        string title,int year,CancellationToken token)
+        string title,int year,CancellationToken token,bool exactOnly=false)
     {
         token.ThrowIfCancellationRequested();
         if(!FilmSearch.IsSearchTerm(title)) return [];
@@ -103,7 +105,7 @@ public sealed class SiteIndex
         // Prefer exact matches, then longer titles. Do not broadcast a query to catalogue-only sites.
         var key=Display.Key(title);
         IEnumerable<Entry> matches=rows[key];
-        if(key.EnumerateRunes().Take(2).Count()==2)
+        if(!exactOnly && key.EnumerateRunes().Take(2).Count()==2)
             matches=matches.Concat(rows.Where(g=>g.Key!=key && g.Key.Contains(key,StringComparison.Ordinal))
                 .OrderBy(g=>g.Key.Length).SelectMany(g=>g));
         var wanted=matches.Where(m=>year==0 || m.Year==year)

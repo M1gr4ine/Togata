@@ -83,6 +83,14 @@ Check(requests.Count == 2 && requests[0].Query == "?token=fixture&ac=detail&pg=1
     && requests[1].Query.EndsWith("&ids=2"), "search, batch resolution, query escaping");
 Check(mac.Count == 2 && mac[0].Sources.Count == 2, "line filtering");
 Check(mac[0].Sources[0].Height == 1080 && mac[0].Sources[0].Url.EndsWith(".m3u8?signature=signed"), "quality, signed URL");
+Check(mac[0].Sources[0].Label=="备用","keep a grade hint for probe ordering only");
+using var overrated=Fake(_=>Json("""
+    {"code":1,"list":[{"vod_id":1,"vod_name":"远山","vod_play_from":"m3u8$$$4K",
+    "vod_play_url":"4K$https://cdn.invalid/a.m3u8#1080p$https://cdn.invalid/b.m3u8$$$4K国语$https://cdn.invalid/c.m3u8"}]}
+    """));
+var labels=(await new MacCmsProvider(overrated,address).SearchAsync("远山")).Single().Sources.Select(s=>s.Label).ToHashSet();
+Check(labels.SetEquals(["线路 1 · 版本 1","线路 1 · 版本 2","线路 2 · 国语"]),
+    "avoid station grades in route names without losing language or variant identity");
 Check(mac[0].DurationSeconds == 2700 && mac[0].Year == 1924 && mac[0].Description == "A & B" && mac[0].Poster == "", "metadata");
 Check(mac[1].Sources[0].Url.EndsWith("?auth=1$2"), "preserve dollars");
 Check((await api.SearchAsync(" ")).Count == 0 && requests.Count == 2, "blank search");
@@ -97,6 +105,15 @@ using var wrongMime = Fake(_ => new(HttpStatusCode.OK)
 });
 var legacy = await new MacCmsProvider(wrongMime,address).SearchAsync("小城之春");
 Check(legacy.Single().Title=="小城之春" && legacy.Single().Year == 1948, "JSON with incorrect content type");
+using var earlyCopies=Fake(_=>Json("""
+    {"code":1,"list":[
+      {"vod_id":1,"vod_name":"远山","vod_version":"抢先版","vod_remarks":"HD","vod_play_url":"正片$https://cdn.invalid/a.m3u8"},
+      {"vod_id":2,"vod_name":"远山","vod_remarks":"HDTC中字","vod_play_url":"正片$https://cdn.invalid/b.m3u8"},
+      {"vod_id":3,"vod_name":"远山","vod_duration":"01:32:22","vod_play_url":"CAM版$https://cdn.invalid/c.m3u8#高清$https://cdn.invalid/ts/d.m3u8"}]}
+    """));
+var cleanCopy=(await new MacCmsProvider(earlyCopies,address).SearchAsync("远山")).Single();
+Check(cleanCopy.DurationSeconds==5542 && cleanCopy.Sources.Single().Url.EndsWith("/ts/d.m3u8"),
+    "reject cam versions and labels while preserving regular streams and clock durations");
 using var big = Fake(_=>Json(new string(' ',2097153)));
 await Fails<InvalidDataException>(()=>new MacCmsProvider(big,address).SearchAsync("x"),"large response");
 using var broken = Fake(_=>Json("not JSON"));

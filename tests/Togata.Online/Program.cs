@@ -11,13 +11,54 @@ string query=args.FirstOrDefault() ?? "小城之春";
 using var http=Network.CreateClient();
 using var hls=new HlsBuffer(http);
 var rules=Imports.Rules(File.ReadAllText("content/sources.json"));
+if (args.Contains("--recommended"))
+{
+    rules=rules.Where(s=>s.Recommended).ToList();
+    if (rules.Count==0) throw new InvalidDataException("No recommended stations");
+}
 var search=new FilmSearch(http,async (u,grade,t) => {
     try{
         var p=await hls.CheckAsync(u,grade,t);
-        return new CheckResult(p.Width,p.Height,p.DurationSeconds,p.LatencyMs,p.Measured,p.AvailableTiers,MeasuredTiers:p.MeasuredTiers,MasterRevision:p.MasterRevision);
+        return new CheckResult(p.Width,p.Height,p.DurationSeconds,p.LatencyMs,p.Measured,p.AvailableTiers,
+            MeasuredTiers:p.MeasuredTiers,MasterRevision:p.MasterRevision,Codec:p.Codec,
+            Discontinuities:p.Discontinuities,OpeningKbps:p.OpeningKbps);
     }
     catch(Exception e){Console.WriteLine("HLS "+new Uri(u).Host+" "+e.GetType().Name+" "+e.Message);throw;}
 }) {Sites=SiteIndex.Load("content",rules)};
+if(args is ["--grade-sample"] or ["--grade-extras"])
+{
+    // Emit only measured metadata. A future play still requires a fresh search.
+    var features=CinemaIndex.ReadFeatures("content");
+    var picks=features.Where(f=>f.Title is "无名" or "长安三万里" or "南京照相馆" or "浪浪山小妖怪" or "八佰")
+        .Concat(features.Take(18)).DistinctBy(f=>f.Identity).ToArray();
+    await Parallel.ForEachAsync(rules,new ParallelOptions{MaxDegreeOfParallelism=4},async (site,ct)=>
+    {
+        var cards=site.DirectoryOnly?search.Sites.Browse([site],features).Select(f=>f.Id).ToHashSet():null;
+        var selection=args[0]=="--grade-extras"
+            ? features.Skip(20).Where(f=>cards==null || cards.Contains(f.Id))
+                .Skip(Array.IndexOf(rules.ToArray(),site)*14).Take(14)
+            : picks.Where(f=>cards==null || cards.Contains(f.Id));
+        foreach(var film in selection)
+        {
+            using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(12));
+            try
+            {
+                Film? found=null;
+                await foreach(var match in search.ResolveAsync(film,[site],limit.Token,2160)) found=match;
+                if (found==null) continue;
+                foreach(var s in found.Sources.Where(s=>s.Provider==site.Id && s.KnownSize && s.Verified &&
+                    s.DurationSeconds>=900 && Catalog.SameCut(film.DurationSeconds,s.DurationSeconds) &&
+                    s.Rank is 720 or 1080 or 1440 or 2160).DistinctBy(s=>s.Rank))
+                    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {site=site.Name,title=film.Title,
+                        year=film.Year,width=s.Width,height=s.Height,seconds=s.DurationSeconds}));
+            }
+            catch(OperationCanceledException) when(!ct.IsCancellationRequested) { }
+            finally { await Task.Delay(450,ct); }
+        }
+    });
+    return;
+}
 if(args is [_, "--sites", var selected])
 {
     var names=selected.Split(',').ToHashSet();
@@ -33,7 +74,7 @@ if(args is [_, "--sites", var selected])
         if(update.Movie is { } movie)
         {
             var s=movie.Sources.Single();
-            Console.WriteLine($"{update.Name}: {movie.Title} ({movie.Year}), {s.Width}×{s.Height}, measured={s.Measured}, duration={s.DurationSeconds}s");
+            Console.WriteLine($"{update.Name}: {movie.Title} ({movie.Year}), {s.Width}×{s.Height}, measured={s.Measured}, duration={s.DurationSeconds}s, {s.Codec}, {s.RateLabel}, resets={s.Discontinuities}");
             if(!s.Verified || !FilmSearch.Matches(movie,query)) throw new InvalidDataException("Unverified movie");
             routes++;
         }
@@ -89,7 +130,7 @@ if(args.Contains("--sample"))
         }
         catch(OperationCanceledException) when(stop.IsCancellationRequested) {}
         var best=sources.FirstOrDefault();
-        Console.WriteLine($"title={film.Title} year={film.Year} first_ms={first:F1} checked={sources.Count} best={best?.Width}x{best?.Height} end_ms={sw.ElapsedMilliseconds}");
+        Console.WriteLine($"title={film.Title} year={film.Year} first_ms={first:F1} checked={sources.Count} best={best?.Width}x{best?.Height} measured={best?.KnownSize} site={rules.FirstOrDefault(s=>s.Id==best?.Provider)?.Name} seconds={best?.DurationSeconds} resets={best?.Discontinuities} end_ms={sw.ElapsedMilliseconds}");
         if (first!=null)
         {
             startup.Add(first.Value);

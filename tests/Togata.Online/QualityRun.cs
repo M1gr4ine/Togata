@@ -12,6 +12,8 @@ internal static class QualityRun
     {
         var list=Catalog.Load("content");
         if(options.Contains("--nasa")) list.AddRange(Catalog.ReadNasa("content"));
+        if(options.Contains("--foreign"))
+            foreach(var site in new[]{Catalog.Recent,Catalog.Documentaries,Catalog.World}) list.AddRange(Catalog.ReadStation("content",site));
         var film=list.Single(f=>f.Id==name||f.Title==name);
         var mode=QualityPolicy.Choices.Single(q=>q.Target()==target);
         var sources=MovieSource.RankFor(film.Sources,mode).Where(s=>mode.Matches(s)&&!s.Local&&!s.IsHls).ToArray();
@@ -64,6 +66,14 @@ internal static class QualityRun
             Console.WriteLine($"loaded={timing.FileLoadedMs:0} restart={timing.RestartMs:0} ms actual={s.Width}x{s.Height} duration={s.Duration:F2} video={s.VideoCodec} hw={s.HardwareDecoder} audio={s.AudioCodec} drop={s.DroppedFrames}");
             if (s.Width!=src.Width || s.Height!=src.Height || !Catalog.SameCut((int)Math.Round(s.Duration),film.DurationSeconds))
                 throw new InvalidDataException("Dimensions or cut mismatch");
+            if(options.Contains("--speech-overlay"))
+            {
+                player.ShowSpeech(@"天空中有一颗美丽的蓝色星球。{\an8}");
+                await Until(()=>player.SpeechOverlayCount>=1);
+                player.ShowSpeech(null);
+                await Until(()=>player.SpeechOverlayCount>=2);
+                Console.WriteLine("PASS libmpv accepted caption overlay and removal");
+            }
             if (options.Contains("--cc"))
             {
                 operation="captions";
@@ -108,7 +118,37 @@ internal static class QualityRun
                     x.First.Start==x.Second.Start && x.First.End==x.Second.End)) throw new InvalidDataException();
                 Console.WriteLine($"translated {done.Cues.Count} cues, {count} machine tracks, timing verified, {sw.ElapsedMilliseconds}ms");
             }
-            if(!options.Contains("--no-seek"))
+            if(options.Contains("--drag"))
+            {
+                operation="playing remote drag";
+                player.Play();
+                await Until(()=>player.State.IsPlaying && player.State.Position>0.25);
+                var result=new TaskCompletionSource<PlayerState>(TaskCreationOptions.RunContinuationsAsynchronously);
+                double final=s.Duration*.91;
+                void Landed(double ms)
+                {
+                    var frame=player.State;
+                    if(Math.Abs(frame.Position-final)<.5) result.TrySetResult(frame);
+                }
+                player.SeekCompleted+=Landed;
+                try
+                {
+                    foreach(double f in new[]{.76,.17,.55})
+                    {
+                        player.Seek(s.Duration*f,true);
+                        await Task.Delay(140,ct);
+                    }
+                    var clock=Stopwatch.StartNew();
+                    player.Seek(final,true);
+                    var landed=await result.Task.WaitAsync(TimeSpan.FromSeconds(13.5),ct);
+                    await Until(()=>player.State.Position>final+.4 && player.State.IsPlaying);
+                    if (landed.IsPaused || landed.Width!=src.Width || landed.Height!=src.Height)
+                        throw new InvalidDataException("Lost play state or resolution");
+                    Console.WriteLine($"playing drag={final:F3} actual={landed.Position:F3} continued={player.State.Position:F3} elapsed={clock.ElapsedMilliseconds}ms");
+                }
+                finally {player.SeekCompleted-=Landed;}
+            }
+            else if(!options.Contains("--no-seek"))
             {
                 var seek=Channel.CreateUnbounded<double>();
                 player.SeekCompleted+=ms=>seek.Writer.TryWrite(ms);

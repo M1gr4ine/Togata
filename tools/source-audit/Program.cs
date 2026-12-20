@@ -9,9 +9,15 @@ using Togata.Streaming;
 
 // Run from the repository root. No network access until explicitly requested.
 Console.OutputEncoding = Encoding.UTF8;
+if (args.Contains("--recent-hd"))
+{
+    await RecentHd.RunAsync(args);
+    return;
+}
 if (!args.Contains("--live"))
 {
-    Console.WriteLine("SourceAudit --live [--catalog] [--headers | --animation] [--decode] [--sources path] [--only source,source]");
+    Console.WriteLine("SourceAudit --live [--catalog] [--headers | --animation | --features 1..80] [--middle] [--decode] [--sources path] [--only source,source]");
+    Console.WriteLine("SourceAudit --recent-hd 1..80 [--skip n] [--title exact-title] [--live --only source[,source]]");
     return;
 }
 string? Option(string key)
@@ -31,6 +37,13 @@ var samples = new List<(string Name,int Year)> { ("小城之春",1948), ("马路
 if (args.Contains("--headers")) samples.Add(("星际穿越",2014));
 if (args.Contains("--animation"))
     samples = [("哪吒之魔童闹海",2025),("长安三万里",2023),("浪浪山小妖怪",2025)];
+if (Option("--features") is string limit)
+{
+    if (names is not { Length:1 } || !int.TryParse(limit,out var n) || n is <1 or >80)
+        throw new ArgumentException("Select one station with --only and 1..80 recent features.");
+    samples=CinemaIndex.ReadFeatures("content").Where(f=>f.Year>=2019 && f.DurationSeconds>=3600 &&
+        CinemaIndex.InRegion(f.Region,"华语")).Take(n).Select(f=>(f.Title,f.Year)).ToList();
+}
 
 await Parallel.ForEachAsync(sources.Where(s => names == null || names.Contains(s.Name))
     .DistinctBy(s => new Uri(s.Url).Host).Take(16),
@@ -92,7 +105,27 @@ await Parallel.ForEachAsync(sources.Where(s => names == null || names.Contains(s
                 throw new InvalidDataException("Too short for a film.");
             var raw = asset.Prefix.Data;
             var size = Transport.Dimensions(raw);
+            int Rate(int part,long length)
+            {
+                var starts=asset.List.Starts;
+                double duration=(part+1<starts.Length?starts[part+1]:asset.List.Duration)-starts[part];
+                return length>0 && length%188==0 && duration>=1 ? (int)(length*8/1000d/duration) : 0;
+            }
+            string? middle=null;
+            int middleKbps=0;
+            if (args.Contains("--middle") && size.HasValue)
+            {
+                int part=asset.List.SegmentAt(asset.List.Duration/2);
+                try
+                {
+                    var mid=await origin.ProbeAsync(asset.List.Parts[part],timeout.Token);
+                    middle=mid.Dimensions is { } dim ? $"{dim.Width}x{dim.Height}" : "unknown";
+                    middleKbps=Rate(part,mid.Size);
+                }
+                catch(Exception e) { middle=Reason(e); }
+            }
             Log(key, new { host=urls[0].Host, mediaDomains=asset.List.Parts.Select(u => u.Host).Distinct().Count(),
+                firstKbps=Rate(0,asset.Prefix.Size),middle,middleKbps,
                 cuts=asset.List.Lines.Count(line=>line == "#EXT-X-DISCONTINUITY"),
                 segments=asset.List.Parts.Length, seconds=(int)Math.Round(asset.List.Duration),
                 asset.Info.LatencyMs, bytes=raw.Length,

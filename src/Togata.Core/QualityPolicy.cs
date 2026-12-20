@@ -82,9 +82,7 @@ public static class QualityPolicy
     };
 
     public static MovieSource? ShelfRoute(Film film,QualityMode grade,IEnumerable<MovieSource> candidates) =>
-        film.Indexed || film.Origin is not (Origin.Studio or Origin.Classics) ? null :
-        candidates.FirstOrDefault(s=>s.KnownSize && grade.Matches(s) &&
-            Catalog.SameCut(film.DurationSeconds,s.DurationSeconds));
+        film.Indexed || film.Origin==Origin.Personal ? null : CheckedRoute(film,grade,candidates);
 
     // An alternative is a labelled action in the details panel. Returning it
     // here never authorizes the automatic player to downgrade a locked choice.
@@ -122,12 +120,12 @@ public static class QualityPolicy
     {
         var result=sources.OrderByDescending(s=>mode.Matches(s))
             .ThenByDescending(s=>s.Local).ThenByDescending(s=>s.KnownSize)
-            .ThenByDescending(s=>s.Rank).ThenByDescending(s=>(long)s.Width*s.Height)
+            .ThenByDescending(s=>s.Rank).ThenBy(s=>s.FrequentResets).ThenByDescending(s=>(long)s.Width*s.Height)
             .ThenByDescending(s=>s.Verified).ThenByDescending(s=>warm?.Invoke(s.Url)??0)
             .ThenBy(s=>s.StartupMs>0 ? s.StartupMs : int.MaxValue).ToArray();
         if (result.Length<2) return result;
         var groups=result.Select((s,i)=>(s,i)).Where(x=>!x.s.Local && x.s.Codec.Length!=0 && x.s.Megabits>0)
-            .GroupBy(x=>(x.s.Width,x.s.Height,x.s.Codec,x.s.BitDepth,x.s.Verified,x.s.KnownSize,warm:Math.Min(0,warm?.Invoke(x.s.Url)??0)));
+            .GroupBy(x=>(x.s.Width,x.s.Height,x.s.Codec,x.s.BitDepth,x.s.Verified,x.s.KnownSize,x.s.FrequentResets,warm:Math.Min(0,warm?.Invoke(x.s.Url)??0)));
         foreach (var group in groups)
         {
             var sorted=group.OrderByDescending(x=>x.s.Megabits).GetEnumerator();

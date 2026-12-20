@@ -83,8 +83,15 @@ internal static class Manifest
                 // stalled alternative consume the entire caller's startup deadline.
                 if (best == null) search.CancelAfter(TimeSpan.FromSeconds(2));
                 rank = candidate;
+                // Use the total size returned for the checked TS, never the 64 KiB prefix
+                // or a declared master bandwidth. This is not a whole-film average.
+                double opening=list.Starts.Length>1 ? list.Starts[1] : list.Duration;
                 var info = new HlsInfo(width, height, list.Duration, 0)
                 {
+                    Codec=prefix.Codec,
+                    Discontinuities=list.Lines.Count(l=>l=="#EXT-X-DISCONTINUITY"),
+                    OpeningKbps=prefix.Size>0 && prefix.Size%188==0 && opening>=1 ?
+                        (int)(prefix.Size*8/1000d/opening) : 0,
                     Measured = actual.HasValue, DeclaredWidth = variant.Width, DeclaredHeight = variant.Height
                 };
                 best = new Asset(list, prefix, info, variant.CaptionGroup is not { } group ? null :

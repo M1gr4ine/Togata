@@ -57,7 +57,11 @@ public static class CaptionChoice
             u.Scheme!="https" || !u.IsDefaultPort || u.Fragment.Length!=0) return false;
         var record=catalog.FirstOrDefault(f=>f.Id==film.Id && f.Origin==film.Origin);
         if(record==null || !record.Subtitles.Contains(file) || !film.Sources.Any(s=>record.Sources.Any(r=>r.Url==s.Url)))return false;
-        if(record.Id.StartsWith("commons:",StringComparison.Ordinal))
+        if(record.Id=="recent:world-dominion")
+            return record.Sources.Any(s=>Catalog.OfficialDominion(s.Url)) &&
+                Catalog.StationPath(file.Url,"dominionmovement.com","/downloads/subtitles/",out _) &&
+                u.Segments.Length==4 && u.Segments[^1] is "Dominion.Chinese.srt" or "Dominion.Chinese_traditional.srt" or "Dominion.English.srt";
+        if(record.Id.StartsWith("commons:",StringComparison.Ordinal) || record.Id.StartsWith("recent:world-",StringComparison.Ordinal))
         {
             if (u.Host!="commons.wikimedia.org" || u.AbsolutePath!="/w/api.php")return false;
             var query=new Dictionary<string,string>();
@@ -73,6 +77,14 @@ public static class CaptionChoice
                     query.GetValueOrDefault("title")=="File:"+Uri.UnescapeDataString(uri.Segments[^1]));
         }
         if (Path.GetExtension(u.AbsolutePath).ToLowerInvariant() is not (".srt" or ".vtt"))return false;
+        if (Catalog.Station(record)==Catalog.Documentaries || record.Id.StartsWith("recent:docs-",StringComparison.Ordinal))
+            return Catalog.StationPath(file.Url,"images-assets.nasa.gov","/video/",out _) && u.Segments.Length==4 &&
+                record.Sources.Any(r=>Catalog.StationPath(r.Url,u.Host,"/video/",out var video) &&
+                    video.Segments.Length==4 && u.Segments[2]==video.Segments[2]);
+        if (Catalog.Station(record)==Catalog.World || record.Id.StartsWith("recent:ia-",StringComparison.Ordinal))
+            return Catalog.StationPath(file.Url,"archive.org","/download/",out _) && u.Segments.Length is >=4 and <=6 &&
+                record.Sources.Any(r=>Catalog.StationPath(r.Url,u.Host,"/download/",out var video) &&
+                    video.Segments.Length is >=4 and <=6 && u.Segments[2]==video.Segments[2]);
         if (u.Host=="archive.org" && u.Segments.Length==4 && u.Segments[1]=="download/" && u.Query.Length==0)
             return record.Sources.Any(r=>Links.Web(r.Url,out var uri) && uri.Host==u.Host &&
                 uri.Segments.Length>=4 && uri.Segments[1]==u.Segments[1] && uri.Segments[2]==u.Segments[2]);

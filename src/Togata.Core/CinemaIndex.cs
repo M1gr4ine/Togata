@@ -87,7 +87,7 @@ public sealed class CinemaIndex(HttpClient client)
             if(!cats.TryGetValue(group,out int number)) return new(rule.Name,genre,page,0,0,[]);
             var data=await source.BrowseAsync(number,pageAt,stop.Token).ConfigureAwait(false);
             var films=data.Movies.Where(x=>x.Year is >=1880 and <=2100 && (x.Title is "爱的成人式" or "预告犯" || !Skip.IsMatch(x.Title)) &&
-                x.DurationSeconds is not (>0 and <1200))
+                (x.DurationSeconds<=0 || x.DurationSeconds>=rule.MinimumSeconds))
                 .Select(x=>Film.FromProvider(x,Origin.Community,rule.Id,rule.Name))
                 .Select(x=>x with {Indexed=true,Genres=new[]{group}.Concat(x.Genres).Distinct().Take(4).ToArray(),
                     Sources=x.Sources.Where(s=>s.Url.StartsWith("https://",StringComparison.OrdinalIgnoreCase))
@@ -135,7 +135,7 @@ public sealed class CinemaIndex(HttpClient client)
     {
         "不限地区" or "全部" => true,
         "华语"=>new[]{"中国","大陆","内地","香港","台湾","澳门","华语"}.Any(place.Contains),
-        "欧美"=>new[]{"美国","加拿大","英国","法国","意大利","西班牙","德国","欧洲","欧美","瑞典","荷兰","爱尔兰","俄罗斯","丹麦","挪威","比利时","波兰","澳大利亚","新西兰"}.Any(place.Contains),
+        "欧美"=>new[]{"美国","加拿大","英国","法国","意大利","西班牙","德国","欧洲","欧美","瑞典","荷兰","爱尔兰","俄罗斯","丹麦","挪威","比利时","波兰","保加利亚","澳大利亚","新西兰"}.Any(place.Contains),
         "日韩"=>new[]{"日本","韩国","日韩"}.Any(place.Contains),
         "其他"=>!(InRegion(place,"华语")||InRegion(place,"欧美")||InRegion(place,"日韩")),
         _=>place.Contains(filter)
