@@ -22,6 +22,11 @@ if(args is ["--bt-directory"])
     await BtChecks.Run(Path.GetFullPath("content"),Check,true);
     return;
 }
+if(args is ["--bt-verification"])
+{
+    BtVerificationChecks.Run(Path.GetFullPath("content"),Check);
+    return;
+}
 await Mp4Checks.Run(Check);
 await QualityChecks.Run(Check);
 GradeFilterChecks.Run(Check);
@@ -30,6 +35,7 @@ await Togata.App.PlayerPane.RunQualityChecks(Check);
 Togata.App.MainWindow.CheckFullscreen(Check);
 var folder = Path.GetFullPath("content");
 var list = Catalog.Load(folder);
+BtVerificationChecks.Run(folder,Check);
 StationChecks.Run(folder,list,Check);
 await BtChecks.Run(folder,Check,false);
 foreach(var (label,count) in new[]{("4K",78),("2K",27),("1080p",224),("720p",16)})

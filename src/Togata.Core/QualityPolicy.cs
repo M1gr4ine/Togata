@@ -44,7 +44,7 @@ public static class QualityPolicy
         string.Join(" / ",sources.SelectMany(Observed).Distinct().OrderDescending().Select(Name));
 
     private static bool Eligible(Film film, MovieSource s) =>
-        !film.Indexed && s.Url.Length>0 && s.KnownSize && (film.Origin!=Origin.Community || s.Verified) &&
+        (!film.Indexed || s.BtEdition!=null) && s.Url.Length>0 && s.KnownSize && (film.Origin!=Origin.Community || s.Verified) &&
         Catalog.SameCut(film.DurationSeconds,s.DurationSeconds);
 
     // Callers pass only routes enabled for the current profile. Do not trim the
@@ -82,7 +82,7 @@ public static class QualityPolicy
     };
 
     public static MovieSource? ShelfRoute(Film film,QualityMode grade,IEnumerable<MovieSource> candidates) =>
-        film.Indexed || film.Origin==Origin.Personal ? null : CheckedRoute(film,grade,candidates);
+        film.Origin==Origin.Personal ? null : CheckedRoute(film,grade,candidates);
 
     // An alternative is a labelled action in the details panel. Returning it
     // here never authorizes the automatic player to downgrade a locked choice.

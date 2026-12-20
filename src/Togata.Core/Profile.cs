@@ -31,6 +31,7 @@ public sealed class Profile
     [JsonIgnore] public bool QualityLocked => QualityPicked && Quality!=QualityMode.Highest;
     [JsonIgnore] public QualityMode? FilterGrade => QualityLocked ? Quality : null;
     public bool AutoSpeech { get; set; }
+    public bool DirectVerifiedBt { get; set; }
     public bool TranslateCaptions { get; set; } = true;
     public bool Warmup { get; set; } = true;
     public bool ShowChineseSubtitles { get; set; } = true;
