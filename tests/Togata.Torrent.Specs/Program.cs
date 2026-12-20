@@ -4,49 +4,6 @@ using System.Reflection;
 using Togata.Torrent;
 using Togata.Core;
 
-if(args is ["--feature"])
-{
-    var dir=Path.Combine("artifacts","bt-dev","feature-case-"+Guid.NewGuid().ToString("N"));
-    Directory.CreateDirectory(dir);
-    try
-    {
-        var video=Path.Combine(dir,"fixture.mp4");
-        var torrent=Path.Combine(dir,"fixture.torrent");
-        File.Copy("artifacts/bt-dev/feature-test.mp4",video);
-        await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only)
-            .CreateAsync(new MonoTorrent.TorrentFileSource(video),torrent);
-        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var featurePlayback=await TorrentPlayback.OpenCoreAsync(torrent,dir,limit.Token,video);
-        var state=await Togata.App.BtDecoder.SampleAsync(featurePlayback,limit.Token);
-        Check(state.Position>=.35 && state.Width==3840 && state.Height==1608 &&
-            state.VideoCodec.Length>0 && state.AudioCodec.Length>0 && state.Duration>=3600,
-            "4K synthetic long feature actually decodes with audio");
-        var now=DateTimeOffset.UtcNow;
-        var listing=new BtListing("测试长片","Sample Film",2024,"tt1234567",
-            "https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt1234567&limit=5",
-            "2160p","YTS",DurationSeconds:(int)Math.Round(state.Duration));
-        var option=new BtOption("synthetic","YTS","2160p","magnet:?xt=urn:btih:"+new string('a',40));
-        var measure=BtMeasurement.Observe(listing,option,state.Width,state.Height,(int)Math.Round(state.Duration),now);
-        Check(measure!=null && measure.Valid(listing,now),"decoded video yields a valid BT measurement");
-        var hd=new MovieSource{Url="https://example.org/feature.mp4",Provider="Classics",Width=1920,Height=1080,
-            DurationSeconds=(int)Math.Round(state.Duration),Measured=true,Verified=true};
-        var film=new Film{Id="test:feature",Title=listing.Title,OriginalTitle=listing.OriginalTitle,
-            Year=listing.Year,DurationSeconds=(int)Math.Round(state.Duration),Origin=Origin.Classics,Sources=[hd]};
-        var index=new BtVerifiedIndex([new BtTitle(listing.Title,listing.OriginalTitle,listing.Year,[listing])],
-            [measure!],[film],now);
-        var routes=film.Sources.Concat(index.For(film,now)).ToArray();
-        Check(index.Films.Count==1 && index.Films[0].Identity==film.Identity &&
-            QualityPolicy.VerifiedGrades(film,routes).SequenceEqual([2160,1080]),"verified BT adds 4K and retains 1080p");
-        var shelves=new StationGrades();
-        Check(shelves.Shelf(QualityMode.Uhd,[film],_=>routes).Count==1 &&
-              shelves.Shelf(QualityMode.Hd,[film],_=>routes).Count==1,
-            "4K and 1080p shelves each contain the same film once");
-        Console.WriteLine($"PASS feature {state.Width}x{state.Height} {state.VideoCodec}/{state.AudioCodec} duration={state.Duration:F1}s");
-    }
-    finally{Directory.Delete(dir,true);}
-    return;
-}
-
 static void Check(bool condition, string message)
 {
     if(!condition)throw new Exception(message);
@@ -184,15 +141,16 @@ using var seedEngine=new MonoTorrent.Client.ClientEngine(new MonoTorrent.Client.
 MonoTorrent.Client.TorrentManager? seeder=null;
 try
 {
-    string film=Path.Combine(seedDir,"budget.mp4"), metafile=Path.Combine(isolation,"budget.torrent");
-    var testBytes=new byte[6*1024*1024];
-    new Random(42).NextBytes(testBytes);
-    await File.WriteAllBytesAsync(film,testBytes,clock.Token);
-    await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only).CreateAsync(new MonoTorrent.TorrentFileSource(film),metafile);
+    string seedVideo=Path.Combine(seedDir,"budget.mp4"), metafile=Path.Combine(isolation,"budget.torrent");
+    bool feature=args is ["--feature"];
+    var testBytes=feature?await File.ReadAllBytesAsync("artifacts/bt-dev/feature-test.mp4",clock.Token):new byte[6*1024*1024];
+    if(!feature)new Random(42).NextBytes(testBytes);
+    await File.WriteAllBytesAsync(seedVideo,testBytes,clock.Token);
+    await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only).CreateAsync(new MonoTorrent.TorrentFileSource(seedVideo),metafile);
     var metadata=await MonoTorrent.Torrent.LoadAsync(metafile);
     var privateFile=Path.Combine(isolation,"private.torrent");
     await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only){Private=true}
-        .CreateAsync(new MonoTorrent.TorrentFileSource(film),privateFile);
+        .CreateAsync(new MonoTorrent.TorrentFileSource(seedVideo),privateFile);
     try
     {
         await TorrentPlayback.OpenCoreAsync(privateFile,downloadDir,clock.Token,null,1024*1024,_=>Task.CompletedTask);
@@ -239,6 +197,48 @@ try
         }
         catch(OperationCanceledException){}
         Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"cancel metadata wait clears temporary files");
+    }
+    if(feature)
+    {
+        // Start from directory JSON alone. The file exists only at the seeder.
+        var listing=new BtListing("测试长片","Sample Film",2024,"tt1234567",
+            "https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt1234567&limit=5",
+            "2160p","YTS",DurationSeconds:3600);
+        var json=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {data=new {movies=new[]{
+            new {title_english=listing.OriginalTitle,imdb_code=listing.Imdb,year=listing.Year,runtime=60,
+                torrents=new[]{new {quality=listing.Quality,hash=metadata.InfoHashes.V1!.ToHex(),seeds=1}}}
+        }}});
+        var option=BtDirectory.ParseYts(json,listing.Imdb,listing.Year,listing.DurationSeconds).Single();
+        var startedAt=System.Diagnostics.Stopwatch.StartNew();
+        await using var featurePlayback=await TorrentPlayback.OpenCoreAsync(option.Magnet,downloadDir,
+            clock.Token,null,64L*1024*1024,async manager=>
+            {
+                if(!await manager.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))
+                    throw new Exception("local fixture peer rejected");
+            });
+        var state=await Togata.App.BtDecoder.SampleAsync(featurePlayback,clock.Token);
+        Check(state.Position>=.35 && state.Width==3840 && state.Height==1608 &&
+            state.VideoCodec.Length>0 && state.AudioCodec.Length>0 && state.Duration>=3600,
+            "4K synthetic long feature actually decodes with audio");
+        Console.WriteLine($"PASS first advancing playback at {startedAt.ElapsedMilliseconds} ms on loopback, peer bytes {featurePlayback.DownloadedBytes}");
+        var now=DateTimeOffset.UtcNow;
+        var measure=BtMeasurement.Observe(listing,option,state.Width,state.Height,(int)Math.Round(state.Duration),now);
+        Check(measure!=null && measure.Valid(listing,now),"decoded video yields a valid BT measurement");
+        var hd=new MovieSource{Url="https://example.org/feature.mp4",Provider="Classics",Width=1920,Height=1080,
+            DurationSeconds=(int)Math.Round(state.Duration),Measured=true,Verified=true};
+        var film=new Film{Id="test:feature",Title=listing.Title,OriginalTitle=listing.OriginalTitle,
+            Year=listing.Year,DurationSeconds=(int)Math.Round(state.Duration),Origin=Origin.Classics,Sources=[hd]};
+        var index=new BtVerifiedIndex([new BtTitle(listing.Title,listing.OriginalTitle,listing.Year,[listing])],
+            [measure!],[film],now);
+        var routes=film.Sources.Concat(index.For(film,now)).ToArray();
+        Check(index.Films.Count==1 && index.Films[0].Identity==film.Identity &&
+            QualityPolicy.VerifiedGrades(film,routes).SequenceEqual([2160,1080]),"verified BT adds 4K and retains 1080p");
+        var shelves=new StationGrades();
+        Check(shelves.Shelf(QualityMode.Uhd,[film],_=>routes).Count==1 &&
+              shelves.Shelf(QualityMode.Hd,[film],_=>routes).Count==1,
+            "4K and 1080p shelves each contain the same film once");
+        Console.WriteLine($"PASS feature {state.Width}x{state.Height} {state.VideoCodec}/{state.AudioCodec} duration={state.Duration:F1}s");
+        return;
     }
     const long maximum=1024*1024;
     var session=await TorrentPlayback.OpenCoreAsync(magnet,downloadDir,clock.Token,null,maximum,
