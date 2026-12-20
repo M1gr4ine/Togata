@@ -1102,13 +1102,27 @@ public final class Checks {
         JSONArray russian=new JSONArray(new String(Files.readAllBytes(content.resolve("stations/bt-russia.json")),StandardCharsets.UTF_8));
         JSONArray qhdRows=new JSONArray(new String(Files.readAllBytes(content.resolve("stations/bt-qhd.json")),StandardCharsets.UTF_8));
         List<BtCatalog.Entry> entries=BtCatalog.read(world,russian);
+        JSONArray extra=new JSONArray(new String(Files.readAllBytes(content.resolve("stations/bt-upgrades.json")),StandardCharsets.UTF_8));
+        List<BtCatalog.Entry> upgrades=BtCatalog.read(extra);
+        ok(upgrades.size()==extra.length() && upgrades.stream().allMatch(e->e.minutes>=60));
         List<BtCatalog.Entry> hd=BtCatalog.read(qhdRows);
         ok(!hd.isEmpty() && hd.size()==qhdRows.length() && hd.stream().allMatch(e->BtCatalog.matches(e,"2K")&&!BtCatalog.matches(e,"4k")));
         ok(entries.size()==world.length()+russian.length());
+        JSONArray longFilms=new JSONArray(new String(Files.readAllBytes(content.resolve("stations/bt-features.json")),StandardCharsets.UTF_8));
+        List<BtCatalog.Entry> bulk=BtCatalog.expanded(longFilms,new ArrayList<>());
+        ok(bulk.size()==longFilms.length()&&bulk.size()>1000&&bulk.stream().allMatch(e->e.minutes>=60&&e.grades>0));
+        ok(bulk.stream().anyMatch(e->BtCatalog.matches(e,"4K")&&BtCatalog.matches(e,"1080p")&&BtCatalog.matches(e,"720p")));
         BtCatalog.Entry en=entries.stream().filter(e->e.title.equals("沙丘2")&&e.provider.equals("YTS")).findFirst().get();
         ok(BtCatalog.matches(en,"沙丘")&&BtCatalog.matches(en,"dune")&&!BtCatalog.matches(en,"其他片名"));
         String h="0123456789012345678901234567890123456789";
         String response="{\"status\":\"ok\",\"data\":{\"movies\":[{\"imdb_code\":\"tt15239678\",\"year\":2024,\"torrents\":[{\"quality\":\"2160p\",\"hash\":\""+h+"\",\"seeds\":10}]}]}}";
+        BtCatalog.Entry feature=new BtCatalog.Entry(new JSONArray().put("tt15239678").put("Dune: Part Two").put("沙丘2").put(2024).put(166).put(11).put(1080));
+        ok(BtCatalog.matches(feature,"升级") && BtCatalog.matches(feature,"tt15239678"));
+        String full=response.replace("\"year\":2024","\"year\":2024,\"runtime\":166");
+        ok(BtCatalog.parse(feature,full.replace("2160p","720p"),"720p").startsWith("magnet:?"));
+        boolean shortRejected=false;
+        try{BtCatalog.parse(feature,full.replace("166","59"),"2160p");}catch(IOException expected){shortRejected=true;}
+        ok(shortRejected);
         ok(BtCatalog.parse(en,response).startsWith("magnet:?xt=urn:btih:"+h));
         boolean failed=false;try{BtCatalog.parse(en,response.replace("tt15239678","tt0000000"));}catch(IOException expected){failed=true;}ok(failed);
         BtCatalog.Entry ru=entries.stream().filter(e->e.provider.equals("Rutor")).findFirst().get();

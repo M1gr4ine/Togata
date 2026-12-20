@@ -11,13 +11,12 @@ import static app.togata.Style.*;
 /** Optional P2P index. Links are resolved only after the user selects an item. */
 final class BtPage {
     static void show(MainActivity a,String initial){
-        List<BtCatalog.Entry> all=BtCatalog.read(a.optionalArray("stations/bt-russia.json"),
-            a.optionalArray("stations/bt-international.json"),a.optionalArray("stations/bt-qhd.json"));
+        List<BtCatalog.Entry> all=new ArrayList<>();
         Sheet sheet=new Sheet(a,"BT 大片");
-        sheet.body("片源站标称 4K / 2K，尚未验证播放。选择电影后再解析磁力链接。");
+        sheet.body("长片优先展示原有低清版本的升级候选。输入 4K、2K、1080p 或 720p 分档。");
         EditText field=a.add(sheet.content,a.pad(new EditText(a),20,2,20,2),F,48);
         field.setSingleLine();field.setTextColor(a.PAPER);field.setHintTextColor(a.DIM);field.setTextSize(16);
-        field.setHint("搜片名、年份、来源或 2K / 4K");
+        field.setHint("搜片名、年份、画质或「升级」");
         TextView status=a.add(sheet.content,a.pad(a.text("",13,a.DIM,false),20,4,20,4),F,W);
         ListView list=a.add(sheet.content,new ListView(a),F,Math.max(a.dp(120),Math.min(a.dp(500),a.getResources().getDisplayMetrics().heightPixels-a.dp(260))));
         List<BtCatalog.Entry> visible=new ArrayList<>();
@@ -33,8 +32,8 @@ final class BtPage {
         list.setAdapter(adapter);
         Runnable filter=()->{
             visible.clear();String q=field.getText().toString();
-            for(BtCatalog.Entry e:all)if(BtCatalog.matches(e,q))visible.add(e);
-            status.setText(visible.size()+" 条 · 站点标称画质");
+            for(BtCatalog.Entry e:all)if(q.isEmpty()||BtCatalog.matches(e,q))visible.add(e);
+            status.setText(all.isEmpty()?"正在读取长片目录…":visible.size()+" 条 · 站点标称画质");
             adapter.notifyDataSetChanged();
         };
         field.addTextChangedListener(new TextWatcher(){
@@ -45,17 +44,39 @@ final class BtPage {
         list.setOnItemClickListener((v,row,i,id)->{
             if(i<0||i>=visible.size())return;
             BtCatalog.Entry e=visible.get(i);
-            sheet.dismiss();a.notice("正在读取 "+e.provider+" 的公开资源信息");
-            a.searches.submit(()->{
-                try{
-                    Net.Reply reply=Net.get(e.request(),1024*1024,false);
-                    String data=e.provider.equals("NNM-Club")?new String(reply.data,java.nio.charset.Charset.forName("windows-1251")):reply.text();
-                    String link=BtCatalog.parse(e,data);
-                    a.ui.post(()->{if(!a.isDestroyed()&&a.foreground)confirm(a,e,link);});
-                }catch(Exception error){a.ui.post(()->{if(!a.isDestroyed()&&a.foreground)a.notice("解析失败，请稍后重试或换来源");});}
-            });
+            sheet.dismiss();
+            String typed=field.getText().toString().trim().toLowerCase(Locale.ROOT);
+            if(typed.equals("4k"))typed="2160p";
+            if(typed.equals("2k"))typed="1440p";
+            if(e.has(typed)){resolve(a,e,typed);return;}
+            if(Integer.bitCount(e.grades)==1){resolve(a,e,e.quality);return;}
+            Sheet versions=new Sheet(a,e.title);
+            for(String q:BtCatalog.TIERS)if(e.has(q) && (!typed.equals("升级") || BtCatalog.bit(q)>BtCatalog.bit(e.prior+"p")))
+                versions.row(BtCatalog.pretty(q),"站点标称",()->resolve(a,e,q));
+            versions.show();
         });
         field.setText(initial==null?"":initial);filter.run();sheet.present(sheet.content);
+        a.searches.submit(()->{
+            List<BtCatalog.Entry> data=BtCatalog.expanded(a.optionalArray("stations/bt-features.json"),
+                BtCatalog.read(a.optionalArray("stations/bt-russia.json"),a.optionalArray("stations/bt-international.json"),
+                    a.optionalArray("stations/bt-qhd.json"),a.optionalArray("stations/bt-upgrades.json")));
+            a.ui.post(()->{
+                if(a.isDestroyed()||!sheet.dialog.isShowing())return;
+                all.addAll(data);filter.run();
+                if(all.isEmpty())status.setText("未能载入片单");
+            });
+        });
+    }
+    private static void resolve(MainActivity a,BtCatalog.Entry e,String grade){
+        a.notice("正在读取 "+e.provider+" 的公开资源信息");
+        a.searches.submit(()->{
+            try{
+                Net.Reply reply=Net.get(e.request(),1024*1024,false);
+                String data=e.provider.equals("NNM-Club")?new String(reply.data,java.nio.charset.Charset.forName("windows-1251")):reply.text();
+                String link=BtCatalog.parse(e,data,grade);
+                a.ui.post(()->{if(!a.isDestroyed()&&a.foreground)confirm(a,e,link);});
+            }catch(Exception error){a.ui.post(()->{if(!a.isDestroyed()&&a.foreground)a.notice("解析失败，请稍后重试或换来源");});}
+        });
     }
     private static void confirm(MainActivity a,BtCatalog.Entry film,String link){
         Sheet confirm=new Sheet(a,film.title);
