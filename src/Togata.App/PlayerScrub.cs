@@ -99,9 +99,23 @@ internal sealed class PlayerScrub
         return true;
     }
 
-    public bool Expire(double nowMs)
+    // An old HTTP read can outlast our UI deadline. Reopen once at the last
+    // release, rather than losing the target to the stale decoder clock.
+    public Request? RetryAt(double position,bool buffering,double nowMs,double speed)
     {
-        if (Pending is not { SentMs:double sent } || nowMs-sent<8000) return false;
+        if (AtEnd || Dragging || Pending is not {SentMs:double sent} request || nowMs-sent<RemoteDeadlineMs)
+            return null;
+        double delta=position-request.Target;
+        if (!buffering && delta>=-0.5 && delta<=0.5+Math.Max(0,speed)*(nowMs-sent)/1000)
+            return null;
+        return request;
+    }
+
+    private const int RemoteDeadlineMs=13500;
+
+    public bool Expire(double nowMs,bool remoteFile=false)
+    {
+        if (Dragging || Pending is not { SentMs:double sent } || nowMs-sent<(remoteFile?RemoteDeadlineMs:8000)) return false;
         Pending=null;
         return true;
     }

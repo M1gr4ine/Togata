@@ -101,6 +101,7 @@ public partial class PlayerPane
                     var info=await _desk.Hls.CheckAsync(master.Url,desired.Target(),token);
                     if (token.IsCancellationRequested) return;
                     var option=master with {Width=info.Width, Height=info.Height,Measured=info.Measured,
+                        Codec=info.Codec, Discontinuities=info.Discontinuities, OpeningKbps=info.OpeningKbps,
                         AvailableTiers=info.AvailableTiers, MeasuredTiers=info.MeasuredTiers, MasterRevision=info.MasterRevision, TargetHeight=desired.Target(), StartupMs=info.LatencyMs,
                         DurationSeconds=(int)Math.Round(info.DurationSeconds)};
                     if (option.KnownSize && desired.Matches(option) && SameEdition(option) &&

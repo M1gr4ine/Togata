@@ -5,8 +5,12 @@ public partial class MainWindow
     private IEnumerable<Film> Filtered(IEnumerable<Film> films)
     {
         if (P.FilterGrade is not { } target) return films.Select(_desk.Grades.Current);
-        return films.Select(_desk.Grades.Resolve).Where(f=>!f.Indexed &&
-            QualityPolicy.HasGrade(f,target,_desk.Eligible(f)));
+        return films.Select(f=>
+        {
+            var live=_desk.Grades.Resolve(f);
+            return QualityPolicy.HasGrade(live,target,_desk.Eligible(live)) ? live :
+                _desk.Samples.For(f).Contains(target.Target())?f:null;
+        }).OfType<Film>();
     }
 
     private IEnumerable<Film> RecentGrades => !P.Remember ? [] : Filtered(_desk.Grades.Recent()
@@ -15,7 +19,8 @@ public partial class MainWindow
     internal void SetBadges(QualityBadges panel, Film film, QualityMode? once=null, bool large=false)
     {
         var record=_desk.Grades.Resolve(film);
-        panel.Update(record.Indexed ? [] : QualityPolicy.VerifiedGrades(record,_desk.Eligible(record)),
+        panel.Update(QualityPolicy.VerifiedGrades(record,_desk.Eligible(record)).Concat(_desk.Samples.For(film))
+                .Distinct().OrderDescending().ToArray(),
             once??P.FilterGrade,Material,large);
     }
 
@@ -38,11 +43,13 @@ public partial class MainWindow
 
     private void GradeShelves()
     {
-        var matches=Filtered(_desk.Films).OrderByDescending(f=>f.HasAudio)
+        var matches=GradeMovies(P.Quality).OrderByDescending(f=>f.HasAudio)
             .ThenByDescending(f=>f.Subtitles.Length>0).ToArray();
-        AddShelf("已核实的在线影片",RecentGrades,false,()=>ChooseChannel("已核实"));
+        AddShelf("已核实的在线影片",matches.Where(f=>f.Origin==Origin.Community),false,()=>ShowCollection(P.Quality.Title()));
+        AddShelf("近年长片 · "+P.Quality.Title(),_desk.ForeignFilms.Where(Catalog.RecentMovie),false,()=>ChooseChannel("外网",kind:"近年长片"));
+        AddShelf("外网 · 电影与纪录片",_desk.ForeignFilms.Where(f=>!Catalog.RecentMovie(f)),false,()=>ChooseChannel("外网"));
         AddShelf(P.Quality.Title()+" 长片",matches.Where(f=>f.DurationSeconds>=2400),true,()=>ShowCollection("长片"));
-        AddShelf(P.Quality.Title()+" 短片",matches.Where(f=>f.DurationSeconds is >0 and <2400),true,()=>ShowCollection("短片"));
+        AddShelf(P.Quality.Title()+" 中篇",matches.Where(f=>f.DurationSeconds is >=900 and <2400),true,()=>ShowCollection("中篇"));
         AddShelf("本机与片单",P.Imports,true,()=>ShowCollection("本机与片单"));
         if(_shelves.Count==0)
         {

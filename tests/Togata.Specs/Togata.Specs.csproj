@@ -10,5 +10,6 @@
     <ProjectReference Include="../../src/Togata.Core/Togata.Core.csproj"/>
     <Compile Include="../../src/Togata.Playback/PlayerState.cs" Link="PlayerState.cs" />
     <Compile Include="../../src/Togata.App/PlayerQuality.cs" Link="PlayerQuality.cs" />
+    <Compile Include="../../src/Togata.App/Fullscreen.cs" Link="Fullscreen.cs" />
   </ItemGroup>
 </Project>

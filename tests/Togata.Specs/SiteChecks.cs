@@ -34,8 +34,83 @@ internal static class SiteChecks
                 {Content=new StringContent(page,Encoding.UTF8,"application/json")});
         }
     }
+    private sealed class AliasEndpoint : HttpMessageHandler
+    {
+        public readonly List<string> Queries=[];
+        public bool Fail;
+        public bool Stall;
+        public readonly TaskCompletionSource Started=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken token)
+        {
+            var query=Uri.UnescapeDataString(req.RequestUri!.Query);
+            Queries.Add(query);
+            if(Fail)return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            bool found=query.EndsWith("wd=Spring Wind") || query.EndsWith("ids=100");
+            if(found && Stall){Started.TrySetResult();await Task.Delay(Timeout.Infinite,token);}
+            return new HttpResponseMessage(HttpStatusCode.OK) {Content=new StringContent(found ? """
+                {"code":1,"list":[
+                {"vod_id":100,"vod_name":"Spring Wind","vod_year":"2001","vod_play_url":"https://video.example.org/correct.m3u8"},
+                {"vod_id":101,"vod_name":"Spring Wind","vod_year":"1999","vod_play_url":"https://video.example.org/remake.m3u8"},
+                {"vod_id":102,"vod_name":"Spring Wind Again","vod_year":"2001","vod_play_url":"https://video.example.org/sequel.m3u8"},
+                {"vod_id":103,"vod_name":"Spring Wind","vod_year":"2001","vod_pay":1,"vod_play_url":"https://video.example.org/paid.m3u8"}]}
+                """ : """{"code":1,"list":[]}""",Encoding.UTF8,"application/json")};
+        }
+    }
+    private static async Task OriginalTitle(Action<bool,string> check)
+    {
+        var provider=new AliasEndpoint();
+        using var client=new HttpClient(provider);
+        var live=new SourceRule("实时","https://live.example.org/vod");
+        var directory=new SourceRule("编目","https://film.example.org/vod"){DirectoryOnly=true};
+        var card=new Film {Id="feature:123",Title="春风",OriginalTitle="Spring Wind",Year=2001,DurationSeconds=7200,Indexed=true};
+        int probes=0,runtime=7200;
+        var search=new FilmSearch(client,(url,ct)=>{
+            if(!url.EndsWith("/correct.m3u8"))throw new Exception("unexpected route "+url);
+            probes++;
+            return Task.FromResult(new CheckResult(1920,1080,runtime,20));
+        }) {Sites=SiteIndex.Parse("""
+            [{"url":"https://film.example.org/vod","films":[
+            {"title":"Spring Wind","year":2001,"ids":[100]},
+            {"title":"Spring Wind Again","year":2001,"ids":[102]}]}]
+            """,[directory])};
+        async Task<List<Film>> Resolve(Film seed,SourceRule rule,CancellationToken token=default)
+        {
+            var hits=new List<Film>();
+            await foreach(var hit in search.ResolveAsync(seed,[rule],token))hits.Add(hit);
+            return hits;
+        }
+        var result=(await Resolve(card,live)).Single();
+        check(result.Identity==card.Identity && result.Id==card.Id && result.Sources.Single().Verified && probes==1 &&
+            provider.Queries.SequenceEqual(["?ac=detail&pg=1&wd=春风","?ac=detail&pg=1&wd=Spring Wind"]),
+            "an exact card can retry its original title once and keep its identity");
+        await Resolve(card,live);
+        check(provider.Queries.Count==2 && probes==1,"reuse both the miss and the verified original-title route");
+        check((await Resolve(card,directory)).Count==1 && provider.Queries.Last()=="?ac=detail&ids=100" &&
+            provider.Queries.Count==3,"directory alias uses only the exact ID and year");
+        provider.Queries.Clear();search.Reset();
+        await Resolve(card with {Title="Spring Wind",OriginalTitle="春风"},live);
+        check(provider.Queries.Count==1,"a primary hit never triggers an alias request");
+        provider.Queries.Clear();search.Reset();
+        foreach(var invalid in new[]{card with {OriginalTitle="https://example.org/private"},card with {OriginalTitle="春 风"},
+            card with {OriginalTitle="mail@example.org"},card with {Id="online:99"}})
+            await Resolve(invalid,live);
+        check(provider.Queries.Count==1,"no forwarding of external, unsafe or redundant aliases");
+        provider.Queries.Clear();search.Reset();provider.Fail=true;
+        await Resolve(card,live);
+        check(provider.Queries.Count==1,"rate limiting is not a title miss");
+        provider.Fail=false;runtime=4000;search.Reset();
+        check((await Resolve(card,live)).Count==0,"reject a different runtime from a matching original title");
+        search.Reset();provider.Stall=true;
+        using var stop=new CancellationTokenSource();
+        var pending=Resolve(card,live,stop.Token);
+        await provider.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        stop.Cancel();
+        try {check((await pending.WaitAsync(TimeSpan.FromSeconds(2))).Count==0,"cancelled original-title search returns no film");}
+        catch(OperationCanceledException){check(true,"cancel in-flight original-title search");}
+    }
     public static async Task Run(Action<bool,string> check)
     {
+        await OriginalTitle(check);
         var first=new SourceRule("甲","https://film.example.org/vod"){DirectoryOnly=true};
         var sony=new SourceRule("索尼资源","https://suoniapi.com/api.php/provide/vod"){DirectoryOnly=true};
         const string poster="https://snzypic.vip/upload/vod/20250102-1/0123456789abcdef0123456789abcdef.jpg";

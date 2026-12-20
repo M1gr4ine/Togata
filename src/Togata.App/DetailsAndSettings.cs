@@ -11,6 +11,7 @@ public partial class MainWindow
 {
     private void ShowDrawer(string title)
     {
+        CancelBtRead();
         _detail=null;
         _delay.Stop();
         DrawerTitle.Text=title;
@@ -32,6 +33,7 @@ public partial class MainWindow
     {
         if (_detailsRequested && !_taking) AbortMatch();
         var visible=Shade.IsVisible;
+        CancelBtRead();
         _detail=null;
         Shade.Visibility=Visibility.Collapsed;
         CanvasScroll.IsEnabled=true;
@@ -73,7 +75,7 @@ public partial class MainWindow
         if (InPlayer || _leaving) return;
         film=_desk.Grades.Current(film);
         bool pending=film.Indexed && !noMatch && HasOnline;
-        if (pending && _verified?.Identity==film.Identity && _matching!=null && Environment.TickCount64-_matchStart<52000)
+        if (pending && shelfGrade==_matchGrade && _verified?.Identity==film.Identity && _matching!=null && Environment.TickCount64-_matchStart<52000)
         { film=_verified;pending=false; }
         double scroll=refresh?DrawerScroll.VerticalOffset:0;
         ShowDrawer("影片详情");
@@ -124,7 +126,7 @@ public partial class MainWindow
             var qualityBar=QualityBar(film,shelfGrade); qualityBar.Margin=new(0,16,0,6);
             DrawerBody.Children.Add(qualityBar);
             var note=Label(shelfGrade!=null
-                ? oneTime==null ? "此档暂不可用，请选择其他画质。" : $"本次播放 {pickedSize}，保留首选画质 {P.Quality.Title()}。"
+                ? pending ? "正在核对 "+shelfGrade.Value.Title()+" 线路…" : oneTime==null ? "此档暂不可用，请选择其他画质。" : $"本次播放 {pickedSize}，保留首选画质 {P.Quality.Title()}。"
                 : pending?"正在核对各线路画质…":QualityNote(P,film,ordered),"Small",true);
             note.Margin=new(2,0,0,1); DrawerBody.Children.Add(note);
         }
@@ -138,6 +140,8 @@ public partial class MainWindow
         if (alternate!=null) play.ToolTip=$"仅本次播放 {(oneTime==null?alternate.Quality:pickedSize)}，保留首选画质 {P.Quality.Title()}";
         play.IsEnabled=shelfGrade!=null ? oneTime!=null : ordered.Count!=0 || pending;
         actions.Children.Add(play);
+        if(film.Year>=2021 && film.Origin!=Origin.Personal)
+            actions.Children.Add(ActionButton("查 BT",()=>BtLibrary(film.Title+" "+film.Year),"Link"));
         var save=ActionButton(P.IsSaved(film)?"移出想看":"加入想看",()=> { ToggleSaved(film); Details(film,true,noMatch,shelfGrade); },"Secondary");
         save.Margin=new(10,0,0,0); actions.Children.Add(save);
         if(resume>0 && play.IsEnabled) actions.Children.Add(ActionButton(alternate==null?"从头播放":"从头播 "+(oneTime==null?alternate.Quality:pickedLabel),()=>Play(film,alternate,true,once:shelfGrade),"Link"));
@@ -182,7 +186,7 @@ public partial class MainWindow
             string cut=Catalog.SameCut(film.DurationSeconds,source.DurationSeconds)?"":"片长差异 · "+Display.Runtime(source.DurationSeconds);
             string sub=Display.Join(shelfGrade!=null ? source==oneTime?"本次播放":"" :
                 source==ordered[0] && (!P.QualityLocked||P.Quality.Matches(source))?"首选":"",cut,source.Format,Display.Size(source.Bytes),
-                source.Megabits>0?$"{source.Megabits:0.##} Mb/s":"",
+                source.RateLabel,source.TimelineLabel,
                 source.StartupMs>0?"探测 "+Display.Elapsed(source.StartupMs):"",
                 source.Width>0 && source.Height>0?$"{source.Width}×{source.Height}":"");
             text.Children.Add(Label(label));
@@ -226,7 +230,7 @@ public partial class MainWindow
                 },"Link"));
         }
         if (refresh) DrawerScroll.ScrollToVerticalOffset(scroll);
-        if (pending) Resolve(film,0,false,true,false);
+        if (pending) Resolve(film,0,false,true,false,once:shelfGrade);
         var picture=await _desk.Pictures.Get(film.Backdrop.Length>0?film.Backdrop:film.Poster,wide?980:324);
         if (picture!=null && _detail==film) art.Background=new ImageBrush(picture){ Stretch=Stretch.UniformToFill };
     }
@@ -255,7 +259,7 @@ public partial class MainWindow
         DrawerBody.Children.Add(Paragraph("继续后会删除本机的观看进度、留影时间标记和最近搜索。原始截图、想看、片单和电影文件都会保留。"));
         var row=new StackPanel { Orientation=Orientation.Horizontal };
         row.Children.Add(ActionButton("确认清空",()=>
-        { P.History.Clear(); P.Queries.Clear(); P.Frames.Clear(); _desk.Grades.Clear(); _desk.Finder.Reset(); _desk.Save(); HideDrawer(); RefreshAfterChange(); Toast("观看记录已清空"); },"Strong"));
+        { P.History.Clear(); P.Queries.Clear(); P.Frames.Clear(); StopGradeCheck(); _desk.ResetSamples(); _desk.Grades.Clear(); _desk.Finder.Reset(); _desk.Save(); HideDrawer(); RefreshAfterChange(); Toast("观看记录已清空"); },"Strong"));
         row.Children.Add(ActionButton("取消",HideDrawer));
         DrawerBody.Children.Add(row);
     }
@@ -330,6 +334,8 @@ public partial class MainWindow
                 Toggle("自动选择字幕",P.ShowChineseSubtitles,v=>P.ShowChineseSubtitles=v));
             Entry("英文 CC 自动翻译","没有中文时，在本机把英文 SRT 或 VTT 翻成简体中文。保留原字幕可供切换。",
                 Toggle("英文 CC 自动翻译",P.TranslateCaptions,v=>P.TranslateCaptions=v));
+            Entry("缺字幕时启用 Whisper","开启自动选择字幕后生效。只听取本播放器的声音，在本机生成中文字幕。静音时暂停，听译会有几秒延迟。",
+                Toggle("缺字幕时启用 Whisper",P.AutoSpeech,v=>P.AutoSpeech=v));
             Entry("自动显示弹幕","有匹配版本时读取哔哩哔哩的公开弹幕。播放中按 D 开关。",
                 Toggle("自动显示弹幕",P.ShowComments,v=>P.ShowComments=v));
             Entry("弹幕来源与屏蔽词",P.CommentService.Length>0 ? "已配置兼容弹幕库。可在播放器中按片名搜索。" : "指定 B 站视频、导入文件，或接入自己的弹幕库。",ActionButton("管理",CommentSettings,"Link"));
@@ -358,7 +364,7 @@ public partial class MainWindow
         if(_preference==2)
         {
             Entry("记住观看进度","同时记住最近搜索，以及按 S 留下的画面时刻。关闭后仍可手动保存截图。",
-                Toggle("记住观看进度",P.Remember,on=>{P.Remember=on;if(!on){_desk.Grades.Clear();_desk.Finder.Reset();}}));
+                Toggle("记住观看进度",P.Remember,on=>{P.Remember=on;if(!on){StopGradeCheck();_desk.ResetSamples();_desk.Grades.Clear();_desk.Finder.Reset();}}));
             Entry("观看与搜索记录","清空记录不会删除原始图片或电影文件。",ActionButton("清空记录",ConfirmClear,"Link"));
             Entry("我的留影","点一张图就能重看对应片段，最多保留 500 个时间标记。",ActionButton("查看留影",()=>ShowFrames(),"Link"));
             var clear=new Button {Content="清理缓存",Style=(Style)FindResource("Link")};
@@ -423,7 +429,7 @@ public partial class MainWindow
         {
             if(name.Text.Trim().Length is 0 or >50 || !Imports.IsEndpoint(url.Text.Trim())) { err.Text="请填写名称和公开 HTTPS 接口。";return; }
             var rule=new SourceRule(name.Text.Trim(),url.Text.Trim());
-            if(P.Custom.Concat(_desk.DefaultRules).Any(x=>x.Id==rule.Id)){err.Text="这个接口已经存在。";return;}
+            if(_desk.AllRules.Any(x=>x.Id==rule.Id)){err.Text="这个接口已经存在。";return;}
             if(P.Custom.Count+_desk.DefaultRules.Count>=40){err.Text="片源已达到 40 个，请先移除不使用的片源。";return;}
             P.Custom.Add(rule); ApplySources((P.SelectedSites??[]).Append(rule.Id),P.SearchArchive); Toast("已添加片源");
         },"Strong"));
@@ -443,7 +449,7 @@ public partial class MainWindow
             if(new FileInfo(picker.FileName).Length>4_000_000) throw new InvalidDataException("文件超过 4 MB。");
             string data=File.ReadAllText(picker.FileName,Encoding.UTF8);
             if(!sourceList){ AddImports(Imports.Playlist(data)); return; }
-            var existing=P.Custom.Concat(_desk.DefaultRules).Select(x=>x.Id).ToHashSet();
+            var existing=_desk.AllRules.Select(x=>x.Id).ToHashSet();
             var rules=Imports.Rules(data).Where(x=>!existing.Contains(x.Id)).Take(Math.Max(0,40-existing.Count)).ToList();
             if(rules.Count==0) {Toast("未找到可新增的 HTTPS 片源。");return;}
             ShowDrawer("确认导入片源");

@@ -6,7 +6,7 @@ namespace Togata.App;
 
 // Exercise the actual player selection logic, with a controlled async master
 // response and a record of playback requests. No native player or WPF window.
-internal static class App { public static void Log(string _) { } }
+internal static class App { public static bool BackgroundCheck; public static void Log(string _) { } }
 
 public partial class PlayerPane
 {
@@ -14,11 +14,12 @@ public partial class PlayerPane
     {
         public Desk Hls => this;
         public readonly TaskCompletionSource<MovieSource> Probe = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public async Task<(int Width,int Height,double DurationSeconds,int LatencyMs,bool Measured,int[] AvailableTiers,int[] MeasuredTiers,string MasterRevision)>
+        public async Task<(int Width,int Height,double DurationSeconds,int LatencyMs,bool Measured,int[] AvailableTiers,int[] MeasuredTiers,string MasterRevision,string Codec,int Discontinuities,int OpeningKbps)>
             CheckAsync(string url,int height,CancellationToken token)
         {
             var result=await Probe.Task.WaitAsync(token);
-            return (result.Width,result.Height,result.DurationSeconds,result.StartupMs,result.Measured,result.AvailableTiers,result.MeasuredTiers,result.MasterRevision);
+            return (result.Width,result.Height,result.DurationSeconds,result.StartupMs,result.Measured,result.AvailableTiers,result.MeasuredTiers,result.MasterRevision,
+                result.Codec,result.Discontinuities,result.OpeningKbps);
         }
         public List<MovieSource> Sources(Film movie,QualityMode mode)=>MovieSource.RankFor(movie.Sources,mode).ToList();
     }

@@ -12,13 +12,26 @@ void Check(bool condition, string label)
     passed++;
 }
 
+if(args is ["--bt-scan"])
+{
+    await BtChecks.Scan(Path.GetFullPath("content"));
+    return;
+}
+if(args is ["--bt-directory"])
+{
+    await BtChecks.Run(Path.GetFullPath("content"),Check,true);
+    return;
+}
 await Mp4Checks.Run(Check);
 await QualityChecks.Run(Check);
 GradeFilterChecks.Run(Check);
 await SiteChecks.Run(Check);
 await Togata.App.PlayerPane.RunQualityChecks(Check);
+Togata.App.MainWindow.CheckFullscreen(Check);
 var folder = Path.GetFullPath("content");
 var list = Catalog.Load(folder);
+StationChecks.Run(folder,list,Check);
+await BtChecks.Run(folder,Check,false);
 foreach(var (label,count) in new[]{("4K",78),("2K",27),("1080p",224),("720p",16)})
 {
     var mode=QualityPolicy.ShelfGrade(label)!.Value;
@@ -36,13 +49,18 @@ Console.WriteLine($"featured={features.Count} studio/classics={list.Count} rules
 Check(features.Count>=1500 && features.All(f=>f.Indexed && f.Sources.Length==0 && f.Year>0 && f.Poster.Length>0),
     "featured catalogue is metadata only");
 Check(features.GroupBy(f=>f.Identity).All(g=>g.Count()==1) && features.GroupBy(f=>f.Id).All(g=>g.Count()==1),"unique catalogue identities");
-Check(rules.Count==10 && rules.All(r=>r.Url.StartsWith("https://") && r.Id==Links.Hash(r.Url)),"ten HTTPS rules");
+Check(rules.Count==11 && rules.All(r=>r.Url.StartsWith("https://") && r.Id==Links.Hash(r.Url)) &&
+    rules.Single(r=>r.FeatureOnly).Name=="芒果资源","eleven HTTPS rules including feature-length station");
 var sites=SiteIndex.Load(folder,rules);
+Check(rules.Where(r=>r.Recommended).Select(r=>r.Name).SequenceEqual(["非凡资源","魔都资源","索尼资源","闪电资源","鸭鸭资源","芒果资源"]),
+    "recommended selection covers three live search providers and all three directories");
 var directory=sites.Browse(rules,features);
-Check(rules.Count(r=>r.DirectoryOnly)==3 && rules.Where(r=>r.DirectoryOnly).Select(sites.Count).SequenceEqual([635,139,216])
-    && directory.Count==638 && directory.All(f=>f.Indexed && f.Sources.Length==0),"complete normalized offline search index, no stored media links");
-Check(directory.Count(f=>f.Poster.Length>0)==636 && directory.Single(f=>f.Title=="星际穿越" && f.Year==2014).Poster.Length>0 &&
+Check(rules.Count(r=>r.DirectoryOnly)==3 && rules.Where(r=>r.DirectoryOnly).Select(sites.Count).SequenceEqual([4752,3067,2713])
+    && directory.Count==10180 && directory.All(f=>f.Indexed && f.Sources.Length==0),"complete normalized offline search index, no stored media links");
+Check(directory.Count(f=>f.Poster.Length>0)==10098 && directory.Single(f=>f.Title=="星际穿越" && f.Year==2014).Poster.Length>0 &&
     directory.Select(f=>f.Identity).Distinct().Count()==directory.Count,"local cover matches by exact title and year");
+Check(directory.Count(f=>f.Year>=2024)==4605 && directory.Concat(features).DistinctBy(f=>f.Identity).Count()==11149,
+    "count recent titles and the union with featured movies by normalized name and year");
 var stationFilms=Catalog.ReadNasa(folder);
 Check(stationFilms.Count==28 && stationFilms.SelectMany(f=>f.Sources).Count()==51 &&
     stationFilms.All(f=>f.Poster.Length>0 && f.Sources.Any(s=>s.Rank==2160) && f.Sources.All(s=>s.Provider==Catalog.Nasa.Id && Catalog.AllowsCache(s))

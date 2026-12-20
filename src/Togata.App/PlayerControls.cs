@@ -30,6 +30,7 @@ public partial class PlayerPane
         set
         {
             _full=value;
+            UpdateWindowButton();
             Reveal();
             ExpandMark.Visibility=_full?Visibility.Collapsed:Visibility.Visible;
             ShrinkMark.Visibility=_full?Visibility.Visible:Visibility.Collapsed;
@@ -75,10 +76,10 @@ public partial class PlayerPane
 
     private void UpdateWindowButton()
     {
-        bool max=_owner.WindowState==WindowState.Maximized;
+        bool max=Full || _owner.WindowState==WindowState.Maximized;
         MaxMark.Visibility=max?Visibility.Collapsed:Visibility.Visible;
         RestoreMark.Visibility=max?Visibility.Visible:Visibility.Collapsed;
-        string action=max?"还原":"最大化";
+        string action=Full?"退出全屏":max?"还原":"最大化";
         Maximize.ToolTip=action;
         AutomationProperties.SetName(Maximize,action);
     }
@@ -141,16 +142,18 @@ public partial class PlayerPane
     private void RefreshHeart()
     {
         if (_movie==null) return;
+        Heart.IsEnabled=!_movie.Id.StartsWith("bt:",StringComparison.Ordinal);
         bool saved=P.IsSaved(_movie);
         HeartMark.Fill=saved ? (Brush)FindResource("Accent") : null;
         Heart.Foreground=(Brush)FindResource(saved?"Accent":"Bright");
-        string action=saved?"移出想看":"加入想看";
+        string action=!Heart.IsEnabled?"临时 BT 播放不加入想看":saved?"移出想看":"加入想看";
         Heart.ToolTip=action;
         AutomationProperties.SetName(Heart,action);
     }
     private void HeartClick(object sender,RoutedEventArgs e)
     {
         if (_movie==null) return;
+        if(_movie.Id.StartsWith("bt:",StringComparison.Ordinal))return;
         bool added=P.Toggle(_movie);
         _desk.Save();
         RefreshHeart();
@@ -300,6 +303,7 @@ public partial class PlayerPane
         if (_playing && _scrub.Take(duration,SeekNow) is { } request)
         {
             _stall=0;
+            PauseSpeech();
             _engine!.Seek(request.Target,exact:true);
             _resume=request.Target;
             pending=request;
@@ -541,7 +545,7 @@ public partial class PlayerPane
             string metric=s.StartupMs>0 ? Display.Elapsed(s.StartupMs) : "";
             string cut=SameEdition(s)?"":"从头播放 · "+Display.Runtime(s.DurationSeconds);
             Option(Display.Join(s.KnownSize?s.Quality:"",s.Label.Length==0?"视频源":s.Label),()=>ManualLine(s),
-                active,Display.Join(size,s.Format,s.Megabits>0?$"{s.Megabits:0.##} Mb/s":"",cut,metric));
+                active,Display.Join(size,s.Format,s.RateLabel,s.TimelineLabel,cut,metric));
         }
         if (_movie.Sources.Any(s=>s.StartupMs>0)) Caption("时间为探测耗时。切换到片长差异较大的版本会从头播放。");
     }
@@ -562,15 +566,16 @@ public partial class PlayerPane
     {
         if (_movie==null || !Menu("字幕",SubButton)) return;
         var tracks=_state.Tracks.Where(t=>t.Type=="sub").ToArray();
-        Option("关闭字幕",()=>ChooseCaptionTrack(null),!tracks.Any(t=>t.IsSelected));
+        Option("关闭字幕",()=>ChooseCaptionTrack(null),_speechMode==null && !tracks.Any(t=>t.IsSelected));
         TranslationMenu();
+        SpeechMenu();
         foreach(var sub in AvailableCaptions())
             Option(sub.Label,()=>ChooseCaptionFile(sub),tracks.Any(t=>t.IsSelected && _loadedSubs.GetValueOrDefault(sub.Url)==t.Id));
         foreach(var t in tracks.Where(t=>!_loadedSubs.ContainsValue(t.Id)))
             Option(TrackTitle(t),()=>ChooseCaptionTrack(t),t.IsSelected);
         Option("打开字幕文件…",PickSubtitle);
         if (tracks.Length==0 && !AvailableCaptions().Any())
-            Caption("没有可选字幕轨。画面里压制的文字无法单独开关。");
+            Caption("未找到独立字幕轨。压在画面里的文字无法关闭。");
         if (tracks.Length>0 || AvailableCaptions().Any()) TimeAdjustment(false);
     }
     private void PickSubtitle()

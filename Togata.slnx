@@ -5,6 +5,8 @@
     <Project Path="src/Togata.Playback/Togata.Playback.csproj" />
     <Project Path="src/Togata.Providers/Togata.Providers.csproj" />
     <Project Path="src/Togata.Translation/Togata.Translation.csproj" />
+    <Project Path="src/Togata.Torrent/Togata.Torrent.csproj" />
+    <Project Path="src/Togata.Speech/Togata.Speech.csproj" />
     <Project Path="src/Togata.Streaming/Togata.Streaming.csproj" />
   </Folder>
   <Folder Name="/tests/">
@@ -22,6 +24,8 @@
     <Project Path="tests/Togata.Specs/Togata.Specs.csproj" />
     <Project Path="tests/Togata.Streaming.Bench/Togata.Streaming.Bench.csproj" />
     <Project Path="tests/Togata.Translation.Specs/Togata.Translation.Specs.csproj" />
+    <Project Path="tests/Togata.Torrent.Specs/Togata.Torrent.Specs.csproj" />
+    <Project Path="tests/Togata.Speech.Specs/Togata.Speech.Specs.csproj" />
     <Project Path="tests/Togata.Streaming.Specs/Togata.Streaming.Specs.csproj" />
   </Folder>
   <Folder Name="/tools/">

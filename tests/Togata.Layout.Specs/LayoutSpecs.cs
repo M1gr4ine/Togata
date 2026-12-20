@@ -136,7 +136,7 @@ public partial class MainWindow
             ["noWindow"] = Application.Current.Windows.Count == 0 && PresentationSource.FromVisual(this) == null,
             ["theme"] = Look == look && Material == (SearchBox.Visibility == Visibility.Visible),
             ["logo"] = AvatarBack.Child is Image { Source: BitmapSource { PixelWidth: > 0 } },
-            ["hero"] = HeroMovie.Id == "charge" && HeroTitle.Text == "充能" && HeroQuality.Text == "4K / 1080p / 720p" &&
+            ["hero"] = HeroMovie.Id == "archive:charade_202604" && HeroTitle.Text == "谜中谜" && HeroQuality.Text == "4K / 480p" &&
                 HeroImage.Source is BitmapSource { PixelWidth: > 0 } && HeroDots.Children.Count == 5,
             ["title"] = titleWidth > 0 && titleWidth <= HeroTitle.ActualWidth + 1 &&
                 new Rect(size).Contains(Bounds(HeroTitle)) && runs.All(r => !r.GlyphIndices.Contains((ushort)0)),
@@ -156,10 +156,12 @@ public partial class MainWindow
             new(){Width=1920,Height=1080,Measured=true},
             new(){Width=1280,Height=720,Measured=true}] };
         film=MovieDesk.WithKeys(film);
-        var studio=_desk.Films.ToArray();
+        var classics=_desk.Films.ToArray();
         var tiers=JsonSerializer.Deserialize<Film[]>(File.ReadAllBytes(Path.Combine(App.ContentPath,"tiers.json")),
             JsonSerializerOptions.Web) ?? [];
-        if(tiers.Any(f=>f.Sources.Any(s=>s.Url.Length!=0))) throw new InvalidDataException("Unexpected address");
+        if(tiers.Any(f=>!f.Id.StartsWith("fixture-") || f.Sources.Any(s=>s.Url.Length!=0)))
+            throw new InvalidDataException("Unexpected anonymous tier data");
+        tiers=tiers.Select(MovieDesk.WithKeys).ToArray();
         _desk.Films.Clear();
         _desk.Films.AddRange(tiers);
         ShowQuality();
@@ -172,8 +174,8 @@ public partial class MainWindow
         checks["pickerCounts"]=buttons.Select(b=>b.Content as string).SequenceEqual(
             QualityPolicy.Choices.Where(q=>q!=QualityMode.Highest).Select(q=>
             {
-                int n=tiers.Count(f=>f.Sources.Any(s=>s.Width>0 && s.Height>0 && s.Rank==q.Target() &&
-                    Catalog.SameCut(f.DurationSeconds,s.DurationSeconds)));
+                int n=tiers.Where(f=>f.DurationSeconds is <=0 or >=900 && f.Sources.Any(s=>s.Width>0 && s.Height>0 &&
+                    s.Rank==q.Target() && Catalog.SameCut(f.DurationSeconds,s.DurationSeconds))).DistinctBy(f=>f.Id).Count();
                 return $"{q.Title()}   ·   {n} 部";
             }));
         checks["pickerButtons"]=rows.Count==5 && buttons.Count==4 && actions.All(b=>
@@ -211,14 +213,45 @@ public partial class MainWindow
         using(var file=File.Open(Path.Combine(output,look+"-picker.png"),FileMode.CreateNew,FileAccess.Write))
             pickerPng.Save(file);
         var pickerButtons=actions.Select(b=>new { name=AutomationProperties.GetName(b), bounds=Bounds(b).ToString() }).ToArray();
+        checks["shortFilter"]=tiers.Any(f=>f.DurationSeconds is >0 and <900) &&
+            _desk.PublicFilms.All(f=>f.DurationSeconds is <=0 or >=900) &&
+            BrowseMovies.Count()==tiers.Count(f=>f.DurationSeconds is <=0 or >=900);
+        var example=new Film {Id="fixture-probe",Title="离线样片",Year=2023,DurationSeconds=5000,
+            Origin=Origin.Community,Sources=[new(){Url="fixture-only",Width=3840,Height=1608,DurationSeconds=5000,
+                Measured=true,Verified=true}]};
+        int before=GradeMovies(QualityMode.Uhd).Count;
+        _desk.Samples.Add(example,example.Sources);
+        _desk.Samples.Add(example,example.Sources);
+        _scanNote="已检查 2 个样本，核实 1 部";
+        UpdateGradeCounts();Layout();
+        var sample=_desk.Samples.Cards.Single();
+        var indexed=new FilmTile(this,_desk,sample,true,QualityMode.Uhd);
+        indexed.SelectPoster();
+        checks["sampleCount"]=sample.Indexed && sample.Sources.Length==0 && _chosen==null &&
+            _once==QualityMode.Uhd && indexed.Badge=="4K" && indexed.Marked==2160 &&
+            _gradeStatus?.Text==_scanNote && _gradeStatus.Visibility==Visibility.Visible &&
+            GradeMovies(QualityMode.Uhd).Count==before+1 &&
+            buttons.Any(b=>AutomationProperties.GetName(b)==$"浏览 4K 片单，{before+1} 部");
+        _desk.Samples.Reset([],[],[]);_scanNote="";UpdateGradeCounts();
+        checks["sampleCleared"]=_gradeStatus?.Visibility==Visibility.Collapsed &&
+            buttons.Any(b=>AutomationProperties.GetName(b)==$"浏览 4K 片单，{before} 部");
         ChooseSources();
         Layout();
-        var choices=DrawerBody.Children.OfType<Button>().ToArray();
+        var choices=DrawerBody.Children.OfType<Button>().Where(b=>b.Content is DockPanel).ToArray();
+        var links=DrawerBody.Children.OfType<Button>().Where(b=>b.Content is string).ToArray();
         var presets=DrawerBody.Children.OfType<StackPanel>().Single().Children.OfType<Button>().ToArray();
+        Button Preset(string text)=>presets.Single(b=>Equals(b.Content,text));
         var apply=((StackPanel)DrawerActions.Content).Children.OfType<Button>().Single();
         static void Press(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        checks["firstPick"]=choices.Length==12 && P.SelectedSites==null &&
-            choices.Where(b=>AutomationProperties.GetName(b).EndsWith("已选")).SequenceEqual([choices[0],choices[1],choices[7]]);
+        var recommended=_desk.DefaultRules.Where(r=>r.Recommended && (!r.DirectoryOnly||_desk.Count(r)>0)).ToArray();
+        var foreign=_desk.ForeignRules.ToArray();
+        checks["firstPick"]=choices.Length==_desk.AllRules.Count()+1 && P.SelectedSites==null &&
+            recommended.Length==6 && choices.Where(b=>AutomationProperties.GetName(b).EndsWith("已选"))
+                .Select(AutomationProperties.GetName).SequenceEqual(recommended.Select(r=>r.Name+"，已选"));
+        checks["foreign"]=foreign.Length==3 && foreign.All(r=>choices.Any(b=>AutomationProperties.GetName(b)==r.Name+"，未选" &&
+            b.ToolTip?.ToString()?.Contains($"{_desk.Count(r)} 部")==true)) &&
+            presets.Length==4 && presets.All(b=>Bounds(b).Right<=Bounds(Drawer).Right) &&
+            DrawerBody.Children.OfType<TextBlock>().Any(t=>t.Text=="外网");
         checks["fixedAction"]=apply.ActualHeight>=44 && Bounds(apply).Bottom<=height && Bounds(apply).Top>=Bounds(DrawerScroll).Bottom &&
             choices.All(b=>b.ActualHeight>=48 && b.ActualWidth>=260 && Bounds(b).Right<=Bounds(Drawer).Right);
         void SaveStations(string suffix)
@@ -235,6 +268,9 @@ public partial class MainWindow
         DrawerScroll.ScrollToBottom();Layout();Layout();
         checks["siteScroll"]=DrawerScroll.VerticalOffset>0 && Bounds(choices[^1]).Bottom<=Bounds(DrawerScroll).Bottom+1 &&
             Bounds(choices[^1]).Top>=Bounds(DrawerScroll).Top && Bounds(apply)==actionBox;
+        foreach(var link in links) Press(link);
+        checks["externalLinks"]=links.Length==2 && _linkPresses==2 && P.SelectedSites==null &&
+            links.All(b=>Bounds(DrawerScroll).Contains(Bounds(b)) && b.Content.ToString()!.EndsWith("↗"));
         SaveStations("-sites-end");
         var line=(DockPanel)choices[0].Content;
         var titleBlock=(TextBlock)((StackPanel)line.Children[1]).Children[0];
@@ -242,20 +278,22 @@ public partial class MainWindow
         DrawerScroll.ScrollToTop();Layout();Layout();
         checks["longStation"]=titleBlock.TextTrimming==TextTrimming.CharacterEllipsis &&
             Bounds(titleBlock).Right<Bounds((FrameworkElement)line.Children[0]).Left && Bounds(apply)==actionBox;
-        Press(presets[1]);Press(apply);
-        checks["selectAll"]=P.SelectedSites is {Count:11} && P.SearchArchive;
-        Press(presets[2]);Press(apply);
+        Press(Preset("加上外网"));Press(Preset("加上外网"));Press(apply);
+        checks["addForeign"]=P.SelectedSites?.SetEquals(recommended.Concat(foreign).Select(r=>r.Id))==true && !P.SearchArchive;
+        Press(Preset("全选"));Press(apply);
+        checks["selectAll"]=P.SelectedSites?.SetEquals(_desk.AllRules.Select(r=>r.Id))==true && P.SearchArchive;
+        Press(Preset("清空"));Press(apply);
         checks["offlineOnly"]=P.SelectedSites is {Count:0} && !P.SearchArchive && !P.Online;
-        Press(presets[0]);Press(choices[0]);Press(choices[10]);Press(apply);
+        Press(Preset("推荐"));Press(choices[0]);Press(choices[^1]);Press(apply);
         checks["siteCommit"]=P.SearchArchive && P.EnabledRules(_desk.DefaultRules)
-            .SequenceEqual([_desk.DefaultRules[1],_desk.DefaultRules[7]]);
+            .SequenceEqual(recommended.Skip(1));
         ChooseSources();Layout();
         checks["siteReopen"]=DrawerTitle.Text=="选择片源" && DrawerBody.Children.OfType<Button>()
-            .Count(b=>AutomationProperties.GetName(b).EndsWith("已选"))==3;
+            .Count(b=>AutomationProperties.GetName(b).EndsWith("已选"))==recommended.Length;
         Shade.Visibility=Visibility.Collapsed;
         _desk.Films.Clear();
-        _desk.Films.AddRange(studio);
-        var all=tiers.Select(MovieDesk.WithKeys).ToArray();
+        _desk.Films.AddRange(classics);
+        var all=tiers.Where(Catalog.Browseable).ToArray();
         var counts=new Dictionary<string,int>();
         P.Quality=QualityMode.Hd;
         P.QualityPicked=false;
@@ -305,7 +343,7 @@ public partial class MainWindow
         Layout();ArrangeCover();Layout();ClipCover(null,null);Layout();
         var visibleTiles=_shelves.SelectMany(row=>row.Panel.Children.OfType<FilmTile>()).ToArray();
         checks["gradeHome"]=_focus.Count>0 && _focus.All(f=>f.Sources.Any(s=>s.Rank==2160)) &&
-            HeroQuality.Highlight==2160 && HeroQuality.Text=="4K / 1080p / 720p" &&
+            HeroQuality.Highlight==2160 && HeroQuality.Text=="4K / 480p" &&
             visibleTiles.Length>=4 && visibleTiles.All(t=>t.Marked==2160 && t.Movie.Sources.Any(s=>s.Rank==2160) &&
                 t.LabelsFit() && t.Badge.StartsWith("4K / "));
         checks["heroGradeLocation"]=Bounds(HeroFrame).Contains(Bounds(HeroQuality)) &&

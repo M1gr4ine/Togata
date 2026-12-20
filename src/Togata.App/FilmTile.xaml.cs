@@ -122,8 +122,9 @@ public partial class FilmTile : UserControl
 
     private void PlayClick(object sender, RoutedEventArgs e)
     {
+        if(ShelfGrade!=null && Movie.Indexed) { _owner.Play(Movie,once:ShelfGrade); return; }
         if(ShelfGrade!=null && _oneTime==null) { _owner.Details(Movie); return; }
-        _owner.Play(Movie,_oneTime);
+        _owner.Play(Movie,_oneTime,once:ShelfGrade);
     }
     private void InfoClick(object sender, RoutedEventArgs e) => _owner.Details(Movie,shelfGrade:ShelfGrade);
     private void RightClick(object sender, MouseButtonEventArgs e) { e.Handled = true; _owner.Details(Movie,shelfGrade:ShelfGrade); }

@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using System.Windows.Automation;
 using System.Windows.Media.Animation;
-using System.Windows.Shell;
 using Microsoft.Win32;
 
 namespace Togata.App;
@@ -27,7 +26,6 @@ public partial class MainWindow : Window
     private bool _changing, _started, _leaving, _canClose, _full, _queryBusy;
     private string _filter = "全部";
     private int _searchCount, _searchDone;
-    private WindowState _beforeFull;
     private CancellationTokenSource? _find;
     private Film? _detail;
     private long _lastHover;
@@ -40,6 +38,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        LocationChanged+=(_,_)=>{ if (_full && WindowState==WindowState.Normal) QueueFullscreenFit(); };
         if (App.BackgroundCheck)
         {
             ShowActivated=false;
@@ -93,6 +92,7 @@ public partial class MainWindow : Window
     private void WindowReady(object? sender, EventArgs e)
     {
         if (App.BackgroundCheck) ProtectTestWindow();
+        else HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(FullscreenDisplayChanged);
         try
         {
             int yes = 1;
@@ -232,7 +232,7 @@ public partial class MainWindow : Window
         _focus.Clear();
         if (P.QualityLocked)
         {
-            _focus.AddRange(Filtered(RecentGrades.Concat(_desk.Films).Concat(P.Imports))
+            _focus.AddRange(Filtered(GradeMovies(P.Quality).Concat(P.Imports)).Where(f=>f.Id is not ("recent:world-dominion" or "recent:ia-emesis-blue"))
                 .OrderByDescending(f=>f.Backdrop.Length>0).ThenByDescending(f=>f.HasAudio)
                 .ThenByDescending(f=>f.Subtitles.Length>0).DistinctBy(f=>f.Identity).Take(5));
             _heroIndex=Math.Max(0,_focus.FindIndex(x=>x.Id==old));
@@ -243,12 +243,12 @@ public partial class MainWindow : Window
             foreach(var t in new[]{"流浪地球2","星际穿越","花样年华","千与千寻"})
                 if (_desk.Features.FirstOrDefault(f=>f.Title==t && f.Backdrop.Length>0) is { } f) _focus.Add(f);
         }
-        foreach(var id in new[]{"charge","spring","singularity","sprite-fright","sintel"})
+        foreach(var f in _desk.ForeignFilms.Concat(_desk.PublicFilms.Where(f=>f.HasAudio && f.Subtitles.Length>0))
+                    .Concat(_desk.PublicFilms).Where(f=>f.Id is not ("recent:world-dominion" or "recent:ia-emesis-blue")).DistinctBy(f=>f.Identity))
         {
             if (_focus.Count>=5) break;
-            if (_desk.Films.Find(f=>f.Id==id) is { } t) _focus.Add(t);
+            if (_focus.All(x=>x.Identity!=f.Identity)) _focus.Add(f);
         }
-        if (_focus.Count==0 && _desk.Films.Count>0) _focus.Add(_desk.Films[0]);
         _heroIndex=Math.Max(0,_focus.FindIndex(x=>x.Id==old));
     }
 
@@ -317,10 +317,9 @@ public partial class MainWindow : Window
     {
         _shelves.Clear();
         Shelves.Children.Clear();
-        AddShelf("继续观看", P.History.Where(h=> h.Resume>0).Select(h=>h.Movie), true, ()=>Navigate(Page.History));
+        AddShelf("继续观看", P.History.Where(h=> h.Resume>0 && Catalog.Browseable(h.Movie)).Select(h=>h.Movie), true, ()=>Navigate(Page.History));
         if(P.QualityLocked) { GradeShelves(); return; }
-        var studio=_desk.Films.Where(f=>f.Origin==Origin.Studio).ToArray();
-        var classics=_desk.Films.Where(f=>f.Origin==Origin.Classics).ToArray();
+        var classics=_desk.PublicFilms.Where(f=>f.Origin==Origin.Classics).ToArray();
         if(HasFeatures)
         {
             var primary=_desk.Features.Where(f=>f.Id!=HeroMovie.Id).ToArray();
@@ -331,9 +330,9 @@ public partial class MainWindow : Window
                 ()=>{_channel="精选";_area="华语";_group="全部类型";_era="不限年代";_pageNumber=1;Navigate(Page.Library);});
         }
         if (HasDirectory) AddShelf("片源目录",_desk.DirectoryFilms,false,()=>ChooseChannel("片源目录"));
-        AddShelf("超高清放映",studio.Where(f=>f.Sources.Any(s=>s.Rank==2160)),true,()=>ShowCollection("4K"));
+        AddShelf("近年长片 · 4K / 2K",_desk.ForeignFilms.Where(Catalog.RecentMovie),false,()=>ChooseChannel("外网",kind:"近年长片"));
+        AddShelf("外网 · 电影与纪录片",_desk.ForeignFilms.Where(f=>!Catalog.RecentMovie(f)),false,()=>ChooseChannel("外网"));
         if (HasFeatures) AddShelf("动画长片",_desk.Features.Skip(10).Where(f=>f.Genres.Contains("动画")),false,()=>ChooseChannel("精选","动画"));
-        AddShelf("短片",studio.Where(f=>!f.Sources.Any(x=>x.Width>=3840)).Concat(studio.Where(f=>f.Id=="dailydweebs")),false,()=>ShowCollection("短片"));
         AddShelf("华语经典",classics.Where(f=>ChineseTitles.Contains(f.Title)),true,()=>ShowCollection("华语经典"));
         AddShelf("4K 经典电影",classics.Where(f=>f.Sources.Any(s=>s.Rank==2160)).OrderByDescending(f=>f.HasAudio && f.Subtitles.Length>0),true,()=>ShowCollection("4K"));
         AddShelf("2K 影厅",classics.Where(f=>f.Sources.Any(s=>s.Rank==1440)).OrderByDescending(f=>f.HasAudio && f.Subtitles.Length>0),true,()=>ShowCollection("2K"));
@@ -386,7 +385,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private IEnumerable<Film> BrowseMovies => _desk.Films.Concat(P.Imports);
+    private IEnumerable<Film> BrowseMovies => _desk.PublicFilms.Concat(P.Imports);
     private static readonly string[] ChineseTitles = ["马路天使","小城之春","铁扇公主","夜半歌声","十字街头","白毛女","大路","我这一辈子","渔光曲","恋爱与义务","红侠"];
     private void BuildList()
     {
@@ -523,6 +522,7 @@ public partial class MainWindow : Window
         MaxIcon.Kind=max?"restore":"max";
         MaxButton.ToolTip=max ? "还原" : "最大化";
         Root.Margin= max && !_full ? SystemParameters.WindowResizeBorderThickness : new Thickness(0);
+        if (_full && WindowState!=WindowState.Minimized) QueueFullscreenFit();
     }
     private void MinimizeClick(object sender, RoutedEventArgs e) => WindowState=WindowState.Minimized;
     private void MaximizeClick(object sender, RoutedEventArgs e) => ToggleMaximize();
@@ -532,29 +532,6 @@ public partial class MainWindow : Window
         if (_full) Fullscreen(false);
         else WindowState=WindowState==WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     }
-    internal void Fullscreen(bool full)
-    {
-        if (full==_full || App.BackgroundCheck) return;
-        _full=full;
-        if (full)
-        {
-            _beforeFull=WindowState;
-            WindowState=WindowState.Normal;
-            ResizeMode=ResizeMode.NoResize;
-            WindowChrome.GetWindowChrome(this).ResizeBorderThickness=new(0);
-            WindowState=WindowState.Maximized;
-        }
-        else
-        {
-            WindowState=WindowState.Normal;
-            ResizeMode=ResizeMode.CanResize;
-            WindowChrome.GetWindowChrome(this).ResizeBorderThickness=new(6);
-            WindowState=_beforeFull;
-        }
-        StateUpdated(null,EventArgs.Empty);
-        Player.Full=full;
-    }
-
     private void OnKey(object sender, KeyEventArgs e)
     {
         if (_leaving) return;
@@ -566,6 +543,7 @@ public partial class MainWindow : Window
         }
         if (InPlayer)
         {
+            if (e.Key==Key.Escape && e.IsRepeat) { e.Handled=true; return; }
             if (e.Key==Key.Escape && !Player.MenuOpen)
             {
                 if (_full) Fullscreen(false); else LeaveMovie();
@@ -594,6 +572,7 @@ public partial class MainWindow : Window
             OpenSearch();e.Handled=true;
         }
         else if(ctrl && e.Key==Key.R) { ShowDraw();e.Handled=true; }
+        else if(ctrl && e.Key==Key.B) { BtLibrary(); e.Handled=true; }
         else if(ctrl && e.Key==Key.O) { OpenPanel(); e.Handled=true; }
     }
 
@@ -603,6 +582,8 @@ public partial class MainWindow : Window
         e.Cancel=true;
         if (_leaving) return;
         _leaving=true;
+        StopGradeCheck();
+        if (_full) MarkFullscreen(new WindowInteropHelper(this).Handle,false);
         IsEnabled=false;
         StopSearch();
         AbortMatch(); StopCatalog(); _artworkTick.Stop();

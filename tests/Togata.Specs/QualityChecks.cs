@@ -20,6 +20,7 @@ internal static class QualityChecks
         Ranking(check);
         Playback(check);
         await Cache(check);
+        await FeatureDuration(check);
         await Resolve(check);
         await Cancellation(check);
     }
@@ -101,6 +102,13 @@ internal static class QualityChecks
         check(MovieSource.RankFor([lower, higher with { Codec = "AV1" }], QualityMode.Hd).First() == lower
             && MovieSource.RankFor([lower, higher with { BitDepth = 10 }], QualityMode.Hd).First() == lower,
             "do not compare bitrates across codecs or bit depths");
+        var choppy=higher with { Discontinuities=160, StartupMs=1, Width=1920, Height=1080 };
+        var clean=lower with { Discontinuities=4, StartupMs=900, Width=1920, Height=800 };
+        check(choppy.FrequentResets && !clean.FrequentResets &&
+            MovieSource.RankFor([choppy,clean],QualityMode.Hd).First()==clean &&
+            MovieSource.RankFor([choppy,clean with { Height=1080 }],QualityMode.Hd).First().Url==clean.Url &&
+            MovieSource.RankFor([choppy,small],QualityMode.Hd).First()==choppy,
+            "prefer a continuous timeline within a grade without hiding alternatives or downgrading");
     }
 
     private static void Playback(Action<bool, string> check)
@@ -146,6 +154,23 @@ internal static class QualityChecks
             "same-master switches require a closer duration match than alternate editions");
     }
 
+    private static async Task FeatureDuration(Action<bool,string> check)
+    {
+        using var client=new HttpClient(new Provider());
+        var lookup=new FilmSearch(client,(_,_,_)=>Task.FromResult(new CheckResult(1920,800,2987,31)));
+        foreach(var only in new[]{false,true})
+        {
+            var rule=Rule with {FeatureOnly=only};
+            var hits=new List<Film>();
+            await foreach(var e in lookup.SearchAsync("远山 2000",[rule],false))
+                if(e.Movie!=null) hits.Add(e.Movie);
+            check(hits.Count==(only?0:1),"feature minimum enforced on measured search results, including cached variants");
+            var direct=new List<Film>();
+            await foreach(var f in lookup.ResolveAsync(Seed with {DurationSeconds=0},[rule])) direct.Add(f);
+            check(direct.Count==(only?0:1),"feature minimum enforced on direct catalogue probes and fallback");
+        }
+    }
+
     private static async Task Cache(Action<bool, string> check)
     {
         var provider = new Provider();
@@ -159,7 +184,8 @@ internal static class QualityChecks
                 1440 => (2560, 1440), 720 => (1280, 536), _ => (3840, 1608)
             };
             return Task.FromResult(new CheckResult(width, height, 7200, 31, true, [2160, 1440, 720],
-                MeasuredTiers: [target==0 ? 2160 : target,720],MasterRevision:"first"));
+                MeasuredTiers: [target==0 ? 2160 : target,720],MasterRevision:"first",
+                Codec:"H.264",Discontinuities:160,OpeningKbps:1982));
         });
         async Task<MovieSource> Probe(int target) =>
             (await search.CheckCandidateAsync(Seed, Direct, default, target))!.Sources.Single();
@@ -167,6 +193,7 @@ internal static class QualityChecks
         {
             var source = await Probe(target);
             check(source.KnownSize && source.Verified && source.TargetHeight == target &&
+                source.Codec=="H.264" && source.FrequentResets && source.RateLabel.StartsWith("首段") && source.Megabits==0 &&
                 source.Rank == (target == 0 ? 2160 : target) && source.AvailableTiers.SequenceEqual([2160, 1440, 720]) &&
                 source.MeasuredTiers.SequenceEqual([target==0 ? 2160 : target,720]) && source.MasterRevision=="first",
                 $"HLS cached rendition retains target and alternatives {target}");

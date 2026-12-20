@@ -26,7 +26,9 @@
     <Content Include="$(Inputs)stations.json" Link="content/stations.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(Data)/fonts/SmileySans-Oblique.ttf;$(Data)/fonts/OFL.txt"
              Link="content/fonts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="$(Data)/images/*.jpg" Link="content/images/%(Filename)%(Extension)"
+    <ClassicStill Include="charade;metropolis;the-big-trail;mclintock;the-blue-angel;fear-and-desire;the-screaming-skull;the-great-rupert" />
+    <ClassicStill Include="spring-in-a-small-town;street-angel;princess-iron-fan;song-at-midnight;crossroads;this-life-of-mine;the-white-haired-girl;the-big-road" />
+    <Content Include="@(ClassicStill->'$(Data)/images/classics/%(Identity).jpg')" Link="content/images/classics/%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="PrepareLayoutFixture" BeforeTargets="PrepareForBuild">

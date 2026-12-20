@@ -161,6 +161,23 @@ def verify_builds(out, source, *, versioned=False, head=None):
     terms = {"licenses/Togata-MIT.txt": "LICENSE"}
     terms.update({n[15:]: n for n in source if n.startswith("native/win-x64/licenses/libmpv/") and n.endswith(".txt")})
     terms.update({n[15:]: n for n in source if n.startswith("native/win-x64/licenses/translation/") and n.endswith(".txt")})
+    speech = {n[15:]: n for n in source if n.startswith("native/win-x64/licenses/speech/") and n.endswith(".txt")}
+    check(len(speech) == 6 and "Whisper.net/1.9.6" in modules and "NAudio.Wasapi/3.4.0" in modules,
+          "Whisper or WASAPI notices or runtime missing")
+    terms.update(speech)
+    audio = {
+        "speech/ggml-small-q5_1.bin": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+        "runtimes/win-x64/ggml-base-whisper.dll": "B98E1F869D020146A5135265133E82CFCF12C651E414349A72B95496CB3A1E78",
+        "runtimes/win-x64/ggml-cpu-whisper.dll": "ED7D9DB2D2759BAF364E7727D29B0900786665F7EB2F290DFB4BC85FA2944616",
+        "runtimes/win-x64/ggml-whisper.dll": "036C54A30F328AE56E8101D407E505616E4F4EDEB27B908601BD04F8A28D6A99",
+        "runtimes/win-x64/whisper.dll": "0058BC8ADAEDFE007AB91BC9900AB62630B5C3B6ED278331EE80E02396A2B388",
+    }
+    for name, expected_hash in audio.items():
+        check(name in win and sha256(win[name]).lower() == expected_hash.lower(), f"Incorrect speech file {name}")
+        required.add(name)
+    torrent = {f"licenses/torrent/{Path(n).name}": n for n in source if re.fullmatch(r"src/Togata\.Torrent/LICENSE\.[^/]+\.txt", n)}
+    check(len(torrent) == 3 and "MonoTorrent/3.0.2" in modules, "Missing MonoTorrent notices or runtime")
+    terms.update(torrent)
     terms["licenses/translation/translation-assets.json"] = "tools/translation-assets.json"
     terms["translation/enzh/config.txt"] = "tools/translation-config.txt"
     models = json.loads(source["tools/translation-assets.json"])

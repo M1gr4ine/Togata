@@ -21,11 +21,11 @@ public partial class MainWindow
         heading.Margin=new(0,4,0,9);
         DrawerBody.Children.Add(heading);
         var line=new WrapPanel {Margin=new(-9,0,0,17)};
-        foreach(var (minutes,text) in new[]{(5,"5 分钟"),(15,"15 分钟"),(90,"90 分钟"),(120,"两小时"),(0,"都行")})
+        foreach(var (minutes,text) in new[]{(30,"30 分钟"),(60,"60 分钟"),(90,"90 分钟"),(120,"两小时"),(0,"都行")})
             line.Children.Add(TextTab(text,()=>{_slot=minutes;_dealt.Clear();Roll();},_slot==minutes));
         DrawerBody.Children.Add(line);
         bool online=HasOnline;
-        var options=Filtered(_desk.Films.Concat(P.Watchlist.Where(f=>f.Indexed?online:_desk.Sources(f).Count>0))
+        var options=Filtered(_desk.PublicFilms.Concat(P.Watchlist.Where(Catalog.Browseable).Where(f=>f.Indexed?online:_desk.Sources(f).Count>0))
             .Concat(HasFeatures?_desk.Features:[]).Concat(RecentGrades)).DistinctBy(movie=>movie.Identity).ToList();
         var f=Showtime.Pick(options,P,_slot,_dealt,Random.Shared);
         if(f==null)

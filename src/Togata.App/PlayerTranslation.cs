@@ -58,6 +58,7 @@ public partial class PlayerPane
     private void ChooseTranslation(Subtitle source)
     {
         if (!_playing || !CanTranslate(source)) return;
+        CancelSpeechChoice();
         StopTranslating(false);
         _manualTrack=null; _manualTrackSource=null;
         _manualCaption=source;

@@ -24,9 +24,10 @@ public partial class MainWindow
         ListSubtitle.Text=P.Remember && P.Queries.Count>0?"最近的搜索和精选影片":"可在片名后加上年份，区分不同版本的同名电影。";
         foreach(var q in P.Queries.Take(6)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
         ListActions.Children.Add(SourcesButton());
+        ListActions.Children.Add(ActionButton("BT 大片",()=>BtLibrary(_query),"Link"));
         ListActions.Children.Add(ActionButton("打开文件或链接",OpenPanel,"Link"));
         var featured=P.QualityLocked ? Filtered(RecentGrades.Concat(BrowseMovies)).DistinctBy(f=>f.Identity).Take(12) :
-            HasFeatures?_desk.Features.Take(12):_desk.Films.Take(10);
+            HasFeatures?_desk.Features.Take(12):_desk.PublicFilms.Take(10);
         if(P.QualityLocked) ListSubtitle.Text=$"只看 {P.Quality.Title()}   ·   输入片名可核对已选片源。";
         RenderMovies(featured.ToList(),false);
     }
@@ -115,6 +116,7 @@ public partial class MainWindow
         ListTitle.Text="“"+text+"”";
         ListActions.Children.Add(ActionButton("重新搜索",()=>{ _desk.Grades.Clear(); _desk.Finder.Reset(); Submit(text); },"Link"));
         ListActions.Children.Add(SourcesButton());
+        ListActions.Children.Add(ActionButton("BT 大片",()=>BtLibrary(_query),"Link"));
         foreach(var q in P.Queries.Where(x=>x!=text).Take(5)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
         if (_queryBusy)
         {
@@ -170,8 +172,13 @@ public partial class MainWindow
     private void RenderResults(string? updated=null)
     {
         var merged=Catalog.Merge(_results.Select(_desk.Grades.Current),_query);
-        if(updated!=null && merged.FirstOrDefault(f=>f.Identity==updated) is { } film) _desk.Grades.Remember(film);
-        var sorted=Filtered(merged).ToList();
+        if(updated!=null && merged.FirstOrDefault(f=>f.Identity==updated) is { } film)
+        {
+            _desk.Grades.Remember(film);
+            if(P.Remember) _desk.Samples.Add(film,_desk.Eligible(film));
+            UpdateGradeCounts();
+        }
+        var sorted=Filtered(merged.Where(Catalog.Browseable)).ToList();
         RenderMovies(sorted,_queryBusy);
         UpdateCount();
         if (InPlayer) { Player.MergeAvailable(merged); return; }
@@ -201,6 +208,7 @@ public partial class MainWindow
     {
         try
         {
+            if(BtDirectory.LooksLikeInput(source)){OpenBt(source);return;}
             if (!Links.Web(source,out _) && !Path.IsPathRooted(source) && !source.Contains(':'))
                 source=Path.GetFullPath(source);
             if (!Links.Web(source,out _) && !Links.IsMovieFile(source)) throw new InvalidDataException("请使用电影文件或 HTTP(S) 视频直链。");
@@ -222,13 +230,19 @@ public partial class MainWindow
         files.Children.Add(add);
         DrawerBody.Children.Add(files);
         Divider();
-        AddHeading("网络直链");
-        var field=Input("视频直链","https://…  MP4、MKV 或 M3U8");
+        AddHeading("BT 电影");
+        var torrents=new WrapPanel();
+        torrents.Children.Add(ActionButton("BT 大片",()=>BtLibrary(),"Secondary"));
+        torrents.Children.Add(ActionButton("选择 .torrent 文件",PickTorrent,"Link"));
+        DrawerBody.Children.Add(torrents);
+        DrawerBody.Children.Add(Paragraph("支持磁力链接和本机种子。可拖入种子，按 Ctrl + B 浏览俄语和海外目录。"));
+        AddHeading("网络直链或磁力链接");
+        var field=Input("视频直链","https://…  或 magnet:?xt=urn:btih:…");
         var b=ActionButton("打开链接",()=>OpenArgument(field.Text.Trim()),"Strong");
         b.HorizontalAlignment=HorizontalAlignment.Left;
         DrawerBody.Children.Add(b);
         field.KeyDown+=(_,e)=>{if(e.Key==Key.Enter){ e.Handled=true; OpenArgument(field.Text.Trim()); }};
-        DrawerBody.Children.Add(Paragraph("仅打开你信任且有权观看的直链。启用历史后，地址和进度保存在本机。"));
+        DrawerBody.Children.Add(Paragraph("普通直链可保存历史。磁力链接与种子仅用于本次播放。"));
         Divider();
         AddHeading("片单");
         DrawerBody.Children.Add(Paragraph("可导入包含电影名称与视频地址的 M3U 或 JSON 片单。"));
@@ -282,7 +296,7 @@ public partial class MainWindow
         if (_leaving) return;
         _delay.Stop();
         movie=_desk.Grades.Current(movie);
-        if (movie.Indexed) { Resolve(movie,0,true,false,fromStart,startAt,markDuration); return; }
+        if (movie.Indexed) { Resolve(movie,0,true,false,fromStart,startAt,markDuration,once); return; }
         var available=_desk.Sources(movie);
         if(selected!=null && !available.Contains(selected) && available.FirstOrDefault(r=>r.Url==selected.Url &&
             r.Width==selected.Width && r.Height==selected.Height && r.Provider==selected.Provider) is { } refreshed)
@@ -292,7 +306,7 @@ public partial class MainWindow
             Toast("这部影片的片源已停用，请重新搜索或到片源设置启用。");
             return;
         }
-        bool manual=selected!=null && clickStart==0;
+        bool manual=selected!=null && (clickStart==0 || once!=null);
         if (selected==null && movie.Origin!=Origin.Personal)
         {
             var exact=P.QualityLocked?QualityPolicy.CheckedRoute(movie,P.Quality,available):
@@ -332,6 +346,7 @@ public partial class MainWindow
         HideDrawer();
         Notice.Visibility=Visibility.Collapsed;
         _toast.Stop();
+        StopGradeCheck();
         Browse.Visibility=Visibility.Hidden;
         Player.Visibility=Visibility.Visible;
         if (!App.BackgroundCheck) Keyboard.Focus(Player);

@@ -8,6 +8,7 @@ global using System.Windows.Automation;
 global using Togata.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Windows.Controls.Primitives;
 
 namespace Togata.App;
 
@@ -23,13 +24,16 @@ internal sealed class MovieDesk
     public Profile Profile { get; } = new() { Online = false, Warmup = false, Remember = false, UseArchive = false };
     public Artwork Pictures { get; } = new();
     public GradeIndex Grades {get;}=new();
+    public StationGrades Samples {get;}=new();
     public IEnumerable<MovieSource> Eligible(Film film)=>film.Sources;
     public List<Film> Films { get; }
+    public IEnumerable<Film> PublicFilms=>Films.Where(Catalog.Browseable);
+    public IEnumerable<Film> ForeignFilms=>PublicFilms.Where(f=>Catalog.Station(f)!=null);
     public IReadOnlyList<Film> Features => [];
     public List<SourceRule> DefaultRules { get; } = [];
     private readonly Dictionary<string,int> _counts=[];
-    public IEnumerable<SourceRule> AllRules => DefaultRules.Append(Catalog.Nasa);
-    public int NasaCount {get;}
+    public IEnumerable<SourceRule> ForeignRules=>new[]{Catalog.Recent,Catalog.Documentaries,Catalog.World,Catalog.Nasa}.Where(site=>Count(site)>0);
+    public IEnumerable<SourceRule> AllRules => DefaultRules.Concat(ForeignRules);
     public (bool LoadedExisting, bool Mock) Store => (false,true);
     public Dictionary<string,string> Status { get; } = [];
     public MovieDesk Finder => this;
@@ -39,25 +43,32 @@ internal sealed class MovieDesk
     public MovieDesk()
     {
         using var stations=JsonDocument.Parse(File.ReadAllBytes(Path.Combine(App.ContentPath,"stations.json")));
-        NasaCount=stations.RootElement.GetProperty("nasa").GetInt32();
+        var foreign=stations.RootElement.GetProperty("foreign");
+        _counts.Add(Catalog.Recent.Id,foreign.GetProperty("recent").GetInt32());
+        _counts.Add(Catalog.Nasa.Id,foreign.GetProperty("nasa").GetInt32());
+        _counts.Add(Catalog.Documentaries.Id,foreign.GetProperty("documentaries").GetInt32());
+        _counts.Add(Catalog.World.Id,foreign.GetProperty("world").GetInt32());
         foreach (var row in stations.RootElement.GetProperty("rows").EnumerateArray())
         {
             var name=row.GetProperty("label").GetString()!;
             var host=row.GetProperty("host").GetString()!;
             if (Uri.CheckHostName(host)!=UriHostNameType.Dns) throw new InvalidDataException("Station hostname");
-            var rule=new SourceRule(name,"https://"+host+"/");
+            var rule=new SourceRule(name,"https://"+host+"/") {
+                DirectoryOnly=row.GetProperty("directory").GetBoolean(),
+                Recommended=row.GetProperty("recommended").GetBoolean(),
+                FeatureOnly=row.GetProperty("featureOnly").GetBoolean()
+            };
             DefaultRules.Add(rule);
             _counts.Add(rule.Id,row.GetProperty("count").GetInt32());
         }
         var file = Path.Combine(App.ContentPath, "films.json");
         Films = JsonSerializer.Deserialize<List<Film>>(File.ReadAllBytes(file), JsonSerializerOptions.Web) ?? [];
-        if (Films.Count != 16 || Films.Any(f => f.Indexed || f.Origin != Origin.Studio ||
-            !f.Credit.Contains("CC BY") || f.Sources.Length == 0 || f.Sources.Any(s => s.Url.Length != 0) ||
-            f.Website.Length != 0 || f.Subtitles.Length != 0 || f.Poster != $"images/{f.Id}-poster.jpg" ||
-            f.Backdrop != $"images/{f.Id}.jpg"))
+        if (Films.Count != 16 || Films.Any(f => f.Indexed || f.DurationSeconds<900 ||
+            !f.Credit.Contains("Internet Archive") || f.Sources.Length == 0 || f.Sources.Any(s => s.Url.Length != 0) ||
+            f.Website.Length != 0 || f.Subtitles.Length != 0 || !Artwork.Known(f.Poster) || f.Backdrop.Length != 0))
             throw new InvalidDataException("Unexpected fixture");
         // Non-address identifiers keep availability separate from missing URLs.
-        Films=Films.Select(WithKeys).ToList();
+        Films=Films.Select(f=>WithKeys(f with {Origin=Origin.Classics})).ToList();
         Grades.Reset(Films);
     }
 
@@ -67,10 +78,11 @@ internal sealed class MovieDesk
 
 internal sealed class Artwork
 {
+    internal static bool Known(string relative)=>Regex.IsMatch(relative, @"\Aimages/classics/[a-z0-9-]+\.jpg\z");
     public Task<BitmapSource?> Get(string relative, int width) => Task.FromResult<BitmapSource?>(Read(relative, width));
     internal BitmapSource Read(string relative, int width)
     {
-        if (!Regex.IsMatch(relative, @"\Aimages/[a-z0-9-]+\.jpg\z")) throw new InvalidDataException("Unknown still");
+        if (!Known(relative)) throw new InvalidDataException("Unknown still");
         var image = new BitmapImage();
         using var stream = File.OpenRead(Path.Combine(App.ContentPath, relative));
         image.BeginInit();
@@ -132,7 +144,15 @@ public partial class MainWindow : UserControl
     // Event targets record arguments in memory only. No actual playback, profile
     // writes, window, navigation or platform input is linked.
     private MovieSource? _chosen;
-    private QualityMode? _detailsGrade, _preference;
+    private QualityMode? _detailsGrade, _preference, _once;
+    private UniformGrid? _gradeButtons;
+    private TextBlock? _gradeStatus;
+    private string _scanNote="";
+    private int _linkPresses;
+    private void OfflineLink()=>_linkPresses++;
+    private static BtTitle[] BtTitles=>[];
+    private static void BtLibrary()=>throw new NotSupportedException();
+    private static void StartGradeCheck(bool manual) => throw new NotSupportedException();
     private string? _collection;
     private static void Navigate(Page page) => throw new NotSupportedException();
     private static void OpenPanel() => throw new NotSupportedException();
@@ -150,9 +170,9 @@ public partial class MainWindow : UserControl
     private static void ShowLooks() => throw new NotSupportedException();
     private static void OpenSearch() => throw new NotSupportedException();
     private static void ShowDraw() => throw new NotSupportedException();
-    private static void ChooseChannel(string channel) => throw new NotSupportedException();
+    private static void ChooseChannel(string channel,string genre="全部类型",string kind="全部片目") => throw new NotSupportedException();
     private void ShowCollection(string filter) => _collection=filter;
     public void FocusFilm(Film film,MovieSource? selected=null) => throw new NotSupportedException();
     public void Details(Film film,QualityMode? shelfGrade=null) => _detailsGrade=shelfGrade;
-    public void Play(Film film,MovieSource? selected=null) => _chosen=selected;
+    public void Play(Film film,MovieSource? selected=null,QualityMode? once=null) => (_chosen,_once)=(selected,once);
 }

@@ -18,6 +18,7 @@ internal static class Bootstrap
     {
         // The isolated subtitle worker must not construct even a hidden WPF
         // application, a mutex, or open the user's media library.
+        if (args is [Speech.SpeechWorker.Argument, var language]) return Speech.SpeechWorker.Run(language);
         if (args is [Translation.Worker.Argument]) return Translation.Worker.Run();
         var app=new App();
         app.InitializeComponent();

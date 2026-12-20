@@ -13,8 +13,6 @@ public partial class MainWindow
     private static extern nint ReadStyle(nint hwnd,int index);
     [DllImport("user32.dll",SetLastError=true,EntryPoint="SetWindowLongPtrW")]
     private static extern nint WriteStyle(nint hwnd,int index,nint value);
-    [DllImport("user32.dll",SetLastError=true)]
-    private static extern bool SetWindowPos(nint hwnd,nint after,int x,int y,int cx,int cy,uint flags);
 
     private void ProtectTestWindow()
     {

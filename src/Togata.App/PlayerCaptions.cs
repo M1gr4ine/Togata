@@ -57,8 +57,10 @@ public partial class PlayerPane
     }
 
 
+    partial void CancelSpeechChoice();
     private void ResetCaptions()
     {
+        CancelSpeechChoice();
         StopTranslating(true);
         _filmTranslation=null;
         _manualTranslation=false;
@@ -83,6 +85,7 @@ public partial class PlayerPane
 
     private void ChooseCaptionTrack(MediaTrack? track)
     {
+        CancelSpeechChoice();
         StopTranslating(false);
         ++_captionRequest;
         CancelCaptionRead();
@@ -95,6 +98,7 @@ public partial class PlayerPane
 
     private void ChooseCaptionFile(Subtitle file)
     {
+        CancelSpeechChoice();
         StopTranslating(false);
         _manualTrack=null;
         _manualTrackSource=null;

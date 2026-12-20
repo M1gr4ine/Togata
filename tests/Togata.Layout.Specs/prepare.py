@@ -1,5 +1,7 @@
 """Compile the checked-in Discover view without constructing its Window or services."""
 import json
+import re
+import unicodedata
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as et
@@ -21,34 +23,40 @@ def save(name, text):
 
 
 # The fixture has no video addresses, feature catalogue, rules, profiles or media.
-ids = set(("charge spring singularity sprite-fright dailydweebs wing-it big-buck-bunny "
-           "tears-of-steel sintel cosmos-laundromat coffee-run caminandes-3 glass-half "
-           "caminandes-2 hero elephants-dream").split())
+project = et.parse(Path(__file__).with_name("Togata.Layout.Specs.csproj"))
+stills = [s for row in project.iter("ClassicStill") for s in row.attrib["Include"].split(";")]
+if len(set(stills)) != 16 or not all(re.fullmatch("[a-z0-9-]+", s) for s in stills):
+    raise ValueError("Review local stills")
+classics = json.loads((content / "classics.json").read_text(encoding="utf-8-sig"))
 fixtures = []
-for film in json.loads((content / "films.json").read_text(encoding="utf-8-sig")):
-    key = film["id"]
-    if key not in ids:
-        continue
-    if "CC BY" not in film["credit"] or "Blender" not in film["credit"]:
+for key in stills:
+    poster = f"images/classics/{key}.jpg"
+    film, = (f for f in classics if f["poster"] == poster)
+    if not (content / poster).is_file() or film["durationSeconds"] < 900:
+        raise ValueError("Missing still or short film " + key)
+    if "Internet Archive" not in film["credit"] or not re.search("Public Domain|CC0", film["credit"]):
         raise ValueError("Check attribution for " + key)
     item = {k: film[k] for k in ("id", "title", "originalTitle", "year", "genres", "director",
-                                  "durationSeconds", "description", "credit", "poster", "backdrop")}
-    if (item["poster"], item["backdrop"]) != (f"images/{key}-poster.jpg", f"images/{key}.jpg"):
-        raise ValueError("Only known local studio stills are permitted")
-    item["sources"] = [{"width": s.get("width", 0), "height": s["height"], "measured": True} for s in film["sources"]]
+                                  "durationSeconds", "description", "poster")}
+    item["credit"] = re.split(r" · https?://", film["credit"])[0]
+    item["sources"] = [dict(width=int(s.get("width", 0)), height=int(s["height"]), measured=True,
+                            durationSeconds=int(s.get("durationSeconds", film["durationSeconds"]))) for s in film["sources"]]
     fixtures.append(item)
-images = {f"{k}{suffix}.jpg" for k in ids for suffix in ("", "-poster")}
-if {p.name for p in (content / "images").glob("*.jpg")} != images or len(fixtures) != len(ids):
-    raise ValueError("Review changed stills and catalogue before publication")
+if "://" in json.dumps(fixtures):
+    raise ValueError("No external addresses allowed")
 save("films.json", json.dumps(fixtures, ensure_ascii=False, indent=2))
 
 # Only integers and a measurement flag are needed to exercise real shelf counts.
 # Do not embed media URLs or retrieve any catalogue images in the layout test.
 tiers = []
+identities = {}
 for source in ("films", "classics", "commons", "modern"):
     movies = json.loads((content / (source + ".json")).read_text(encoding="utf-8-sig"))
     for film in movies:
-        tiers.append(dict(durationSeconds=int(film["durationSeconds"]), sources=[
+        title = unicodedata.normalize("NFKC", film["title"]).lower()
+        identity = ("".join(c for c in title if c.isalpha() or c.isdecimal()), film["year"])
+        number = identities.setdefault(identity, len(identities))
+        tiers.append(dict(id=f"fixture-{number}", durationSeconds=int(film["durationSeconds"]), sources=[
             dict(width=int(s.get("width", 0)), height=int(s.get("height", 0)), measured=True,
                  durationSeconds=int(s.get("durationSeconds", film["durationSeconds"])))
             for s in film["sources"]]))
@@ -58,9 +66,13 @@ save("tiers.json", json.dumps(tiers))
 index = json.loads((content / "site-index.json").read_text(encoding="utf-8-sig"))
 counts = {item["url"]: len(item["films"]) for item in index}
 rules = json.loads((content / "sources.json").read_text(encoding="utf-8-sig"))
-agency = json.loads((content / "stations/nasa.json").read_text(encoding="utf-8-sig"))
-save("stations.json", json.dumps(dict(nasa=len(agency), rows=[
-    dict(label=r["name"], host=urlsplit(r["url"]).hostname, count=counts.get(r["url"], 0)) for r in rules
+foreign = {name: sum(f["durationSeconds"] >= 900 for f in json.loads(
+    (content / f"stations/{name}.json").read_text(encoding="utf-8-sig"))) for name in ("documentaries", "world", "nasa")}
+foreign["recent"] = sum(len(json.loads(p.read_text(encoding="utf-8-sig"))) for p in (content / "stations").glob("recent-*.json"))
+save("stations.json", json.dumps(dict(foreign=foreign, rows=[
+    dict(label=r["name"], host=urlsplit(r["url"]).hostname, count=counts.get(r["url"], 0),
+         directory=bool(r.get("indexCategory")), recommended=bool(r.get("recommended")),
+         featureOnly=bool(r.get("featureOnly"))) for r in rules
 ]), ensure_ascii=False))
 
 p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -102,6 +114,7 @@ save("Styles.xaml", et.tostring(styles, encoding="unicode"))
 source = (app / "MainWindow.xaml.cs").read_text(encoding="utf-8-sig")
 look = (app / "Appearance.cs").read_text(encoding="utf-8-sig")
 picker = (app / "QualityPicker.cs").read_text(encoding="utf-8-sig")
+check = (app / "GradeCheck.cs").read_text(encoding="utf-8-sig")
 stations = (app / "SourcePicker.cs").read_text(encoding="utf-8-sig")
 drawer = (app / "DetailsAndSettings.cs").read_text(encoding="utf-8-sig")
 
@@ -121,15 +134,19 @@ home += between(source, "    private void RefreshPicks()", "    private async vo
 home += "    private void UpdateHero()\n    {\n"
 home += between(source, "        HeroFrame.Visibility=Visible(_focus.Count>0);", "        var still=_desk.Pictures.Get")
 home += between(source, "        for(int i=0;i<_focus.Count;i++) HeroDots.Children.Add", "        if(!InPlayer)\n        {\n            if (f.Indexed)")
-home += "        HeroImage.Source=_desk.Pictures.Read(f.Backdrop,2240);\n    }\n"
+home += "        HeroImage.Source=_desk.Pictures.Read(f.Backdrop.Length>0?f.Backdrop:f.Poster,2240);\n    }\n"
 home += between(source, "    private void UpdateHeroActions()", "    private void PlayHero(")
-home += between(source, "    private void BuildShelves()", "        var classics=_desk.Films.Where(")
-home += between(source, '        AddShelf("超高清放映"', '        if (HasFeatures) AddShelf("动画长片"')
-home += between(source, '        AddShelf("短片"', '        AddShelf("华语经典"') + "    }\n"
-home += between(source, "    private void AddShelf(", "    private IEnumerable<Film> BrowseMovies")
+home += between(source, "    private void BuildShelves()", "        if(HasFeatures)\n        {\n            var primary=")
+home += between(source, '        AddShelf("外网 · 电影与纪录片"', '        if (HasFeatures) AddShelf("动画长片"')
+home += between(source, '        AddShelf("华语经典"', "    private void BuildList()")
 home += between(drawer, "    private void Divider()", "    private TextBox Input(")
 home += between(picker, "    private void ShowQuality()", "    private UniformGrid QualityBar(")
-home += between(stations, "    private void ChooseSources()", "    private void ApplySources(")
+home += between(check, "    private IReadOnlyList<Film> GradeMovies(", "    private void StopGradeCheck()")
+choices = between(stations, "    private void ChooseSources()", "    private void ApplySources(")
+choices, links = re.subn(r'OpenWebsite\("https://[^"]+"\)', 'OfflineLink()', choices)
+if links != 2 or "://" in choices:
+    raise ValueError("Review external links in picker")
+home += choices
 home += "}\n"
 for forbidden in ("_desk.Save", "_desk.Warm", "WindowInterop", "SystemParameters", "HttpClient", "Network.",
                   "Dispatcher.", "Application.Run", "MessageBox", "Process.", ".Show(", ".Activate(", "DllImport"):

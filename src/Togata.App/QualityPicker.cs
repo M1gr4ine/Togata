@@ -50,16 +50,24 @@ public partial class MainWindow
         var shelves=new UniformGrid { Columns=2,Rows=2,Margin=new(0,2,0,8) };
         foreach(var grade in QualityPolicy.Choices.Where(q=>q!=QualityMode.Highest))
         {
-            int count=_desk.Films.Count(f=>QualityPolicy.ShelfRoute(f,grade,f.Sources)!=null);
+            int count=GradeMovies(grade).Count;
             var browse=ActionButton($"{grade.Title()}   ·   {count} 部",()=>ShowCollection(grade.Title()),"Secondary");
+            browse.Tag=grade;
             browse.IsEnabled=count>0;
             browse.Margin=new(2,2,6,6); browse.Height=44;
             AutomationProperties.SetName(browse,$"浏览 {grade.Title()} 片单，{count} 部");
             shelves.Children.Add(browse);
         }
         DrawerBody.Children.Add(shelves);
+        _gradeButtons=shelves;
+        _gradeStatus=Paragraph("");
+        DrawerBody.Children.Add(_gradeStatus);
+        if (HasOnline)
+            DrawerBody.Children.Add(ActionButton("再核对一批影片",()=>StartGradeCheck(true),"Link"));
+        UpdateGradeCounts();
+        DrawerBody.Children.Add(ActionButton($"BT 大片  ·  {BtTitles.Length} 部候选（站点标称）",()=>BtLibrary(),"Secondary"));
         DrawerBody.Children.Add(Paragraph((P.QualityLocked?"点片单同步切换筛选档位。":"片单内按所选画质播放，保留平时的偏好。")+
-            "\n封面左上角列出已核实的画质。放映时按 I 键看实际尺寸。"));
+            "\n含随附影片及已选片源的实测样本。同片同档只计一次，点播时复核线路。"));
     }
 
     private UniformGrid QualityBar(Film? film=null,QualityMode? shelfGrade=null)

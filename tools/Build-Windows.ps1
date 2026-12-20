@@ -38,6 +38,9 @@ try {
         throw 'Unexpected FFmpeg.'
     }
     if (!$Offline) { & (Join-Path $PSScriptRoot 'engine-prepare.ps1') -WithFfmpeg:$runChecks }
+    if ($Offline) { & python -B tools/whisper-prepare.py --offline }
+    else { & python -B tools/whisper-prepare.py }
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to verify local speech model.' }
     if ($Offline) { & python -B tools/translation-prepare.py --offline }
     else { & python -B tools/translation-prepare.py }
     if ($LASTEXITCODE -ne 0) { throw 'Failed to verify offline translation files.' }
@@ -48,7 +51,7 @@ try {
         & $sdk build Togata.slnx @flags --artifacts-path $testRoot
         if ($LASTEXITCODE -ne 0) { throw 'Solution failed to build.' }
         $env:FFMPEG=$ffmpeg
-        foreach ($name in 'Togata.Specs','Togata.Providers.Specs','Togata.Artwork.Specs','Togata.Scrub.Specs','Togata.Streaming.Specs','Togata.Comments.Specs','Togata.Caption.Specs','Togata.Translation.Specs') {
+        foreach ($name in 'Togata.Specs','Togata.Providers.Specs','Togata.Artwork.Specs','Togata.Scrub.Specs','Togata.Streaming.Specs','Togata.Comments.Specs','Togata.Caption.Specs','Togata.Translation.Specs','Togata.Speech.Specs','Togata.Torrent.Specs') {
             $program=Join-Path $testRoot "bin/$name/release/$name.dll"
             if (!(Test-Path -LiteralPath $program)) { throw "Missing test $program" }
             & $sdk $program | Tee-Object -FilePath (Join-Path $testRoot "$name.log")
@@ -58,8 +61,18 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Invalid film index.' }
         & python -B tools/site-index.py
         if ($LASTEXITCODE -ne 0) { throw 'Invalid station search index.' }
+        & python -B tools/site-index-check.py
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid cross-category film directory.' }
         & python -B tools/nasa-check.py
         if ($LASTEXITCODE -ne 0) { throw 'Invalid NASA station.' }
+        & python -B tools/world-check.py
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid archive subtitle station.' }
+        & python -B tools/documentaries.py
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid documentary station.' }
+        foreach ($list in 'recent-archive','recent-world','recent-docs') {
+            & python -B -X utf8 "tools/$list.py"
+            if ($LASTEXITCODE -ne 0) { throw "Invalid $list station." }
+        }
         & python -B tools/films-check.py
         if ($LASTEXITCODE -ne 0) { throw 'Invalid bundled film.' }
         & python -B tools/classics-check.py
@@ -98,7 +111,7 @@ try {
             $guide.Replace('(../content/','(content/').Replace('(../native/win-x64/licenses/','(licenses/') |
                 Set-Content -LiteralPath (Join-Path $dest '使用说明.md') -Encoding utf8NoBOM -NoNewline
         }
-        foreach ($file in 'Togata.exe','Togata.dll','Togata.Playback.dll','Togata.Streaming.dll','Togata.Translation.dll','libmpv-2.dll','bergamot.dll') {
+        foreach ($file in 'Togata.exe','Togata.dll','Togata.Playback.dll','Togata.Streaming.dll','Togata.Translation.dll','Togata.Speech.dll','Togata.Torrent.dll','MonoTorrent.Client.dll','Whisper.net.dll','NAudio.Wasapi.dll','libmpv-2.dll','bergamot.dll') {
             $hash=(Get-FileHash -LiteralPath (Join-Path $dest $file)).Hash
             Write-Output "$hash  $file"
         }
