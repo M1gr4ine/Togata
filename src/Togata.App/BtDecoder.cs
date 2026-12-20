@@ -20,7 +20,7 @@ internal static class BtDecoder
         int failed=0;
         Exception Failure()=>stream.SafetyRejected?new BtSafetyException("扫描未通过，试播已停止。"):new InvalidDataException("无法解码");
         player.Error+=_=>{Interlocked.Exchange(ref failed,1);started.TrySetException(Failure());};
-        player.Load(stream.Address.AbsoluteUri,0,false,true);
+        player.LoadTorrentProbe(stream.Address.AbsoluteUri);
         await started.Task.WaitAsync(ct).ConfigureAwait(false);
         double first=player.State.Position;
         while(true)

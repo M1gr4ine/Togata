@@ -75,12 +75,27 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
 
     public void Load(string source, double startSeconds = 0) => Load(source,startSeconds,false);
     public void Load(string source, double startSeconds, bool paused, bool torrent=false)
+        =>LoadCore(source,startSeconds,paused,torrent,probe:false);
+
+    // Batch checks only need a moving first frame. Keep the normal playback
+    // read-ahead policy separate from the byte-limited probe.
+    public void LoadTorrentProbe(string source)=>LoadCore(source,0,false,true,probe:true);
+
+    private void LoadCore(string source,double startSeconds,bool paused,bool torrent,bool probe)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         bool hls = MpvOptions.ValidateSource(source);
         var relay = hls ? HlsStream.Find(source) : null;
         var options = new List<string>();
-        if(torrent)options.Add("network-timeout=85");
+        if(torrent)
+        {
+            options.Add("network-timeout=85");
+            // Scope these options to this playlist entry. Never delay the
+            // initial frame or a new seek to fill the entire read-ahead window.
+            if(!probe)
+                options.Add("cache=yes,cache-secs=120,demuxer-max-bytes=256MiB,demuxer-max-back-bytes=32MiB,"+
+                    "cache-pause=yes,cache-pause-initial=no,cache-pause-wait=6");
+        }
         if (startSeconds != 0) options.Add("start=" + Number(Math.Max(0, startSeconds)));
         if (hls)
         {

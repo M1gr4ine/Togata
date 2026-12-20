@@ -9,9 +9,32 @@ static void Check(bool condition, string message)
     if(!condition)throw new Exception(message);
     Console.WriteLine("PASS "+message);
 }
+var phases=new BtProbeStatus();
+Check(phases.TimeoutMessage.Contains("启动准备"),"report initial BT preparation phase");
+phases.Stage="metadata";
+Check(phases.TimeoutMessage.Contains("清单") && !phases.TimeoutMessage.Contains("节点"),"report metadata wait without claiming a node failure");
+phases.Stage="manifest";
+Check(phases.TimeoutMessage.Contains("检查"),"report manifest validation phase");
+Check(BtProbeStatus.DescribeTimeout("video",0,0).Contains("等待供片") &&
+    BtProbeStatus.DescribeTimeout("video",1,0).Contains("曾连接") &&
+    BtProbeStatus.DescribeTimeout("video",1,1).Contains("分片通过校验"),
+    "distinguish possible connection wait, connected peer and verified pieces");
+phases.Stage="decode";
+Check(phases.TimeoutMessage.Contains("片头已读取") && !phases.TimeoutMessage.Contains("解码失败"),
+    "do not claim decode failure while waiting for first frame");
+if(args is ["--status-only"])return;
 ManifestChecks.Run(Check);
 await ScanChecks.Run(Check);
 await InboundChecks.Run(Check);
+var partial=new MonoTorrent.ReadOnlyBitField(new[]{true,true,false,false});
+Check(TorrentPlayback.ReadyPrefix(123,128,128,partial)==128 &&
+    TorrentPlayback.ReadyPrefix(128,128,128,partial)==127 &&
+    TorrentPlayback.ReadyPrefix(159,150,128,partial)==96,
+    "stream a ready prefix even when a read would touch a missing piece");
+Check(TorrentPlayback.ReadyPrefix(255,300,128,partial)==128 &&
+    TorrentPlayback.ReadyPrefix(255,1,128,partial)==1 &&
+    TorrentPlayback.ReadyPrefix(256,8,128,partial)==8,
+    "wait at a single boundary without dropping the tail or requesting several missing pieces");
 Check(TorrentPlayback.TryRange("bytes=25-49",100,out var start,out var end) && start==25 && end==49,"bounded range");
 Check(TorrentPlayback.TryRange("bytes=-20",100,out start,out end) && start==80 && end==99,"suffix range");
 Check(TorrentPlayback.TryRange("bytes=95-",100,out start,out end) && start==95 && end==99,"open range");

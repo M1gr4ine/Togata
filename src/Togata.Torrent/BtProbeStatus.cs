@@ -10,6 +10,18 @@ public sealed class BtProbeStatus
     public long Sent=>Budget?.Sent??0;
     private volatile string stage="start";
     public string Stage {get=>stage;internal set=>stage=value;}
+    /// <summary>Describe the last observed startup phase without assuming the underlying cause.</summary>
+    public string TimeoutMessage=>DescribeTimeout(Stage,Connected,VerifiedPieces);
+    internal static string DescribeTimeout(string phase,int connected,int pieces)=>phase switch
+    {
+        "metadata"=>"获取 BT 清单超时，暂未完成种子信息读取。",
+        "manifest"=>"BT 清单检查尚未完成。",
+        "video" when pieces>0=>"已有分片通过校验，正片片头仍在准备或检查中。",
+        "video" when connected>0=>"曾连接到节点，尚未收到通过校验的正片分片。",
+        "video"=>"尚未收到通过校验的正片分片，可能仍在连接或等待供片。",
+        "decode"=>"片头已读取，播放器尚未出画，可能仍在等待分片或处理视频。",
+        _=>"BT 启动准备尚未完成。"
+    };
     private int found,connected,failed,unreachable,announces,pieces;
     public int Found=>Volatile.Read(ref found);
     public int Connected=>Volatile.Read(ref connected);

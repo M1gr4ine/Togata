@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -29,6 +30,8 @@ public sealed class TorrentPlayback : IAsyncDisposable
     private readonly ClientEngine engine;
     private readonly TorrentManager manager;
     private readonly Stream stream;
+    private long fileOffset;
+    private int pieceLength;
     private readonly TcpListener listener;
     private readonly CancellationTokenSource stopping = new();
     private readonly SemaphoreSlim streamLock = new(1, 1);
@@ -77,6 +80,8 @@ public sealed class TorrentPlayback : IAsyncDisposable
     public long Length { get; }
     /// <summary>Bytes read from BT peer connections, including peer protocol and metadata. Excludes DHT and tracker traffic.</summary>
     public long DownloadedBytes=>budget?.Received??manager.Monitor.DataBytesReceived+manager.Monitor.ProtocolBytesReceived;
+    public long PayloadBytesReceived=>manager.Monitor.DataBytesReceived;
+    public int ConnectedPeers=>manager.OpenConnections;
     /// <summary>Bytes written to BT peer connections, including protocol. Excludes DHT and tracker traffic.</summary>
     public long UploadedBytes=>budget?.Sent??manager.Monitor.DataBytesSent+manager.Monitor.ProtocolBytesSent;
     public bool ProbeLimitReached=>budget?.Exhausted==true;
@@ -252,6 +257,8 @@ public sealed class TorrentPlayback : IAsyncDisposable
             ct.ThrowIfCancellationRequested();
             if(status!=null){status.Stage="decode";status.HeaderMilliseconds=Environment.TickCount64-started;}
             var playback=new TorrentPlayback(engine,manager,opened,file.Path,file.Length,work){budget=budget,safety=scanner,refused=reject,probeStatus=status};
+            playback.fileOffset=file.OffsetInTorrent;
+            playback.pieceLength=torrent.PieceLength;
             if(safe!=null && budget!=null && metadata.Length<=2*1024*1024)
             {
                 playback.startupIdentity=safe.InfoHashes;
@@ -335,6 +342,27 @@ public sealed class TorrentPlayback : IAsyncDisposable
         return true;
     }
 
+    // LocalStream checks the piece at position + count, including when
+    // that offset lands exactly on the next boundary. Send the ready prefix
+    // without waiting for a second piece. A later read includes the last
+    // byte, so ranges stay contiguous even for misaligned multi-file torrents.
+    internal static int ReadyPrefix(long offset,int requested,int pieceBytes,ReadOnlyBitField? have)
+    {
+        if(pieceBytes<=0 || have==null || requested<=1)return requested;
+        long current=offset/pieceBytes;
+        long last=(offset+requested)/pieceBytes;
+        for(long piece=current+1;piece<=last && piece<have.Length;piece++)
+        {
+            if(have[(int)piece])continue;
+            int ready=(int)(piece*pieceBytes-offset)-1;
+            if(ready>0)return ready;
+            // A one-byte tail must wait for this piece. Do not wait
+            // for multiple additional pieces in one large read.
+            return Math.Min(requested,pieceBytes);
+        }
+        return requested;
+    }
+
     private async Task HandleAsync(TcpClient client)
     {
         using(client)
@@ -344,6 +372,7 @@ public sealed class TorrentPlayback : IAsyncDisposable
                 using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 var ct=timeout.Token;
+                client.NoDelay=true;
                 using var network=client.GetStream();
                 var bytes=new List<byte>(1024);
                 var one=new byte[1];
@@ -385,13 +414,19 @@ public sealed class TorrentPlayback : IAsyncDisposable
                 try
                 {
                     await streamLock.WaitAsync(read.Token);
+                    byte[]? buffer=null;
                     try
                     {
                         stream.Seek(begin,SeekOrigin.Begin);
-                        var buffer=new byte[65536];
+                        const int block=256*1024;
+                        buffer=ArrayPool<byte>.Shared.Rent(block);
+                        int nextSize=32*1024;
                         while(remaining>0)
                         {
-                            int count=await stream.ReadAsync(buffer.AsMemory(0,(int)Math.Min(buffer.Length,remaining)),read.Token);
+                            int amount=ReadyPrefix(fileOffset+stream.Position,(int)Math.Min(nextSize,remaining),
+                                pieceLength,manager?.Bitfield);
+                            int count=await stream.ReadAsync(buffer.AsMemory(0,amount),read.Token);
+                            nextSize=block;
                             if(count==0)break;
                             if(rejected)return;
                             safety?.Scan(buffer,count,Name);
@@ -399,7 +434,11 @@ public sealed class TorrentPlayback : IAsyncDisposable
                             remaining-=count;
                         }
                     }
-                    finally{streamLock.Release();}
+                    finally
+                    {
+                        if(buffer!=null)ArrayPool<byte>.Shared.Return(buffer,clearArray:true);
+                        streamLock.Release();
+                    }
                 }
                 finally
                 {

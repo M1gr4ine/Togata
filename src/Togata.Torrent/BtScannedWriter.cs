@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using MonoTorrent;
@@ -94,8 +95,13 @@ internal static class BtScannedWriter
                 for(int start=0;start<buffer.Length;)
                 {
                     int size=Math.Min(ScanChunk,buffer.Length-start);
-                    byte[] data=buffer.Slice(start,size).ToArray();
-                    scanner.Scan(data,data.Length,file.Path);
+                    byte[] data=ArrayPool<byte>.Shared.Rent(size);
+                    try
+                    {
+                        buffer.Span.Slice(start,size).CopyTo(data);
+                        scanner.Scan(data,size,file.Path);
+                    }
+                    finally{ArrayPool<byte>.Shared.Return(data,clearArray:true);}
                     start+=size;
                 }
             }
