@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Togata.Torrent/Togata.Torrent.csproj" />
+    <ProjectReference Include="../../src/Togata.Core/Togata.Core.csproj" />
     <ProjectReference Include="../../src/Togata.Playback/Togata.Playback.csproj" />
+    <Compile Include="../../src/Togata.App/BtDecoder.cs" Link="BtDecoder.cs" />
   </ItemGroup>
 </Project>

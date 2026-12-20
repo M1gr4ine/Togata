@@ -2,6 +2,50 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
 using Togata.Torrent;
+using Togata.Core;
+
+if(args is ["--feature"])
+{
+    var dir=Path.Combine("artifacts","bt-dev","feature-case-"+Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var video=Path.Combine(dir,"fixture.mp4");
+        var torrent=Path.Combine(dir,"fixture.torrent");
+        File.Copy("artifacts/bt-dev/feature-test.mp4",video);
+        await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only)
+            .CreateAsync(new MonoTorrent.TorrentFileSource(video),torrent);
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var featurePlayback=await TorrentPlayback.OpenCoreAsync(torrent,dir,limit.Token,video);
+        var state=await Togata.App.BtDecoder.SampleAsync(featurePlayback,limit.Token);
+        Check(state.Position>=.35 && state.Width==3840 && state.Height==1608 &&
+            state.VideoCodec.Length>0 && state.AudioCodec.Length>0 && state.Duration>=3600,
+            "4K synthetic long feature actually decodes with audio");
+        var now=DateTimeOffset.UtcNow;
+        var listing=new BtListing("测试长片","Sample Film",2024,"tt1234567",
+            "https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt1234567&limit=5",
+            "2160p","YTS",DurationSeconds:(int)Math.Round(state.Duration));
+        var option=new BtOption("synthetic","YTS","2160p","magnet:?xt=urn:btih:"+new string('a',40));
+        var measure=BtMeasurement.Observe(listing,option,state.Width,state.Height,(int)Math.Round(state.Duration),now);
+        Check(measure!=null && measure.Valid(listing,now),"decoded video yields a valid BT measurement");
+        var hd=new MovieSource{Url="https://example.org/feature.mp4",Provider="Classics",Width=1920,Height=1080,
+            DurationSeconds=(int)Math.Round(state.Duration),Measured=true,Verified=true};
+        var film=new Film{Id="test:feature",Title=listing.Title,OriginalTitle=listing.OriginalTitle,
+            Year=listing.Year,DurationSeconds=(int)Math.Round(state.Duration),Origin=Origin.Classics,Sources=[hd]};
+        var index=new BtVerifiedIndex([new BtTitle(listing.Title,listing.OriginalTitle,listing.Year,[listing])],
+            [measure!],[film],now);
+        var routes=film.Sources.Concat(index.For(film,now)).ToArray();
+        Check(index.Films.Count==1 && index.Films[0].Identity==film.Identity &&
+            QualityPolicy.VerifiedGrades(film,routes).SequenceEqual([2160,1080]),"verified BT adds 4K and retains 1080p");
+        var shelves=new StationGrades();
+        Check(shelves.Shelf(QualityMode.Uhd,[film],_=>routes).Count==1 &&
+              shelves.Shelf(QualityMode.Hd,[film],_=>routes).Count==1,
+            "4K and 1080p shelves each contain the same film once");
+        Console.WriteLine($"PASS feature {state.Width}x{state.Height} {state.VideoCodec}/{state.AudioCodec} duration={state.Duration:F1}s");
+    }
+    finally{Directory.Delete(dir,true);}
+    return;
+}
 
 static void Check(bool condition, string message)
 {
@@ -106,8 +150,120 @@ try
                 }
                 finally{player.SeekCompleted-=Seeked;}
             }
+            await using var fresh=await TorrentPlayback.OpenCoreAsync(torrent,directory,timeout.Token,movie);
+            var sample=await Togata.App.BtDecoder.SampleAsync(fresh,timeout.Token);
+            Check(sample.Position>=.35 && sample.Width>0 && sample.Height>0 && sample.Duration>0 &&
+                sample.VideoCodec.Length>0 && sample.AudioCodec.Length>0,"production BT decoder plays independent fixture");
+            Console.WriteLine($"PASS production decoded {sample.Width}x{sample.Height} {sample.VideoCodec}/{sample.AudioCodec} at {sample.Position:F2}s of {sample.Duration:F2}s");
         }
     }
     Check(Directory.GetDirectories(directory,"togata-*").Length==0,"stop removes owned temporary directory");
 }
 finally{Directory.Delete(directory,true);}
+
+// Two local-only nodes. The downloader starts from magnet metadata with no prefilled data.
+var isolation=Path.Combine("artifacts","bt-dev","probe-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(isolation);
+var seedDir=Path.Combine(isolation,"seed");
+var downloadDir=Path.Combine(isolation,"download");
+Directory.CreateDirectory(seedDir);
+Directory.CreateDirectory(downloadDir);
+using var clock=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+int port;
+using(var reserved=new System.Net.Sockets.TcpListener(IPAddress.Loopback,0))
+{
+    reserved.Start();
+    port=((IPEndPoint)reserved.LocalEndpoint).Port;
+}
+using var seedEngine=new MonoTorrent.Client.ClientEngine(new MonoTorrent.Client.EngineSettingsBuilder{
+    DhtEndPoint=null,AllowLocalPeerDiscovery=false,AllowPortForwarding=false,
+    AutoSaveLoadDhtCache=false,AutoSaveLoadFastResume=false,AutoSaveLoadMagnetLinkMetadata=false,
+    CacheDirectory=Path.Combine(seedDir,"cache"),
+    ListenEndPoints=new(){{"ipv4",new IPEndPoint(IPAddress.Loopback,port)}}
+}.ToSettings());
+MonoTorrent.Client.TorrentManager? seeder=null;
+try
+{
+    string film=Path.Combine(seedDir,"budget.mp4"), metafile=Path.Combine(isolation,"budget.torrent");
+    var testBytes=new byte[6*1024*1024];
+    new Random(42).NextBytes(testBytes);
+    await File.WriteAllBytesAsync(film,testBytes,clock.Token);
+    await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only).CreateAsync(new MonoTorrent.TorrentFileSource(film),metafile);
+    var metadata=await MonoTorrent.Torrent.LoadAsync(metafile);
+    var privateFile=Path.Combine(isolation,"private.torrent");
+    await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only){Private=true}
+        .CreateAsync(new MonoTorrent.TorrentFileSource(film),privateFile);
+    try
+    {
+        await TorrentPlayback.OpenCoreAsync(privateFile,downloadDir,clock.Token,null,1024*1024,_=>Task.CompletedTask);
+        throw new Exception("private torrent accepted");
+    }
+    catch(InvalidDataException){}
+    Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"reject private torrent and clean up");
+    var privateMetadata=await MonoTorrent.Torrent.LoadAsync(privateFile);
+    var privateSeed=await seedEngine.AddAsync(privateMetadata,seedDir,
+        new MonoTorrent.Client.TorrentSettingsBuilder{AllowDht=false,AllowPeerExchange=false}.ToSettings());
+    try
+    {
+        await privateSeed.HashCheckAsync(false);
+        await privateSeed.StartAsync();
+        while(privateSeed.State!=MonoTorrent.Client.TorrentState.Seeding)await Task.Delay(20,clock.Token);
+        string privateMagnet="magnet:?xt=urn:btih:"+privateMetadata.InfoHashes.V1!.ToHex();
+        try
+        {
+            await TorrentPlayback.OpenCoreAsync(privateMagnet,downloadDir,clock.Token,null,1024*1024,
+                async m=>{if(!await m.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))throw new Exception();});
+            throw new Exception("private magnet accepted");
+        }
+        catch(InvalidDataException){}
+        Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"reject private magnet metadata and clean up");
+    }
+    finally{await privateSeed.StopAsync(TimeSpan.FromSeconds(2));}
+    seeder=await seedEngine.AddAsync(metadata,seedDir,new MonoTorrent.Client.TorrentSettingsBuilder{AllowDht=false,AllowPeerExchange=false}.ToSettings());
+    await seeder.HashCheckAsync(false);
+    await seeder.StartAsync();
+    while(seeder.State!=MonoTorrent.Client.TorrentState.Seeding)await Task.Delay(20,clock.Token);
+    var magnet="magnet:?xt=urn:btih:"+metadata.InfoHashes.V1!.ToHex();
+    try
+    {
+        await TorrentPlayback.OpenProbeAsync(magnet,downloadDir,0,clock.Token);
+        throw new Exception("zero cap accepted");
+    }
+    catch(ArgumentOutOfRangeException){}
+    using(var cancel=new CancellationTokenSource(TimeSpan.FromMilliseconds(400)))
+    {
+        try
+        {
+            await TorrentPlayback.OpenCoreAsync(magnet,downloadDir,cancel.Token,null,1024*1024,_=>Task.CompletedTask);
+            throw new Exception("uncancelled metadata wait");
+        }
+        catch(OperationCanceledException){}
+        Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"cancel metadata wait clears temporary files");
+    }
+    const long maximum=1024*1024;
+    var session=await TorrentPlayback.OpenCoreAsync(magnet,downloadDir,clock.Token,null,maximum,
+        async manager=>{if(!await manager.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))throw new Exception();});
+    try
+    {
+        try
+        {
+            using var client=new HttpClient();
+            await client.GetByteArrayAsync(session.Address,clock.Token);
+        }
+        catch(Exception ex) when(ex is HttpRequestException or IOException or OperationCanceledException){}
+        while(!session.ProbeLimitReached)await Task.Delay(20,clock.Token);
+        await session.DisposeAsync();
+        var probeManager=(MonoTorrent.Client.TorrentManager)typeof(TorrentPlayback).GetField("manager",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(session)!;
+        Check(session.DownloadedBytes==maximum && session.DownloadedBytes<=maximum,"peer budget enforced without overshoot");
+        Check(probeManager.Settings.UploadSlots==1 && probeManager.Engine?.Settings.MaximumUploadRate==1024,
+            "probe uses one upload slot and a bounded upload rate");
+        Console.WriteLine($"PASS peer wire received={session.DownloadedBytes} sent={session.UploadedBytes} file-payload-received={probeManager.Monitor.DataBytesReceived} file-payload-sent={probeManager.Monitor.DataBytesSent}");
+        Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"budget stop clears temporary data");
+    }
+    finally{await session.DisposeAsync();}
+}
+finally
+{
+    if(seeder!=null)await seeder.StopAsync(TimeSpan.FromSeconds(2));
+    Directory.Delete(isolation,true);
+}

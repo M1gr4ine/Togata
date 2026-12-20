@@ -40,10 +40,17 @@ public sealed class TorrentPlayback : IAsyncDisposable
     private readonly string token;
     private readonly Task server;
     private readonly string temporary;
+    private ProbeBudget? budget;
+    private readonly TaskCompletionSource cleanupDone=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int disposed;
     public Uri Address { get; }
     public string Name { get; }
     public long Length { get; }
+    /// <summary>Bytes read from BT peer connections, including peer protocol and metadata. Excludes DHT and tracker traffic.</summary>
+    public long DownloadedBytes=>budget?.Received??manager.Monitor.DataBytesReceived+manager.Monitor.ProtocolBytesReceived;
+    /// <summary>Bytes written to BT peer connections, including protocol. Excludes DHT and tracker traffic.</summary>
+    public long UploadedBytes=>budget?.Sent??manager.Monitor.DataBytesSent+manager.Monitor.ProtocolBytesSent;
+    public bool ProbeLimitReached=>budget?.Exhausted==true;
 
     private TorrentPlayback(ClientEngine engine, TorrentManager manager, Stream stream, string name, long length, string temporary)
     {
@@ -63,7 +70,14 @@ public sealed class TorrentPlayback : IAsyncDisposable
     public static Task<TorrentPlayback> OpenAsync(string input, string temporaryRoot, CancellationToken cancellationToken)
         =>OpenCoreAsync(input,temporaryRoot,cancellationToken,null);
 
-    internal static async Task<TorrentPlayback> OpenCoreAsync(string input, string temporaryRoot, CancellationToken cancellationToken, string? offlineFixture)
+    /// <summary>Bound all received peer-connection bytes. DHT and tracker discovery packets are not included.</summary>
+    public static Task<TorrentPlayback> OpenProbeAsync(string input,string temporaryRoot,long maxBytes,CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        return OpenCoreAsync(input,temporaryRoot,cancellationToken,null,maxBytes);
+    }
+
+    internal static async Task<TorrentPlayback> OpenCoreAsync(string input, string temporaryRoot, CancellationToken cancellationToken, string? offlineFixture,long? probeBytes=null,Func<TorrentManager,Task>? onStarted=null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(temporaryRoot);
@@ -72,20 +86,47 @@ public sealed class TorrentPlayback : IAsyncDisposable
         Directory.CreateDirectory(root);
         string work=Path.Combine(root,"togata-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
+        var budget=probeBytes is long limit?new ProbeBudget(limit,cancellationToken):null;
         var settings=new EngineSettingsBuilder {
             CacheDirectory=Path.Combine(work,"cache"), AllowPortForwarding=false, AllowLocalPeerDiscovery=false,
             MaximumUploadRate=128*1024,
             AutoSaveLoadDhtCache=false, AutoSaveLoadFastResume=false, AutoSaveLoadMagnetLinkMetadata=false
         };
-        if(offlineFixture!=null)settings.DhtEndPoint=null;
-        var engine=new ClientEngine(settings.ToSettings());
+        if(offlineFixture!=null || onStarted!=null)settings.DhtEndPoint=null;
+        if(budget!=null)
+        {
+            settings.ListenEndPoints=[];
+            settings.MaximumConnections=8;
+            settings.MaximumDownloadRate=2*1024*1024;
+            settings.MaximumUploadRate=1024;
+        }
+        var defaults=Factories.Default;
+        var factories=budget==null?defaults:defaults
+            .WithPeerConnectionCreator("ipv4",uri=>budget.Wrap(defaults.CreatePeerConnection(uri)??throw new IOException("Unsupported peer")))
+            .WithPeerConnectionCreator("ipv6",uri=>budget.Wrap(defaults.CreatePeerConnection(uri)??throw new IOException("Unsupported peer")));
+        ClientEngine engine;
+        try{engine=new ClientEngine(settings.ToSettings(),factories);}
+        catch
+        {
+            budget?.Dispose();
+            await CleanDirectory(work);
+            throw;
+        }
         TorrentManager? manager=null;
         try
         {
+            var torrentSettingsBuilder=new TorrentSettingsBuilder {
+                AllowDht=offlineFixture==null && onStarted==null,
+                AllowPeerExchange=offlineFixture==null && onStarted==null
+            };
+            // MonoTorrent documents 0 slots as unlimited. One slot is its
+            // smallest finite setting. The engine rate limit remains in force.
+            if(budget!=null)torrentSettingsBuilder.UploadSlots=1;
+            var torrentSettings=torrentSettingsBuilder.ToSettings();
             if(input.StartsWith("magnet:?",StringComparison.OrdinalIgnoreCase))
             {
                 var safe=SanitizeMagnet(input);
-                manager=await engine.AddStreamingAsync(safe,Path.Combine(work,"data"));
+                manager=await engine.AddStreamingAsync(safe,Path.Combine(work,"data"),torrentSettings);
             }
             else
             {
@@ -105,26 +146,31 @@ public sealed class TorrentPlayback : IAsyncDisposable
                     Directory.CreateDirectory(Path.Combine(work,"data"));
                     File.Copy(offlineFixture,Path.Combine(work,"data",torrent.Files[0].Path));
                 }
-                manager=await engine.AddStreamingAsync(torrent,Path.Combine(work,"data"),
-                    new TorrentSettingsBuilder{AllowDht=offlineFixture==null,AllowPeerExchange=offlineFixture==null}.ToSettings());
+                manager=await engine.AddStreamingAsync(torrent,Path.Combine(work,"data"),torrentSettings);
             }
             await manager.StartAsync();
-            await manager.WaitForMetadataAsync().WaitAsync(cancellationToken);
+            if(onStarted!=null)await onStarted(manager);
+            await manager.WaitForMetadataAsync().WaitAsync(budget?.Token??cancellationToken);
+            if(manager.Torrent?.IsPrivate==true)
+                throw new InvalidDataException("暂不支持需要专用服务器的私有种子。");
             var file=manager.Files.Where(f=>VideoExtensions.Contains(Path.GetExtension(f.Path)) && f.Length>0)
                 .OrderByDescending(f=>f.Length).FirstOrDefault()
                 ?? throw new InvalidDataException("种子里没有可播放的视频。");
             foreach(var other in manager.Files.Where(f=>!ReferenceEquals(f,file)))
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                (budget?.Token??cancellationToken).ThrowIfCancellationRequested();
                 await manager.SetFilePriorityAsync(other,Priority.DoNotDownload);
             }
-            var stream=await manager.StreamProvider!.CreateStreamAsync(file,false,cancellationToken);
-            return new TorrentPlayback(engine,manager,stream,file.Path,file.Length,work);
+            var stream=await manager.StreamProvider!.CreateStreamAsync(file,false,budget?.Token??cancellationToken);
+            var playback=new TorrentPlayback(engine,manager,stream,file.Path,file.Length,work){budget=budget};
+            if(budget!=null)budget.Token.Register(()=>_ = Task.Run(async ()=>await playback.DisposeAsync()));
+            return playback;
         }
         catch
         {
             if(manager!=null)try{await manager.StopAsync(TimeSpan.FromSeconds(2));}catch(Exception){}
             engine.Dispose();
+            budget?.Dispose();
             try{await CleanDirectory(work);}catch(IOException){}catch(UnauthorizedAccessException){}
             throw;
         }
@@ -262,13 +308,15 @@ public sealed class TorrentPlayback : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if(Interlocked.Exchange(ref disposed,1)!=0)return;
-        stopping.Cancel();
-        lock(requestGate)activeRead?.Cancel();
-        listener.Stop();
-        try{await server;}
-        finally
+        if(Interlocked.Exchange(ref disposed,1)!=0){await cleanupDone.Task;return;}
+        try
         {
+            stopping.Cancel();
+            lock(requestGate)activeRead?.Cancel();
+            listener.Stop();
+            try{await server;}
+            finally
+            {
             try
             {
                 stream.Dispose();
@@ -277,9 +325,13 @@ public sealed class TorrentPlayback : IAsyncDisposable
             finally
             {
                 engine.Dispose();
+                budget?.Dispose();
                 stopping.Dispose();
                 await CleanDirectory(temporary);
             }
+            }
+            cleanupDone.TrySetResult();
         }
+        catch(Exception e){cleanupDone.TrySetException(e);throw;}
     }
 }
