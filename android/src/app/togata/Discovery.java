@@ -9,11 +9,18 @@ import java.util.concurrent.*;
 import org.json.*;
 import static app.togata.Style.*;
 
-/** Category pages load only metadata. Source validation is reserved for an explicit tap. */
+/** Browsing uses metadata, with bounded source sampling after explicit selection. */
 final class Discovery {
     final MainActivity a;
     final List<Film> featured=new ArrayList<>();
     final Map<Quality,List<Film>> byQuality;
+    final Measurements measurements=new Measurements();
+    private JSONArray snapshots=new JSONArray();
+    private Map<Quality,TextView> counts;
+    private Future<?> sampler;
+    private volatile Net.Transfer transfer;
+    private final Runnable timeout=this::cancelSamples;
+    private Quality requested;
     final String[] genres={"科幻","动作","喜剧","剧情","悬疑","爱情","动画","犯罪","恐怖","战争","纪录","惊悚","家庭","历史","灾难"};
     final Map<String,Page> pages=new LinkedHashMap<>();
     final ExecutorService lists=Executors.newFixedThreadPool(4);
@@ -28,7 +35,7 @@ final class Discovery {
     Film best;
     LinearLayout grid;
     int completed,remaining;
-    boolean homeRequest;
+    boolean homeRequest,comparing;
     boolean loadingTitles=true;
     final Page curated=new Page();
     Page locked;
@@ -49,21 +56,72 @@ final class Discovery {
                     JSONObject o=array.optJSONObject(i);
                     if(o==null||o.optString("title").trim().isEmpty()||o.optInt("year")<1880)continue;
                     Film f=new Film(o.put("pending",true).put("sources",new JSONArray()));
-                    selected.putIfAbsent(f.key(),f);
+                    if(f.longEnough())selected.putIfAbsent(f.key(),f);
                 }
             }catch(JSONException ignored){}
             JSONArray feeds;
             try{feeds=new JSONArray(a.asset("comments.json"));}catch(JSONException invalid){feeds=new JSONArray();}
             JSONArray loadedFeeds=feeds;
+            JSONArray records=a.optionalArray("stations/quality.json");
             a.ui.post(()->{
                 if(a.isDestroyed())return;
                 feedData=loadedFeeds;loadingTitles=false;curated.map=selected;featured.addAll(selected.values());
+                snapshots=records;measurements.load(records,a.selectedBuiltins,curated.map);updateGrades();
                 rebuildShelves();
                 if(a.tab==0&&a.page==null&&curtain==null&&a.body.getScrollY()==0&&enabled())a.show(0);
             });
         });
     }
     boolean enabled(){return a.library.prefs.getBoolean("sourcesChosen",false)&&a.providers.length()>0;}
+    boolean browse(Film f){
+        return f.longEnough()&&(a.library.visible(f)||measurements.size(f,a.library.quality())!=null);
+    }
+    void resetMeasurements(){
+        cancelSamples();
+        measurements.clear();measurements.load(snapshots,a.selectedBuiltins,curated.map);
+        locked=null;updateGrades();
+    }
+    void measured(Film f){
+        if(measurements.record(f,System.currentTimeMillis()))updateGrades();
+    }
+    private void updateGrades(){
+        byQuality.clear();byQuality.putAll(measurements.shelves(a.catalog));
+        if(counts!=null)for(Quality q:Quality.FILTERS)counts.get(q).setText(byQuality.get(q).size()+" 部");
+        if(a.tab==4&&locked!=null&&a.library.fixedQuality()&&grid!=null){
+            fillLocked();
+            if(a.page==null&&curtain==null)draw(locked);
+        }
+    }
+    private void fillLocked(){
+        locked.map.clear();
+        for(Film f:byQuality.get(a.library.quality()))locked.map.putIfAbsent(f.id,f);
+    }
+    void cancelSamples(){
+        a.ui.removeCallbacks(timeout);
+        Net.Transfer current=transfer;transfer=null;
+        if(current!=null)current.cancel();
+        if(sampler!=null)sampler.cancel(true);
+        sampler=null;
+    }
+    void sampleSelected(){
+        cancelSamples();
+        if(!a.foreground||a.page!=null||!enabled()||!a.library.prefs.getBoolean("warm",true))return;
+        android.net.ConnectivityManager cm=a.getSystemService(android.net.ConnectivityManager.class);
+        if(cm==null||cm.getActiveNetwork()==null||cm.isActiveNetworkMetered())return;
+        JSONArray selected=a.providers;
+        Net.Transfer run=new Net.Transfer();transfer=run;
+        Find.Samples job=new Find.Samples(run::get,()->transfer==run&&cm.getActiveNetwork()!=null&&!cm.isActiveNetworkMetered());
+        a.ui.postDelayed(timeout,60000);
+        sampler=lists.submit(()->{
+            try{
+                job.scan(selected,f->a.ui.post(()->{
+                    if(transfer==run&&a.foreground&&a.page==null&&enabled()&&!a.isDestroyed())measured(f);
+                }));
+            }finally{
+                a.ui.post(()->{if(transfer==run){a.ui.removeCallbacks(timeout);transfer=null;sampler=null;}});
+            }
+        });
+    }
     private boolean indexedRule(JSONObject rule){
         return rule!=null&&(!rule.optString("indexCategory").isEmpty()||Find.indexedSite(rule.optString("url")));
     }
@@ -77,6 +135,7 @@ final class Discovery {
         return true;
     }
     boolean supported(Film film){
+        if(!film.longEnough())return false;
         if(!onlyIndexed())return true;
         for(int i=0;i<a.providers.length();i++){
             JSONObject r=a.providers.optJSONObject(i);
@@ -87,7 +146,9 @@ final class Discovery {
     void rebuildShelves(){
         List<Film> usable=new ArrayList<>();
         for(Film f:curated.map.values())if(supported(f))usable.add(f);
-        shelves=new Comments.Shelves(a.catalog,usable,feedData);
+        List<Film> local=new ArrayList<>();
+        for(Film f:a.catalog)if(f.longEnough())local.add(f);
+        shelves=new Comments.Shelves(local,usable,feedData);
     }
     String queryTitle(MovieQuery terms,String original){
         return enabled()?terms.lookup(original,a.catalog,featured):original;
@@ -115,9 +176,14 @@ final class Discovery {
         });
     }
     void view(){
+        a.recentGroups().forEach((group,films)->{
+            TextView row=a.add(a.items,a.iconText("next",group.title+" · "+films.size()+" 部",a.PAPER,16,true,
+                ()->a.filmOptions(group.title,films)),F,48);
+            row.setGravity(LEFT|VC);a.pad(row,a.margin(),0,a.margin(),0);
+        });
         if(a.library.fixedQuality()){
             locked=new Page();
-            for(Film f:byQuality.get(a.library.quality()))locked.map.putIfAbsent(f.id,f);
+            fillLocked();
             grid=a.add(a.items,a.col(),F,W);draw(locked);return;
         }
         locked=null;
@@ -153,15 +219,21 @@ final class Discovery {
         if(target.equals("片源目录")){
             page.total=1;
             JSONArray selected=a.providers;
+            Map<String,Film> art=new HashMap<>(curated.map);
             browsing.add(lists.submit(()->{
-                List<Film> films=null;
-                try{films=Find.indexedDirectory(selected);}catch(Exception ignored){}
-                List<Film> incoming=films;
+                Map<String,Film> directory=new LinkedHashMap<>();
+                try{
+                    for(Film film:Find.indexedDirectory(selected)){
+                        if(generation!=section||Thread.currentThread().isInterrupted())return;
+                        directory.put(film.key(),curatedArt(film,art));
+                    }
+                }catch(Exception ignored){directory=null;}
+                Map<String,Film> incoming=directory;
                 a.ui.post(()->{
                     if(a.isDestroyed()||generation!=section)return;
                     page.done=1;
                     if(incoming==null)page.failed=1;
-                    else for(Film film:incoming){Film f=curatedArt(film);page.map.put(f.key(),f);}
+                    else page.map=incoming;
                     if(a.tab==4&&pages.get(key())==page)draw(page);
                 });
             }));
@@ -183,15 +255,15 @@ final class Discovery {
                     if(incoming==null)page.failed++;
                     else{
                         page.max=Math.max(page.max,incoming.pages);
-                        for(Film f:incoming.films)page.map.merge(f.key(),curatedArt(f),Film::merge);
+                        for(Film f:incoming.films)page.map.merge(f.key(),curatedArt(f,curated.map),Film::merge);
                     }
                     if(a.tab==4&&pages.get(key())==page&&(page.settled()||page.done==1||page.map.size()<24))draw(page);
                 });
             }));
         }
     }
-    private Film curatedArt(Film f){
-        Film art=curated.map.get(f.key());
+    private static Film curatedArt(Film f,Map<String,Film> catalog){
+        Film art=catalog.get(f.key());
         if(art!=null&&f.pending()&&!art.poster.isEmpty())try{
             return new Film(new JSONObject(f.data.toString()).put("poster",art.poster)
                 .put("backdrop",art.backdrop).put("posterProvider","catalog"));
@@ -270,7 +342,7 @@ final class Discovery {
     private enum Shelf {
         CC("随片字幕","标有“在线”的字幕在出画后读取。外语字幕可在播放器的字幕菜单中选择中文翻译。"),
         INDEX("弹幕索引","仅收录对应版本的索引。实际弹幕取决于来源，可能为空。"),
-        SOUND("海外有声轨","仅收录 Commons 和现代片单中标有音频编码的版本。部分默片只有配乐。");
+        SOUND("海外有声轨","仅收录海外片单中标有音频编码的版本。部分默片只有配乐。");
         final String title,note;
         Shelf(String title,String note){this.title=title;this.note=note;}
         List<Film> films(Comments.Shelves all){return this==CC?all.captions:this==SOUND?all.sound:all.indexed;}
@@ -302,17 +374,20 @@ final class Discovery {
         sheet.show();
     }
     private void addQualityRows(Sheet sheet){
+        Map<Quality,TextView> views=new EnumMap<>(Quality.class);
+        counts=views;
+        sheet.dialog.setOnDismissListener(dialog->{if(counts==views)counts=null;});
         for(Quality grade:Quality.FILTERS){
-            List<Film> films=byQuality.get(grade);
-            if(films.isEmpty())continue;
             String title=grade==Quality.QHD?"2K · 1440p":grade.label;
-            sheet.row(title,films.size()+" 部",()->{
+            views.put(grade,sheet.row(title,byQuality.get(grade).size()+" 部",()->{
+                List<Film> films=byQuality.get(grade);
+                if(films.isEmpty()){a.notice("暂无该画质的影片");return;}
                 boolean fixed=a.library.fixedQuality();
                 if(fixed&&a.library.quality()!=grade)a.fixedQuality(grade);
-                String note=(fixed?"当前画质 "+grade.label+"。":"仅本次按 "+grade.label+" 播放。")+"档位按片源尺寸归类，能否播放取决于设备解码和网络。";
+                String note=(fixed?"当前画质 "+grade.label+"。":"仅本次按 "+grade.label+" 播放。")+"在线影片按实测尺寸收录，点开时复查对应画质。";
                 Sheet.options(a,Film.join(title,films.size()+" 部"),new GradeRows(a,grade,films),
                     -1,n->a.open(films.get(n),grade),note,false);
-            });
+            }));
         }
     }
     static final class GradeRows extends BaseAdapter {
@@ -338,6 +413,10 @@ final class Discovery {
             Film f=getItem(i);
             String title=Film.join(f.title,f.year>0?Integer.toString(f.year):"");
             String details=grade.details(f);
+            if(f.pending()&&a instanceof MainActivity){
+                String size=((MainActivity)a).discovery.measurements.size(f,grade);
+                if(size!=null)details=Film.join(size,"实测 · 播放前复查");
+            }
             ((TextView)row.getChildAt(0)).setText(title);
             ((TextView)row.getChildAt(1)).setText(details);
             row.setContentDescription(Film.join(title,details,
@@ -347,6 +426,7 @@ final class Discovery {
     }
     private void filters(Page page){
         Sheet sheet=new Sheet(a,"筛选电影");
+        sheet.row("BT 大片","站点标称 4K / 2K",()->BtPage.show(a,""));
         addQualityRows(sheet);a.rule(sheet.content,20);
         for(Shelf shelf:Shelf.values())
             sheet.row(shelf.title,shelves==null?"":shelf.films(shelves).stream().filter(a.library::visible).count()+" 部",()->shelf(shelf));
@@ -382,7 +462,7 @@ final class Discovery {
         }
         List<Film> visible=new ArrayList<>();
         for(Film f:directorySelection(p.map.values(),region,decade,tag))
-            if((local||!genre.equals("精选")||supported(f))&&a.library.visible(f))visible.add(f);
+            if((local||!genre.equals("精选")||supported(f))&&browse(f))visible.add(f);
         if(local||genre.equals("精选")||genre.equals("片源目录")){
             if(p.settled()){
                 p.max=Math.max(1,(visible.size()+29)/30);
@@ -465,18 +545,19 @@ final class Discovery {
                 if(!enabled()||id!=resolveId||Thread.currentThread().isInterrupted())return;
                 try{
                     new Find(rule,target.title+" "+target.year,wanted).resolve(target,f->a.ui.post(()->{
-                        if(id==resolveId&&a.foreground&&enabled())a.engine.addVerified(f);
+                        if(id==resolveId&&a.foreground&&enabled()){measured(f);a.engine.addVerified(f);}
                     }));
                 }catch(Exception ignored){}
                 finally{a.ui.post(()->{if(id==resolveId)remaining--;});}
             }));
         }
     }
-    void resolve(Film target){
+    void resolve(Film target){resolve(target,null);}
+    void resolve(Film target,Quality once){
         if(!enabled()){a.notice("请在放映设置中开启社区搜索");return;}
         cancel();a.engine.release();
         int id=resolveId;
-        best=null;completed=0;a.content.setVisibility(View.INVISIBLE);
+        best=null;completed=0;comparing=false;a.content.setVisibility(View.INVISIBLE);
         curtain=a.put(a.root,a.frame(),F,F,MID);curtain.setBackgroundColor(a.BG);curtain.setClickable(true);
         LinearLayout stack=a.put(curtain,a.col(),F,W,MID,18,0,18,0);stack.setGravity(MID);
         int posterH=Math.min(248,Math.round(a.height()*.34f));
@@ -486,7 +567,8 @@ final class Discovery {
         a.gap(stack,21);
         ProgressBar progress=a.add(stack,new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal),152,6);
         progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(a.RED));
-        Quality wanted=a.library.quality();
+        requested=once;
+        Quality wanted=once!=null?once:a.library.quality();
         String prompt=wanted==Quality.AUTO?"正在检查播放线路":"正在匹配 "+wanted.label;
         loading=a.add(stack,a.single(prompt,13,a.PAPER,false),W,45);
         a.add(stack,a.button("","取消",a.PAPER,a.SURFACE,this::cancel),W,48);
@@ -504,18 +586,27 @@ final class Discovery {
                 try{
                     new Find(rule,terms,wanted).resolve(target,f->a.ui.post(()->{
                         if(id!=resolveId||a.isDestroyed())return;
+                        measured(f);
+                        if(once!=null&&!once.matches(f.sources.get(0)))return;
                         if(curtain==null){a.engine.addVerified(f);return;}
                         boolean first=best==null;
                         best=first?f.displayAs(target):best.merge(f);
-                        if(wanted!=Quality.AUTO&&wanted.matches(f.sources.get(0)))start(id);
-                        else if(first&&!a.library.fixedQuality())a.ui.postDelayed(()->start(id),wanted==Quality.AUTO?700:1300);
+                        int delay=wanted.startDelay(f.sources.get(0),first,a.library.fixedQuality(),count>1,comparing);
+                        if(delay==0)start(id);
+                        else if(delay>0){
+                            if(delay==Quality.COMPARE_MS){
+                                comparing=true;
+                                loading.setText("正在比较同档线路");
+                            }
+                            a.ui.postDelayed(()->start(id),delay);
+                        }
                     }));
                 }catch(Exception ignored){}
                 finally{a.ui.post(()->{
                     if(id!=resolveId||a.isDestroyed())return;
                     remaining--;
                     if(curtain==null)return;
-                    loading.setText(prompt+"  "+(++completed)+" / "+count);
+                    loading.setText((comparing?"正在比较同档线路":prompt)+"  "+(++completed)+" / "+count);
                     if(completed>=count){
                         if(best!=null)start(id);
                         else none(target);
@@ -533,13 +624,14 @@ final class Discovery {
     private void start(int id){
         if(id!=resolveId||best==null||curtain==null)return;
         if(!a.foreground){cancel();return;}
-        a.root.removeView(curtain);curtain=null;a.content.setVisibility(View.VISIBLE);a.open(best);
+        a.root.removeView(curtain);curtain=null;a.content.setVisibility(View.VISIBLE);a.open(best,requested);
     }
     private void none(Film f){
         cancel();
         Sheet sheet=new Sheet(a,f.title);
         sheet.body("暂时没有通过检查的播放线路。");
-        sheet.row("重试","",()->resolve(f));
+        Quality retry=requested;
+        sheet.row("重试","",()->resolve(f,retry));
         sheet.row("按片名查找","",()->{a.query=f.title;a.show(3);a.search();});sheet.show();
     }
 }

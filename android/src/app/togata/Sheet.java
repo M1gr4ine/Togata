@@ -27,11 +27,12 @@ final class Sheet {
         if(library)a.add(top,a.pad(a.iconText("back","返回片库",a.PAPER,14,false,dialog::dismiss),6,0,10,0),W,48);
         else a.add(top,a.tap(a.icon("exit",a.DIM,20,"关闭"),dialog::dismiss),48,48);
     }
-    void row(String label,String value,Runnable action){
+    TextView row(String label,String value,Runnable action){
         LinearLayout row=a.add(content,a.tap(a.pad(a.row(),20,8,16,8),()->{dismiss();action.run();}),F,W);
         row.setMinimumHeight(a.dp(56));a.add(row,a.text(label,16,a.PAPER,false),0,W,1);a.gap(row,8);
-        if(!value.isEmpty())a.add(row,a.single(value,14,a.DIM,false),W,W);
+        TextView detail=value.isEmpty()?null:a.add(row,a.single(value,14,a.DIM,false),W,W);
         a.gap(row,8);a.add(row,a.icon("next",a.DIM,15,""),18,21);
+        return detail;
     }
     void body(String text){TextView t=a.add(content,a.pad(a.text(text,15,a.PAPER,false),20,8,20,16),F,W);t.setLineSpacing(a.dp(6),1);}
     void dismiss(){dialog.dismiss();}
@@ -54,7 +55,7 @@ final class Sheet {
         WindowManager.LayoutParams p=dialog.getWindow().getAttributes();p.y=a.dp(inset);
         dialog.getWindow().setAttributes(p);
     }
-    private void present(View root){
+    void present(View root){
         dialog.setContentView(root);dialog.show();
         int inset=a.material?12:0;
         dialog.getWindow().setLayout(a.dp(Math.min(554,a.width()-2*inset)),W);

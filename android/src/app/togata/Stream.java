@@ -10,7 +10,9 @@ import java.util.regex.*;
 final class Stream {
     final byte[] manifest;
     final String first;
-    final int seconds;
+    final int seconds,discontinuities;
+    private final double openingSeconds;
+    int openingKbps;
     int w,h;
     long origin=-1;
     byte[] master;
@@ -62,26 +64,29 @@ final class Stream {
         choices.addAll(duplicates);return choices;
     }
     static void scan(String url,Quality wanted,String only,long deadline,Loader loader,java.util.function.Predicate<Stream> accept)throws IOException{
+        scan(url,wanted,only,deadline,loader,true,accept);
+    }
+    static void scan(String url,Quality wanted,String only,long deadline,Loader loader,boolean cache,java.util.function.Predicate<Stream> accept)throws IOException{
         Net.Reply root=loader.get(url,2<<20,false);
         String text=root.text();
         List<String> lines=lines(text);
         if(!text.contains("#EXT-X-STREAM-INF:")){
             check(only.isEmpty());
             Stream s=new Stream(root.url,lines);
-            s.probe(loader);remember(url+"\n",s);accept.test(s);return;
+            s.probe(loader);if(cache)remember(url+"\n",s);accept.test(s);return;
         }
         List<HlsText.Variant> variants=ordered(HlsText.variants(root.url,lines),wanted);
         Set<String> seen=new HashSet<>();
         for(HlsText.Variant v:variants){
             if(!only.isEmpty()&&!v.url.equals(only)||!seen.add(v.url))continue;
-            if(seen.size()>6||System.nanoTime()>=deadline||Thread.currentThread().isInterrupted())break;
+            if(seen.size()>(cache?6:1)||System.nanoTime()>=deadline||Thread.currentThread().isInterrupted())break;
             String key=url+"\n"+v.url;
-            Stream s=cached(key);
+            Stream s=cache?cached(key):null;
             if(s==null){
                 try{
                     Net.Reply r=loader.get(v.url,2<<20,false);
                     s=new Stream(r.url,lines(r.text()));
-                    s.probe(loader);s.attach(v);s.variant=v.url;s.bitrate=v.bandwidth;remember(key,s);
+                    s.probe(loader);s.attach(v);s.variant=v.url;s.bitrate=v.bandwidth;if(cache)remember(key,s);
                 }catch(IOException ignored){continue;}
             }
             if(!accept.test(s))break;
@@ -109,9 +114,9 @@ final class Stream {
     }
     Stream(String base,List<String> lines) throws IOException {
         boolean ended=false;
-        double total=0,pending=0;
+        double total=0,pending=0,opening=0;
         long seq=0;
-        int longest=0,count=0;
+        int longest=0,count=0,resets=0;
         String head=null;
         StringBuilder body=new StringBuilder();
         for(int i=1;i<lines.size();i++){
@@ -121,7 +126,7 @@ final class Stream {
             if(line.equals("#EXT-X-ENDLIST")){ended=true;continue;}
             if(line.equals("#EXT-X-KEY:METHOD=NONE")||line.equals("#EXT-X-PLAYLIST-TYPE:VOD")||
                line.startsWith("#EXT-X-PROGRAM-DATE-TIME:"))continue;
-            if(line.equals("#EXT-X-DISCONTINUITY")){body.append(line).append('\n');continue;}
+            if(line.equals("#EXT-X-DISCONTINUITY")){resets++;body.append(line).append('\n');continue;}
             if(line.matches("#EXT-X-TARGETDURATION:[0-9]{1,3}")){
                 int n=Integer.parseInt(line.substring(line.indexOf(':')+1));check(n>=1&&n<=180);
                 longest=Math.max(n,longest);continue;
@@ -136,17 +141,25 @@ final class Stream {
             }
             check(!line.startsWith("#")&&pending>0&&++count<=6000);
             String url=Net.resolve(base,line);
-            if(head==null)head=url;
+            if(head==null){head=url;opening=pending;}
             body.append("#EXTINF:").append(pending).append(",\n").append(url).append('\n');
             check(body.length()<=1536*1024);
             total+=pending;longest=Math.max(longest,(int)Math.ceil(pending));pending=0;
         }
         check(ended&&head!=null&&pending==0&&total>=1200&&total<=86400);
-        first=head;seconds=(int)Math.round(total);
+        first=head;seconds=(int)Math.round(total);discontinuities=resets;openingSeconds=opening;
         manifest=("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:"+longest+
             "\n#EXT-X-MEDIA-SEQUENCE:"+seq+"\n"+body+"#EXT-X-ENDLIST\n").getBytes(StandardCharsets.UTF_8);
     }
-    private void probe(Loader loader)throws IOException{dimensions(loader.get(first,64*1024,true).data);}
+    private void probe(Loader loader)throws IOException{
+        Net.Reply head=loader.get(first,64*1024,true);
+        dimensions(head.data);
+        // Content-Range total (or full Content-Length), never the size of a partial read.
+        if(head.length>=head.data.length&&head.length%188==0&&openingSeconds>=1){
+            double kbps=head.length*8.0/1000/openingSeconds;
+            if(kbps<=Integer.MAX_VALUE)openingKbps=(int)kbps;
+        }
+    }
     void dimensions(byte[] ts)throws IOException {
         byte[] es=new byte[ts.length];
         int video=-1,n=0;

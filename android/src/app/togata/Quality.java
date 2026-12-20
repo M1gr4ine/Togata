@@ -2,6 +2,7 @@ package app.togata;
 
 import java.util.*;
 import java.util.function.Predicate;
+import org.json.*;
 
 /** Storage values are independent of the picker order. A fixed grade is an exact match, never a ceiling. */
 enum Quality {
@@ -32,7 +33,7 @@ enum Quality {
     // Only catalogue entries with actual dimensions and a matching cut qualify.
     // Keep each film in every grade it supplies, once per edition in that grade.
     boolean listed(Film film,Source s){
-        return this!=AUTO&&matches(s)&&!s.community()&&(s.offline()||s.url.startsWith("https://"))
+        return this!=AUTO&&matches(s)&&(!s.community()||s.verified(System.currentTimeMillis()))&&(s.offline()||s.url.startsWith("https://"))
             &&(film.seconds<=0||Source.aligned(film.seconds,s.duration(film.seconds)));
     }
     static Map<Quality,List<Film>> shelves(List<Film> movies){
@@ -41,8 +42,8 @@ enum Quality {
             Set<String> seen=new HashSet<>();
             List<Film> films=new ArrayList<>();
             for(Film f:movies){
-                if(f.online())continue;
-                for(Source s:f.sources)if(grade.listed(f,s)){
+                if(f.online()||!f.longEnough())continue;
+                for(Source s:f.sources)if(!s.community()&&grade.listed(f,s)){
                     if(seen.add(f.id.isEmpty()?f.key():f.id))films.add(f);
                     break;
                 }
@@ -68,7 +69,7 @@ enum Quality {
             if(SubtitlePolicy.language(lang,text.label).equals("en"))en=true;
         }
         String cc=zh&&en?"中英字幕":zh?"中文字幕":en?"英文字幕":film.subtitles.isEmpty()?"":"随片字幕";
-        return Film.join(String.join("\n",tracks),cc);
+        return Film.join(String.join("\n",tracks),film.edition(grade),cc);
     }
     static Quality read(int value){
         for(Quality q:values())if(q.grade==value)return q;
@@ -92,6 +93,13 @@ enum Quality {
         return value<720?width+"×"+height:value+"p";
     }
     boolean matches(Source source){return this==AUTO||source.score()==grade;}
+    static final int COMPARE_MS=1100;
+    // One comparison window per film. Returning -1 leaves existing timers untouched.
+    int startDelay(Source incoming,boolean first,boolean fixed,boolean multiple,boolean comparing){
+        if(matches(incoming)&&multiple&&incoming.frequentResets())return comparing?-1:COMPARE_MS;
+        if(this!=AUTO&&matches(incoming))return 0;
+        return first&&!fixed?(this==AUTO?700:1300):-1;
+    }
     int preference(Source s){
         if(s.offline()&&this==AUTO)return -3;
         return matches(s)?(s.offline()?-2:-1):0;
@@ -106,12 +114,13 @@ enum Quality {
     // groups in first-response order without a non-transitive pairwise comparator.
     void sort(List<Source> tracks,int seconds){
         tracks.sort(Comparator.comparingInt(this::preference).thenComparingInt(s->-s.score())
+            .thenComparingInt(s->s.frequentResets()?1:0)
             .thenComparingLong(s->-(long)s.w*s.h).thenComparingInt(s->-s.h).thenComparingInt(s->s.latency));
         Map<String,List<Integer>> peers=new LinkedHashMap<>();
         for(int i=0;i<tracks.size();i++){
             Source s=tracks.get(i);
             if(!s.codec.isEmpty()&&rate(s,seconds)>0&&!s.offline())
-                peers.computeIfAbsent(s.size()+s.codec,key->new ArrayList<>()).add(i);
+                peers.computeIfAbsent(s.size()+":"+s.codec+":"+s.frequentResets(),key->new ArrayList<>()).add(i);
         }
         for(List<Integer> slots:peers.values()){
             List<Source> versions=new ArrayList<>();
@@ -128,5 +137,68 @@ enum Quality {
         if(current.offline()||next==null||next.score()==0)return false;
         if(this!=AUTO&&matches(current)!=matches(next))return matches(next);
         return next.score()>=720&&next.score()>current.score();
+    }
+}
+
+/** A measurement is a hint for browsing only. No route or CC from a provider is stored here. */
+final class Measurements {
+    private static final class Entry {
+        final Film film;
+        final int seconds;
+        final Map<Quality,String> sizes=new EnumMap<>(Quality.class);
+        Entry(Film film,int seconds){this.film=film;this.seconds=seconds;}
+        boolean compatible(Film f){return f.pending()&&(f.seconds<=0||Source.sameCut(seconds,f.seconds));}
+    }
+    private final Map<String,Entry> entries=new LinkedHashMap<>();
+    void clear(){entries.clear();}
+    void load(JSONArray records,Set<String> builtins,Map<String,Film> cards){
+        for(int i=0;i<records.length();i++){
+            JSONObject r=records.optJSONObject(i);
+            if(r==null||!builtins.contains(r.optString("site")))continue;
+            String title=r.optString("title");
+            Film card=cards.get(Film.norm(title)+":"+r.optInt("year"));
+            int seconds=r.optInt("seconds");
+            if(card==null||!card.pending()||!card.title.equals(title)||!card.id.startsWith("feature:")||
+                !Source.sameCut(card.seconds,seconds))continue;
+            put(card,r.optInt("width"),r.optInt("height"),seconds);
+        }
+    }
+    boolean record(Film verified,long now){
+        if(!verified.online()||verified.pending()||!MovieQuery.validYear(verified.year)||!MovieQuery.safe(verified.title))return false;
+        boolean changed=false;
+        for(Source s:verified.sources)if(s.verified(now)&&s.url.startsWith("https://")&&Source.aligned(verified.seconds,s.duration(0)))
+            changed|=put(verified,s.w,s.h,s.duration(0));
+        return changed;
+    }
+    private boolean put(Film f,int w,int h,int seconds){
+        Quality grade=Quality.read(Quality.grade(w,h));
+        if(grade==Quality.AUTO||!f.longEnough()||seconds<900||seconds>86400)return false;
+        Entry entry=entries.get(f.key());
+        if(entry==null){
+            if(entries.size()>=512)return false;
+            entry=new Entry(f.pending()?f:f.bookmark(),seconds);
+            entries.put(f.key(),entry);
+        }else if(!Source.sameCut(entry.seconds,seconds))return false;
+        return entry.sizes.putIfAbsent(grade,w+"×"+h)==null;
+    }
+    String size(Film f,Quality grade){
+        Entry e=entries.get(f.key());
+        return e!=null&&e.compatible(f)?e.sizes.get(grade):null;
+    }
+    List<Integer> available(Film f,long now){
+        List<Integer> values=Quality.available(f,now);
+        for(Quality q:Quality.FILTERS)if(size(f,q)!=null&&!values.contains(q.grade))values.add(q.grade);
+        values.sort(Collections.reverseOrder());return values;
+    }
+    Map<Quality,List<Film>> shelves(List<Film> catalog){
+        Map<Quality,List<Film>> result=Quality.shelves(catalog);
+        for(Quality grade:Quality.FILTERS){
+            Set<String> seen=new HashSet<>();
+            List<Film> list=new ArrayList<>(result.get(grade));
+            for(Film f:list)seen.add(f.key());
+            for(Entry e:entries.values())if(e.sizes.containsKey(grade)&&seen.add(e.film.key()))list.add(e.film);
+            result.put(grade,Collections.unmodifiableList(list));
+        }
+        return result;
     }
 }

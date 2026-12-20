@@ -52,7 +52,7 @@ final class Comments {
                 if(f.titleKey.isEmpty()||f.year<=0)continue;
                 if(pool==catalog&&!f.subtitles.isEmpty()&&captionKeys.add(f.key()))
                     captions.add(f);
-                if(pool==catalog&&(f.id.startsWith("commons:")||f.modern)&&f.hasSound()&&soundKeys.add(f.key()))
+                if(pool==catalog&&(f.id.startsWith("commons:")||f.modern||f.station())&&f.hasSound()&&soundKeys.add(f.key()))
                     sound.add(f);
                 if(!seen.contains(f.key())&&!index(feeds,f,f.seconds).isEmpty()){
                     indexed.add(f);seen.add(f.key());

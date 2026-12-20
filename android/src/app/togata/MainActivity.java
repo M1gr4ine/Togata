@@ -18,6 +18,9 @@ import org.json.*;
 public final class MainActivity extends Style {
     final List<Film> catalog=new ArrayList<>(),spotlights=new ArrayList<>();
     final List<Film> nasaCatalog=new ArrayList<>();
+    ForeignCatalog foreign;
+    final Map<String,List<Film>> stations=new LinkedHashMap<>();
+    final Set<String> bundledSites=new HashSet<>(),selectedBuiltins=new HashSet<>();
     final Map<String,Film> results=new LinkedHashMap<>();
     final ExecutorService searches=Executors.newFixedThreadPool(5);
     final List<Future<?>> jobs=new ArrayList<>();
@@ -52,7 +55,7 @@ public final class MainActivity extends Style {
             List<Film> pool=new ArrayList<>(catalog);
             if(discovery.enabled())for(Film f:discovery.featured)if(discovery.supported(f))pool.add(f);
             pool.addAll(localIndexHits(query,9));
-            pool.removeIf(f->!terms.matches(f)||!library.visible(f));
+            pool.removeIf(f->!terms.matches(f)||!discovery.browse(f));
             pool.sort(Comparator.comparingInt(terms::rank));
             for(Film f:pool){if(results.size()>=9)break;results.putIfAbsent(f.key(),f);}
         }
@@ -72,18 +75,18 @@ public final class MainActivity extends Style {
                 for(int i=0;i<arr.length();i++)catalog.add(new Film(arr.getJSONObject(i),json.equals("modern.json")));
             }
             availableProviders=new JSONArray(asset("sources.json"));
+            for(int i=0;i<availableProviders.length();i++)bundledSites.add(sourceKey(availableProviders.getJSONObject(i)));
             providers=new JSONArray();
             Find.installIndex(optionalArray("site-index.json"));
-            JSONArray entries=optionalArray("stations/nasa.json");
-            if(entries.length()>0){
-                for(int i=0;i<entries.length();i++){
-                    JSONObject entry=entries.optJSONObject(i);
-                    if(entry!=null&&entry.optString("id").startsWith("modern:svs-"))
-                        nasaCatalog.add(new Film(entry,true));
-                }
-                if(!nasaCatalog.isEmpty())availableProviders.put(new JSONObject()
-                    .put("name","NASA 影像馆").put("url","https://science.nasa.gov/svs/").put("type","nasa"));
-            }
+            List<Film> recent=new ArrayList<>();
+            loadStation("recent-archive","recent:ia-",recent);
+            loadStation("recent-world","recent:world-",recent);
+            loadStation("recent-docs","recent:docs-",recent);
+            recent.sort(Comparator.comparingInt((Film f)->f.recent().ordinal()).thenComparingInt(f->-f.year));
+            registerStation("recent",Film.Recent.MOVIES.title,"https://archive.org/details/opensource_movies",recent);
+            station("nasa","modern:svs-","NASA 影像馆","https://science.nasa.gov/svs/",nasaCatalog);
+            station("documentaries","doc:","NASA 科学纪录片","https://images.nasa.gov/",new ArrayList<>());
+            station("world","world:","互联网档案馆 · 字幕电影","https://archive.org/details/feature_films",new ArrayList<>());
         }catch(JSONException e){throw new IllegalStateException(e);}
         library=new Library(getSharedPreferences("cinema",MODE_PRIVATE),catalog);
         JSONArray custom=optionalPreferenceArray(library.prefs.getString("sourcesCustom","[]"));
@@ -120,7 +123,25 @@ public final class MainActivity extends Style {
         if(!library.prefs.getBoolean("sourcesChosen",false))
             root.post(()->{if(!isDestroyed()&&page==null&&!library.prefs.getBoolean("sourcesChosen",false))chooseSources();});
     }
-    private JSONArray optionalArray(String name){
+    private void station(String type,String prefix,String name,String key,List<Film> films)throws JSONException{
+        loadStation(type,prefix,films);
+        registerStation(type,name,key,films);
+    }
+    private void loadStation(String type,String prefix,List<Film> films){
+        JSONArray entries=optionalArray("stations/"+type+".json");
+        for(int i=0;i<entries.length();i++){
+            JSONObject o=entries.optJSONObject(i);
+            if(o==null||!o.optString("id").startsWith(prefix))continue;
+            Film film=new Film(o,!type.equals("world"));
+            if(film.recent()==null||ForeignCatalog.validRecent(film))films.add(film);
+        }
+    }
+    private void registerStation(String type,String name,String key,List<Film> films)throws JSONException{
+        stations.put(type,films);
+        if(films.stream().anyMatch(Film::longEnough))
+            availableProviders.put(new JSONObject().put("name",name).put("url",key).put("type",type));
+    }
+    JSONArray optionalArray(String name){
         String raw=asset(name);
         try{return raw.isEmpty()?new JSONArray():new JSONArray(raw);}
         catch(JSONException ignored){return new JSONArray();}
@@ -158,32 +179,42 @@ public final class MainActivity extends Style {
     void refreshProviders(){
         JSONArray active=new JSONArray();
         selectedCount=0;
-        catalog.removeAll(nasaCatalog);
+        selectedBuiltins.clear();
+        catalog.removeIf(Film::station);
         if(library.prefs.getBoolean("sourcesChosen",false)&&library.prefs.getBoolean("online",true)){
             Set<String> chosen=library.prefs.getStringSet("sourcesSelected",Collections.emptySet());
             for(int i=0;i<availableProviders.length();i++){
                 JSONObject rule=availableProviders.optJSONObject(i);
                 if(rule!=null&&chosen.contains(sourceKey(rule))){
                     selectedCount++;
-                    if("nasa".equals(rule.optString("type")))catalog.addAll(nasaCatalog);
-                    else active.put(rule);
+                    List<Film> station=stations.get(rule.optString("type"));
+                    if(station!=null){
+                        if(!station.isEmpty()&&!catalog.contains(station.get(0)))catalog.addAll(station);
+                    }else{
+                        active.put(rule);
+                        if(bundledSites.contains(sourceKey(rule)))selectedBuiltins.add(rule.optString("name"));
+                    }
                 }
             }
         }
         providers=active;
         library.reindex();
+        foreign=new ForeignCatalog(catalog);
+        if(discovery!=null)discovery.resetMeasurements();
     }
     void chooseSources(){chooseSources(null);}
     private Set<String> recommendedSources(){
-        Set<String> picked=new HashSet<>();JSONObject sony=null;
+        Set<String> picked=new HashSet<>();
         for(int i=0;i<availableProviders.length();i++){
             JSONObject r=availableProviders.optJSONObject(i);
-            if(r!=null&&"索尼资源".equals(r.optString("name"))&&Find.indexedCount(r.optString("url"))>0)sony=r;
+            if(r!=null&&r.optBoolean("recommended")&&(r.optString("indexCategory").isEmpty()
+                ||Find.indexedCount(r.optString("url"))>0))picked.add(sourceKey(r));
         }
-        for(int i=0;i<Math.min(sony==null?3:2,availableProviders.length());i++){
-            JSONObject r=availableProviders.optJSONObject(i);if(r!=null)picked.add(sourceKey(r));
+        if(!picked.isEmpty())return picked;
+        for(int i=0;i<Math.min(3,availableProviders.length());i++){
+            JSONObject r=availableProviders.optJSONObject(i);
+            if(r!=null&&r.optString("indexCategory").isEmpty())picked.add(sourceKey(r));
         }
-        if(sony!=null)picked.add(sourceKey(sony));
         return picked;
     }
     private void chooseSources(Set<String> draft){
@@ -203,7 +234,7 @@ public final class MainActivity extends Style {
         }
         current.retainAll(available);
         Sheet sheet=new Sheet(this,"选择片源");
-        sheet.body("搜索时，实时站点会收到片名，已编目站点按本地目录查找并请求影片编号。各站可用性会变化，可随时调整。");
+        sheet.body("搜索时，实时站点会收到片名，编目站点只接收影片编号。确认后，非计费网络下会抽查所选站点的视频头，逐步更新画质数量。抽查不发送搜索词，关闭预加载可停用。");
         LinearLayout footer=pad(row(),20,10,20,12);
         TextView count=add(footer,text("",14,DIM,false),0,48,1);
         count.setGravity(LEFT|VC);
@@ -217,30 +248,46 @@ public final class MainActivity extends Style {
             Set<String> pick=recommendedSources();
             for(Map.Entry<String,CheckBox> e:boxes.entrySet())e.getValue().setChecked(pick.contains(e.getKey()));
         };
-        for(String title:new String[]{"推荐","全选","清空"}){
+        Set<String> foreignKeys=new HashSet<>();
+        for(String title:new String[]{"推荐","加上外网","全选","清空"}){
             Runnable action=title.equals("推荐")?recommended:()->{
+                if(title.equals("加上外网")){
+                    for(String key:foreignKeys)boxes.get(key).setChecked(true);
+                    return;
+                }
                 boolean yes=title.equals("全选");for(CheckBox box:boxes.values())box.setChecked(yes);
             };
-            TextView item=add(actions,tap(single(title,14,RED,true),action),0,44,1);
+            TextView item=add(actions,tap(single(title,14,RED,true),action),0,44,title.equals("加上外网")?1.6f:1f);
+            Transport.fit(item,10,14);
             item.setGravity(MID);item.setContentDescription(title+"片源");
         }
-        for(int i=0;i<availableProviders.length();i++){
-            JSONObject rule=availableProviders.optJSONObject(i);
-            if(rule==null)continue;
-            String key=sourceKey(rule),name=rule.optString("name");
-            int indexed=Find.indexedCount(rule.optString("url"));
-            LinearLayout row=add(sheet.content,pad(row(),20,4,18,4),F,W);
-            row.setMinimumHeight(dp(56));
-            String hint="nasa".equals(rule.optString("type"))?" · "+nasaCatalog.size()+" 部 · 4K · 英文 CC":
-                indexed>0?" · "+indexed+" 部":!rule.optString("indexCategory").isEmpty()?" · 目录不可用":"";
-            TextView label=add(row,text(name+hint,16,PAPER,false),0,W,1);
-            CheckBox check=add(row,new CheckBox(this),48,48);
-            check.setButtonTintList(android.content.res.ColorStateList.valueOf(RED));
-            check.setChecked(current.contains(key));check.setContentDescription(name);
-            boxes.put(key,check);
-            check.setOnCheckedChangeListener((button,on)->{if(on)current.add(key);else current.remove(key);recount.run();});
-            label.setOnClickListener(v->check.setChecked(!check.isChecked()));
+        for(boolean external:new boolean[]{false,true}){
+            sheet.body(external?"外网":"国内");
+            for(int i=0;i<availableProviders.length();i++){
+                JSONObject rule=availableProviders.optJSONObject(i);
+                if(rule==null)continue;
+                List<Film> station=stations.get(rule.optString("type"));
+                if(external!=(station!=null))continue;
+                String key=sourceKey(rule),name=rule.optString("name");
+                if(external)foreignKeys.add(key);
+                int indexed=Find.indexedCount(rule.optString("url"));
+                LinearLayout row=add(sheet.content,pad(row(),20,4,18,4),F,W);
+                row.setMinimumHeight(dp(56));
+                String hint=station!=null?stationHint(station):
+                    indexed>0?" · "+indexed+" 部":!rule.optString("indexCategory").isEmpty()?" · 目录不可用":
+                    rule.optBoolean("featureOnly")?" · 60 分钟以上":"";
+                TextView label=add(row,text(name+hint,16,PAPER,false),0,W,1);
+                CheckBox check=add(row,new CheckBox(this),48,48);
+                check.setButtonTintList(android.content.res.ColorStateList.valueOf(RED));
+                check.setChecked(current.contains(key));check.setContentDescription(name);
+                boxes.put(key,check);
+                check.setOnCheckedChangeListener((button,on)->{if(on)current.add(key);else current.remove(key);recount.run();});
+                label.setOnClickListener(v->check.setChecked(!check.isChecked()));
+            }
         }
+        sheet.body("以下官方频道在站外播放，不计入画质片单。");
+        sheet.row("国家地理 · 免费专区","站外播放",()->external("https://www.nationalgeographic.com/tv/browse/watch-free"));
+        sheet.row("莫斯科电影制片厂 · 英语频道","站外播放",()->external("https://www.youtube.com/@Mosfilm_eng"));
         sheet.row("添加或导入片源","HTTPS / JSON",()->addSources(current));
         recount.run();
         TextView done=add(footer,button("","完成选择",WHITE,RED,()->{
@@ -248,20 +295,29 @@ public final class MainActivity extends Style {
             String requested=tab==3&&field!=null?field.getText().toString().trim():"";
             boolean redo=!requested.isEmpty()&&MovieQuery.safe(requested);
             if(redo)query=requested;
-            cancelSearch();discovery.cancel();discovery.leaveList();
+            cancelSearch();discovery.cancelSamples();discovery.cancel();discovery.leaveList();
             Net.client.dispatcher().cancelAll();
             discovery.clearSources();Find.clearCatalogCache();engine.release();
             library.prefs.edit().putStringSet("sourcesSelected",new HashSet<>(current))
                 .putBoolean("sourcesChosen",true).putBoolean("online",!current.isEmpty()).apply();
             refreshProviders();
-            discovery.byQuality.clear();discovery.byQuality.putAll(Quality.shelves(catalog));
             discovery.rebuildShelves();
             results.clear();show(tab);
             if(redo)search();
+            discovery.sampleSelected();
             notice(selectedCount==0?"已关闭在线片源":"已启用 "+selectedCount+" 个片源");
         }),W,48);
         done.setContentDescription("完成选择");
         sheet.showFixed(footer);
+    }
+    static String stationHint(List<Film> films){
+        long count=films.stream().filter(Film::longEnough).count();
+        long captions=films.stream().filter(Film::longEnough).filter(f->!f.subtitles.isEmpty()).count();
+        return " · "+count+" 部"+(captions>0?" · "+captions+" 部含 CC":"");
+    }
+    private void external(String url){
+        try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url)));}
+        catch(android.content.ActivityNotFoundException e){notice("未找到可用的浏览器");}
     }
     private void addSources(Set<String> draft){
         Sheet sheet=new Sheet(this,"添加或导入片源");
@@ -426,15 +482,21 @@ public final class MainActivity extends Style {
         Sheet sheet=new Sheet(this,"放映设置");
         sheet.row("外观",design.label,()->Looks.show(this));
         sheet.row("播放画质",qualityLabel(),this::pickQuality);
-        sheet.row("非计费网络预载首页影片",warm?"开":"关",()->{
-            library.prefs.edit().putBoolean("warm",!warm).apply();scheduleWarm();options();
+        sheet.row("非计费网络预加载和画质抽查",warm?"开":"关",()->{
+            library.prefs.edit().putBoolean("warm",!warm).apply();
+            if(warm)discovery.cancelSamples();else discovery.sampleSelected();
+            scheduleWarm();options();
         });
         sheet.row("选择在线片源",web?selectedCount+" 个已启用":"已关闭",this::chooseSources);
         rule(sheet.content,20);
         sheet.row("来源与授权说明","",()->{
             StringJoiner names=new StringJoiner("、");
             for(int k=0;k<providers.length();k++)names.add(providers.optJSONObject(k).optString("name"));
-            if(!nasaCatalog.isEmpty()&&catalog.contains(nasaCatalog.get(0)))names.add("NASA 影像馆");
+            for(int i=0;i<availableProviders.length();i++){
+                JSONObject rule=availableProviders.optJSONObject(i);
+                List<Film> station=stations.get(rule.optString("type"));
+                if(station!=null&&!station.isEmpty()&&catalog.contains(station.get(0)))names.add(rule.optString("name"));
+            }
             Sheet about=new Sheet(this,"来源与授权");
             about.body("开放短片和经典电影的署名见各片播放页。\n\n当前搜索来源为"+(names.length()==0?"无":names.toString())+"。实时站点会收到片名，已编目站点按本地目录请求影片编号。\n\n已过滤付费、登录、加密及无效播放地址。社区片源的授权状态未逐片核实，请仅观看有权使用的内容。历史与想看只保存在本机。\n\n弹幕默认关闭。启用或选择公开来源后才向 B 站或所选服务请求相关视频编号与弹幕。本地导入文件仅在当前播放页解析。");
             about.row("完整署名","",this::credits);about.show();
@@ -468,19 +530,35 @@ public final class MainActivity extends Style {
     private void scheduleWarm(){ui.removeCallbacks(preload);ui.postDelayed(preload,650);}
     private void selectHighlights(){
         spotlights.clear();
-        for(String id:new String[]{"charge","spring","sprite-fright","dailydweebs","big-buck-bunny","sintel"})
-            for(Film f:catalog)if(f.id.equals(id)&&library.visible(f))spotlights.add(f);
+        for(String title:new String[]{"福尔摩斯二世","小城之春","太阳上的 133 天","将军号","马路天使","铁扇公主"})
+            for(Film f:catalog)if(f.title.equals(title)&&library.browse(f)){spotlights.add(f);break;}
+        for(Film f:catalog){
+            if(spotlights.size()>=6)break;
+            if(!f.id.equals("recent:world-dominion")&&library.browse(f)&&!spotlights.contains(f))spotlights.add(f);
+        }
         if(discovery.enabled()&&!library.fixedQuality()){
             int slot=0;
             for(Film f:discovery.featured){
                 if(!discovery.supported(f))continue;
                 if(f.backdrop.isEmpty()||f.backdrop.equals(f.poster))continue;
-                spotlights.set(new int[]{1,2,4,5}[slot],f);
+                int at=new int[]{1,2,4,5}[slot];
+                if(at<spotlights.size())spotlights.set(at,f);else spotlights.add(f);
                 if(++slot==4)break;
             }
         }
-        if(spotlights.isEmpty())for(Film f:catalog)if(library.visible(f)){spotlights.add(f);if(spotlights.size()==6)break;}
         focus=spotlights.isEmpty()?0:Math.floorMod(focus,spotlights.size());
+    }
+    Map<Film.Recent,List<Film>> recentGroups(){
+        Map<Film.Recent,List<Film>> groups=new EnumMap<>(Film.Recent.class);
+        for(Film f:catalog){
+            Film.Recent group=f.recent();
+            if(group!=null&&library.browse(f))groups.computeIfAbsent(group,k->new ArrayList<>()).add(f);
+        }
+        return groups;
+    }
+    void filmOptions(String title,List<Film> movies){
+        String[] labels=movies.stream().map(f->Film.join(f.title,""+f.year,f.subtitles.isEmpty()?"":"随片字幕")).toArray(String[]::new);
+        Sheet.options(this,title,labels,-1,i->open(movies.get(i)));
     }
     private void home(){
         selectHighlights();
@@ -495,15 +573,30 @@ public final class MainActivity extends Style {
         }else spotlight();
         List<Film> more=library.list(false).stream().map(library::present).filter(library::visible).filter(f->library.position(f)>0).limit(9).collect(Collectors.toList());
         if(!more.isEmpty())shelf("接着看",more,true);
+        recentGroups().forEach((group,films)->shelf(group.title,films,true));
+        add(items,pad(iconText("next","BT 大片 · 搜索 4K / 2K 片源",RED,14,true,()->BtPage.show(this,"")),margin(),0,margin(),0),F,48);
         if(discovery.enabled()&&!discovery.featured.isEmpty()){
-            List<Film> available=discovery.featured.stream().filter(discovery::supported).filter(library::visible).limit(16).collect(Collectors.toList());
+            List<Film> available=discovery.featured.stream().filter(discovery::supported).filter(discovery::browse).limit(16).collect(Collectors.toList());
             if(!available.isEmpty())shelf("长片选集",available,false);
         }else discovery.homeFeed();
-        List<Film> shorts=catalog.stream().filter(library::visible).filter(f->!f.classic()).collect(Collectors.toList());
-        List<Film> classics=catalog.stream().filter(library::visible).filter(Film::classic).collect(Collectors.toList());
-        List<Film> chinese=new ArrayList<>(),world=new ArrayList<>();
-        for(Film f:classics)(f.title.matches("小城之春|马路天使|铁扇公主|夜半歌声|十字街头|我这一辈子|白毛女|大路|恋爱与义务|红侠|渔光曲")?chinese:world).add(f);
-        shelf("精选短片",shorts,false);shelf("华语经典",chinese,true);shelf("世界电影",world,true);
+        List<ForeignCatalog.Entry> hd=foreign.select(ForeignCatalog.ALL,false,foreignGrade());
+        List<Film> preview=ForeignCatalog.preview(hd.stream().filter(e->e.film.recent()==null).collect(Collectors.toList()));
+        if(preview.isEmpty()&&!hd.isEmpty())
+            add(items,iconText("next","外网高清 · 筛选 "+hd.size()+" 部",DIM,14,true,this::foreignMenu),F,48);
+        else shelf("外网高清",preview,false,iconText("next","筛选 · "+hd.size()+" 部",DIM,13,true,this::foreignMenu));
+        List<Film> docs=new ArrayList<>(),chinese=new ArrayList<>(),world=new ArrayList<>();
+        for(Film f:catalog)if(library.browse(f)){
+            if(f.recent()!=null||preview.contains(f))continue;
+            if(f.id.startsWith("world:")){world.add(f);continue;}
+            if(f.station()||f.genres.contains("纪录")||f.id.equals("modern:133-days-on-the-sun"))docs.add(f);
+            else if(f.title.matches("小城之春|马路天使|铁扇公主|夜半歌声|十字街头|我这一辈子|白毛女|大路|恋爱与义务|红侠|渔光曲"))chinese.add(f);
+            else world.add(f);
+        }
+        docs.sort(Comparator.comparing(f->!f.station()));
+        shelf("纪录片",docs,false);
+        shelf("华语经典",chinese,true);shelf("世界电影",world,true);
+        if(docs.isEmpty()||docs.size()>16)
+            add(items,iconText("shuffle","按时长挑片",DIM,14,false,()->new Pick(this).show()),F,48);
         gap(items,24);
     }
     private void step(int direction){
@@ -597,7 +690,51 @@ public final class MainActivity extends Style {
         gap(card,4);add(card,figure(single(meta,12,DIM,false)),F,W);
         card.setContentDescription(Film.join(f.title,meta,"播放"));
     }
+    private Quality foreignGrade(){return library.fixedQuality()?library.quality():Quality.AUTO;}
+    void foreignMenu(){
+        Sheet sheet=new Sheet(this,"外网高清");
+        Quality fixed=foreignGrade();
+        List<String> sites=new ArrayList<>();sites.add(ForeignCatalog.ALL);
+        for(ForeignCatalog.Entry e:foreign.entries)
+            if((fixed==Quality.AUTO||fixed.grade==e.grade)&&!sites.contains(e.site))sites.add(e.site);
+        List<ForeignCatalog.Entry> films=new ArrayList<>();
+        LinearLayout bar=add(sheet.content,pad(row(),16,0,12,0),F,48);
+        TextView site=add(bar,iconText("down",ForeignCatalog.ALL,RED,15,true,()->{}),0,48,1);
+        CheckBox cc=add(bar,new CheckBox(this),W,48);
+        cc.setText("只看带字幕");cc.setTextColor(PAPER);cc.setTextSize(14);
+        cc.setButtonTintList(android.content.res.ColorStateList.valueOf(RED));
+        TextView status=add(sheet.content,pad(text("",13,DIM,false),20,6,20,8),F,W);
+        ListView list=add(sheet.content,new ListView(this),F,Math.max(96,Math.min(540,height()-240)));
+        BaseAdapter adapter=new BaseAdapter(){
+            public int getCount(){return films.size();}
+            public Film getItem(int i){return films.get(i).film;}
+            public long getItemId(int i){return i;}
+            public View getView(int i,View old,ViewGroup parent){
+                TextView row=old instanceof TextView?(TextView)old:pad(text("",15,PAPER,false),20,12,20,12);
+                row.setText(films.get(i).label());row.setLineSpacing(dp(4),1);
+                return row;
+            }
+        };
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((v,item,i,id)->{
+            if(i<0||i>=films.size())return;
+            sheet.dismiss();open(films.get(i).film);
+        });
+        Runnable update=()->{
+            films.clear();films.addAll(foreign.select(site.getText().toString(),cc.isChecked(),fixed));
+            status.setText(Film.join(films.size()+" 部",fixed==Quality.AUTO?"720p 及以上":fixed.label,
+                films.isEmpty()?"请调整筛选":"按视频站点分类"));
+            adapter.notifyDataSetChanged();list.setSelection(0);
+        };
+        site.setOnClickListener(v->choices("视频站点",sites.toArray(new String[0]),sites.indexOf(site.getText().toString()),
+            i->{site.setText(sites.get(i));update.run();}));
+        cc.setOnCheckedChangeListener((b,on)->update.run());
+        update.run();sheet.present(sheet.content);
+    }
     private void shelf(String name,List<Film> movies,boolean wide){
+        shelf(name,movies,wide,null);
+    }
+    private void shelf(String name,List<Film> movies,boolean wide,TextView filter){
         if(movies.isEmpty())return;
         int edge=margin();
         gap(items,22);
@@ -606,25 +743,28 @@ public final class MainActivity extends Style {
         boolean hot=!wide&&movies.get(0).pending();
         add(title,heading(name,material?21:19),W,W);
         add(title,new Space(this),0,1,1);
-        if(hot){
+        if(filter!=null)add(title,filter,W,48);
+        else if(hot){
             add(title,iconText("next","全部",DIM,13,true,()->{
                 discovery.genre="精选";discovery.number=1;discovery.region=discovery.decade="";show(4);
             }),W,48);
+        }else if(movies.size()>16){
+            add(title,iconText("next","全部 · "+movies.size()+" 部",DIM,13,true,()->filmOptions(name,movies)),W,48);
         }else if(!wide)add(title,iconText("shuffle","按时长挑片",DIM,13,false,()->new Pick(this).show()),W,48);
         gap(items,5);
         HorizontalScrollView scroll=add(items,new HorizontalScrollView(this),F,W);
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout strip=pad(row(),edge,0,6,4);scroll.addView(strip,new HorizontalScrollView.LayoutParams(W,W));
         int w=LayoutSpec.shelfWidth(width(),wide),h=wide?w*10/16:Math.round(w*1.45f);
-        for(Film f:movies){posterTile(strip,f,w,h,wide);gap(strip,LayoutSpec.gutter(width()));}
+        for(Film f:movies.subList(0,Math.min(16,movies.size()))){posterTile(strip,f,w,h,wide);gap(strip,LayoutSpec.gutter(width()));}
     }
     boolean posterAllowed(Film f,String path){
         if(path==null||path.isEmpty())return false;
         if(path.startsWith("images/"))return true;
-        for(Film nasa:nasaCatalog)
-            if(catalog.contains(nasa)&&nasa.id.equals(f.id)&&nasa.key().equals(f.key())&&
-                (path.equals(nasa.poster)||path.equals(nasa.backdrop)))return true;
-        if(f.id.startsWith("modern:svs-"))return false;
+        if(f.station()){
+            Film local=library.present(f);
+            return !local.sources.isEmpty()&&(path.equals(local.poster)||path.equals(local.backdrop));
+        }
         if(!discovery.enabled())return false;
         String provider=f.data.optString("posterProvider");
         if(!provider.isEmpty()&&!provider.equals("catalog")){
@@ -652,7 +792,7 @@ public final class MainActivity extends Style {
         return box;
     }
     void qualityBadges(FrameLayout box,Film film){
-        List<Integer> grades=Quality.available(library.present(film),System.currentTimeMillis());
+        List<Integer> grades=discovery.measurements.available(library.present(film),System.currentTimeMillis());
         if(grades.isEmpty())return;
         GradeBadges badges=put(box,new GradeBadges(),W,W,TOP|LEFT,6,6,6,0);
         badges.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -752,10 +892,10 @@ public final class MainActivity extends Style {
         keyboard(false);cancelSearch();query=q;drafting=searchPaused=false;MovieQuery terms=new MovieQuery(q);
         done=failed=0;online=library.prefs.getBoolean("online",true)?providers.length():0;
         results.clear();body.scrollTo(0,0);
-        for(Film f:catalog)if(terms.matches(f)&&library.visible(f))results.put(f.key(),f);
+        for(Film f:catalog)if(terms.matches(f)&&library.browse(f))results.put(f.key(),f);
         if(online>0)for(Film f:discovery.featured)
-            if(discovery.supported(f)&&terms.matches(f)&&f.exact(terms.norm)&&library.visible(f))results.putIfAbsent(f.key(),f);
-        if(online>0)for(Film f:localIndexHits(q,24))if(library.visible(f))results.putIfAbsent(f.key(),f);
+            if(discovery.supported(f)&&terms.matches(f)&&f.exact(terms.norm)&&discovery.browse(f))results.putIfAbsent(f.key(),f);
+        if(online>0)for(Film f:localIndexHits(q,24))if(discovery.browse(f))results.putIfAbsent(f.key(),f);
         final String lookup=discovery.queryTitle(terms,q);
         final Quality wanted=library.quality();
         drawResults();
@@ -767,7 +907,7 @@ public final class MainActivity extends Style {
                 try{
                     new Find(endpoint,lookup,wanted).search(f->ui.post(()->{
                         if(token!=request)return;
-                        results.merge(f.key(),f,Film::merge);engine.addVerified(f);queueRefresh();
+                        discovery.measured(f);results.merge(f.key(),f,Film::merge);engine.addVerified(f);queueRefresh();
                     }));
                 }catch(Exception error){ui.post(()->{if(token==request)failed++;});}
                 finally{ui.post(()->{if(token==request){done++;queueRefresh();}});}
@@ -779,12 +919,13 @@ public final class MainActivity extends Style {
         items.removeAllViews();
         status=add(items,pad(text("",13,DIM,false),17,11,17,12),F,W);
         add(items,pad(iconText("next","选择在线片源",PAPER,14,false,this::chooseSources),margin(),0,margin(),0),F,48);
+        add(items,pad(iconText("next","BT 大片 · 搜索 4K / 2K 片源",RED,14,true,()->BtPage.show(this,query)),margin(),0,margin(),0),F,48);
         if(query.isEmpty()){
             status.setText("从这些电影开始");
             List<Film> picks=new ArrayList<>();
-            if(discovery.enabled())picks.addAll(discovery.featured.stream().filter(discovery::supported).filter(library::visible).limit(3).collect(Collectors.toList()));
-            for(String name:new String[]{"小城之春","充能","精灵惊魂","迪克西的日常","将军号","辛特尔"})
-                for(Film f:catalog)if(f.title.equals(name)&&library.visible(f))picks.add(f);
+            if(discovery.enabled())picks.addAll(discovery.featured.stream().filter(discovery::supported).filter(discovery::browse).limit(3).collect(Collectors.toList()));
+            for(String name:new String[]{"小城之春","福尔摩斯二世","太阳上的 133 天","马路天使","将军号","铁扇公主"})
+                for(Film f:catalog)if(f.title.equals(name)&&library.browse(f))picks.add(f);
             int cols=Math.min(5,LayoutSpec.columns(width())),limit=Math.min(picks.size(),cols*2);
             int gap=LayoutSpec.gutter(width()),w=Math.min(160,(width()-2*margin()-(cols-1)*gap-2)/cols);
             LinearLayout strip=null;
@@ -800,13 +941,13 @@ public final class MainActivity extends Style {
         }
         MovieQuery terms=new MovieQuery(query);
         String note=searchPaused?"搜索已暂停，点搜索重试":online==0?"随附片库":done<online?"正在检查线路  "+done+" / "+online:failed>0?failed+" 个站点未响应":"已查 "+done+" 个站点";
-        long visibleCount=results.values().stream().filter(library::visible).count();
+        long visibleCount=results.values().stream().filter(discovery::browse).count();
         status.setText(drafting?(discovery.enabled()?"本地匹配  ·  点搜索查更多电影":"本地匹配"):Film.join(visibleCount+" 部",note));
         if(done<online){
             ProgressBar progress=add(items,new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal),F,3);
             progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(RED));
         }
-        List<Film> films=results.values().stream().filter(library::visible).collect(Collectors.toList());
+        List<Film> films=results.values().stream().filter(discovery::browse).collect(Collectors.toList());
         films.sort(Comparator.comparingInt(terms::rank).thenComparingInt(f->-f.sources.size()).thenComparingInt(f->-f.year));
         for(Film f:films)resultRow(f);
         if(done==online&&films.isEmpty()&&!drafting&&!searchPaused){
@@ -817,7 +958,13 @@ public final class MainActivity extends Style {
     void open(Film f){open(f,null);}
     void open(Film f,Quality once){
         if(page!=null||!foreground||f==null)return;
-        if(once!=null&&(!catalog.contains(f)||f.sources.stream().noneMatch(s->once.listed(f,s)))){
+        discovery.cancelSamples();
+        Quality strict=once!=null?once:library.fixedQuality()?library.quality():null;
+        if(strict!=null&&discovery.measurements.size(f,strict)!=null){
+            keyboard(false);ui.removeCallbacks(preload);
+            discovery.resolve(f,strict);return;
+        }
+        if(once!=null&&(!catalog.contains(f)&&f!=discovery.best||f.sources.stream().noneMatch(s->once.listed(f,s)))){
             notice("这部影片暂时没有 "+once.label+" 的同版线路");return;
         }
         keyboard(false);ui.removeCallbacks(preload);
@@ -866,12 +1013,12 @@ public final class MainActivity extends Style {
         }else if(tab==0)scheduleWarm();
     }
     @Override protected void onPause(){
-        foreground=false;ui.removeCallbacks(preload);
+        foreground=false;ui.removeCallbacks(preload);discovery.cancelSamples();
         if(tab==3&&!drafting&&done<online){searchPaused=true;done=online;}
         cancelSearch();discovery.cancel();discovery.leaveList();
         if(page!=null){ui.removeCallbacks(page.tick);page.endGesture();page.comments.pause();engine.suspend();}else engine.release();
         Net.pause();
         super.onPause();
     }
-    @Override protected void onDestroy(){if(page!=null)page.shot.dispose();cancelSearch();discovery.cancel();discovery.lists.shutdownNow();searches.shutdownNow();engine.release();engine.fetch.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){if(page!=null)page.shot.dispose();cancelSearch();discovery.cancelSamples();discovery.cancel();discovery.lists.shutdownNow();searches.shutdownNow();engine.release();engine.fetch.shutdownNow();super.onDestroy();}
 }

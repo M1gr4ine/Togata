@@ -11,10 +11,46 @@ final class SubtitlePolicy {
     private static final Set<String> TIMED=new HashSet<>(Arrays.asList("action","title","lang","trackformat","origin"));
     private static final Pattern PRIVATE=Pattern.compile("(?i)(?:https?:|ftp:|://|www\\.|@|[\\\\/]|\\b[a-z0-9-]+\\.[a-z]{2,24}\\b|\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b|\\p{Cc})");
     private static final Set<String> MODERN=new HashSet<>(Arrays.asList(
-        "assets.science.nasa.gov","www.eso.org","www.valkaama.com"));
+        "assets.science.nasa.gov","images-assets.nasa.gov","www.eso.org","www.valkaama.com"));
+    private static final Pattern DOMINION_CC=Pattern.compile(
+        "https://dominionmovement\\.com/downloads/subtitles/Dominion\\.(Chinese|Chinese_traditional|English)\\.srt");
     static String origin(List<Film> catalog,Film requested,String raw){
         for(Film film:catalog)if(film.id.equals(requested.id)&&film.key().equals(requested.key())
                 &&film.subtitles.stream().anyMatch(s->!s.community()&&s.url.equals(raw))){
+            if(film.recent()!=null&&requested.sources.stream().noneMatch(s->!s.community()&&
+                film.sources.stream().anyMatch(t->!t.community()&&s.url.equals(t.url))))return null;
+            if(film.id.startsWith("world:ia-")||film.id.startsWith("recent:ia-")){
+                HttpUrl sidecar=HttpUrl.parse(raw);
+                if(sidecar==null||!raw.startsWith("https://archive.org/download/")||sidecar.pathSize()<3||
+                    sidecar.pathSize()>6||raw.matches("(?i).*(?:/\\.{1,2}/|%2e|%2f|%5c|%25|\\\\).*"))return null;
+                String item=sidecar.pathSegments().get(1);
+                if(!item.matches("[A-Za-z0-9._-]+"))return null;
+                for(Source s:film.sources)if(!s.community()&&s.url.startsWith("https://archive.org/download/"+item+"/"))
+                    return "world\n"+sidecar;
+                return null;
+            }
+            if(film.recent()!=null){
+                if(film.id.equals("recent:world-dominion"))
+                    return DOMINION_CC.matcher(raw).matches()&&film.sources.stream()
+                        .anyMatch(s->!s.community()&&ForeignCatalog.dominion(s.url))?"dominion\n"+raw:null;
+                HttpUrl text=HttpUrl.parse(raw);
+                if(text==null||raw.matches("(?i).*(?:/\\.{1,2}/|%2e|%2f|%5c|%25|\\\\).*"))return null;
+                for(Source source:film.sources){
+                    if(source.community())continue;
+                    HttpUrl video=HttpUrl.parse(source.url);
+                    if(video==null||!video.isHttps())continue;
+                    if(film.id.startsWith("recent:world-")&&video.host().equals("upload.wikimedia.org")
+                        &&video.encodedPath().startsWith("/wikipedia/commons/")&&video.pathSize()==5
+                        &&("File:"+video.pathSegments().get(4)).equals(text.queryParameter("title")))
+                        return "timed\n"+text;
+                    if(film.id.startsWith("recent:docs-")&&video.host().equals("images-assets.nasa.gov")
+                        &&video.host().equals(text.host())&&video.pathSize()==3&&text.pathSize()==3
+                        &&video.pathSegments().get(0).equals("video")
+                        &&video.pathSegments().subList(0,2).equals(text.pathSegments().subList(0,2)))
+                        return "modern\n"+text;
+                }
+                return null;
+            }
             if(!film.modern)return legacy(film,raw);
             if(film.id.equals("archive:valkaama")&&raw.startsWith("https://archive.org/download/valkaama/"))return film.id;
             HttpUrl url=HttpUrl.parse(raw);
@@ -38,9 +74,25 @@ final class SubtitlePolicy {
     static boolean allowed(String id,HttpUrl url,boolean redirected){
         if(id==null||url==null||!url.isHttps()||url.port()!=443||url.fragment()!=null||
            !url.username().isEmpty()||!url.password().isEmpty())return false;
+        if(id.startsWith("dominion\n"))
+            return !redirected&&id.equals("dominion\n"+url)&&DOMINION_CC.matcher(url.toString()).matches();
+        if(id.startsWith("world\n")){
+            HttpUrl original=HttpUrl.parse(id.substring(6));
+            if(original==null||!original.host().equals("archive.org")||original.pathSize()<3||original.pathSize()>6||
+                !original.pathSegments().get(0).equals("download")||url.query()!=null)return false;
+            for(String p:url.pathSegments())if(p.isEmpty()||p.matches(".*[/\\\\%\\p{Cc}].*")||p.equals(".")||p.equals(".."))return false;
+            if(!url.encodedPath().matches("(?i)/.+\\.(srt|vtt)"))return false;
+            if(url.equals(original))return true;
+            if(!redirected||!url.host().endsWith(".archive.org"))return false;
+            List<String> path=url.pathSegments();
+            int start=path.size()-original.pathSize();
+            return start>=0&&start<=2&&"items".equals(path.get(start))&&
+                path.subList(start+1,path.size()).equals(original.pathSegments().subList(1,original.pathSize()));
+        }
         if(id.startsWith("modern\n"))return !redirected&&id.equals("modern\n"+url)&&MODERN.contains(url.host())
             &&url.query()==null&&url.encodedPath().toLowerCase(Locale.ROOT).matches("/.+\\.(vtt|srt)");
-        if(id.startsWith("commons:")){
+        if(id.startsWith("timed\n")&&(redirected||!id.equals("timed\n"+url)))return false;
+        if(id.startsWith("commons:")||id.startsWith("timed\n")){
             String title=url.queryParameter("title"),language=url.queryParameter("lang");
             return url.host().equals("commons.wikimedia.org")&&url.encodedPath().equals("/w/api.php")
                 &&url.querySize()==url.queryParameterNames().size()&&TIMED.containsAll(url.queryParameterNames())

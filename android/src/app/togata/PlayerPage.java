@@ -233,7 +233,8 @@ final class PlayerPage {
             Source s=snapshot.get(i);String size=s.size();
             long rate=Quality.rate(s,e.film.seconds);
             String bitrate=rate>=1000?String.format(Locale.ROOT,s.hls()?"标称 %.1f Mbps":"约 %.1f Mbps",rate/1e6):"";
-            entries[i]=Film.join(s.quality().equals(size)?"":s.quality(),size.isEmpty()?"尺寸待核":size,s.codec,bitrate,
+            entries[i]=Film.join(s.quality().equals(size)?"":s.quality(),size.isEmpty()?"尺寸待核":size,s.codec,
+                s.openingLabel(),s.timelineLabel(),bitrate,
                 s.data.optString("hdr").isEmpty()?"":"HDR",s.data.optString("audioCodec"),s.provider(),
                 e.length(s)>0?time(e.length(s)*1000L):"",e.sameCut(s)?"":"版本待核",e.supported(s)?"":"兼容性有限");
         }

@@ -16,8 +16,12 @@ final class Find {
     private static final Pattern SUFFIX=Pattern.compile(
         "[\\[（(【]?\\s*(?:国语版?|國語版?|粤语版?|粵語版?|原声版?|原聲版?|普通话版?|英语版?|日语版?|中字|中文字幕|高清|蓝光|正片|完整版|HD|BD|UHD|720p|1080p|1440p|2160p|2K|4K|(?:19|20)\\d\\d(?=[\\]）)】]))\\s*[\\]）)】]?$",Pattern.CASE_INSENSITIVE);
     private static final Pattern YEAR=Pattern.compile("(?<!\\d)(?:18[89]|19\\d|20\\d)\\d(?!\\d)");
+    private static final Pattern EARLY_COPY=Pattern.compile(
+        "抢先版|搶先版|枪版|槍版|枪先版|抢鲜版|TC版|CAM版|TS版|(?<![a-z])(?:HD)?(?:TC|CAM)(?![a-z])",Pattern.CASE_INSENSITIVE);
+    private static final Pattern CLOCK=Pattern.compile("([01]?\\d|2[0-3]):([0-5]\\d):([0-5]\\d)");
     private final String name,endpoint;
     private final boolean indexedOnly;
+    private final int minimumSeconds;
     private final String query,norm;
     private final MovieQuery terms;
     interface Request {JSONObject read(String params)throws Exception;}
@@ -30,19 +34,24 @@ final class Find {
         final String title,poster,region;final int year;final List<String> ids,genres;
         IndexedFilm(String t,int y,List<String> i,String p,String r,List<String> g){title=t;year=y;ids=i;poster=p;region=r;genres=g;}
     }
+    private static final Pattern POSTER_PATH=Pattern.compile("/upload/vod/[0-9]{8}-[0-9]+/[0-9a-f]{32}\\.jpg");
+    private static final Pattern INDEX_TEXT=Pattern.compile("[\\p{L}\\p{N} .·/、-]*");
+    private static final Pattern INDEX_ID=Pattern.compile("[1-9][0-9]{0,17}");
     static String indexedPoster(String endpoint,String raw){
         String host=endpoint.equals("https://suoniapi.com/api.php/provide/vod")?"snzypic.vip":
             endpoint.equals("https://caiji.shandianzy.vip/api.php/provide/vod")?"shandianpic.vip":
             endpoint.equals("https://cj.yayazy.net/api.php/provide/vod")?"pic.yayazy.info":"";
-        if(host.isEmpty()||raw==null||!raw.matches("https://"+Pattern.quote(host)+
-            "/upload/vod/[0-9]{8}-[0-9]+/[0-9a-f]{32}\\.jpg"))return "";
+        String origin="https://"+host;
+        if(host.isEmpty()||raw==null||!raw.startsWith(origin)||
+            !POSTER_PATH.matcher(raw).region(origin.length(),raw.length()).matches())return "";
         return raw;
     }
     private static String indexedText(String raw,int limit){
         String s=raw==null?"":raw.trim();
-        return s.length()<=limit&&s.matches("[\\p{L}\\p{N} .·/、-]*")?s:"";
+        return s.length()<=limit&&INDEX_TEXT.matcher(s).matches()?s:"";
     }
     static void installIndex(JSONArray entries){
+        int maxYear=Calendar.getInstance().get(Calendar.YEAR)+1;
         Map<String,Map<String,List<IndexedFilm>>> index=new HashMap<>();
         for(int i=0;i<Math.min(entries.length(),100);i++){
             JSONObject site=entries.optJSONObject(i);if(site==null)continue;
@@ -53,11 +62,11 @@ final class Find {
                 JSONObject film=films.optJSONObject(n);if(film==null)continue;
                 String title=film.optString("title").trim();int year=film.optInt("year");
                 JSONArray ids=film.optJSONArray("ids");
-                if(!MovieQuery.safe(title)||!MovieQuery.validYear(year)||ids==null)continue;
+                if(year<1880||year>maxYear||ids==null||!MovieQuery.safe(title))continue;
                 List<String> valid=new ArrayList<>();
                 for(int j=0;j<Math.min(ids.length(),40);j++){
                     String id=ids.optString(j);
-                    if(id.matches("[1-9][0-9]{0,17}")&&!valid.contains(id))valid.add(id);
+                    if(INDEX_ID.matcher(id).matches()&&!valid.contains(id))valid.add(id);
                 }
                 List<String> genres=new ArrayList<>();
                 JSONArray provided=film.optJSONArray("genres");
@@ -86,6 +95,9 @@ final class Find {
         return false;
     }
     static Map<String,IndexedFilm> indexedIds(String endpoint,String title,int year,Set<String> seen){
+        return indexedIds(endpoint,title,year,seen,false);
+    }
+    private static Map<String,IndexedFilm> indexedIds(String endpoint,String title,int year,Set<String> seen,boolean exact){
         Map<String,IndexedFilm> result=new LinkedHashMap<>();
         Map<String,List<IndexedFilm>> titles=siteIndex.get(endpoint);
         if(titles==null)return result;
@@ -93,7 +105,7 @@ final class Find {
         if(key.isEmpty())return result;
         List<List<IndexedFilm>> groups=new ArrayList<>();
         groups.add(titles.getOrDefault(key,Collections.emptyList()));
-        if(key.codePointCount(0,key.length())>=2)
+        if(!exact&&key.codePointCount(0,key.length())>=2)
             for(Map.Entry<String,List<IndexedFilm>> row:titles.entrySet())
                 if(!row.getKey().equals(key)&&row.getKey().contains(key))groups.add(row.getValue());
         for(List<IndexedFilm> group:groups)for(IndexedFilm f:group){
@@ -158,10 +170,12 @@ final class Find {
         quality=wanted;
         this.request=request;
         name=rule.optString("name");endpoint=rule.optString("url");
+        minimumSeconds=rule.optBoolean("featureOnly")?3600:1200;
         indexedOnly=!rule.optString("indexCategory").isEmpty()||indexedSite(endpoint);
         terms=new MovieQuery(query);this.query=terms.title;norm=terms.norm;
     }
     private static String field(JSONObject o,String k){return o==null||o.isNull(k)?"":o.optString(k).trim();}
+    private static boolean excluded(String text){return BLOCK.matcher(text).find()||EARLY_COPY.matcher(text).find();}
     static boolean eligible(JSONObject item){
         if(item==null||!field(item,"vod_id").matches("[0-9]{1,18}")||
             field(item,"vod_name").isEmpty()||field(item,"vod_name").length()>512||
@@ -174,9 +188,9 @@ final class Find {
         for(String k:new String[]{"vod_name","vod_sub","type_name","vod_class","vod_remarks","vod_tag","vod_version","vod_state"}){
             String value=field(item,k);
             if(k.equals("vod_name")&&(value.equals("爱的成人式")||value.equals("预告犯")))continue;
-            if(BLOCK.matcher(value).find())return false;
+            if(excluded(value))return false;
         }
-        return !BLOCK.matcher(field(item.optJSONObject("type"),"type_name")).find();
+        return !excluded(field(item.optJSONObject("type"),"type_name"));
     }
     private static String clean(JSONObject item,int limit,String... names){
         for(String n:names){
@@ -187,6 +201,12 @@ final class Find {
             return s.substring(0,Math.min(s.length(),limit));
         }
         return "";
+    }
+    private static int durationSeconds(JSONObject item){
+        String duration=clean(item,24,"vod_duration").replaceFirst("(?i)\\s*(分钟|分|min).*$","");
+        Matcher clock=CLOCK.matcher(duration);
+        return clock.matches()?Integer.parseInt(clock.group(1))*3600+Integer.parseInt(clock.group(2))*60+
+            Integer.parseInt(clock.group(3)):duration.matches("[1-9]\\d{0,2}")?Integer.parseInt(duration)*60:0;
     }
     Film parse(JSONObject item)throws JSONException {
         if(!eligible(item))return null;
@@ -207,13 +227,13 @@ final class Find {
         String[] lines=field(item,"vod_play_url").split("\\$\\$\\$",25);
         String[] names=field(item,"vod_play_from").split("\\$\\$\\$",25);
         for(int i=0;i<Math.min(lines.length,24)&&variants.length()<8;i++){
-            if(i<names.length&&BLOCK.matcher(names[i]).find())continue;
+            if(i<names.length&&excluded(names[i]))continue;
             String[] versions=lines[i].split("#",17);
             if(versions.length>16)continue;
             for(String v:versions){
                 int sep=v.startsWith("https://")?-1:v.indexOf('$');
                 String label=sep>0?v.substring(0,sep).trim():"";
-                if(label.length()>48||BLOCK.matcher(label).find()||versions.length>1&&label.matches("[0-9]*"))continue;
+                if(label.length()>48||excluded(label)||versions.length>1&&label.matches("[0-9]*"))continue;
                 try{
                     String url=Net.resolve(null,v.substring(sep+1).trim());
                     String path=new URI(url).getPath();
@@ -226,9 +246,8 @@ final class Find {
         String id=Film.norm(title)+":"+year;
         String poster="";
         try{poster=Net.resolve(endpoint,clean(item,2048,"vod_pic","vod_pic_thumb"));}catch(Exception ignored){}
-        String duration=clean(item,24,"vod_duration").replaceFirst("(?i)\\s*(分钟|分|min).*$","");
-        int seconds=duration.matches("[1-9]\\d{0,2}")?Integer.parseInt(duration)*60:0;
-        if(seconds>0&&seconds<1200)return null;
+        int seconds=durationSeconds(item);
+        if(seconds>0&&seconds<minimumSeconds)return null;
         JSONObject data=new JSONObject().put("id","web:"+id).put("title",title).put("year",year)
             .put("region",clean(item,36,"vod_area")).put("durationSeconds",seconds)
             .put("originalTitle",clean(item,100,"vod_sub","vod_original_title","vod_alias"))
@@ -240,7 +259,9 @@ final class Find {
 
     private JSONObject fetch(String params)throws Exception{
         if(request!=null)return request.read(params);
-        String s=Net.get(endpoint+"?ac="+params,3<<20,false).text();
+        return response(Net.get(endpoint+"?ac="+params,3<<20,false).text());
+    }
+    private static JSONObject response(String s)throws Exception{
         if(!s.startsWith("{"))throw new IOException("非 JSON 数据");
         JSONObject o=new JSONObject(s);
         if(!field(o,"code").matches("(1|200)?"))throw new IOException("接口拒绝请求");
@@ -331,10 +352,12 @@ final class Find {
         }
         return list;
     }
-    List<Film> lookup() throws Exception {
+    List<Film> lookup() throws Exception {return lookup(terms,false);}
+    private List<Film> lookup(MovieQuery terms,boolean exact) throws Exception {
+        String query=terms.title,norm=terms.norm;
         if(!MovieQuery.safe(query)||Thread.currentThread().isInterrupted())return Collections.emptyList();
         if(indexedOnly){
-            Map<String,IndexedFilm> hints=indexedIds(endpoint,query,terms.year,Collections.emptySet());
+            Map<String,IndexedFilm> hints=indexedIds(endpoint,query,terms.year,Collections.emptySet(),exact);
             if(hints.isEmpty())return Collections.emptyList();
             JSONArray matches=rows("ids="+String.join(",",hints.keySet()));
             List<Film> found=new ArrayList<>();
@@ -360,10 +383,14 @@ final class Find {
         for(int i=0;i<Math.min(24,rows.length());i++){
             JSONObject row=rows.optJSONObject(i);
             if(!eligible(row))continue;
-            if(field(row,"vod_play_url").isEmpty()){missing.add(field(row,"vod_id"));continue;}
+            if(field(row,"vod_play_url").isEmpty()){
+                int seconds=durationSeconds(row);
+                if(seconds==0||seconds>=minimumSeconds)missing.add(field(row,"vod_id"));
+                continue;
+            }
             Film f=parse(row);if(f!=null&&terms.matches(f)){films.add(f);seen.add(field(row,"vod_id"));}
         }
-        if(!missing.isEmpty()){
+        if(!missing.isEmpty()&&!Thread.currentThread().isInterrupted()){
             try{
                 JSONArray extra=rows("ids="+String.join(",",missing));
                 for(int i=0;i<Math.min(24,extra.length());i++){
@@ -371,7 +398,7 @@ final class Find {
                     if(!missing.contains(field(row,"vod_id")))continue;
                     Film f=parse(row);if(f!=null&&terms.matches(f)){films.add(f);seen.add(field(row,"vod_id"));}
                 }
-            }catch(Exception e){if(Thread.currentThread().isInterrupted())throw e;}
+            }catch(Exception e){if(Thread.currentThread().isInterrupted()||exact&&films.isEmpty())throw e;}
         }
         if(films.isEmpty()&&searchError!=null)throw searchError;
         films.sort(Comparator.comparingInt((Film f)->f.exact(norm)?0:1).thenComparingInt(f->-f.year));
@@ -383,6 +410,24 @@ final class Find {
         for(Film film:all.subList(0,Math.min(7,all.size()))){
             probe(film,found,end);
         }
+    }
+    // A normal miss can use the bundled original title once. Never forward a provider's
+    // free-form vod_sub or the text of a search to another site for this fallback.
+    Film resolveCandidate(Film preview,long end)throws Exception{
+        for(Film film:lookup(terms,true))if(film.key().equals(preview.key()))return film;
+        if(Thread.currentThread().isInterrupted()||end-System.nanoTime()<10_000_000_000L||
+            !preview.id.startsWith("feature:")||preview.alt.length()>120||preview.altKey.length()<2||
+            preview.altKey.equals(norm)||!MovieQuery.safe(preview.alt)||
+            !preview.alt.matches("[\\p{L}\\p{Nd} '’!?,·-]+"))return null;
+        MovieQuery original=new MovieQuery(preview.alt.trim()+" "+preview.year);
+        for(Film film:lookup(original,true)){
+            if(film.year!=preview.year||!film.titleKey.equals(preview.altKey)||
+                preview.seconds>0&&film.seconds>0&&!Source.sameCut(preview.seconds,film.seconds))continue;
+            // Keep the selected card identity for merge, playback history and late results.
+            return new Film(new JSONObject(film.data.toString()).put("title",preview.title)
+                .put("originalTitle",preview.alt).put("id","web:"+preview.key()));
+        }
+        return null;
     }
     void resolve(Film preview,Consumer<Film> found)throws Exception{
         if(!MovieQuery.validYear(preview.year)||!MovieQuery.safe(preview.title)||!MovieQuery.safe(query)
@@ -399,47 +444,127 @@ final class Find {
                 .put("credit",name+"  ·  社区片源，授权状态未逐片核实。请仅观看有权使用的内容。");
             probe(new Film(row),matched,end);return;
         }
-        for(Film film:lookup())if(film.key().equals(preview.key())){
-            probe(film,matched,end);break;
-        }
+        Film candidate=resolveCandidate(preview,end);
+        if(candidate!=null)probe(candidate,matched,end);
     }
-    private void emit(Film film,Source original,int width,int height,int seconds,String codec,String variant,int bitrate,
+    void emitHls(Film film,Source source,Stream stream,long start,Consumer<Film> found){
+        emit(film,source,stream.w,stream.h,stream.seconds,stream.codec,stream,stream.bitrate,start,found);
+    }
+    private void emit(Film film,Source original,int width,int height,int seconds,String codec,Stream stream,int bitrate,
                       long start,Consumer<Film> found){
-        if(seconds>0&&(seconds<1200||film.seconds>0&&!Source.sameCut(film.seconds,seconds)))return;
+        if(film.seconds>0&&film.seconds<minimumSeconds ||
+            seconds>0&&(seconds<minimumSeconds||film.seconds>0&&!Source.sameCut(film.seconds,seconds)))return;
         try{
             JSONObject row=new JSONObject(film.data.toString());
             JSONObject source=new JSONObject(original.data.toString())
-                .put("width",width).put("height",height).put("codec",codec).put("variant",variant).put("bitrate",bitrate)
+                .put("width",width).put("height",height).put("codec",codec).put("variant",stream==null?"":stream.variant).put("bitrate",bitrate)
                 .put("latency",(System.nanoTime()-start)/1_000_000L)
                 .put("community",true).put("verifiedAt",System.currentTimeMillis());
+            if(stream!=null){
+                source.put("discontinuities",stream.discontinuities);
+                if(stream.openingKbps>0)source.put("openingKbps",stream.openingKbps);
+            }
             if(seconds>0){row.put("durationSeconds",seconds);source.put("durationSeconds",seconds);}
             else source.remove("durationSeconds");
             found.accept(new Film(row.put("pending",false).put("sources",new JSONArray().put(source))));
         }catch(JSONException ignored){}
     }
     private void probe(Film film,Consumer<Film> found,long end){
-        for(Source s:film.sources.subList(0,Math.min(8,film.sources.size()))){
+        probe(film,found,end,Net::get,false);
+    }
+    private void probe(Film film,Consumer<Film> found,long end,Stream.Loader loader,boolean sampling){
+        for(Source s:film.sources.subList(0,Math.min(sampling?1:8,film.sources.size()))){
             long start=System.nanoTime();
             if(start>=end||Thread.currentThread().isInterrupted())return;
             try{
                 if(s.hls()){
-                    Stream.scan(s.url,quality,"",end,Net::get,stream->{
-                        emit(film,s,stream.w,stream.h,stream.seconds,stream.codec,stream.variant,stream.bitrate,start,found);
+                    Stream.scan(s.url,quality,"",end,loader,!sampling,stream->{
+                        emitHls(film,s,stream,start,found);
                         return true;
                     });
                 }else{
-                    Net.Reply header=Net.get(s.url,VideoHeader.LIMIT,true);
+                    Net.Reply header=loader.get(s.url,VideoHeader.LIMIT,true);
                     if(header.data.length<4096)continue;
                     VideoHeader v=VideoHeader.inspect(header.data);
-                    if(v.width==0&&v.index>=VideoHeader.LIMIT&&v.index<header.length&&System.nanoTime()<end){
+                    if(!sampling&&v.width==0&&v.index>=VideoHeader.LIMIT&&v.index<header.length&&System.nanoTime()<end){
                         try{v.complete(Net.videoIndex(s.url,v.index));}catch(IOException ignored){}
                     }
                     if(Thread.currentThread().isInterrupted())return;
                     int rate=v.seconds>0&&header.length>0&&header.length<=(512L<<30)?
                         (int)Math.min(Integer.MAX_VALUE,header.length*8/v.seconds):0;
-                    emit(film,s,v.width,v.height,v.seconds,v.codec,"",rate,start,found);
+                    emit(film,s,v.width,v.height,v.seconds,v.codec,null,rate,start,found);
                 }
             }catch(IOException|IllegalArgumentException ignored){}
+        }
+    }
+
+    /** Fixed category or bundled IDs only. Never receives a title, search input or watch history. */
+    private List<Film> candidates()throws Exception{
+        if(!indexedOnly){
+            Map<String,String> types=categories();
+            for(String genre:new String[]{"剧情","科幻","动作","喜剧","纪录"})
+                if(types.containsKey(genre))return browse(genre,1).films;
+            return Collections.emptyList();
+        }
+        Map<String,IndexedFilm> hints=new LinkedHashMap<>();
+        for(List<IndexedFilm> group:siteIndex.getOrDefault(endpoint,Collections.emptyMap()).values()){
+            IndexedFilm f=group.get(0);
+            hints.putIfAbsent(f.ids.get(0),f);
+            if(hints.size()==2)break;
+        }
+        if(hints.isEmpty())return Collections.emptyList();
+        JSONArray results=rows("ids="+String.join(",",hints.keySet()));
+        List<Film> films=new ArrayList<>();
+        for(int i=0;i<Math.min(8,results.length());i++){
+            JSONObject row=results.optJSONObject(i);
+            IndexedFilm hint=hints.get(field(row,"vod_id"));
+            if(hint==null)continue;
+            Film film=parse(row);
+            if(indexedMatch(film,hint,new MovieQuery(hint.title)))films.add(film);
+        }
+        return films;
+    }
+    static final class Samples implements Stream.Loader {
+        private final Stream.Loader delegate;
+        private final java.util.function.BooleanSupplier permitted;
+        private final long end=System.nanoTime()+60_000_000_000L;
+        private int calls=48,bytes=12<<20,films=12;
+        Samples(Stream.Loader loader,java.util.function.BooleanSupplier permitted){
+            this.delegate=loader;this.permitted=permitted;
+        }
+        private boolean active(){
+            return calls>0&&bytes>0&&System.nanoTime()<end&&!Thread.currentThread().isInterrupted()&&permitted.getAsBoolean();
+        }
+        public Net.Reply get(String url,int cap,boolean prefix)throws IOException{
+            if(!active())throw new InterruptedIOException();
+            int limit=Math.min(bytes,Math.min(512<<10,cap));
+            calls--;bytes-=limit;
+            Net.Reply result=delegate.get(url,limit,prefix);
+            bytes+=limit-result.data.length;
+            return result;
+        }
+        void scan(JSONArray selected,Consumer<Film> accept){
+            Set<String> seen=new HashSet<>();
+            List<Runnable> seconds=new ArrayList<>();
+            for(int i=0;i<selected.length()&&films>0&&active();i++){
+                JSONObject rule=selected.optJSONObject(i);
+                if(rule==null)continue;
+                String endpoint=rule.optString("url");
+                try{
+                    Find site=new Find(rule,"",Quality.AUTO,params->response(get(endpoint+"?ac="+params,512<<10,false).text()));
+                    int count=0;
+                    for(Film f:site.candidates()){
+                        if(count>=2||films<=0||!active())break;
+                        if(f.sources.isEmpty()||!MovieQuery.safe(f.title)||!MovieQuery.validYear(f.year)||!seen.add(f.sources.get(0).url))continue;
+                        Runnable check=()->{films--;site.probe(f,accept,end,this,true);};
+                        if(count++==0)check.run();else seconds.add(check);
+                    }
+                }catch(Exception ignored){}
+            }
+            for(Runnable check:seconds){
+                if(films<=0||!active())break;
+                check.run();
+            }
         }
     }
 }

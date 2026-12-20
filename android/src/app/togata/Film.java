@@ -6,9 +6,10 @@ import java.util.*;
 import java.util.regex.*;
 
 final class MovieQuery {
+    private static final Pattern ESCAPE=Pattern.compile("%[0-9a-fA-F]{2}");
     private static final Pattern YEAR=Pattern.compile("^(.+?)(?:\\s+([12]\\d{3})|[（(\\[【]\\s*([12]\\d{3})\\s*[）)\\]】])$");
     private static final Pattern PRIVATE=Pattern.compile(
-        "[/\\\\@\\p{Cc}]|\\b[A-Za-z]:|(?:^|\\s)(?:https?|ftp|file|magnet|mailto|data|javascript):|"+
+        "[/\\\\@\\p{Cc}]|(?<![\\p{L}\\p{N}_])[A-Za-z]:|(?:^|\\s)(?:https?|ftp|file|magnet|mailto|data|javascript):|"+
         "(?:^|\\s)[A-Za-z][A-Za-z0-9+.-]{1,20}:(?!\\s|\\p{IsHan})|"+
         "(?:^|\\s)(?:localhost\\b|\\d{1,3}(?:\\.\\d{1,3}){3}\\b)|"+
         "[\\p{L}\\d-]+\\.(?:[a-z]{2,24}|公司|中国|网络)(?:$|[^a-z])",Pattern.CASE_INSENSITIVE);
@@ -17,7 +18,7 @@ final class MovieQuery {
         String s=Normalizer.normalize(input,Normalizer.Form.NFKC);
         for(int i=0;i<3;i++){
             if(PRIVATE.matcher(s).find())return false;
-            if(!s.matches("(?s).*%[0-9a-fA-F]{2}.*"))return true;
+            if(s.indexOf('%')<0||!ESCAPE.matcher(s).find())return true;
             try{s=java.net.URLDecoder.decode(s,"UTF-8");}catch(Exception e){return false;}
         }
         return false;
@@ -80,10 +81,29 @@ final class Film {
             if(o!=null)dst.add(new Source(o));
         }
     }
-    boolean classic(){return id.startsWith("archive:")||id.startsWith("commons:")||id.startsWith("modern:");}
+    enum Recent {
+        MOVIES("近年高清长片"), DOCS("近年纪录片"), STAGE("舞台实录");
+        final String title;
+        Recent(String title){this.title=title;}
+    }
+    Recent recent(){
+        if(!id.startsWith("recent:"))return null;
+        return genres.contains("舞台")?Recent.STAGE:genres.contains("纪录")?Recent.DOCS:Recent.MOVIES;
+    }
+    boolean station(){return recent()!=null||id.startsWith("modern:svs-")||id.startsWith("doc:")||id.startsWith("world:");}
+    boolean classic(){return station()||id.startsWith("archive:")||id.startsWith("commons:")||id.startsWith("modern:");}
+    boolean longEnough(){return seconds<=0||seconds>=900;}
     boolean online(){return id.startsWith("web:")||pending();}
     boolean hasSound(){
         return sources.stream().anyMatch(s->!s.community()&&!s.data.optString("audioCodec").trim().isEmpty());
+    }
+    String edition(int grade){
+        if(recent()==null)return "";
+        for(Source s:sources)if(!s.community()&&s.score()==grade){
+            if(s.label.contains("重制版"))return "重制版";
+            if(s.label.contains("原版"))return "原版";
+        }
+        return "";
     }
     String soundHint(){return id.startsWith("commons:")&&!hasSound()?"未标音轨":"";}
     boolean pending(){return data.optBoolean("pending");}
@@ -153,6 +173,99 @@ final class Film {
     }
 }
 
+/** Only the active bundled catalogue participates. Classify the video host, never the film's origin. */
+final class ForeignCatalog {
+    static final String ALL="全部站点",NASA="NASA",ARCHIVE="互联网档案馆",COMMONS="维基共享资源";
+    // The producer publishes two progressive renditions of this documentary.
+    // Keep playback URLs confined to the bundled source rows, never labels or preferences.
+    private static final Pattern UMBILICAL=Pattern.compile(
+        "https://player\\.vimeo\\.com/progressive_redirect/download/770644720/rendition/(2160|1440)p/"+
+        "umbilical_cord_%282022%29_-_independent_documentary_film_-_english_subtitles%20%28\\1p%29\\.mp4"+
+        "\\?loc=external&signature=[a-fA-F0-9]{64}");
+    private static final Pattern DOMINION=Pattern.compile(
+        "https://www\\.dropbox\\.com/scl/fi/arwfs8qf1z4gw3m1e51k2/DOMINION-20mbps-25fps-4K-original\\.mp4"+
+        "\\?rlkey=[A-Za-z0-9]{25}&raw=1");
+    static boolean dominion(String url){return DOMINION.matcher(url).matches();}
+    static boolean validRecent(Film film){
+        if(film.recent()==null||film.year<2018||film.seconds<3600||film.online())return false;
+        boolean high=false;
+        for(Source s:film.sources){
+            if(s.community()||s.score()<=0||s.bytes<=0||s.duration(0)<3600||
+                !Source.sameCut(film.seconds,s.duration(0))||s.data.optString("audioCodec").trim().isEmpty()||
+                !recentAddress(film.id,s.url))return false;
+            if(s.score()>=1440)high=true;
+        }
+        return high;
+    }
+    private static boolean recentAddress(String id,String url){
+        if(id.equals("recent:world-dominion"))return dominion(url);
+        if(id.equals("recent:docs-umbilical-cord"))return UMBILICAL.matcher(url).matches();
+        if(url.matches("(?i).*(?:/\\.{1,2}/|%2e|%2f|%5c|%25|\\\\).*"))return false;
+        okhttp3.HttpUrl parsed=okhttp3.HttpUrl.parse(url);
+        if(parsed==null||parsed.query()!=null||parsed.fragment()!=null||parsed.pathSegments().contains(""))return false;
+        if(id.startsWith("recent:ia-"))return url.startsWith("https://archive.org/download/")&&
+            parsed.pathSize()>=3&&parsed.pathSize()<=5;
+        if(id.startsWith("recent:world-"))return url.startsWith("https://upload.wikimedia.org/wikipedia/commons/")&&
+            parsed.pathSize()==5;
+        return id.startsWith("recent:docs-")&&url.startsWith("https://images-assets.nasa.gov/video/")&&
+            parsed.pathSize()==3;
+    }
+    static final class Entry {
+        final Film film;final String site;final int grade;
+        Entry(Film f,String name,int g){film=f;site=name;grade=g;}
+        String label(){
+            return Film.join(film.title,""+film.year)+"\n"+
+                Film.join(site,Quality.gradeLabel(grade),film.edition(grade),film.subtitles.isEmpty()?"":"随片字幕");
+        }
+    }
+    final List<Entry> entries=new ArrayList<>();
+    static String host(String url){
+        if(!url.startsWith("https://"))return "";
+        okhttp3.HttpUrl parsed=okhttp3.HttpUrl.parse(url);
+        if(parsed==null||parsed.port()!=443||!parsed.username().isEmpty()||!parsed.password().isEmpty())return "";
+        String domain=parsed.host();
+        if(domain.equals("www.dropbox.com")&&dominion(url))return "Dropbox";
+        if(domain.equals("player.vimeo.com")&&UMBILICAL.matcher(url).matches())return "Vimeo";
+        if(domain.equals("archive.org")||domain.endsWith(".archive.org"))return ARCHIVE;
+        if(domain.equals("upload.wikimedia.org"))return COMMONS;
+        if(domain.endsWith(".nasa.gov")||domain.equals("nasa.gov"))return NASA;
+        if(domain.equals("www.eso.org"))return "欧洲南方天文台";
+        if(domain.equals("www.valkaama.com"))return "Valkaama";
+        return "";
+    }
+    ForeignCatalog(List<Film> catalog){
+        for(Film f:catalog){
+            if(f.online()||!f.longEnough())continue;
+            for(Source s:f.sources){
+                if(s.community()||s.score()<720||f.seconds>0&&!Source.aligned(f.seconds,s.duration(f.seconds)))continue;
+                String name=host(s.url);
+                if(!name.isEmpty())entries.add(new Entry(f,name,s.score()));
+            }
+        }
+        entries.sort(Comparator.comparingInt((Entry e)->e.film.recent()!=null?e.film.recent().ordinal():e.film.station()?3:4)
+            .thenComparing(e->e.film.subtitles.isEmpty()).thenComparingInt(e->-e.grade));
+    }
+    List<Entry> select(String site,boolean captions,Quality fixed){
+        Map<String,Entry> distinct=new LinkedHashMap<>();
+        for(Entry e:entries){
+            if(!site.equals(ALL)&&!site.equals(e.site)||captions&&e.film.subtitles.isEmpty()||
+                fixed!=Quality.AUTO&&fixed.grade!=e.grade)continue;
+            distinct.putIfAbsent(e.film.key(),e);
+        }
+        return new ArrayList<>(distinct.values());
+    }
+    static List<Film> preview(List<Entry> entries){
+        Set<String> represented=new HashSet<>();
+        List<Film> films=new ArrayList<>();
+        for(Entry entry:entries)if(entry.film.station()&&represented.add(entry.site))films.add(entry.film);
+        for(Entry entry:entries){
+            if(films.size()>=12)break;
+            if(!films.contains(entry.film))films.add(entry.film);
+        }
+        return films;
+    }
+}
+
 final class Source {
     final String url, label, codec;
     final int w,h,latency;
@@ -183,6 +296,18 @@ final class Source {
     }
     boolean hls(){return url.split("\\?",2)[0].toLowerCase(Locale.ROOT).endsWith(".m3u8");}
     int duration(int assumed){return data.optInt("durationSeconds",assumed);}
+    boolean frequentResets(){
+        int resets=data.optInt("discontinuities"),seconds=duration(0);
+        return resets>=20&&seconds>0&&60L*resets>=seconds;
+    }
+    String timelineLabel(){
+        return frequentResets()?"时间轴重置频繁（"+data.optInt("discontinuities")+" 次）":"";
+    }
+    String openingLabel(){
+        int kbps=data.optInt("openingKbps");
+        if(kbps<=0)return "";
+        return kbps<1000?"首段 "+kbps+" kb/s":String.format(Locale.ROOT,"首段 %.2f Mb/s",kbps/1000d);
+    }
     // Different renditions of the same presentation must have the same timeline,
     // even if two different releases of a feature would otherwise be close enough.
     boolean conflicts(Source other){

@@ -38,7 +38,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.5.1",pkg.versionName);assertEquals(10,pkg.versionCode);
+        assertEquals("1.8.0",pkg.versionName);assertEquals(14,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));
@@ -92,8 +92,8 @@ public class FrameworkChecks {
         ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class);
         MainActivity a=c.create().start().resume().get();
         try{
-            Film multi=a.catalog.stream().filter(f->Quality.available(f,System.currentTimeMillis()).containsAll(Arrays.asList(2160,1080))).findFirst().orElseThrow(AssertionError::new);
-            Film hd=a.catalog.stream().filter(f->Quality.visible(f,Quality.HD,true,System.currentTimeMillis())&&!Quality.visible(f,Quality.UHD,true,System.currentTimeMillis())).findFirst().orElseThrow(AssertionError::new);
+            Film multi=a.catalog.stream().filter(Film::longEnough).filter(f->Quality.available(f,System.currentTimeMillis()).containsAll(Arrays.asList(2160,1080))).findFirst().orElseThrow(AssertionError::new);
+            Film hd=a.catalog.stream().filter(Film::longEnough).filter(f->Quality.visible(f,Quality.HD,true,System.currentTimeMillis())&&!Quality.visible(f,Quality.UHD,true,System.currentTimeMillis())).findFirst().orElseThrow(AssertionError::new);
             a.library.toggle(multi);a.library.toggle(hd);
             assertEquals(2,a.library.list(true).size());
             TextView quick=qualityLabel(a.hero);assertNotNull(quick);assertTrue(quick.performClick());
@@ -215,16 +215,28 @@ public class FrameworkChecks {
                 Find.indexedCount(first.availableProviders.getJSONObject(sony).optString("url"))+" 部"));
         }else assertTrue(checks.get(2).isChecked());
         if(!first.nasaCatalog.isEmpty())assertNotNull(named(dialog.getWindow().getDecorView(),
-            "NASA 影像馆 · "+first.nasaCatalog.size()+" 部 · 4K · 英文 CC"));
+            "NASA 影像馆"+MainActivity.stationHint(first.nasaCatalog)));
+        for(String label:new String[]{"国内","外网","国家地理 · 免费专区","莫斯科电影制片厂 · 英语频道"})
+            assertNotNull(named(dialog.getWindow().getDecorView(),label));
         TextView clear=named(dialog.getWindow().getDecorView(),"清空");
         TextView all=named(dialog.getWindow().getDecorView(),"全选");
         TextView recommended=named(dialog.getWindow().getDecorView(),"推荐");
         assertNotNull(clear);assertNotNull(all);assertNotNull(recommended);
         assertTrue(clear.performClick());assertNotNull(named(dialog.getWindow().getDecorView(),"已选 0 / "+checks.size()));
         assertTrue(all.performClick());assertNotNull(named(dialog.getWindow().getDecorView(),"已选 "+checks.size()+" / "+checks.size()));
-        assertTrue(recommended.performClick());assertNotNull(named(dialog.getWindow().getDecorView(),"已选 3 / "+checks.size()));
+        assertTrue(recommended.performClick());assertNotNull(named(dialog.getWindow().getDecorView(),"已选 6 / "+checks.size()));
+        for(int i=0;i<checks.size();i++)assertEquals(first.availableProviders.getJSONObject(i).optBoolean("recommended"),checks.get(i).isChecked());
+        TextView includeForeign=named(dialog.getWindow().getDecorView(),"加上外网");
+        assertNotNull(includeForeign);assertTrue(includeForeign.performClick());assertTrue(includeForeign.performClick());
+        for(int i=0;i<checks.size();i++){
+            JSONObject rule=first.availableProviders.getJSONObject(i);
+            assertEquals(rule.optBoolean("recommended")||rule.has("type"),checks.get(i).isChecked());
+            if(rule.has("type"))assertTrue(Arrays.asList("近年高清长片","NASA 影像馆","NASA 科学纪录片","互联网档案馆 · 字幕电影")
+                .contains(rule.getString("name")));
+        }
         assertTrue(checks.get(0).isChecked());
         for(int i=1;i<checks.size();i++)checks.get(i).setChecked(false);
+        prefs.edit().putBoolean("warm",false).commit();
         TextView confirm=named(dialog.getWindow().getDecorView(),"完成选择");assertNotNull(confirm);
         View footer=(View)confirm.getParent();assertTrue(footer.getParent() instanceof LinearLayout);
         assertTrue(((LinearLayout)footer.getParent()).getChildAt(0) instanceof android.widget.ScrollView);
@@ -236,7 +248,37 @@ public class FrameworkChecks {
             Thread.sleep(25);org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
         }
         assertFalse(first.discovery.loadingTitles);
+        assertNotNull(named(first.items,"外网高清"));
+        int externalCount=first.foreign.select(ForeignCatalog.ALL,false,Quality.AUTO).size();
+        assertTrue(externalCount>12);
+        TextView filterHd=named(first.items,"筛选 · "+externalCount+" 部");
+        assertNotNull(filterHd);assertTrue(filterHd.performClick());
+        android.app.Dialog browseHd=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        View hdView=browseHd.getWindow().getDecorView();
+        assertNotNull(named(hdView,ForeignCatalog.ALL));
+        TextView subtitles=named(hdView,"只看带字幕");assertNotNull(subtitles);
+        ((android.widget.CheckBox)subtitles).setChecked(true);
+        int withCc=first.foreign.select(ForeignCatalog.ALL,true,Quality.AUTO).size();
+        assertTrue(withCc>0&&withCc<externalCount);
+        assertNotNull(named(hdView,Film.join(withCc+" 部","720p 及以上","按视频站点分类")));
+        browseHd.dismiss();
         assertEquals(1562,first.discovery.featured.size());assertEquals(1562,first.discovery.curated.map.size());
+        int originalCount=first.discovery.byQuality.get(Quality.HD).size();
+        first.discovery.qualityMenu();
+        android.app.Dialog counts=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        TextView hd=named(counts.getWindow().getDecorView(),"1080p");assertNotNull(hd);
+        Film measured=new Film(new JSONObject().put("id","web:checked").put("title","实测样片").put("year",2021)
+            .put("durationSeconds",3600).put("sources",new JSONArray().put(new JSONObject()
+                .put("url","https://example.org/checked.mp4").put("durationSeconds",3600)
+                .put("width",1920).put("height",804).put("community",true).put("verifiedAt",System.currentTimeMillis()))));
+        first.discovery.measured(measured);first.discovery.measured(measured);
+        assertEquals(originalCount+1,first.discovery.byQuality.get(Quality.HD).size());
+        assertNotNull(named((View)hd.getParent(),(originalCount+1)+" 部"));
+        Film measuredCard=first.discovery.byQuality.get(Quality.HD).get(originalCount);
+        assertTrue(measuredCard.pending());assertTrue(measuredCard.sources.isEmpty());
+        assertNotNull(named(first.poster(measuredCard),"1080p"));
+        counts.dismiss();first.refreshProviders();
+        assertEquals(originalCount,first.discovery.byQuality.get(Quality.HD).size());
         first.discovery.clearSources();
         assertEquals(1562,first.discovery.featured.size());assertEquals(1562,first.discovery.curated.map.size());
         Film official=null;
@@ -255,7 +297,36 @@ public class FrameworkChecks {
             prefs.edit().putStringSet("sourcesSelected",Collections.singleton(MainActivity.sourceKey(firstRule))).commit();
             first.refreshProviders();assertFalse(first.posterAllowed(official,official.poster));
         }
-        Film nasa=new Film(new JSONObject(first.catalog.get(0).data.toString())
+        for(String type:new String[]{"world","documentaries","recent"}){
+            List<Film> movies=first.stations.get(type);
+            if(movies==null||movies.isEmpty())continue;
+            JSONObject selectedRule=null;
+            for(int i=0;i<first.availableProviders.length();i++){
+                JSONObject r=first.availableProviders.getJSONObject(i);
+                if(type.equals(r.optString("type")))selectedRule=r;
+            }
+            assertNotNull(selectedRule);Film movie=movies.get(0);
+            prefs.edit().putStringSet("sourcesSelected",Collections.singleton(MainActivity.sourceKey(selectedRule))).commit();
+            first.refreshProviders();assertEquals(0,first.providers.length());
+            assertTrue(first.posterAllowed(movie,movie.poster));assertTrue(first.catalog.contains(movie));
+            assertTrue(first.discovery.byQuality.values().stream().anyMatch(list->list.contains(movie)));
+            if(type.equals("recent")){
+                assertEquals("https://archive.org/details/opensource_movies",selectedRule.getString("url"));
+                Map<Film.Recent,List<Film>> groups=first.recentGroups();
+                assertEquals(movies.size(),groups.values().stream().mapToInt(List::size).sum());
+                for(Film f:movies)assertTrue(groups.get(f.recent()).contains(f));
+                first.show(0);
+                for(Film.Recent group:groups.keySet())assertNotNull(named(first.items,group.title));
+                first.show(4);
+                for(Film.Recent group:groups.keySet())
+                    assertNotNull(named(first.items,group.title+" · "+groups.get(group).size()+" 部"));
+                first.show(0);
+            }
+            prefs.edit().putStringSet("sourcesSelected",Collections.singleton(MainActivity.sourceKey(firstRule))).commit();
+            first.refreshProviders();assertFalse(first.posterAllowed(movie,movie.poster));assertFalse(first.catalog.contains(movie));
+            assertTrue(first.recentGroups().isEmpty());
+        }
+        Film nasa=new Film(new JSONObject(first.discovery.byQuality.get(Quality.UHD).get(0).data.toString())
             .put("id","modern:svs-test").put("title","NASA 样片"),true);
         JSONObject nasaRule=new JSONObject().put("name","NASA 影像馆")
             .put("url","https://science.nasa.gov/svs/").put("type","nasa");
@@ -278,7 +349,7 @@ public class FrameworkChecks {
             prefs.edit().putStringSet("sourcesSelected",indexOnly).commit();first.refreshProviders();
             assertTrue(first.discovery.onlyIndexed());
             List<Film> merged=Find.indexedDirectory(first.providers);
-            assertEquals(638,merged.size());
+            assertEquals(10180,merged.size());
             Set<String> allKeys=new HashSet<>();for(Film f:merged)assertTrue(allKeys.add(f.key()));
             Set<String> pages=new HashSet<>();
             for(int p=1;p<=(merged.size()+29)/30;p++)
@@ -335,11 +406,13 @@ public class FrameworkChecks {
         prefs.edit().putBoolean("online",false).commit();first.refreshProviders();
         assertEquals(0,first.providers.length());assertFalse(first.discovery.enabled());
         first.show(3);first.field.setText("充能");first.search();
-        assertEquals("充能",first.query);assertFalse(first.results.isEmpty());
+        assertEquals("充能",first.query);assertTrue(first.results.isEmpty());
+        first.field.setText("小城之春");first.search();
+        assertEquals("小城之春",first.query);assertFalse(first.results.isEmpty());
         first.chooseSources();android.app.Dialog fromSearch=org.robolectric.shadows.ShadowDialog.getLatestDialog();
         assertTrue(named(fromSearch.getWindow().getDecorView(),"清空").performClick());
         assertTrue(named(fromSearch.getWindow().getDecorView(),"完成选择").performClick());
-        assertEquals("充能",first.query);assertFalse(first.results.isEmpty());assertEquals(0,first.providers.length());
+        assertEquals("小城之春",first.query);assertFalse(first.results.isEmpty());assertEquals(0,first.providers.length());
         selection.destroy();
         // Upgrading retains the former seven source choices without auto-enabling new ones.
         prefs.edit().clear().putBoolean("online",true).putBoolean("warm",false).commit();
@@ -379,8 +452,10 @@ public class FrameworkChecks {
                     if(!extra.isEmpty())expected+=new JSONArray(extra).length();
                 }
                 assertEquals(expected,a.catalog.size());
+                assertTrue(a.spotlights.stream().allMatch(Film::longEnough));
                 for(Quality grade:Quality.FILTERS){
                     List<Film> films=a.discovery.byQuality.get(grade);
+                    assertTrue(films.stream().allMatch(Film::longEnough));
                     Discovery.GradeRows rows=new Discovery.GradeRows(a,grade,films);
                     assertEquals(films.size(),rows.getCount());assertFalse(rows.isEmpty());
                     View recycled=null;

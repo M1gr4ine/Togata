@@ -52,7 +52,7 @@ final class Library {
         }
     }
     Film present(Film film){
-        if(film.id.startsWith("modern:svs-")){
+        if(film.station()){
             Film local=byIdentity.get(film.id+"\n"+film.key());
             return local!=null?local:film.bookmark();
         }
@@ -64,6 +64,7 @@ final class Library {
         return local!=null&&Source.sameCut(local.seconds,film.seconds)?local:film;
     }
     boolean visible(Film film){return !fixedQuality()||Quality.visible(present(film),quality(),true,System.currentTimeMillis());}
+    boolean browse(Film film){return film.longEnough()&&visible(film);}
     void quality(Quality q){prefs.edit().putInt("quality",q.grade).remove("limit").apply();}
     long position(Film f){return prefs.getLong("ms/"+f.key(),0);}
     int edition(Film f){return prefs.getInt("cut/"+f.key(),0);}

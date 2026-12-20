@@ -6,7 +6,7 @@ import java.util.*;
 import static app.togata.Style.*;
 
 final class Pick {
-    private static final int[] budgets={3,5,10,15,45,60,90,120,180};
+    private static final int[] budgets={15,20,30,45,60,75,90,120,180};
     final MainActivity a;
     final Sheet sheet;
     int index;
@@ -48,9 +48,9 @@ final class Pick {
         budget.setText(max+" 分钟");
         if(reset||queue.isEmpty()){
             List<Film> pool=new ArrayList<>();
-            for(Film f:a.catalog)if(a.library.visible(f)&&f.seconds>0&&f.seconds<=max*60)pool.add(f);
+            for(Film f:a.catalog)if(a.library.browse(f)&&f.seconds>0&&f.seconds<=max*60)pool.add(f);
             if(a.discovery.enabled())for(Film f:a.discovery.featured)
-                if(a.library.visible(f)&&f.seconds>0&&f.seconds<=max*60)pool.add(f);
+                if(a.discovery.supported(f)&&a.library.browse(f)&&f.seconds>0&&f.seconds<=max*60)pool.add(f);
             if(pool.isEmpty()){
                 selected=null;queue.clear();scene.removeAllViews();
                 a.add(scene,a.pad(a.text("当前画质和时长内暂无影片，请调整条件。",15,a.DIM,false),20,20,20,20),F,W);
