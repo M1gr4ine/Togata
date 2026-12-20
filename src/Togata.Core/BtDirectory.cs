@@ -7,25 +7,47 @@ namespace Togata.Core;
 
 // Site labels are discovery hints only. They never enter GradeIndex or a MovieSource.
 public sealed record BtListing(string Title,string OriginalTitle,int Year,string Imdb,string Url,
-    string Quality,string Provider,int? SeedersAtCheck=null,double? SizeGB=null,string? SearchUrl=null);
+    string Quality,string Provider,int? SeedersAtCheck=null,double? SizeGB=null,string? SearchUrl=null,
+    int DurationSeconds=0,int GradeMask=0,int UpgradeFrom=0)
+{
+    public int Grades=>GradeMask!=0?GradeMask:Bit(Quality);
+    public static int Bit(string grade)=>grade switch {"2160p"=>8,"1440p"=>4,"1080p"=>2,"720p"=>1,_=>0};
+    public static string Label(string grade)=>grade switch {"2160p"=>"4K","1440p"=>"2K",_=>grade};
+    public static readonly IReadOnlyList<string> Tiers=["2160p","1440p","1080p","720p"];
+    public bool Has(string? grade)=>string.IsNullOrEmpty(grade) || (Grades&Bit(grade))!=0;
+}
 
 public sealed record BtTitle(string Title,string OriginalTitle,int Year,BtListing[] Listings)
 {
-    public bool Matches(string input)
+    public int Grades {get;}=Listings.Aggregate(0,(mask,l)=>mask|l.Grades);
+    public int RussianGrades {get;}=Listings.Where(l=>l.Provider!="YTS").Aggregate(0,(mask,l)=>mask|l.Grades);
+    public int UpgradeFrom {get;}=Listings.Max(l=>l.UpgradeFrom);
+    public int Minutes {get;}=Listings.Max(l=>l.DurationSeconds)/60;
+    private readonly string search=string.Join('|',Listings.SelectMany(l=>new[]{Display.Key(l.Title),
+        Display.Key(l.OriginalTitle),l.Imdb}).Distinct());
+    public static Func<BtTitle,bool> Matcher(string input)
     {
-        if(string.IsNullOrWhiteSpace(input))return true;
+        if(string.IsNullOrWhiteSpace(input))return _=>true;
         var (text,year)=FilmSearch.SplitTitle(input);
         var key=Display.Key(text);
-        if(year!=0 && year!=Year)return false;
-        if((key,Year) is ("阿凡达2",2022) or ("阿凡达3",2025) && Title.StartsWith("阿凡达"))return true;
-        return key.Length>0 && (Year.ToString()==key || Listings.Any(x=>Display.Key(x.Title).Contains(key) ||
-            Display.Key(x.OriginalTitle).Contains(key) || x.Imdb==key));
+        return t=>(year==0 || year==t.Year) && key.Length>0 &&
+            (t.search.Contains(key,StringComparison.Ordinal) || key==t.Year.ToString() ||
+             (key,t.Year) is ("阿凡达2",2022) or ("阿凡达3",2025) && t.Title.StartsWith("阿凡达"));
     }
+    public bool Matches(string input)=>Matcher(input)(this);
+    public bool Upgrade(string? tier,bool russian)
+    {
+        if(UpgradeFrom==0 || !Includes(tier,russian))return false;
+        int mask=string.IsNullOrEmpty(tier)?(russian?RussianGrades:Grades):BtListing.Bit(tier);
+        return (mask & (UpgradeFrom==720?14:12))!=0;
+    }
+    public bool Includes(string? tier,bool russian=false)=>string.IsNullOrEmpty(tier)
+        ?!russian || RussianGrades!=0:((russian?RussianGrades:Grades)&BtListing.Bit(tier))!=0;
 }
 
 public sealed record BtOption(string Name,string Provider,string Quality,string Magnet,int? Seeds=null,string? Size=null)
 {
-    public string Description=>Display.Join(Provider,Quality=="2160p"?"标称 4K":Quality=="1440p"?"标称 2K":null,
+    public string Description=>Display.Join(Provider,Quality.Length==0?null:"标称 "+BtListing.Label(Quality),
         Size,Seeds==null?null:$"站报做种 {Seeds}");
 }
 
@@ -37,8 +59,15 @@ public sealed class BtDirectory(HttpClient client)
     private static string Get(string text,string pattern)=>Regex.Match(text,pattern,Options,Limit).Groups[1].Value;
     private static string Plain(string text)=>Regex.Replace(WebUtility.HtmlDecode(
         Regex.Replace(text,@"<[^>]{1,4096}>"," ",Options,Limit)),@"\s+"," ",Options,Limit).Trim();
-    private static string Grade(string s)=>Regex.IsMatch(s,@"(?<![\d])(?:2160p|3840\s*[x×]\s*2\d{3}|4K\b)",Options,Limit)
-        ?"2160p":Regex.IsMatch(s,@"(?<![\d])(?:1440p|2560\s*[x×]\s*1440)",Options,Limit)?"1440p":"";
+    // Explicit encode height takes precedence over source-disc marketing
+    // labels, e.g. "UHD BDRip [1440p] [4K, HDR10]".
+    private static string Grade(string s)
+    {
+        string encoded=Get(s,@"(?<!\d)(2160p|1440p|1080p|720p)\b").ToLowerInvariant();
+        if(encoded!="")return encoded;
+        return Regex.IsMatch(s,@"(?<!\d)(?:3840\s*[x×]\s*\d{4}|4K\b)",Options,Limit)?"2160p":
+            Regex.IsMatch(s,@"(?<!\d)2560\s*[x×]\s*1440",Options,Limit)?"1440p":"";
+    }
     public static string Host(string url)
     {
         if(!Links.Web(url,out var u)||u.Scheme!="https"||!Network.IsPublicHost(u))return "";
@@ -55,10 +84,10 @@ public sealed class BtDirectory(HttpClient client)
     private static bool ValidSearch(string site,string? url)=>url==null || site=="NNM-Club" &&
         Regex.IsMatch(url,@"\Ahttps://nnmclub\.to/\?q=[a-zA-Z0-9%+._~-]{1,450}&w=title\z",RegexOptions.None,Limit);
 
-    public static BtTitle[] Read(string directory)
+    public static BtTitle[] Read(string directory,bool expanded=true)
     {
         var items=new List<BtListing>();
-        foreach(string name in new[]{"bt-russia","bt-international","bt-qhd"})
+        foreach(string name in new[]{"bt-russia","bt-international","bt-qhd","bt-upgrades"})
         {
             var file=Path.Combine(directory,"stations",name+".json");
             if(!File.Exists(file) || new FileInfo(file).Length>3000000)continue;
@@ -67,8 +96,9 @@ public sealed class BtDirectory(HttpClient client)
                 var rows=JsonSerializer.Deserialize<BtListing[]>(File.ReadAllBytes(file),Catalog.Json)??[];
                 foreach(var row in rows)
                 {
-                    if(row is not {Title.Length:>0 and <=120, OriginalTitle.Length:>0 and <=160, Year:>=2021 and <=2100,
+                    if(row is not {Title.Length:>0 and <=120, OriginalTitle.Length:>0 and <=160, Year:>=1888 and <=2100,
                         Quality:"2160p" or "1440p", Imdb:not null, Url.Length:>0, Provider.Length:>0} ||
+                        (name=="bt-upgrades" && row.DurationSeconds<3600) || row.GradeMask!=0 ||
                         Host(row.Url)!=row.Provider || !ValidSearch(row.Provider,row.SearchUrl) || !FilmSearch.IsSearchTerm(row.Title) ||
                         !FilmSearch.IsSearchTerm(row.OriginalTitle))continue;
                     if(row.Provider=="YTS" && (!Regex.IsMatch(row.Imdb,@"^tt[0-9]{7,10}$") ||
@@ -78,14 +108,59 @@ public sealed class BtDirectory(HttpClient client)
             }
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException){}
         }
+        if(expanded)
+        {
+            var large=Features(directory);
+            var known=large.Select(l=>l.Imdb).ToHashSet();
+            items.RemoveAll(l=>l.Provider=="YTS" && known.Contains(l.Imdb));
+            items.AddRange(large);
+        }
         // English title and release year join Russian and international entries
         // even when the Chinese translations differ. Preserve both aliases.
         var aliases=items.GroupBy(x=>(Display.Key(x.Title),x.Year))
             .ToDictionary(g=>g.Key,g=>Display.Key(g.First().OriginalTitle));
         return items.DistinctBy(x=>x.Url).GroupBy(x=>(aliases[(Display.Key(x.Title),x.Year)],x.Year))
-            .Select(g=>new BtTitle(g.First().Title,g.First().OriginalTitle,g.Key.Year,g.ToArray()))
-            .OrderByDescending(g=>g.Year).ThenByDescending(g=>g.Listings.Length)
-            .ThenByDescending(g=>g.Listings.Max(x=>x.SeedersAtCheck)??0).ToArray();
+            .Select(g=>new BtTitle((g.FirstOrDefault(l=>l.Title!=l.OriginalTitle)??g.First()).Title,
+                g.First().OriginalTitle,g.Key.Year,g.ToArray()))
+            .OrderByDescending(g=>g.UpgradeFrom>0)
+            .ThenByDescending(g=>g.Year>=2021)
+            .ThenByDescending(g=>g.Listings.Any(l=>l.Provider!="YTS" && l.DurationSeconds==0))
+            .ThenByDescending(g=>g.Includes("2160p")).ToArray();
+    }
+
+    // Compact IMDb, original title, translated title, year, minutes, grade bits,
+    // and previous measured grade. No external URL or hash is taken from this file.
+    private static List<BtListing> Features(string directory)
+    {
+        var path=Path.Combine(directory,"stations","bt-features.json");
+        var list=new List<BtListing>();
+        try
+        {
+            if(!File.Exists(path) || new FileInfo(path).Length>8*1024*1024)return list;
+            using var stream=File.OpenRead(path);
+            using var doc=JsonDocument.Parse(stream);
+            if(doc.RootElement.ValueKind!=JsonValueKind.Array)return list;
+            foreach(var f in doc.RootElement.EnumerateArray())
+            {
+                if(f.ValueKind!=JsonValueKind.Array || f.GetArrayLength()!=7 ||
+                    f[0].ValueKind!=JsonValueKind.String || f[1].ValueKind!=JsonValueKind.String ||
+                    f[2].ValueKind!=JsonValueKind.String || f[3].ValueKind!=JsonValueKind.Number ||
+                    f[4].ValueKind!=JsonValueKind.Number || f[5].ValueKind!=JsonValueKind.Number ||
+                    f[6].ValueKind!=JsonValueKind.Number || !f[3].TryGetInt32(out int year) || year is <1888 or >2100 ||
+                    !f[4].TryGetInt32(out int minutes) || minutes is <60 or >600 ||
+                    !f[5].TryGetInt32(out int mask) || mask is <1 or >15 ||
+                    !f[6].TryGetInt32(out int prior) || prior is not (0 or 720 or 1080))continue;
+                string id=f[0].GetString()!,original=f[1].GetString()!,title=f[2].GetString()!;
+                if(title.Length==0)title=original;
+                if(!Regex.IsMatch(id,@"\Att[0-9]{7,10}\z") || !FilmSearch.IsSearchTerm(title) ||
+                    !FilmSearch.IsSearchTerm(original))continue;
+                list.Add(new(title,original,year,id,Yts+"?query_term="+id+"&limit=5",
+                    BtListing.Tiers.First(t=>(mask&BtListing.Bit(t))!=0),"YTS",DurationSeconds:minutes*60,
+                    GradeMask:mask,UpgradeFrom:prior));
+            }
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException){}
+        return list;
     }
 
     public static bool LooksLikeInput(string value)=>value.StartsWith("magnet:",StringComparison.OrdinalIgnoreCase)
@@ -127,7 +202,7 @@ public sealed class BtDirectory(HttpClient client)
         string site=Host(url);
         if(site=="" || !ValidSearch(site,expected?.SearchUrl) || expected!=null && url!=expected.Url)throw new InvalidDataException("不支持该目录地址。");
         byte[] bytes=await Fetch(expected?.SearchUrl??url,ct).ConfigureAwait(false);
-        if(site=="YTS")return ParseYts(bytes,Get(url,@"query_term=(tt\d+)"),expected?.Year??0);
+        if(site=="YTS")return ParseYts(bytes,Get(url,@"query_term=(tt\d+)"),expected?.Year??0,expected?.DurationSeconds??0);
         string html;
         if(site=="NNM-Club")
         {
@@ -153,7 +228,7 @@ public sealed class BtDirectory(HttpClient client)
         if(!FilmSearch.IsSearchTerm(text))return [];
         if(!russian)
         {
-            var json=await Fetch(Yts+"?query_term="+Uri.EscapeDataString(text)+"&limit=20&quality=2160p",ct).ConfigureAwait(false);
+            var json=await Fetch(Yts+"?query_term="+Uri.EscapeDataString(text)+"&limit=20",ct).ConfigureAwait(false);
             return ParseYts(json,"",year);
         }
         string term=string.Join(" ",Regex.Split(text,@"[^\p{L}\p{N}]+").Where(x=>x.Length>0).Take(3));
@@ -217,7 +292,7 @@ public sealed class BtDirectory(HttpClient client)
         return list.DistinctBy(x=>x.Magnet).OrderByDescending(x=>x.Seeds).Take(20).ToArray();
     }
 
-    public static BtOption[] ParseYts(byte[] json,string imdb,int year)
+    public static BtOption[] ParseYts(byte[] json,string imdb,int year,int seconds=0)
     {
         using var doc=JsonDocument.Parse(json);
         static string Field(JsonElement row,string field)=>row.TryGetProperty(field,out var f)?f.ToString():"";
@@ -231,16 +306,19 @@ public sealed class BtDirectory(HttpClient client)
             if(title.Length==0 || imdb!="" && Field(movie,"imdb_code")!=imdb ||
                 !int.TryParse(Field(movie,"year"),out int published) || year!=0 && published!=year ||
                 !movie.TryGetProperty("torrents",out var versions) || versions.ValueKind!=JsonValueKind.Array)continue;
+            bool timed=int.TryParse(Field(movie,"runtime"),out int minutes);
+            if(timed && minutes is <60 or >600 || !timed && (seconds>0 || imdb=="") ||
+                seconds>0 && Math.Abs(minutes*60-seconds)>Math.Max(180,seconds/20))continue;
             foreach(var torrent in versions.EnumerateArray())
             {
                 string grade=Field(torrent,"quality");
-                if(grade is not ("2160p" or "1440p") || HashMagnet("magnet:?xt=urn:btih:"+Field(torrent,"hash")) is not {} magnet)continue;
+                if(BtListing.Bit(grade)==0 || HashMagnet("magnet:?xt=urn:btih:"+Field(torrent,"hash")) is not {} magnet)continue;
                 string name=Display.Join($"{Display.Limit(title,110)} ({published})",Field(torrent,"type"),Field(torrent,"video_codec"),
                     Field(torrent,"bit_depth") is {Length:>0} bits?bits+" bit":"");
                 result.Add(new(Display.Limit(name,215),"YTS",grade,magnet,
                     int.TryParse(Field(torrent,"seeds"),out int seeds)?seeds:null,Display.Limit(Field(torrent,"size"),28)));
             }
         }
-        return result.DistinctBy(x=>x.Magnet).OrderByDescending(x=>x.Seeds).Take(20).ToArray();
+        return result.DistinctBy(x=>x.Magnet).OrderByDescending(x=>BtListing.Bit(x.Quality)).ThenByDescending(x=>x.Seeds).Take(60).ToArray();
     }
 }

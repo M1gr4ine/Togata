@@ -1,5 +1,7 @@
 # 精选电影 · 数据与图片来源
 
+扩展长片索引使用影片原名和 IMDb 编号去重，部分中文名称按 [Wikidata 的 IMDb 编号](https://www.wikidata.org/wiki/Property:P345)匹配，结构化数据按 [CC0](https://www.wikidata.org/wiki/Wikidata:Licensing) 提供。没有中文对照的影片保留来源原名。
+
 「BT 大片」收录 Rutor、NNM-Club 和 YTS 兼容接口的公开索引资料。目录仅保存片名、版本信息和查询入口。站点标注的分辨率和做种情况可能变化。用户选中条目后才会向相应站点请求磁力信息。连接 P2P 网络可能向其他节点公开 IP 和上传分片，请确认拥有播放与分享权限。
 
 海报和剧照由 [The Movie Database (TMDB)](https://www.themoviedb.org) 提供。影片图片及标识归各自权利人所有。Togata 仅列出对应的图片网址，浏览时按需加载。
