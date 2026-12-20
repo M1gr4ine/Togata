@@ -10,28 +10,31 @@ internal static class BtManifest
 {
     private const int MaxMetadata=8*1024*1024, MaxFiles=2048, MaxNodes=8192, MaxDepth=32;
     private const long MaxFileSize=4L*1024*1024*1024*1024, MaxTotalSize=16L*1024*1024*1024*1024;
-    private static readonly HashSet<string> Extensions=new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".mkv",".mp4",".m4v",".webm",".avi",".mov",".ts",".m2ts",
-        ".srt",".vtt",".ass",".ssa",".sub",".idx",".sup",
-        ".txt",".nfo",".jpg",".jpeg",".png",".webp",".bmp",".gif",
-        ".flac",".mka",".aac",".ac3",".dts",".wav",".opus",".mp3",
-        ".sfv",".md5",".sha1",".sha256"
-    };
     private static readonly HashSet<string> PublicTrackers=new(StringComparer.OrdinalIgnoreCase)
     {
         "udp://tracker.opentrackr.org:1337/announce",
         "udp://open.stealth.si:80/announce",
         "udp://tracker.torrent.eu.org:451/announce"
     };
-    private static readonly Regex Dangerous=new(
-        @"(?i)(?:^|[.\s])(?:exe|com|scr|dll|sys|drv|ocx|cpl|pif|application|gadget|command|msi|msp|msix|appx|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|desktop|sh|bash|ksh|zsh|py|pyw|pl|rb|php|jar|class|apk|ipa|dmg|iso|img|vhd|vhdx|zip|rar|7z|tar|gz|bz2|xz|cab|reg|inf|scf|docm|xlsm|pptm|torrent)(?=\.|$)",
+    private static readonly Regex Disguised=new(
+        @"(?i)\.(?:exe|com|scr|dll|sys|drv|ocx|cpl|pif|application|gadget|command|msi|msp|msix|appx|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|desktop|sh|bash|ksh|zsh|py|pyw|pl|rb|php|jar|class|apk|ipa|dmg|iso|img|vhd|vhdx|zip|rar|7z|tar|gz|bz2|xz|cab|reg|inf|scf|docm|xlsm|pptm|torrent)$",
         RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
-    // A site label followed by a release year is not a .com file suffix.
-    // Never exempt terminal or disguised double extensions such as .com.mkv.
-    private static readonly Regex SiteBeforeYear=new(
-        @"(?i)(?:^|[.\s])www\.[a-z0-9-]+\.com(?=\.(?:19|20)[0-9]{2}\.)",
+    private static readonly Regex DomainEnding=new(
+        @"(?i)(?:^|[.\s])www\.[a-z0-9-]+\.com$",
         RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
+    // Reject executable suffixes even if a quality/release tag was inserted
+    // before the video extension. Domain-like suffixes stay subject to the
+    // adjacent double-extension test instead of matching in ordinary URLs.
+    private static readonly Regex ExecutableToken=new(
+        @"(?i)\.(?:exe|scr|dll|sys|drv|ocx|cpl|pif|msi|msp|msix|appx|bat|cmd|ps1|psm1|psd1|vbs|vbe|jse|wsf|wsh|hta|lnk)(?=\.|$)",
+        RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
+    private static readonly Regex ExcerptName=new(
+        @"(?i)(?:^|[.\s_\-\(\[])(?:sample|trailer|teaser|preview|featurette|样片|樣片|预告|預告|花絮)(?:[\)\]])?$",
+        RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
+    private static readonly HashSet<string> ExcerptDirs=new(StringComparer.OrdinalIgnoreCase)
+        {"sample","samples","trailer","trailers","extras","featurettes","预告","預告","花絮","样片","樣片"};
+    private sealed record Approved(string Path);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MonoTorrent.Torrent,Approved> ApprovedTorrents=new();
     private static readonly Regex Reserved=new(
         @"(?i)^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)",
         RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
@@ -54,14 +57,17 @@ internal static class BtManifest
                 throw new BtSafetyException("磁力链接与元数据不匹配。");
             if(original.Files.Count is <=0 or >MaxFiles)throw new BtSafetyException("文件数量超出限制。");
             Segment(original.Name);
-            int videos=0;
+            var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var file in original.Files)
             {
                 if(file.Length<0)throw new BtSafetyException("文件大小异常。");
                 ValidatePath(file.Path);
-                if(file.Length>0 && IsVideo(Path.GetExtension(file.Path)))videos++;
+                if(!paths.Add(file.Path.Replace('\\','/')))throw new BtSafetyException("清单包含重复路径。");
+                if(file is not TorrentFile entry || (entry.Attributes&TorrentFileAttributes.Symlink)!=0)
+                    throw new BtSafetyException("清单包含不受支持的文件类型。");
             }
-            if(videos==0)throw new BtSafetyException("种子没有受支持的视频文件。");
+            var executable=ExecutablePaths(info);
+            string selected=SelectFeatureCore(original,executable);
 
             // Preserve only the info and the v2 piece layers. All supplied
             // announce, DHT nodes, web seed and unknown extension keys are dropped.
@@ -87,6 +93,10 @@ internal static class BtManifest
             if(!original.InfoHashes.Equals(result.InfoHashes) || result.IsPrivate ||
                 expected!=null && !Matches(expected.InfoHashes,result.InfoHashes))
                 throw new BtSafetyException("清单校验不一致。");
+            string sanitizedSelection=SelectFeatureCore(result,executable);
+            if(!PathKey(selected).Equals(PathKey(sanitizedSelection),StringComparison.OrdinalIgnoreCase))
+                throw new BtSafetyException("正片选择不一致。");
+            ApprovedTorrents.Add(result,new Approved(sanitizedSelection));
             return result;
         }
         catch(BtSafetyException){throw;}
@@ -165,10 +175,94 @@ internal static class BtManifest
     private static bool IsVideo(string ext)=>ext.ToLowerInvariant() is
         ".mkv" or ".mp4" or ".m4v" or ".webm" or ".avi" or ".mov" or ".ts" or ".m2ts";
 
+    internal static string SelectFeature(MonoTorrent.Torrent torrent)
+    {
+        ArgumentNullException.ThrowIfNull(torrent);
+        return ApprovedTorrents.TryGetValue(torrent,out var approved)?approved.Path:
+            throw new BtSafetyException("请先校验种子清单。");
+    }
+
+    private static string PathKey(string path)=>path.Replace('\\','/');
+    private static bool IsExcerpt(string path)
+    {
+        var parts=PathKey(path).Split('/');
+        return parts.SkipLast(1).Any(ExcerptDirs.Contains) ||
+            ExcerptName.IsMatch(Path.GetFileNameWithoutExtension(parts[^1]));
+    }
+
+    private static string SelectFeatureCore(MonoTorrent.Torrent torrent,HashSet<string> executable)
+    {
+        var candidates=new List<(string Path,long Length)>();
+        foreach(var file in torrent.Files)
+        {
+            ValidatePath(file.Path);
+            if(file is not TorrentFile item || file.Length<=0 ||
+                (item.Attributes&(TorrentFileAttributes.Executable|TorrentFileAttributes.Symlink|TorrentFileAttributes.Padding))!=0 ||
+                executable.Contains(PathKey(file.Path)) || !IsVideo(Path.GetExtension(file.Path)) || IsExcerpt(file.Path))continue;
+            string name=Path.GetFileName(file.Path);
+            string stem=Path.GetFileNameWithoutExtension(name);
+            if(ExecutableToken.IsMatch(stem))continue;
+            var disguised=Disguised.Match(stem);
+            if(disguised.Success && !(disguised.Value.Equals(".com",StringComparison.OrdinalIgnoreCase) &&
+                DomainEnding.IsMatch(stem)))continue;
+            candidates.Add((file.Path,file.Length));
+        }
+        if(candidates.Count==0)throw new BtSafetyException("种子没有可安全选择的正片视频。");
+        var ordered=candidates.OrderByDescending(x=>x.Length).ToArray();
+        if(ordered.Length>1 && ordered[0].Length==ordered[1].Length)
+            throw new BtSafetyException("存在多个同大小的视频，无法确定正片。");
+        return ordered[0].Path;
+    }
+
+    // MonoTorrent 3.0.2 does not expose v1's executable attribute on the
+    // TorrentFile object. Inspect both path variants in the original metadata.
+    private static HashSet<string> ExecutablePaths(BEncodedDictionary info)
+    {
+        var result=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static bool Executable(BEncodedDictionary d)=>d.TryGetValue("attr",out var raw) &&
+            raw is BEncodedString value && value.Text.Contains('x',StringComparison.Ordinal);
+        static string PathFrom(BEncodedValue raw)=>raw is BEncodedList parts
+            ? string.Join("/",parts.Select(Text)):throw new BtSafetyException("清单路径格式异常。");
+        if(info.TryGetValue("files",out var rawFiles) && rawFiles is BEncodedList files)
+        {
+            foreach(var value in files)
+            {
+                if(value is not BEncodedDictionary file || !Executable(file))continue;
+                if(file.TryGetValue("path",out var path))result.Add(PathKey(PathFrom(path)));
+                if(file.TryGetValue("path.utf-8",out var alt))result.Add(PathKey(PathFrom(alt)));
+            }
+        }
+        else if(!info.ContainsKey("file tree") && Executable(info))
+        {
+            if(info.TryGetValue("name",out var name))result.Add(PathKey(Text(name)));
+            if(info.TryGetValue("name.utf-8",out var alt))result.Add(PathKey(Text(alt)));
+        }
+        if(info.TryGetValue("file tree",out var rawTree) && rawTree is BEncodedDictionary tree)
+            CollectExecutable(tree,[],result);
+        return result;
+    }
+
+    private static void CollectExecutable(BEncodedDictionary tree,List<string> path,HashSet<string> result)
+    {
+        foreach(var pair in tree)
+        {
+            if(pair.Key.Text.Length==0)
+            {
+                if(pair.Value is BEncodedDictionary file && file.TryGetValue("attr",out var attr) &&
+                    attr is BEncodedString text && text.Text.Contains('x',StringComparison.Ordinal))
+                    result.Add(PathKey(string.Join("/",path)));
+            }
+            else if(pair.Value is BEncodedDictionary child)
+            {
+                path.Add(pair.Key.Text);
+                CollectExecutable(child,path,result);
+                path.RemoveAt(path.Count-1);
+            }
+        }
+    }
+
     private static void Segment(string name)
     {
-        var risk=Dangerous.Match(SiteBeforeYear.Replace(name,m=>m.Value[..^4]));
-        if(risk.Success)throw new BtSafetyException("清单包含高风险后缀 "+risk.Value.TrimStart(' ','.').ToLowerInvariant()+"，已停止接收。");
         if(string.IsNullOrEmpty(name) || name.Length>255 || name is "." or ".." ||
             name!=name.Trim() || name.EndsWith('.') || Reserved.IsMatch(name) ||
             name.IndexOfAny(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])>=0)
@@ -185,8 +279,6 @@ internal static class BtManifest
         var segments=path.Split(['/', '\\']);
         if(segments.Length>MaxDepth)throw new BtSafetyException("清单目录过深。");
         foreach(string segment in segments)Segment(segment);
-        if(!Extensions.Contains(Path.GetExtension(segments[^1])))
-            throw new BtSafetyException("清单包含不受支持的文件类型。");
         string root=Path.GetFullPath(Path.Combine(Path.GetTempPath(),"togata-manifest-validation"))+Path.DirectorySeparatorChar;
         string full=Path.GetFullPath(Path.Combine(root,Path.Combine(segments)));
         if(!full.StartsWith(root,StringComparison.OrdinalIgnoreCase))
@@ -254,7 +346,7 @@ internal static class BtManifest
         if(!file.TryGetValue("length",out var raw) || raw is not BEncodedNumber length ||
             length.Number<0 || length.Number>MaxFileSize || total>MaxTotalSize-length.Number ||
             file.TryGetValue("symlink path",out _) ||
-            file.TryGetValue("attr",out var attr) && Text(attr).IndexOfAny(['l','x'])>=0)
+            file.TryGetValue("attr",out var attr) && Text(attr).Contains('l',StringComparison.Ordinal))
             throw new BtSafetyException("文件大小或类型异常。");
         total+=length.Number;
     }

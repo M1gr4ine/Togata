@@ -11,6 +11,7 @@ static void Check(bool condition, string message)
 }
 ManifestChecks.Run(Check);
 await ScanChecks.Run(Check);
+await InboundChecks.Run(Check);
 Check(TorrentPlayback.TryRange("bytes=25-49",100,out var start,out var end) && start==25 && end==49,"bounded range");
 Check(TorrentPlayback.TryRange("bytes=-20",100,out start,out end) && start==80 && end==99,"suffix range");
 Check(TorrentPlayback.TryRange("bytes=95-",100,out start,out end) && start==95 && end==99,"open range");
@@ -166,7 +167,17 @@ try
         "\0\0\0\u0018ftypisom"u8.CopyTo(testBytes);
     }
     await File.WriteAllBytesAsync(seedVideo,testBytes,clock.Token);
-    await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only).CreateAsync(new MonoTorrent.TorrentFileSource(seedVideo),metafile);
+    string inputPath=seedVideo;
+    if(feature)
+    {
+        // Ordinary domain names and inert extras must not prevent playback.
+        // The first and last pieces can contain bytes from adjacent files.
+        inputPath=Directory.CreateDirectory(Path.Combine(seedDir,"www.example.com")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(inputPath,"b.movie.www.example.com.4K.mp4"),testBytes,clock.Token);
+        await File.WriteAllTextAsync(Path.Combine(inputPath,"a.www.example.com.txt"),"Local fixture",clock.Token);
+        await File.WriteAllTextAsync(Path.Combine(inputPath,"z.release.log"),"Local fixture",clock.Token);
+    }
+    await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only).CreateAsync(new MonoTorrent.TorrentFileSource(inputPath),metafile);
     var metadata=await MonoTorrent.Torrent.LoadAsync(metafile);
     var privateFile=Path.Combine(isolation,"private.torrent");
     await new MonoTorrent.TorrentCreator(MonoTorrent.TorrentType.V1Only){Private=true}
@@ -248,6 +259,11 @@ try
                     throw new Exception("local fixture peer rejected");
             },preflight:suppliedMetadata);
         var state=await Togata.App.BtDecoder.SampleAsync(featurePlayback,clock.Token);
+        var onDisk=Directory.GetFiles(downloadDir,"*",SearchOption.AllDirectories)
+            .Where(path=>path.Contains(Path.DirectorySeparatorChar+"data"+Path.DirectorySeparatorChar)).ToArray();
+        Check(Path.GetFileName(featurePlayback.Name)=="b.movie.www.example.com.4K.mp4" &&
+            onDisk.All(path=>Path.GetFileName(path).StartsWith("b.movie.www.example.com.4K.mp4",StringComparison.Ordinal)),
+            "ignore sidecars sharing boundary pieces and write only the main movie");
         Check(state.Position>=.35 && state.Width==3840 && state.Height==1608 &&
             state.VideoCodec.Length>0 && state.AudioCodec.Length>0 && state.Duration>=3600,
             "4K synthetic long feature actually decodes with audio");
@@ -269,13 +285,35 @@ try
               shelves.Shelf(QualityMode.Hd,[film],_=>routes).Count==1,
             "4K and 1080p shelves each contain the same film once");
         Console.WriteLine($"PASS feature {state.Width}x{state.Height} {state.VideoCodec}/{state.AudioCodec} duration={state.Duration:F1}s");
+        var recent=await featurePlayback.CaptureStartupAsync();
+        Check(recent!=null && recent.Peers.Length==1 &&
+            recent.Matches(TorrentPlayback.SanitizeMagnet(option.Magnet)) &&
+            !recent.Matches(TorrentPlayback.SanitizeMagnet(hashOnly)),
+            "warm start is limited to the matching release and a working peer");
+        await featurePlayback.DisposeAsync();
+        startedAt.Restart();
+        // No DHT, tracker, explicit metadata or peer injection on the second open.
+        await using var repeat=await TorrentPlayback.OpenCoreAsync(option.Magnet,downloadDir,
+            clock.Token,null,null,_=>Task.CompletedTask,startup:recent);
+        var replay=await Togata.App.BtDecoder.SampleAsync(repeat,clock.Token);
+        Check(replay.Width==state.Width && replay.Position>.3,
+            $"warm metadata and peer handoff after cleanup ({startedAt.ElapsedMilliseconds} ms)");
         return;
     }
     const long maximum=1024*1024;
-    var session=await TorrentPlayback.OpenCoreAsync(magnet,downloadDir,clock.Token,null,maximum,
-        async manager=>{if(!await manager.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))throw new Exception();},LocalMetadata);
+    // A fast loopback peer can exhaust the entire budget while opening
+    // the header. Both that path and exhaustion during playback must stop.
+    var status=new BtProbeStatus();
+    bool bounded=false;
     try
     {
+        await using var session=await TorrentPlayback.OpenCoreAsync(magnet,downloadDir,clock.Token,null,maximum,
+            async manager=>
+            {
+                bounded=manager.Settings.UploadSlots==1 && manager.Engine?.Settings.MaximumUploadRate==1024;
+                if(!await manager.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))
+                    throw new Exception();
+            },LocalMetadata,status);
         try
         {
             using var client=new HttpClient();
@@ -283,15 +321,12 @@ try
         }
         catch(Exception ex) when(ex is HttpRequestException or IOException or OperationCanceledException){}
         while(!session.ProbeLimitReached)await Task.Delay(20,clock.Token);
-        await session.DisposeAsync();
-        var probeManager=(MonoTorrent.Client.TorrentManager)typeof(TorrentPlayback).GetField("manager",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(session)!;
-        Check(session.DownloadedBytes==maximum && session.DownloadedBytes<=maximum,"peer budget enforced without overshoot");
-        Check(probeManager.Settings.UploadSlots==1 && probeManager.Engine?.Settings.MaximumUploadRate==1024,
-            "probe uses one upload slot and a bounded upload rate");
-        Console.WriteLine($"PASS peer wire received={session.DownloadedBytes} sent={session.UploadedBytes} file-payload-received={probeManager.Monitor.DataBytesReceived} file-payload-sent={probeManager.Monitor.DataBytesSent}");
-        Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"budget stop clears temporary data");
     }
-    finally{await session.DisposeAsync();}
+    catch(OperationCanceledException) when(!clock.IsCancellationRequested && status.Received==maximum){}
+    Check(status.Received==maximum,"peer budget enforced without overshoot");
+    Check(bounded,"probe uses one upload slot and a bounded upload rate");
+    Console.WriteLine($"PASS peer wire received={status.Received} sent={status.Sent} file-payload-received={status.PayloadBytes} file-payload-sent={status.PayloadSent}");
+    Check(Directory.GetDirectories(downloadDir,"togata-*").Length==0,"budget stop clears temporary data");
 }
 finally
 {

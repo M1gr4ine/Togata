@@ -1,4 +1,5 @@
 using System.Net;
+using MonoTorrent.Connections;
 using MonoTorrent.Connections.Peer;
 using ReusableTasks;
 
@@ -81,6 +82,39 @@ internal sealed class ProbeBudget : IDisposable
     }
     internal void SentBytes(int count)=>Interlocked.Add(ref sent,count);
     public void Dispose(){lifetime.Cancel();lifetime.Dispose();}
+}
+
+// Preserve MonoTorrent's ephemeral listen port for tracker announces. The
+// first inbound handshake and all subsequent bytes use the same quota as
+// outgoing peers, including during a metadata-only session.
+internal sealed class BudgetListener : IPeerConnectionListener
+{
+    private readonly IPeerConnectionListener inner;
+    private readonly ProbeBudget budget;
+    public BudgetListener(IPeerConnectionListener inner,ProbeBudget budget)
+    {
+        this.inner=inner;
+        this.budget=budget;
+        inner.ConnectionReceived+=Accept;
+        inner.StatusChanged+=(_,args)=>StatusChanged?.Invoke(this,args);
+    }
+    public IPEndPoint? LocalEndPoint=>inner.LocalEndPoint;
+    public IPEndPoint PreferredLocalEndPoint=>inner.PreferredLocalEndPoint;
+    public ListenerStatus Status=>inner.Status;
+    public event EventHandler<PeerConnectionEventArgs>? ConnectionReceived;
+    public event EventHandler<EventArgs>? StatusChanged;
+    public void Start()=>inner.Start();
+    public void Stop()=>inner.Stop();
+    private void Accept(object? sender,PeerConnectionEventArgs args)
+    {
+        var receive=ConnectionReceived;
+        if(receive==null){args.Connection.Dispose();return;}
+        IPeerConnection wrapped;
+        try{wrapped=budget.Wrap(args.Connection);}
+        catch(Exception e) when(e is OperationCanceledException or ObjectDisposedException)
+        {args.Connection.Dispose();return;}
+        receive(this,new PeerConnectionEventArgs(wrapped,args.InfoHash));
+    }
 }
 
 internal sealed class BudgetConnection(ProbeBudget budget,IPeerConnection inner):IPeerConnection

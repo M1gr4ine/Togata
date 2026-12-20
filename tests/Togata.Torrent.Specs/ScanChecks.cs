@@ -79,6 +79,8 @@ internal static class ScanChecks
             await writer.WriteAsync(file,0,good);
             await writer.FlushAsync(file);
             check(rejections==0,"AMSI allows a harmless buffer and writer forwards it");
+            await writer.CloseAsync(file);
+            await CheckAttachmentIsolation(check,root,engine,scanner,file);
             scanner.Dispose();
             bool blocked=false;
             try{await writer.WriteAsync(file,good.Length,good);}
@@ -104,5 +106,58 @@ internal static class ScanChecks
             if(Directory.Exists(root) && (File.GetAttributes(root)&FileAttributes.ReparsePoint)==0)
                 Directory.Delete(root,true);
         }
+    }
+
+    private static async Task CheckAttachmentIsolation(Action<bool,string> check,string root,
+        ClientEngine engine,BtSafety scanner,ITorrentManagerFile feature)
+    {
+        var seed=Path.Combine(root,"attachment-seed");
+        var destination=Path.Combine(root,"attachment-destination");
+        Directory.CreateDirectory(seed);
+        Directory.CreateDirectory(destination);
+        var attachments=new List<ITorrentManagerFile>();
+        foreach(var name in new[]{"setup.exe","shortcut.url","alternate.mp4"})
+        {
+            string source=Path.Combine(seed,name);
+            await File.WriteAllBytesAsync(source,new byte[20*1024]);
+            var metadata=await new TorrentCreator(TorrentType.V1Only).CreateAsync(new TorrentFileSource(source));
+            var manager=await engine.AddStreamingAsync(MonoTorrent.Torrent.Load(metadata),destination);
+            attachments.Add(manager.Files.Single());
+        }
+        int rejected=0;
+        using var writer=BtScannedWriter.Attach(Factories.Default,scanner,()=>rejected++,f=>ReferenceEquals(f,feature))
+            .CreatePieceWriter(2);
+        foreach(var attachment in attachments)
+        {
+            // Write across a page boundary, out of order, leaving an unknown gap.
+            await writer.WriteAsync(attachment,16384,new byte[]{3,4});
+            await writer.WriteAsync(attachment,16382,new byte[]{1,2});
+            byte[] read=new byte[6];
+            int count=await writer.ReadAsync(attachment,16382,read);
+            check(count==4 && read.Take(4).SequenceEqual(new byte[]{1,2,3,4}),
+                "attachment boundary bytes survive out-of-order writes and stop at missing data: "+attachment.Path);
+            await writer.CloseAsync(attachment);
+            await writer.FlushAsync(attachment);
+            check(!await writer.ExistsAsync(attachment),"attachment is never reported as a disk file: "+attachment.Path);
+            await writer.MoveAsync(attachment,Path.Combine(destination,"moved-"+Path.GetFileName(attachment.Path)),true);
+            Array.Clear(read);
+            check(await writer.ReadAsync(attachment,16382,read)==4 && read[3]==4,
+                "attachment bytes remain available after close and move: "+attachment.Path);
+            check(!File.Exists(attachment.FullPath) && !File.Exists(Path.Combine(destination,"moved-"+Path.GetFileName(attachment.Path))),
+                "attachment is neither created nor moved to disk: "+attachment.Path);
+        }
+        byte[] absent=new byte[1];
+        check(await writer.ReadAsync(attachments[0],0,absent)==0 && rejected==0,
+            "missing attachment bytes are not fabricated or passed to the scanner");
+        bool badOffset=false;
+        try{await writer.WriteAsync(attachments[0],attachments[0].Length,new byte[]{1});}
+        catch(ArgumentOutOfRangeException){badOffset=true;}
+        check(badOffset,"attachment writes past end of file are rejected");
+        byte[] featureBytes=[1,2,3,4,5];
+        await writer.WriteAsync(feature,0,featureBytes);
+        await writer.FlushAsync(feature);
+        await writer.CloseAsync(feature);
+        check((await File.ReadAllBytesAsync(feature.FullPath)).Take(5).SequenceEqual(featureBytes),
+            "selected feature still goes through the scanned disk writer");
     }
 }
