@@ -181,6 +181,15 @@ public partial class MainWindow
         var bt=rows.Single(b=>AutomationProperties.GetName(b).StartsWith("浏览 BT 大片"));
         Press(bt);
         checks["btPicker"]=_btVisits==1 && bt.Content.ToString()!.Contains("站点标称") && _preference==null;
+        var nominal=DrawerBody.Children.OfType<WrapPanel>().SelectMany(p=>p.Children.OfType<Button>()).ToArray();
+        checks["btGrades"]=nominal.Length==4;
+        foreach(var grade in BtListing.Tiers)
+        {
+            var button=nominal.Single(b=>AutomationProperties.GetName(b).Contains($"标称 {BtListing.Label(grade)}，1 部"));
+            Press(button);
+            checks["bt"+grade]=button.IsEnabled && Bounds(button).Right<=Bounds(Drawer).Right &&
+                _btPicked==grade && _preference==null;
+        }
         checks["pickerButtons"]=rows.Count==6 && rows[^1]==bt && buttons.Count==4 && actions.All(b=>
             b.ActualHeight>=40 && b.ActualWidth>=100 && area.Contains(Bounds(b)) &&
             actions.All(other=>other==b || !Bounds(b).IntersectsWith(Bounds(other))));

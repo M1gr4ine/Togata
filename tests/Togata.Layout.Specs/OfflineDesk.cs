@@ -150,9 +150,11 @@ public partial class MainWindow : UserControl
     private string _scanNote="";
     private int _linkPresses;
     private void OfflineLink()=>_linkPresses++;
-    private static BtTitle[] BtTitles=>[];
+    private static BtTitle[] BtTitles {get;}=[new("离线样片","Offline",2024,
+        [new("离线样片","Offline",2024,"","","2160p","YTS",DurationSeconds:6000,GradeMask:15)])];
+    private string? _btPicked;
     private int _btVisits;
-    private void BtLibrary()=>_btVisits++;
+    private void BtLibrary(string? selectedGrade=null){_btPicked=selectedGrade;_btVisits++;}
     private static void StartGradeCheck(bool manual) => throw new NotSupportedException();
     private string? _collection;
     private static void Navigate(Page page) => throw new NotSupportedException();

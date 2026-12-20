@@ -5,9 +5,9 @@ namespace Togata.App;
 
 public partial class MainWindow
 {
-    private BtTitle[]? _btTitles;
+    private readonly Task<BtTitle[]> _btCatalog=Task.Run(()=>BtDirectory.Read(App.ContentPath));
     private CancellationTokenSource? _btRead;
-    private BtTitle[] BtTitles=>_btTitles??=BtDirectory.Read(App.ContentPath);
+    private BtTitle[] BtTitles=>_btCatalog.GetAwaiter().GetResult();
 
     private void CancelBtRead()
     {
@@ -34,7 +34,7 @@ public partial class MainWindow
         return button;
     }
 
-    private void BtLibrary(string initial="",bool russian=false,string? selectedGrade=null)
+    private void BtLibrary(string initial="",bool russian=false,string? selectedGrade=null,bool upgrades=false,bool recent=false)
     {
         if(_leaving)return;
         if(InPlayer)LeaveMovie();
@@ -46,7 +46,14 @@ public partial class MainWindow
         var local=ActionButton("全部站点",()=>{},"Link");
         var ru=ActionButton("只看俄站",()=>{},"Link");
         string? quality=selectedGrade;
-        bool Include(BtListing l)=>(!russian || l.Provider is "Rutor" or "NNM-Club") && (quality==null || l.Quality==quality);
+        bool Include(BtListing l)=>(!russian || l.Provider is "Rutor" or "NNM-Club") && l.Has(quality);
+        var extra=new WrapPanel();
+        var improve=ActionButton("",()=>{},"Link");
+        var years=ActionButton("",()=>{},"Link");
+        extra.Children.Add(improve);
+        extra.Children.Add(years);
+        bool Listed(BtTitle t,string? grade)=> (!recent || t.Year>=2021) &&
+            (upgrades?t.Upgrade(grade,russian):t.Includes(grade,russian));
         var grades=new WrapPanel();
         var buttons=new Dictionary<string,Button>();
         void SubmitBt()
@@ -55,16 +62,16 @@ public partial class MainWindow
             if(term==""){Render();return;}
             if(BtDirectory.LooksLikeInput(term)){OpenBt(term);return;}
             if(!FilmSearch.IsSearchTerm(term)){Toast("请输入片名、磁力链接或支持的站点页面");return;}
-            var matches=BtTitles.Where(t=>t.Matches(term) && t.Listings.Any(Include)).ToArray();
+            var matches=BtTitles.Where(BtTitle.Matcher(term)).Where(t=>Listed(t,quality)).ToArray();
             if(matches.Length==1)
             {
-                BtVersions(matches[0],term,russian,quality:quality);
+                BtVersions(matches[0],term,russian,quality:quality,upgrades:upgrades,recent:recent);
                 return;
             }
             var (title,year)=FilmSearch.SplitTitle(term);
             var feature=_desk.Features.FirstOrDefault(f=>Display.Key(f.Title)==Display.Key(title) &&
                 (year==0 || f.Year==year) && FilmSearch.IsSearchTerm(f.OriginalTitle));
-            BtVersions(null,term,russian,feature?.OriginalTitle??title,feature?.Year??year,quality:quality);
+            BtVersions(null,term,russian,feature?.OriginalTitle??title,feature?.Year??year,quality:quality,upgrades:upgrades,recent:recent);
         }
         var lookup=ActionButton("查找版本",()=>{},"Strong");
         bar.Children.Add(lookup);
@@ -72,6 +79,7 @@ public partial class MainWindow
         bar.Children.Add(ru);
         DrawerBody.Children.Add(bar);
         DrawerBody.Children.Add(grades);
+        DrawerBody.Children.Add(extra);
         var count=Paragraph("");
         count.Margin=new Thickness(2,14,0,8);
         DrawerBody.Children.Add(count);
@@ -80,15 +88,16 @@ public partial class MainWindow
         void Render()
         {
             string term=field.Text.Trim();
-            var matches=BtTitles.Where(x=>x.Matches(term)).ToArray();
+            var matches=BtTitles.Where(BtTitle.Matcher(term)).ToArray();
             foreach(var (grade,pick) in buttons)
             {
-                int n=matches.Count(t=>t.Listings.Any(l=>(!russian || l.Provider is "Rutor" or "NNM-Club") &&
-                    (grade=="" || l.Quality==grade)));
-                pick.Content=(grade==""?"全部":grade=="2160p"?"4K":"2K")+"  "+n;
+                int n=matches.Count(t=>Listed(t,grade));
+                pick.Content=(grade==""?"全部":BtListing.Label(grade))+"  "+n;
                 pick.IsEnabled=grade!=(quality??"");
             }
-            var items=matches.Where(t=>t.Listings.Any(Include)).ToArray();
+            improve.Content=(upgrades?"✓ ":"")+"原片升级  "+matches.Count(t=>(!recent || t.Year>=2021) && t.Upgrade(quality,russian));
+            years.Content=(recent?"✓ ":"")+"2021 年起";
+            var items=matches.Where(t=>Listed(t,quality)).ToArray();
             local.IsEnabled=russian;
             ru.IsEnabled=!russian;
             count.Text=items.Length>0?$"{items.Length} 部  ·  画质为站点标注，开播后实测。选片只读取站点目录。":
@@ -102,10 +111,11 @@ public partial class MainWindow
                 {
                     var title=items[cursor++];
                     var choices=title.Listings.Where(Include).ToArray();
-                    string badges=string.Join(" / ",choices.Select(l=>l.Quality=="1440p"?"2K":"4K").Distinct());
+                    string badges=string.Join(" / ",BtListing.Tiers.Where(g=>choices.Any(l=>l.Has(g))).Select(BtListing.Label));
+                    string? upgrade=title.UpgradeFrom>0?$"原 {title.UpgradeFrom}p":null;
                     rows.Children.Add(BtRow(title.Title+"  ·  "+title.Year,
-                        Display.Join(title.OriginalTitle,badges,string.Join(" + ",choices.Select(l=>l.Provider).Distinct())),
-                        ()=>BtVersions(title,term,russian,quality:quality)));
+                        Display.Join(title.Title==title.OriginalTitle?null:title.OriginalTitle,title.Minutes>0?$"{title.Minutes} 分":null,upgrade,badges,string.Join(" + ",choices.Select(l=>l.Provider).Distinct())),
+                        ()=>BtVersions(title,term,russian,quality:quality,upgrades:upgrades,recent:recent)));
                 }
                 if(cursor<items.Length)
                 {
@@ -116,12 +126,14 @@ public partial class MainWindow
             }
             Next();
         }
-        foreach(var grade in new[]{"","2160p","1440p"})
+        foreach(var grade in BtListing.Tiers.Prepend(""))
         {
             var pick=ActionButton("",()=>{quality=grade==""?null:grade;Render();},"Link");
             buttons.Add(grade,pick);
             grades.Children.Add(pick);
         }
+        improve.Click+=(_,_)=>{upgrades=!upgrades;Render();};
+        years.Click+=(_,_)=>{recent=!recent;Render();};
         local.Click+=(_,_)=>{russian=false;Render();};
         ru.Click+=(_,_)=>{russian=true;Render();};
         field.TextChanged+=(_,_)=>Render();
@@ -131,13 +143,14 @@ public partial class MainWindow
         if(!App.BackgroundCheck){field.Focus();field.SelectAll();}
     }
 
-    private async void BtVersions(BtTitle? film,string back,bool russian,string? term=null,int year=0,string? page=null,string? quality=null)
+    private async void BtVersions(BtTitle? film,string back,bool russian,string? term=null,int year=0,string? page=null,string? quality=null,bool upgrades=false,bool recent=false)
     {
         if(_leaving)return;
         AbortMatch();
         ShowDrawer(film?.Title??"BT 版本");
-        DrawerBody.Children.Add(ActionButton("← 返回 BT 大片",()=>BtLibrary(back,russian,quality),"Link"));
-        if(film!=null)DrawerBody.Children.Add(Paragraph(Display.Join(film.OriginalTitle,film.Year.ToString())));
+        DrawerBody.Children.Add(ActionButton("← 返回 BT 大片",()=>BtLibrary(back,russian,quality,upgrades,recent),"Link"));
+        if(film!=null)DrawerBody.Children.Add(Paragraph(Display.Join(film.OriginalTitle,film.Year.ToString(),
+            film.Minutes>0?$"{film.Minutes} 分钟":null,film.UpgradeFrom>0?$"原有实测 {film.UpgradeFrom}p":null)));
         DrawerBody.Children.Add(Paragraph("以下为站点标注。种源可能失效，做种数会变化。俄语站可能包含俄语配音，开始播放后可在音轨菜单切换。"));
         using var reading=_btRead=new CancellationTokenSource();
         var token=reading.Token;
@@ -154,9 +167,10 @@ public partial class MainWindow
                 var options=await read();
                 if(token.IsCancellationRequested || _leaving)return;
                 result.Children.Clear();
-                foreach(var option in options.Where(o=>(quality==null || o.Quality==quality) && seen.Add(o.Magnet)))
+                foreach(var option in options.Where(o=>(quality==null || o.Quality==quality) &&
+                    (!upgrades || film==null || film.Upgrade(o.Quality,russian)) && seen.Add(o.Magnet)))
                     result.Children.Add(BtRow(option.Description,option.Name,()=>BtConfirm(option,film,()=>
-                        BtVersions(film,back,russian,term,year,page,quality))));
+                        BtVersions(film,back,russian,term,year,page,quality,upgrades,recent))));
                 if(result.Children.Count==0)result.Children.Add(Paragraph(name+" 暂无其他匹配的高清版本。"));
             }
             catch(Exception e)
@@ -178,9 +192,9 @@ public partial class MainWindow
         }
         else if(film!=null)
         {
-            foreach(var item in film.Listings.Where(l=>(!russian || l.Provider is "Rutor" or "NNM-Club") && (quality==null || l.Quality==quality)))
+            foreach(var item in film.Listings.Where(l=>(!russian || l.Provider is "Rutor" or "NNM-Club") && l.Has(quality)))
                 lookups.Add(Lookup(item.Provider,()=>directory.ResolveAsync(item.Url,item,token)));
-            DrawerBody.Children.Add(ActionButton("搜索更多版本",()=>BtVersions(film,back,russian,film.OriginalTitle,film.Year,quality:quality),"Secondary"));
+            DrawerBody.Children.Add(ActionButton("搜索更多版本",()=>BtVersions(film,back,russian,film.OriginalTitle,film.Year,quality:quality,upgrades:upgrades,recent:recent),"Secondary"));
         }
         await Task.WhenAll(lookups);
         if(_btRead==reading)_btRead=null;

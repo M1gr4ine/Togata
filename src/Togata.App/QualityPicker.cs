@@ -68,6 +68,16 @@ public partial class MainWindow
         var bt=ActionButton($"BT 大片  ·  {BtTitles.Length} 部候选（站点标称）",()=>BtLibrary(),"Secondary");
         AutomationProperties.SetName(bt,$"浏览 BT 大片，{BtTitles.Length} 部候选，站点标称画质");
         DrawerBody.Children.Add(bt);
+        var candidates=new WrapPanel();
+        foreach(string grade in BtListing.Tiers)
+        {
+            int total=BtTitles.Count(t=>t.Includes(grade));
+            var select=ActionButton($"{BtListing.Label(grade)}  {total}",()=>BtLibrary(selectedGrade:grade),"Link");
+            select.IsEnabled=total>0;
+            AutomationProperties.SetName(select,$"浏览站点标称 {BtListing.Label(grade)}，{total} 部长片候选");
+            candidates.Children.Add(select);
+        }
+        DrawerBody.Children.Add(candidates);
         DrawerBody.Children.Add(Paragraph((P.QualityLocked?"点片单同步切换筛选档位。":"片单内按所选画质播放，保留平时的偏好。")+
             "\n含随附影片及已选片源的实测样本。同片同档只计一次，点播时复核线路。"));
     }

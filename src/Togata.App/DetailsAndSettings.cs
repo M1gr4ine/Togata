@@ -140,8 +140,9 @@ public partial class MainWindow
         if (alternate!=null) play.ToolTip=$"仅本次播放 {(oneTime==null?alternate.Quality:pickedSize)}，保留首选画质 {P.Quality.Title()}";
         play.IsEnabled=shelfGrade!=null ? oneTime!=null : ordered.Count!=0 || pending;
         actions.Children.Add(play);
-        if(film.Year>=2021 && film.Origin!=Origin.Personal)
-            actions.Children.Add(ActionButton("查 BT",()=>BtLibrary(film.Title+" "+film.Year),"Link"));
+        if(film.Year>=1888 && film.Origin!=Origin.Personal && film.DurationSeconds is <=0 or >=3600)
+            actions.Children.Add(ActionButton(ordered.Any(s=>s.KnownSize) && ordered.All(s=>s.Rank<=1080)
+                ?"找更高清版":"查 BT",()=>BtLibrary(film.Title+" "+film.Year),"Link"));
         var save=ActionButton(P.IsSaved(film)?"移出想看":"加入想看",()=> { ToggleSaved(film); Details(film,true,noMatch,shelfGrade); },"Secondary");
         save.Margin=new(10,0,0,0); actions.Children.Add(save);
         if(resume>0 && play.IsEnabled) actions.Children.Add(ActionButton(alternate==null?"从头播放":"从头播 "+(oneTime==null?alternate.Quality:pickedLabel),()=>Play(film,alternate,true,once:shelfGrade),"Link"));
