@@ -8,7 +8,7 @@ public partial class MainWindow
         return films.Select(f=>
         {
             var live=_desk.Grades.Resolve(f);
-            return QualityPolicy.HasGrade(live,target,_desk.Eligible(live)) ? live :
+            return QualityPolicy.HasGrade(live,target,_desk.LibraryEligible(live)) ? live :
                 _desk.Samples.For(f).Contains(target.Target())?f:null;
         }).OfType<Film>();
     }
@@ -19,7 +19,7 @@ public partial class MainWindow
     internal void SetBadges(QualityBadges panel, Film film, QualityMode? once=null, bool large=false)
     {
         var record=_desk.Grades.Resolve(film);
-        panel.Update(QualityPolicy.VerifiedGrades(record,_desk.Eligible(record)).Concat(_desk.Samples.For(film))
+        panel.Update(QualityPolicy.VerifiedGrades(record,_desk.LibraryEligible(record)).Concat(_desk.Samples.For(film))
                 .Distinct().OrderDescending().ToArray(),
             once??P.FilterGrade,Material,large);
     }

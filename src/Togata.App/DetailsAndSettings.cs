@@ -74,13 +74,14 @@ public partial class MainWindow
     {
         if (InPlayer || _leaving) return;
         film=_desk.Grades.Current(film);
-        bool pending=film.Indexed && !noMatch && HasOnline;
+        bool pending=film.Indexed && !noMatch && HasOnline && !film.Id.StartsWith("bt-film:") &&
+            !(shelfGrade is {} requestedGrade && _desk.Bt.For(film,DateTimeOffset.UtcNow).Any(s=>requestedGrade.Matches(s)));
         if (pending && shelfGrade==_matchGrade && _verified?.Identity==film.Identity && _matching!=null && Environment.TickCount64-_matchStart<52000)
         { film=_verified;pending=false; }
         double scroll=refresh?DrawerScroll.VerticalOffset:0;
         ShowDrawer("影片详情");
         _detail=film;
-        var ordered=_desk.Sources(film,shelfGrade);
+        var ordered=_desk.LibrarySources(film,shelfGrade);
         var oneTime=shelfGrade is { } grade ? QualityPolicy.CheckedRoute(film,grade,ordered) : null;
         bool variant=oneTime!=null && shelfGrade is { } requested && !requested.Matches(oneTime);
         string pickedLabel=variant?shelfGrade!.Value.Title():oneTime?.Quality??"";
@@ -147,6 +148,8 @@ public partial class MainWindow
         save.Margin=new(10,0,0,0); actions.Children.Add(save);
         if(resume>0 && play.IsEnabled) actions.Children.Add(ActionButton(alternate==null?"从头播放":"从头播 "+(oneTime==null?alternate.Quality:pickedLabel),()=>Play(film,alternate,true,once:shelfGrade),"Link"));
         DrawerBody.Children.Add(actions);
+        if(film.Origin!=Origin.Personal && film.DurationSeconds>=3600)
+            BtTrialButtons(film,ordered);
         if (film.Description.Length>0)
         {
             var synopsis=Paragraph(film.Description);
@@ -159,7 +162,7 @@ public partial class MainWindow
             AddHeading("正在查找播放线路");
             DrawerBody.Children.Add(Paragraph("核对片名、年份、片长和视频规格。"));
         }
-        else if (noMatch)
+        else if (noMatch && ordered.Count==0)
         {
             AddHeading("暂无匹配的正片");
             DrawerBody.Children.Add(ActionButton("搜索其他年份或版本",()=>Submit(film.Title),"Secondary"));

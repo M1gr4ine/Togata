@@ -5,9 +5,8 @@ namespace Togata.App;
 
 public partial class MainWindow
 {
-    private readonly Task<BtTitle[]> _btCatalog=Task.Run(()=>BtDirectory.Read(App.ContentPath));
     private CancellationTokenSource? _btRead;
-    private BtTitle[] BtTitles=>_btCatalog.GetAwaiter().GetResult();
+    private BtTitle[] BtTitles=>_desk.BtTitles;
 
     private void CancelBtRead()
     {
@@ -157,7 +156,7 @@ public partial class MainWindow
         var directory=new BtDirectory(_desk.Http);
         var seen=new HashSet<string>();
         var lookups=new List<Task>();
-        async Task Lookup(string name,Func<Task<BtOption[]>> read)
+        async Task Lookup(string name,Func<Task<BtOption[]>> read,BtListing? listing=null)
         {
             var result=new StackPanel();
             DrawerBody.Children.Add(result);
@@ -170,7 +169,7 @@ public partial class MainWindow
                 foreach(var option in options.Where(o=>(quality==null || o.Quality==quality) &&
                     (!upgrades || film==null || film.Upgrade(o.Quality,russian)) && seen.Add(o.Magnet)))
                     result.Children.Add(BtRow(option.Description,option.Name,()=>BtConfirm(option,film,()=>
-                        BtVersions(film,back,russian,term,year,page,quality,upgrades,recent))));
+                        BtVersions(film,back,russian,term,year,page,quality,upgrades,recent),listing)));
                 if(result.Children.Count==0)result.Children.Add(Paragraph(name+" 暂无其他匹配的高清版本。"));
             }
             catch(Exception e)
@@ -193,7 +192,7 @@ public partial class MainWindow
         else if(film!=null)
         {
             foreach(var item in film.Listings.Where(l=>(!russian || l.Provider is "Rutor" or "NNM-Club") && l.Has(quality)))
-                lookups.Add(Lookup(item.Provider,()=>directory.ResolveAsync(item.Url,item,token)));
+                lookups.Add(Lookup(item.Provider,()=>directory.ResolveAsync(item.Url,item,token),item));
             DrawerBody.Children.Add(ActionButton("搜索更多版本",()=>BtVersions(film,back,russian,film.OriginalTitle,film.Year,quality:quality,upgrades:upgrades,recent:recent),"Secondary"));
         }
         await Task.WhenAll(lookups);
@@ -224,7 +223,7 @@ public partial class MainWindow
         if(picker.ShowDialog(this)==true)OpenBt(picker.FileName);
     }
 
-    private void BtConfirm(BtOption option,BtTitle? film,Action back)
+    private void BtConfirm(BtOption option,BtTitle? film,Action back,BtListing? listing=null)
     {
         ShowDrawer("BT 播放");
         AddHeading(film?.Title??option.Name);
@@ -233,17 +232,21 @@ public partial class MainWindow
         DrawerBody.Children.Add(Paragraph("点「开始 BT 播放」后会连接公开 P2P 网络，目录资源还会使用公共 Tracker。其他节点可见你的 IP，播放时可能上传已收到的分片。只播放有权分享的内容。"));
         DrawerBody.Children.Add(Paragraph("自动选取最大的可播放视频。临时文件可能占用整片大小的磁盘空间，退出播放时清理。本次不会写入想看或播放历史。"));
         var actions=new WrapPanel();
-        actions.Children.Add(ActionButton("开始 BT 播放",()=>
-        {
-            string id="bt:"+Guid.NewGuid().ToString("N");
-            string input=option.Provider is "Rutor" or "NNM-Club" or "YTS"
-                ?Togata.Torrent.TorrentPlayback.DirectoryMagnet(option.Magnet):option.Magnet;
-            var source=new MovieSource {Url=id,Label=option.Description,TorrentInput=input};
-            var movie=new Film {Title=film?.Title??Display.Limit(option.Name,120),Id=id,OriginalTitle=film?.OriginalTitle??"",
-                Year=film?.Year??0,Origin=Origin.Personal,Sources=[source]};
-            Play(movie,source);
-        },"Strong"));
+        actions.Children.Add(ActionButton("开始 BT 播放",()=>StartBt(option,film,listing),"Strong"));
         actions.Children.Add(ActionButton("返回",back,"Link"));
         DrawerBody.Children.Add(actions);
+    }
+
+    private void StartBt(BtOption option,BtTitle? film,BtListing? listing)
+    {
+        if(_leaving || InPlayer || App.BackgroundCheck)return;
+        string id="bt:"+Guid.NewGuid().ToString("N");
+        string input=option.Provider is "Rutor" or "NNM-Club" or "YTS"
+            ?Togata.Torrent.TorrentPlayback.DirectoryMagnet(option.Magnet):option.Magnet;
+        var source=new MovieSource {Url=id,Label=option.Description,TorrentInput=input};
+        var movie=new Film {Title=film?.Title??Display.Limit(option.Name,120),Id=id,OriginalTitle=film?.OriginalTitle??"",
+            Year=film?.Year??0,Origin=Origin.Personal,Sources=[source]};
+        _btViewing=listing==null?null:(id,listing,option);
+        Play(movie,source);
     }
 }

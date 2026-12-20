@@ -12,7 +12,8 @@ public partial class MainWindow
     private string _scanNote="";
 
     private IReadOnlyList<Film> GradeMovies(QualityMode grade) =>
-        _desk.Samples.Shelf(grade,P.Remember?_desk.PublicFilms.Concat(_desk.Grades.Recent()):_desk.PublicFilms,_desk.Eligible);
+        _desk.Samples.Shelf(grade,(P.Remember?_desk.PublicFilms.Concat(_desk.Grades.Recent()):_desk.PublicFilms)
+            .Concat(VerifiedBtMovies),_desk.LibraryEligible);
 
     private void UpdateGradeCounts()
     {

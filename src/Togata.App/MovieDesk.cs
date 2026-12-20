@@ -6,7 +6,7 @@ using Togata.Streaming;
 
 namespace Togata.App;
 
-internal sealed class MovieDesk : IDisposable
+internal sealed partial class MovieDesk : IDisposable
 {
     public readonly ProfileFile Store = new(App.DataPath);
     private readonly ProfileWriter _writer;
@@ -94,6 +94,7 @@ internal sealed class MovieDesk : IDisposable
                 Discontinuities:info.Discontinuities,OpeningKbps:info.OpeningKbps);
         }) { Sites=sites };
         RefreshStations();
+        LoadBtMeasurements();
         Pictures = new Artwork(Http, _features.Concat(Films).Concat(_optional).DistinctBy(f=>f.Id).ToArray(),
             path=>SiteIndex.CoverAllowed(path,ActiveRules) &&
                 !_optional.Any(f=>(f.Poster==path || f.Backdrop==path) && !Selected(Catalog.Station(f)!)));
@@ -151,7 +152,7 @@ internal sealed class MovieDesk : IDisposable
     {
         if (_disposed || !Profile.Warmup || Profile.SelectedSites==null) return;
         var src = explicitSource ?? Sources(f).FirstOrDefault();
-        if (src == null || src.Local) return;
+        if (src == null || src.Local || src.BtEdition!=null) return;
         if (!src.IsHls && (!Catalog.AllowsCache(src) || !UseSegmentCache(src.Url))) return;
         if (explicitSource==null && Profile.QualityLocked && !Profile.Quality.CanTry(src)) return;
         if (explicitSource==null && !Catalog.SameCut(f.DurationSeconds,src.DurationSeconds)) return;

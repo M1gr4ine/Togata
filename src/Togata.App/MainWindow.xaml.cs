@@ -144,6 +144,7 @@ public partial class MainWindow : Window
         }
         _channel=filter=="本机与片单"?"本机":"典藏";
         _filter=filter;
+        _group="全部类型";_area="不限地区";_era="不限年代";_order="默认顺序";_filterPanel="";
         _pageNumber=1;
         Navigate(Page.Library);
     }
@@ -385,7 +386,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private IEnumerable<Film> BrowseMovies => _desk.PublicFilms.Concat(P.Imports);
+    private IEnumerable<Film> BrowseMovies => _desk.PublicFilms.Concat(VerifiedBtMovies).DistinctBy(f=>f.Identity).Concat(P.Imports);
     private static readonly string[] ChineseTitles = ["马路天使","小城之春","铁扇公主","夜半歌声","十字街头","白毛女","大路","我这一辈子","渔光曲","恋爱与义务","红侠"];
     private void BuildList()
     {
@@ -484,6 +485,7 @@ public partial class MainWindow : Window
     }
     private void EmptyActionClick(object sender,RoutedEventArgs e)
     {
+        if(_page==Page.Library && LibraryFiltersActive){ ClearLibraryFilters(); return; }
         if(P.QualityLocked) SetQuality(QualityMode.Hd,false);
         else if(_page==Page.Library && _channel=="在线") ReloadPage();
         else if(_page==Page.Library) ChooseChannel(_channel);
@@ -588,7 +590,7 @@ public partial class MainWindow : Window
         StopSearch();
         AbortMatch(); StopCatalog(); _artworkTick.Stop();
         _toast.Stop(); _delay.Stop(); _resize.Stop();
-        try { await Player.ShutdownAsync(); }
+        try { await Task.WhenAll(Player.ShutdownAsync(),DrainBtCheck()); }
         finally
         {
             try { await _desk.SaveAsync(); }

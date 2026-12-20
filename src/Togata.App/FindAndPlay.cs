@@ -296,6 +296,7 @@ public partial class MainWindow
         if (_leaving) return;
         _delay.Stop();
         movie=_desk.Grades.Current(movie);
+        if(movie.Origin!=Origin.Personal && TryVerifiedBt(movie,selected,once))return;
         if (movie.Indexed) { Resolve(movie,0,true,false,fromStart,startAt,markDuration,once); return; }
         var available=_desk.Sources(movie);
         if(selected!=null && !available.Contains(selected) && available.FirstOrDefault(r=>r.Url==selected.Url &&
@@ -363,6 +364,7 @@ public partial class MainWindow
         if (!InPlayer || _leaving) return;
         Fullscreen(false);
         Player.StopMovie();
+        _btViewing=null;
         AbortMatch();
         Player.Visibility=Visibility.Hidden;
         Browse.Visibility=Visibility.Visible;

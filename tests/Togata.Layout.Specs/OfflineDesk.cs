@@ -26,8 +26,11 @@ internal sealed class MovieDesk
     public GradeIndex Grades {get;}=new();
     public StationGrades Samples {get;}=new();
     public IEnumerable<MovieSource> Eligible(Film film)=>film.Sources;
+    public IEnumerable<MovieSource> LibraryEligible(Film film)=>Eligible(film);
+    public List<MovieSource> LibrarySources(Film film,QualityMode? grade=null)=>Sources(film,grade);
     public List<Film> Films { get; }
     public IEnumerable<Film> PublicFilms=>Films.Where(Catalog.Browseable);
+    public IReadOnlyList<Film> DirectoryFilms=>[];
     public IEnumerable<Film> ForeignFilms=>PublicFilms.Where(f=>Catalog.Station(f)!=null);
     public IReadOnlyList<Film> Features => [];
     public List<SourceRule> DefaultRules { get; } = [];
@@ -155,6 +158,9 @@ public partial class MainWindow : UserControl
     private string? _btPicked;
     private int _btVisits;
     private void BtLibrary(string? selectedGrade=null){_btPicked=selectedGrade;_btVisits++;}
+    private static IReadOnlyList<Film> VerifiedBtMovies=>[];
+    private int _btChecks;
+    private void OpenBtCheck()=>_btChecks++;
     private static void StartGradeCheck(bool manual) => throw new NotSupportedException();
     private string? _collection;
     private static void Navigate(Page page) => throw new NotSupportedException();

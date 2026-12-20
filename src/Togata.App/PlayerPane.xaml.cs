@@ -184,6 +184,11 @@ public partial class PlayerPane : UserControl
             {
                 _transport="BT";
                 ShowStill("正在连接 BT 节点","获取种子信息并选择正片，按 Esc 可退出",false);
+                if(route.BtEdition is {} release)
+                {
+                    input=await _owner.VerifiedMagnet(release,token);
+                    if(token.IsCancellationRequested)return;
+                }
                 var session=await BeginTorrent(input,token);
                 if(token.IsCancellationRequested || session==null)return;
 
@@ -244,6 +249,11 @@ public partial class PlayerPane : UserControl
                 _creating=null;
                 ShowFailure("无法启动播放器，请确认解压了完整的 Windows 包。");
             }
+            else if(route.BtEdition is {} edition)
+            {
+                if(e is BtReleaseChangedException)_owner.ForgetBt(edition.Measurement);
+                ShowFailure(e is BtReleaseChangedException?"该 BT 版本已变更，已撤下对应画质。":"BT 连接失败，可返回影片详情选择其他线路。");
+            }
             else if(route.TorrentInput!=null)ShowFailure(e is InvalidDataException?"请使用含有可播放视频的有效公开种子，暂不支持私有种子":"BT 节点或资源不可用，请换一个版本重试。");
             else Fail(route.IsHls ? "未能读取这条未加密线路" : "无法打开影片");
         }
@@ -269,6 +279,14 @@ public partial class PlayerPane : UserControl
             return;
         }
         _reopenedSeek=null;
+        if(_source?.BtEdition is {} edition && s.Width>0 && s.Height>0 &&
+            (VideoQuality.Tier(s.Width,s.Height)!=_source.Rank ||
+            s.Duration>0 && (s.Duration<3600 || !Catalog.SameCut(_source.DurationSeconds,(int)s.Duration))))
+        {
+            _owner.ForgetBt(edition.Measurement);
+            ShowFailure("实播画质或片长与核验结果不符，已撤下对应版本。");
+            return;
+        }
         if(!DecodedSize(s))return;
         if (_source?.TorrentInput==null && _movie.Origin is (Origin.Community or Origin.Personal) && s.Width>0 && s.Height>0)
             _desk.Grades.Remember(_movie);
@@ -305,6 +323,7 @@ public partial class PlayerPane : UserControl
             return;
         }
         if (_engine?.State is not { } state || state.Source!=_address) return;
+        if(_source?.TorrentInput!=null && BtDecoder.Decoded(state))_owner.ObserveBt(_source.Url,state);
         if (_awaitingSize || state.Width!=_state.Width || state.Height!=_state.Height || _state.Duration<=0 && state.Duration>0)
         {
             if(!DecodedSize(state)) return;

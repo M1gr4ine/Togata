@@ -148,6 +148,7 @@ public partial class MainWindow
                     Math.Abs(pair.First.Y - pair.Second.Y) <= 1),
             ["allLocal"] = _shelves.All(s => s.Panel.Children.OfType<FilmTile>().All(t => t.Preview != null))
         };
+        RunLibraryFilterChecks(checks);
         // URL-free fixture. Carry a single card across shelves, just like a
         // reused library tile, with all four resolutions available on it.
         var film=HeroMovie with { Sources=[
@@ -168,8 +169,10 @@ public partial class MainWindow
         Layout();
         var rows=DrawerBody.Children.OfType<Button>().ToList();
         var buttons=DrawerBody.Children.OfType<System.Windows.Controls.Primitives.UniformGrid>()
-            .Single().Children.OfType<Button>().ToList();
-        var actions=rows.Concat(buttons).ToList();
+            .Single(g=>g.Children.Count==4).Children.OfType<Button>().ToList();
+        var btActions=DrawerBody.Children.OfType<System.Windows.Controls.Primitives.UniformGrid>()
+            .Single(g=>g.Children.Count==2).Children.OfType<Button>().ToArray();
+        var actions=rows.Concat(buttons).Concat(btActions).ToList();
         var area=Bounds(DrawerScroll);
         checks["pickerCounts"]=buttons.Select(b=>b.Content as string).SequenceEqual(
             QualityPolicy.Choices.Where(q=>q!=QualityMode.Highest).Select(q=>
@@ -178,9 +181,12 @@ public partial class MainWindow
                     s.Rank==q.Target() && Catalog.SameCut(f.DurationSeconds,s.DurationSeconds))).DistinctBy(f=>f.Id).Count();
                 return $"{q.Title()}   ·   {n} 部";
             }));
-        var bt=rows.Single(b=>AutomationProperties.GetName(b).StartsWith("浏览 BT 大片"));
+        var bt=btActions.Single(b=>AutomationProperties.GetName(b).StartsWith("浏览 BT 大片"));
+        var checkBt=btActions.Single(b=>AutomationProperties.GetName(b)=="批量核验 BT 片源");
+        Press(checkBt);
+        checks["btCheckAction"]=_btChecks==1 && _btVisits==0 && _preference==null;
         Press(bt);
-        checks["btPicker"]=_btVisits==1 && bt.Content.ToString()!.Contains("站点标称") && _preference==null;
+        checks["btPicker"]=_btVisits==1 && bt.Content.ToString()!.Contains("待测") && AutomationProperties.GetName(bt).Contains("站点标称") && _preference==null;
         var nominal=DrawerBody.Children.OfType<WrapPanel>().SelectMany(p=>p.Children.OfType<Button>()).ToArray();
         checks["btGrades"]=nominal.Length==4;
         foreach(var grade in BtListing.Tiers)
@@ -190,7 +196,7 @@ public partial class MainWindow
             checks["bt"+grade]=button.IsEnabled && Bounds(button).Right<=Bounds(Drawer).Right &&
                 _btPicked==grade && _preference==null;
         }
-        checks["pickerButtons"]=rows.Count==6 && rows[^1]==bt && buttons.Count==4 && actions.All(b=>
+        checks["pickerButtons"]=rows.Count==5 && btActions.Length==2 && buttons.Count==4 && actions.All(b=>
             b.ActualHeight>=40 && b.ActualWidth>=100 && area.Contains(Bounds(b)) &&
             actions.All(other=>other==b || !Bounds(b).IntersectsWith(Bounds(other))));
         var card=new FilmTile(this,_desk,film,true);

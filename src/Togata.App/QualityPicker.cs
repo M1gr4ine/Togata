@@ -65,9 +65,16 @@ public partial class MainWindow
         if (HasOnline)
             DrawerBody.Children.Add(ActionButton("再核对一批影片",()=>StartGradeCheck(true),"Link"));
         UpdateGradeCounts();
-        var bt=ActionButton($"BT 大片  ·  {BtTitles.Length} 部候选（站点标称）",()=>BtLibrary(),"Secondary");
+        var bt=ActionButton("BT 待测  ·  "+BtTitles.Length+" 部",()=>BtLibrary(),"Secondary");
         AutomationProperties.SetName(bt,$"浏览 BT 大片，{BtTitles.Length} 部候选，站点标称画质");
-        DrawerBody.Children.Add(bt);
+        var verify=ActionButton("批量核验 BT",OpenBtCheck,"Secondary");
+        AutomationProperties.SetName(verify,"批量核验 BT 片源");
+        var btBar=new UniformGrid{Rows=1,Columns=2};
+        bt.Margin=verify.Margin=new Thickness(2,2,6,6);
+        bt.Height=verify.Height=44;
+        btBar.Children.Add(bt);
+        btBar.Children.Add(verify);
+        DrawerBody.Children.Add(btBar);
         var candidates=new WrapPanel();
         foreach(string grade in BtListing.Tiers)
         {
@@ -79,7 +86,7 @@ public partial class MainWindow
         }
         DrawerBody.Children.Add(candidates);
         DrawerBody.Children.Add(Paragraph((P.QualityLocked?"点片单同步切换筛选档位。":"片单内按所选画质播放，保留平时的偏好。")+
-            "\n含随附影片及已选片源的实测样本。同片同档只计一次，点播时复核线路。"));
+            "\n上方片单按实测画质计数，BT 待测区显示站点标称数量。同片同档只计一次。"));
     }
 
     private UniformGrid QualityBar(Film? film=null,QualityMode? shelfGrade=null)
@@ -95,7 +102,7 @@ public partial class MainWindow
                 else SetQuality(mode);
             },selected);
             if (film!=null)
-                button.IsEnabled=QualityPolicy.CheckedRoute(film,mode,_desk.Sources(film,mode))!=null;
+                button.IsEnabled=QualityPolicy.CheckedRoute(film,mode,_desk.LibrarySources(film,mode))!=null;
             button.Padding=new(5,4,5,4);
             button.Margin=new(1,0,1,1);
             if (selected) button.Background=BrushOf("Raised");

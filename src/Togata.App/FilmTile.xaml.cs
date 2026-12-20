@@ -47,7 +47,7 @@ public partial class FilmTile : UserControl
         NameLabel.Text = Movie.Title;
         Fallback.Text = Movie.Title;
         SavedMark.Visibility=!IsMouseOver && _desk.Profile.IsSaved(Movie) ? Visibility.Visible : Visibility.Collapsed;
-        var sources = _desk.Sources(Movie,ShelfGrade);
+        var sources = _desk.LibrarySources(Movie,ShelfGrade);
         _oneTime=ShelfGrade is { } grade ? QualityPolicy.ShelfRoute(Movie,grade,sources) : null;
         var best = _oneTime ?? sources.Where(s=>s.KnownSize).MaxBy(s=>s.Rank);
         RefreshGrades();
@@ -64,6 +64,7 @@ public partial class FilmTile : UserControl
             Display.Join(year, Display.Runtime(Movie.DurationSeconds),
             Movie.SilentCopy ? "无声轨" : Movie.Origin == Origin.Community || sources.Count > 1 && _owner.Searching
                 ? $"{sources.Count} 条线路" : Movie.Genres.FirstOrDefault() ?? (best?.Local == true ? "本地" : "网络影片"));
+        if(sources.Any(s=>s.BtEdition!=null))Metadata.Text=Display.Join(Metadata.Text,"BT");
         AutomationProperties.SetName(Info, Movie.Title + " 详情与线路");
         if (_image.Length>0) LoadPicture();
     }

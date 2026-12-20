@@ -59,23 +59,19 @@ public partial class MainWindow
         var channels=new[]{"精选","在线","片源目录","外网","典藏","已核实","本机"}.Where(name=>name switch
         {
             "外网"=>_desk.ForeignFilms.Any(),
-            "精选"=>HasFeatures && (!P.QualityLocked || Filtered(_desk.Features).Any()),
+            "精选"=>HasFeatures && (!P.QualityLocked || Filtered(_desk.Features.Concat(VerifiedBtMovies)).Any()),
             "在线"=>!P.QualityLocked && LiveRules.Length>0,
             "片源目录"=>HasDirectory && (!P.QualityLocked || Filtered(_desk.DirectoryFilms).Any()),
-            "已核实"=>P.QualityLocked && P.Remember && (HasOnline || P.SearchArchive), _=>true
+            "已核实"=>VerifiedBtMovies.Count>0 || P.QualityLocked && P.Remember && (HasOnline || P.SearchArchive), _=>true
         }).ToArray();
         if (!channels.Contains(_channel))
         {
             _channel=DefaultChannel; _group="全部类型"; _filter="全部"; _pageNumber=1;
             _area="不限地区"; _era="不限年代"; _order="默认顺序"; _filterPanel="";
         }
-        foreach (var name in channels)
-        {
-            var tab=TextTab(name,()=>ChooseChannel(name),name==_channel);
-            tab.FontSize=15;
-            tab.Padding=new(14,6,14,6);
-            ListActions.Children.Add(tab);
-        }
+        BuildLibraryFilters(channels);
+        Suggestions.Children.Add(ActionButton("BT 待测",()=>BtLibrary(),"Link"));
+        Suggestions.Children.Add(ActionButton("核验 BT 片源",OpenBtCheck,"Link"));
         if (_channel=="外网")
         {
             if(P.QualityLocked)
@@ -87,30 +83,31 @@ public partial class MainWindow
                     _group="全部类型"; _era="不限年代"; _area="不限地区"; _pageNumber=1;
                     ApplySources(selected.Append(Catalog.Recent.Id),P.SearchArchive);
                 },"Secondary"));
-            Suggestions.Children.Add(ActionButton("BT 大片",()=>BtLibrary(),"Link"));
             Suggestions.Children.Add(ActionButton("选择外网站点",ChooseSources,"Link"));
         }
         if (_channel=="本机")
         {
             ListActions.Children.Add(ActionButton("导入",OpenPanel,"Secondary"));
-            var imports=Filtered(P.Imports).ToList();
+            var imports=ArrangeMovies(Filtered(P.Imports).Where(LibraryMatches)).ToList();
             ListSubtitle.Text=P.QualityLocked?$"已核实 {P.Quality.Title()}    ·    {imports.Count} 部":"本机文件和导入片单";
             RenderMovies(imports,false);
+            if(imports.Count==0)DescribeLibraryEmpty();
             return;
         }
         if (_channel=="典藏")
         {
-            foreach(string category in new[]{"全部","4K","2K","1080p","720p","海外","有声轨","长片","华语经典","中篇","随片字幕","弹幕索引"})
-                Suggestions.Children.Add(TextTab(category,()=>ShowCollection(category),category==_filter));
             if(_filter=="弹幕索引")
             {
-                var indexed=Filtered(CommentProvider.IndexedMovies(_desk.CommentIndex,_desk.Films,HasFeatures?_desk.Features:[]).Where(Catalog.Browseable)).ToList();
+                var indexed=ArrangeMovies(Filtered(CommentProvider.IndexedMovies(_desk.CommentIndex,_desk.Films,HasFeatures?_desk.Features:[])
+                    .Where(Catalog.Browseable)).Where(LibraryMatches)).ToList();
                 ListSubtitle.Text=$"{indexed.Count} 部有匹配记录。播放时按 D 读取，实际条数以平台返回为准。";
                 RenderMovies(indexed,false);
+                if(indexed.Count==0)DescribeLibraryEmpty();
                 return;
             }
             var grade=QualityPolicy.ShelfGrade(_filter)??P.FilterGrade;
-            var list=(grade is { } target ? GradeMovies(target) : Filtered(_desk.PublicFilms)).Where(f=>_filter switch
+            var list=(grade is { } target ? GradeMovies(target) : Filtered(_desk.PublicFilms
+                .Concat(VerifiedBtMovies).DistinctBy(f=>f.Identity))).Where(f=>_filter switch
             {
                 "有声轨"=>f.HasAudio,
                 "海外"=>f.Origin==Origin.Classics && !ChineseTitles.Contains(f.Title),
@@ -119,87 +116,28 @@ public partial class MainWindow
                 "中篇"=>f.DurationSeconds is >=900 and <2400,
                 "随片字幕"=>f.Subtitles.Length>0,
                 _=>true
-            }).ToList();
+            }).Where(LibraryMatches).ToList();
             if(grade!=null) list=list.OrderByDescending(f=>f.HasAudio).ThenByDescending(f=>f.Subtitles.Length>0).ToList();
+            list=ArrangeMovies(list).ToList();
             _pages=Math.Max(1,(list.Count+SheetSize-1)/SheetSize);
             _pageNumber=Math.Clamp(_pageNumber,1,_pages);
             _catalogPage=list.Skip((_pageNumber-1)*SheetSize).Take(SheetSize).ToList();
             ListSubtitle.Text=P.QualityLocked?$"只看 {P.Quality.Title()}    ·    {list.Count} 部":
                 grade!=null?$"{list.Count} 部   ·   点海报以 {_filter} 播放，仅限本次":
                 _filter=="有声轨"?$"{list.Count} 部标有音轨，部分默片仅有配乐":
-                _filter=="随片字幕"?$"{list.Count} 部有字幕，含在线 CC":$"开放电影与银幕经典    {list.Count} 部";
+                _filter=="随片字幕"?$"{list.Count} 部有字幕，含在线 CC":$"随附及已核验电影    {list.Count} 部";
             DrawPage();
             return;
         }
-        void Changed()
-        {
-            _pageNumber=1;
-            _onlinePages.Clear();
-            Navigate(Page.Library);
-        }
-        var bar=new WrapPanel{Margin=new Thickness(-3,0,0,0)};
-        var choices=new WrapPanel{Margin=new Thickness(-7,11,0,1)};
-        CinemaFilters.Children.Add(bar);
-        CinemaFilters.Children.Add(choices);
-        void Row(string name,IEnumerable<string> source,string selected,Action<string> select)
-        {
-            var items=source.ToArray();
-            var control=ActionButton("",()=>
-            {
-                _filterPanel=_filterPanel==name?"":name;
-                CinemaPage();
-            },"Flat");
-            bool open=name==_filterPanel;
-            bool changed=items[0]!=selected;
-            var caption=new StackPanel {Orientation=Orientation.Horizontal};
-            var label=Label(selected);
-            label.FontWeight=changed||open?FontWeights.SemiBold:FontWeights.Normal;
-            caption.Children.Add(label);
-            var chevron=new LineIcon("down",14){Margin=new Thickness(9,3,0,0)};
-            if(open) chevron.LayoutTransform=new RotateTransform(180);
-            caption.Children.Add(chevron);
-            control.Content=caption;
-            control.Padding=Material?new Thickness(15,8,13,8):new Thickness(5,7,7,7);
-            control.Margin=new Thickness(0,0,Material?10:21,0);
-            control.Foreground=BrushOf(changed||open?"Accent":"Bright");
-            control.Background=Material?Paint(open||changed?"#FFD9C8":"#F4E7DF"):Brushes.Transparent;
-            control.ToolTip=name;
-            AutomationProperties.SetName(control,"筛选"+name+"，"+selected);
-            bar.Children.Add(control);
-            if(!open) return;
-            foreach(var item in items) choices.Children.Add(TextTab(item,()=>
-            {
-                _filterPanel="";
-                if (item!=selected) select(item); else CinemaPage();
-            },item==selected));
-        }
-        if (_channel=="外网")
-        {
-            var hosts=_desk.ForeignFilms.SelectMany(f=>f.Sources).Select(Catalog.ExternalHost)
-                .Where(x=>x.Length>0).Prepend("全部外网站点").Distinct().ToArray();
-            if(!hosts.Contains(_externalSite))_externalSite=hosts[0];
-            if(!_desk.ForeignFilms.Any(f=>Catalog.Station(f)==Catalog.Recent))_externalKind="全部片目";
-            else Row("片目",["全部片目","近年长片","近年纪录片","重制版","舞台实录"],_externalKind,
-                value=>{_externalKind=value;Changed();});
-            Row("站点",hosts,_externalSite,
-                value=>{_externalSite=value;Changed();});
-            Row("字幕",["不限字幕","英文字幕","有字幕"],_externalSubs,value=>{_externalSubs=value;Changed();});
-        }
-        var groups=_channel=="精选"?new[]{"全部类型","剧情","科幻","动作","动画","喜剧","爱情","犯罪","悬疑","战争","奇幻","冒险","恐怖","纪录"}:
-            new[]{"全部类型"}.Concat(CinemaIndex.Genres);
-        if (_channel!="片源目录" || _desk.DirectoryFilms.Any(f=>f.Genres.Length>0))
-            Row("类型",groups,_group,value=>{_group=value;Changed();});
-        Row("地区",["不限地区","华语","香港","台湾","日本","韩国","美国","英国","法国","欧美","印度","其他"],_area,
-            value=>{ _area=value; _pageNumber=1; Navigate(Page.Library); });
-        Row("年代",["不限年代","近两年","2020 年代","2010 年代","2000 年代","90 年代","更早"],_era,
-            value=>{ _era=value; _pageNumber=1; Navigate(Page.Library); });
-        Row("排序",_channel=="片源目录"?["默认顺序","较新上映","较早上映"]:
-            ["默认顺序","较新上映","较早上映","片长由短到长","片长由长到短"],_order,
-            value=>{ _order=value; if(_channel!="在线") _pageNumber=1; Navigate(Page.Library); });
-        choices.Visibility=Visible(choices.Children.Count>0);
         if (_channel is "精选" or "片源目录" or "已核实" or "外网")
         {
-            IEnumerable<Film> catalog=_channel switch { "外网"=>_desk.ForeignFilms, "精选"=>_desk.Features, "已核实"=>RecentGrades, _=>_desk.DirectoryFilms };
+            IEnumerable<Film> catalog=_channel switch
+            {
+                "外网"=>_desk.ForeignFilms,
+                "精选"=>_desk.Features.Concat(VerifiedBtMovies),
+                "已核实"=>RecentGrades.Concat(VerifiedBtMovies),
+                _=>_desk.DirectoryFilms
+            };
             if (_channel=="外网")
                 catalog=catalog.Where(f=>_externalKind switch
                 {
@@ -211,13 +149,14 @@ public partial class MainWindow
                 }).Where(f=>(_externalSite=="全部外网站点" || f.Sources.Any(s=>Catalog.ExternalHost(s)==_externalSite &&
                     (P.FilterGrade is not { } fixedGrade || fixedGrade.Matches(s)))) && _externalSubs switch
                     { "英文字幕"=>f.Subtitles.Any(CaptionChoice.English),"有字幕"=>f.Subtitles.Length>0,_=>true });
-            var selection=ArrangeMovies(Filtered(catalog).Where(f=>(_group=="全部类型" || f.Genres.Any(g=>g.Contains(_group))) && InFilters(f))).ToList();
+            var selection=ArrangeMovies(Filtered(catalog.DistinctBy(f=>f.Identity)).Where(LibraryMatches)).ToList();
             _pages=Math.Max(1,(selection.Count+SheetSize-1)/SheetSize);
             _pageNumber=Math.Clamp(_pageNumber,1,_pages);
             _catalogPage=selection.Skip((_pageNumber-1)*SheetSize).Take(SheetSize).ToList();
             ListSubtitle.Text=_channel=="外网"?Display.Join($"{selection.Count} 部 · {selection.Count(f=>f.Subtitles.Any(CaptionChoice.English))} 部带英文字幕",P.QualityLocked?"只看 "+P.Quality.Title():"字幕菜单可开启 Whisper 听译"):P.QualityLocked?
                 Display.Join($"只看 {P.Quality.Title()}    ·    {selection.Count:N0} 部",_channel=="已核实"?"近期核实的在线版本，可搜片名继续查找":""):
-                _channel=="精选"?$"{selection.Count:N0} 部电影":$"{selection.Count:N0} 部    ·    点开匹配实际画质";
+                _channel=="精选"?$"{selection.Count:N0} 部电影":
+                _channel=="已核实"?$"{selection.Count:N0} 部已核实影片":$"{selection.Count:N0} 部    ·    点开匹配实际画质";
             DrawPage();
             return;
         }
@@ -297,11 +236,15 @@ public partial class MainWindow
         TopPager.Child=Pager();
         EndPager.Child=list.Count>=12?Pager():null;
         RenderMovies(list,_browseBusy);
-        if (list.Count==0 && !_browseBusy && !P.QualityLocked)
+        if (list.Count==0 && !_browseBusy)
         {
-            EmptyTitle.Text=_channel=="在线" && _catalogPage.Count==0?"这一页暂时没有片目":"没有匹配这些条件的电影";
-            EmptyHint.Text=_channel=="在线"?"筛选只作用于当前页。可以换一页、选其他类型，或直接搜片名。":"可以换个年代，或直接搜片名。";
-            EmptyAction.Content=_channel=="在线"?"重试本页":"清除筛选";
+            if(LibraryFiltersActive) DescribeLibraryEmpty();
+            else if(_channel=="在线")
+            {
+                EmptyTitle.Text=_catalogPage.Count==0?"这一页暂时没有片目":"没有匹配这些条件的电影";
+                EmptyHint.Text="筛选只作用于当前页。可以换一页或直接搜片名。";
+                EmptyAction.Content="重试本页";
+            }
         }
     }
     private async void FetchPage()
