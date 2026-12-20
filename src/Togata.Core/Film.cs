@@ -29,6 +29,7 @@ public sealed record MovieSource
     public bool Measured { get; init; }
     // An HLS master alone is not a playback cache key. Persist the selected variant with history.
     [JsonIgnore] public string? TorrentInput { get; init; }
+    [JsonIgnore] public BtOption? TorrentOption { get; init; }
     [JsonIgnore] public BtEdition? BtEdition { get; init; }
     public int TargetHeight { get; init; }
     [JsonIgnore] public string MasterRevision { get; init; } = "";

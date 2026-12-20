@@ -112,23 +112,42 @@ internal static class BtVerificationChecks
                 [routes[0] with {BtEdition=null}]),
             "indexed metadata may expose only actual BT editions, not arbitrary labels");
         check(!overlay.For(movie,Now.AddDays(30)).Any() &&
+            overlay.ActiveFilms(Now).Count==1 && overlay.ActiveFilms(Now.AddDays(30)).Count==0 &&
             !overlay.For(movie with {Year=2023},Now).Any() &&
             !overlay.For(movie with {DurationSeconds=4000},Now).Any() &&
             !overlay.For(movie with {DurationSeconds=100},Now).Any() &&
             !overlay.For(movie with {Origin=Origin.Personal},Now).Any(),
             "expired records, remakes, different cuts, shorts and personal files cannot inherit BT grades");
+        check(overlay.For(movie with {DurationSeconds=7260},Now).Count()==2 &&
+            overlay.For(movie with {DurationSeconds=7290},Now).Count()==2 &&
+            !overlay.For(movie with {DurationSeconds=7291},Now).Any(),
+            "minute-rounded runtime permits 90 seconds but does not merge a wider difference");
         var ambiguous=movie with {Id="test:ambiguous",Title="另一片名"};
         var rejected=new BtVerifiedIndex([Title(listing)],[uhd],[movie,ambiguous],Now);
         check(rejected.Records.Count==0 && rejected.Films.Count==0,
             "ambiguous same-year aliases do not choose an existing film");
         var separate=new BtVerifiedIndex([Title(listing)],[uhd],[movie with {DurationSeconds=4000}],Now);
         check(separate.Films.Count==1 && separate.Films[0].Id.StartsWith("bt-film:",StringComparison.Ordinal) &&
+            separate.Films[0].Identity!=movie.Identity && separate.For(separate.Films[0],Now).Any() &&
             !separate.For(movie with {DurationSeconds=4000},Now).Any(),
             "different cuts get a separate film, never an inherited route");
+        var conflicting=new BtVerifiedIndex([Title(listing)],[uhd],
+            [movie,movie with {Id="test:other-cut",DurationSeconds=7290}],Now);
+        check(conflicting.Films.Count==1 && conflicting.Films[0].Id.StartsWith("bt-film:",StringComparison.Ordinal) &&
+            conflicting.Films[0].Identity!=movie.Identity && conflicting.For(conflicting.Films[0],Now).Any() &&
+            !conflicting.For(movie,Now).Any() && !conflicting.For(movie with {DurationSeconds=7290},Now).Any(),
+            "same title and year with conflicting runtimes keeps a separately accessible BT edition");
         var noKnown=new BtVerifiedIndex([Title(listing)],[uhd],[],Now);
         check(noKnown.Films.Count==1 && noKnown.Films[0].Indexed && noKnown.Films[0].DurationSeconds==7200 &&
             noKnown.For(noKnown.Films[0],Now).Single().BtEdition!=null,
             "new verified feature produces one usable indexed film");
+        var enabled=Film("站点中文名","Sample Film",2024,7200,Origin.Classics,"test:station");
+        var rebound=new BtVerifiedIndex([Title(listing)],noKnown.Records,[enabled],Now);
+        var disabled=new BtVerifiedIndex([Title(listing)],rebound.Records,[],Now);
+        check(!noKnown.For(enabled,Now).Any() && rebound.Films.Single().Id==enabled.Id &&
+            rebound.For(enabled,Now).Count()==1 && disabled.Films.Single().Id.StartsWith("bt-film:",StringComparison.Ordinal) &&
+            disabled.For(disabled.Films.Single(),Now).Count()==1,
+            "source enable and disable rebinds shared original-title aliases without losing the verified edition");
         var staleIndex=new BtVerifiedIndex([Title(listing)],[uhd with {CheckedAt=Now.AddDays(-30)}],[movie],Now);
         check(staleIndex.Films.Count==0 && staleIndex.Records.Count==0,"expired BT observations do not enter the index");
 

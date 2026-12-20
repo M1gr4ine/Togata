@@ -47,6 +47,7 @@ public sealed record BtTitle(string Title,string OriginalTitle,int Year,BtListin
 
 public sealed record BtOption(string Name,string Provider,string Quality,string Magnet,int? Seeds=null,string? Size=null)
 {
+    public bool HasManifest { get; init; }
     public string Description=>Display.Join(Provider,Quality.Length==0?null:"标称 "+BtListing.Label(Quality),
         Size,Seeds==null?null:$"站报做种 {Seeds}");
 }
@@ -54,6 +55,34 @@ public sealed record BtOption(string Name,string Provider,string Quality,string 
 public sealed class BtDirectory(HttpClient client)
 {
     private const string Yts="https://movies-api.accel.li/api/v2/list_movies.json";
+    private const string ManifestBase="https://yts.pw/torrent/download/";
+    private static string? ManifestAddress(string magnet)
+    {
+        if(HashMagnet(magnet) is not {} clean || clean!=magnet)return null;
+        var id=clean[(clean.LastIndexOf(':')+1)..];
+        return id.Length==40 ? ManifestBase+id : null;
+    }
+
+    // Never follow a URL supplied by a listing. Rebuild the exact approved
+    // address from the release identity. The engine rechecks the info hash.
+    public async Task<byte[]> ReadManifestAsync(BtOption option,CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if(!option.HasManifest || option.Provider!="YTS" || ManifestAddress(option.Magnet) is not {} address)return [];
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            using var response=await client.GetAsync(address,HttpCompletionOption.ResponseHeadersRead,deadline.Token).ConfigureAwait(false);
+            if(!response.IsSuccessStatusCode)return [];
+            var bytes=await Network.ReadLimitedAsync(response.Content,2*1024*1024,deadline.Token).ConfigureAwait(false);
+            if(bytes.Length==0 || bytes[0]!='d')throw new InvalidDataException("返回的种子清单格式异常。");
+            return bytes;
+        }
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested){return [];}
+        catch(HttpRequestException) when(!ct.IsCancellationRequested){return [];}
+    }
+
     private static readonly TimeSpan Limit=TimeSpan.FromMilliseconds(450);
     private const RegexOptions Options=RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.Singleline;
     private static string Get(string text,string pattern)=>Regex.Match(text,pattern,Options,Limit).Groups[1].Value;
@@ -316,7 +345,11 @@ public sealed class BtDirectory(HttpClient client)
                 string name=Display.Join($"{Display.Limit(title,110)} ({published})",Field(torrent,"type"),Field(torrent,"video_codec"),
                     Field(torrent,"bit_depth") is {Length:>0} bits?bits+" bit":"");
                 result.Add(new(Display.Limit(name,215),"YTS",grade,magnet,
-                    int.TryParse(Field(torrent,"seeds"),out int seeds)?seeds:null,Display.Limit(Field(torrent,"size"),28)));
+                    int.TryParse(Field(torrent,"seeds"),out int seeds)?seeds:null,Display.Limit(Field(torrent,"size"),28))
+                {
+                    HasManifest=ManifestAddress(magnet) is {} address &&
+                        address.Equals(Field(torrent,"url"),StringComparison.OrdinalIgnoreCase)
+                });
             }
         }
         return result.DistinctBy(x=>x.Magnet).OrderByDescending(x=>BtListing.Bit(x.Quality)).ThenByDescending(x=>x.Seeds).Take(60).ToArray();

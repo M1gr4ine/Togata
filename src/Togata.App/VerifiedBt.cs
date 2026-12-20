@@ -17,6 +17,8 @@ internal sealed partial class MovieDesk
         return matches.Length==1?matches[0]:null;
     }
     private static string BtFile=>Path.Combine(App.DataPath,"bt-verified.json");
+    private BtMeasurement[] _btMeasurements=[];
+    public IReadOnlyList<BtMeasurement> BtMeasurements=>_btMeasurements;
     public BtVerifiedIndex Bt {get;private set;}=new([],[],[],DateTimeOffset.UtcNow);
 
     private void LoadBtMeasurements()
@@ -28,9 +30,16 @@ internal sealed partial class MovieDesk
 
     public void SetBtMeasurements(IEnumerable<BtMeasurement> rows,bool save=true)
     {
-        Bt=new(BtTitles,rows,PublicFilms.Concat(_features).Concat(DirectoryFilms),DateTimeOffset.UtcNow);
+        var now=DateTimeOffset.UtcNow;
+        var titles=BtTitles;
+        var listings=titles.SelectMany(t=>t.Listings).ToLookup(l=>l.Url,StringComparer.Ordinal);
+        // Keep valid measurements even if a currently enabled catalogue has
+        // ambiguous aliases. Another source selection may resolve the match.
+        _btMeasurements=rows.Where(r=>r is {Url:{Length:>0}} &&
+            listings[r.Url].Any(l=>r.Valid(l,now))).DistinctBy(r=>(r.Url,r.Fingerprint)).ToArray();
+        Bt=new(titles,_btMeasurements,PublicFilms.Concat(_features).Concat(DirectoryFilms),now);
         if(!save)return;
-        try { BtMeasurement.Save(BtFile,Bt.Records); }
+        try { BtMeasurement.Save(BtFile,_btMeasurements); }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException)
         {
             App.Log("BT measurements "+e.GetType().Name);
@@ -58,13 +67,13 @@ internal sealed class BtReleaseChangedException : IOException;
 
 public partial class MainWindow
 {
-    private IReadOnlyList<Film> VerifiedBtMovies=>_desk.Bt.Films;
+    private IReadOnlyList<Film> VerifiedBtMovies=>_desk.Bt.ActiveFilms(DateTimeOffset.UtcNow);
     private (string Id,BtListing Listing,BtOption Option)? _btViewing;
     private readonly Dictionary<string,BtOption> _btReady=[];
 
     private bool AddBt(BtMeasurement row,BtOption option)
     {
-        _desk.SetBtMeasurements(_desk.Bt.Records.Prepend(row));
+        _desk.SetBtMeasurements(_desk.BtMeasurements.Prepend(row));
         if(!_desk.Bt.Records.Contains(row))return false;
         _btReady[row.Fingerprint]=option;
         UpdateGradeCounts();
@@ -79,16 +88,26 @@ public partial class MainWindow
             DateTimeOffset.UtcNow) is {} row)AddBt(row,view.Option);
     }
 
+    internal void RevokeBt(MovieSource? route)
+    {
+        if(route==null)return;
+        if(_btViewing?.Id==route.Url)_btViewing=null;
+        if(route.BtEdition is {} edition){ForgetBt(edition.Measurement);return;}
+        if(route.TorrentOption is not {} option)return;
+        var row=_desk.BtMeasurements.FirstOrDefault(r=>r.Matches(option));
+        if(row!=null)ForgetBt(row);
+    }
+
     internal void ForgetBt(BtMeasurement row)
     {
         _btReady.Remove(row.Fingerprint);
-        _desk.SetBtMeasurements(_desk.Bt.Records.Where(r=>r.Fingerprint!=row.Fingerprint));
+        _desk.SetBtMeasurements(_desk.BtMeasurements.Where(r=>r.Fingerprint!=row.Fingerprint));
         UpdateGradeCounts();
     }
 
     // Retain only an in-process link for the exact release that just decoded.
     // A cold start re-resolves the listing and refuses a changed version.
-    internal async Task<string> VerifiedMagnet(BtEdition edition,CancellationToken ct)
+    internal async Task<BtOption> VerifiedOption(BtEdition edition,CancellationToken ct)
     {
         var row=edition.Measurement;
         ct.ThrowIfCancellationRequested();
@@ -100,7 +119,7 @@ public partial class MainWindow
             option=options.FirstOrDefault(row.Matches)??throw new BtReleaseChangedException();
             _btReady[row.Fingerprint]=option;
         }
-        return TorrentPlayback.DirectoryMagnet(option.Magnet);
+        return option;
     }
 
     private const string BtNotice="连接公开 P2P 网络和公共 Tracker 后，节点可见你的 IP，也可能上传已收到的分片。请只使用有权分享的内容。";

@@ -93,11 +93,15 @@ public sealed class BtVerifiedIndex
     private static IEnumerable<string> Names(string title,string original)=>
         new[]{Display.Key(title),Display.Key(original)}.Where(x=>x.Length>0).Distinct();
 
+    // A catalogue duration can be rounded to the nearest minute. Wider gaps
+    // are insufficient evidence to attach a verified release to that card.
     private static bool Fits(Film film,int seconds)=>film.Origin!=Origin.Personal &&
-        film.DurationSeconds>=3600 && Catalog.SameCut(film.DurationSeconds,seconds);
+        film.DurationSeconds>=3600 && seconds>=3600 &&
+        Math.Abs((long)film.DurationSeconds-seconds)<=90;
 
     public IReadOnlyList<Film> Films {get;}
     public IReadOnlyList<BtMeasurement> Records {get;}
+    public IReadOnlyList<Film> ActiveFilms(DateTimeOffset now)=>Films.Where(f=>For(f,now).Any()).ToArray();
 
     public BtVerifiedIndex(IEnumerable<BtTitle> titles,IEnumerable<BtMeasurement> rows,
         IEnumerable<Film> library,DateTimeOffset now)
@@ -121,11 +125,16 @@ public sealed class BtVerifiedIndex
                 if(!row.Valid(item,now) || title.Minutes>0 && !Catalog.SameCut(title.Minutes*60,row.Seconds) ||
                     !seen.Add(row.Fingerprint))continue;
                 var names=title.Listings.SelectMany(l=>Names(l.Title,l.OriginalTitle)).Distinct().ToArray();
-                var matching=names.SelectMany(n=>films[(n,row.Year)]).Where(f=>Fits(f,row.Seconds))
-                    .DistinctBy(f=>f.Identity).ToArray();
+                var candidates=names.SelectMany(n=>films[(n,row.Year)]).ToArray();
+                var possible=candidates.Where(f=>Fits(f,row.Seconds))
+                    .DistinctBy(f=>(f.Id,f.DurationSeconds)).ToArray();
+                var matching=possible.DistinctBy(f=>f.Identity).ToArray();
                 if(matching.Length>1)continue; // never guess between ambiguous aliases
-                var card=matching.FirstOrDefault()??new Film{Id="bt-film:"+Links.Hash(item.Url),Indexed=true,
-                    Origin=Origin.Community,Title=title.Title,OriginalTitle=title.OriginalTitle,
+                bool conflicting=possible.Length>1 &&
+                    possible.Max(f=>f.DurationSeconds)-possible.Min(f=>f.DurationSeconds)>60;
+                var card=(!conflicting?matching.FirstOrDefault():null)??new Film{Id="bt-film:"+Links.Hash(item.Url),Indexed=true,
+                    Origin=Origin.Community,Title=candidates.Length>0?title.Title+" · BT 不同片长":title.Title,
+                    OriginalTitle=title.OriginalTitle,
                     Year=row.Year,DurationSeconds=row.Seconds};
                 if(identities.Add(card.Identity))cards.Add(card);
                 accepted.Add(row);

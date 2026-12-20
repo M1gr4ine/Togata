@@ -230,7 +230,7 @@ public partial class MainWindow
         if(film!=null)DrawerBody.Children.Add(Paragraph(option.Name));
         DrawerBody.Children.Add(Paragraph(option.Description));
         DrawerBody.Children.Add(Paragraph("点「开始 BT 播放」后会连接公开 P2P 网络，目录资源还会使用公共 Tracker。其他节点可见你的 IP，播放时可能上传已收到的分片。只播放有权分享的内容。"));
-        DrawerBody.Children.Add(Paragraph("自动选取最大的可播放视频。临时文件可能占用整片大小的磁盘空间，退出播放时清理。本次不会写入想看或播放历史。"));
+        DrawerBody.Children.Add(Paragraph("先检查清单，视频分片通过系统扫描后再缓存和解码。只播放最大的可用视频。临时文件可能占用整片大小的磁盘空间，退出播放时清理。本次不会写入想看或播放历史。"));
         var actions=new WrapPanel();
         actions.Children.Add(ActionButton("开始 BT 播放",()=>StartBt(option,film,listing),"Strong"));
         actions.Children.Add(ActionButton("返回",back,"Link"));
@@ -243,7 +243,7 @@ public partial class MainWindow
         string id="bt:"+Guid.NewGuid().ToString("N");
         string input=option.Provider is "Rutor" or "NNM-Club" or "YTS"
             ?Togata.Torrent.TorrentPlayback.DirectoryMagnet(option.Magnet):option.Magnet;
-        var source=new MovieSource {Url=id,Label=option.Description,TorrentInput=input};
+        var source=new MovieSource {Url=id,Label=option.Description,TorrentInput=input,TorrentOption=option.Provider is "Rutor" or "NNM-Club" or "YTS"?option:null};
         var movie=new Film {Title=film?.Title??Display.Limit(option.Name,120),Id=id,OriginalTitle=film?.OriginalTitle??"",
             Year=film?.Year??0,Origin=Origin.Personal,Sources=[source]};
         _btViewing=listing==null?null:(id,listing,option);

@@ -8,6 +8,12 @@ public partial class MainWindow
     private readonly HashSet<string> _btTried=[];
     private const long ProbeBytes=64L*1024*1024;
 
+    internal async Task<byte[]> ReadBtManifest(BtOption option,CancellationToken token)
+    {
+        try {return await new BtDirectory(_desk.Http).ReadManifestAsync(option,token).ConfigureAwait(false);}
+        catch(InvalidDataException){throw new BtSafetyException("目录清单无效或过大，已停止接收。");}
+    }
+
     private async Task DrainBtCheck()
     {
         CancelBtRead();
@@ -31,7 +37,7 @@ public partial class MainWindow
             var known=_desk.PublicFilms.Concat(_desk.Samples.Cards)
                 .SelectMany(f=>QualityPolicy.VerifiedGrades(f,_desk.Eligible(f)).Concat(_desk.Samples.For(f))
                     .Select(tier=>(f,tier))).ToArray();
-            var rows=_desk.Bt.Records.Where(r=>r.Fresh(DateTimeOffset.UtcNow)).ToArray();
+            var rows=_desk.BtMeasurements.Where(r=>r.Fresh(DateTimeOffset.UtcNow)).ToArray();
             var tried=_btTried.ToHashSet();
             var queue=await Task.Run(()=>BtVerifiedIndex.Plan(BtTitles,known,rows)
                 .Where(x=>!tried.Contains(x.Key)).ToArray(),token);
@@ -40,7 +46,7 @@ public partial class MainWindow
             status.Text=$"已核验 {VerifiedBtMovies.Count} 部  ·  优先升级 {upgrades} 个版本\n先补 1080p 及以下长片缺少的 4K / 2K，再检查其他版本。";
             DrawerBody.Children.Add(Paragraph("只收录 60 分钟以上、音视频实际播放且分辨率和片长吻合的版本。结果保存在本机，有效期 30 天。"));
             DrawerBody.Children.Add(Paragraph(BtNotice));
-            DrawerBody.Children.Add(Paragraph("逐个静音试播，每项最多接收 64 MiB 节点数据，另有网络和节点发现开销。关闭面板即停止，已核验的结果保留。"));
+            DrawerBody.Children.Add(Paragraph("先检查清单，分片通过系统扫描后再缓存和试播。每项最多接收 64 MiB 节点数据，另有网络和节点发现开销。关闭面板即停止，已核验的结果保留。"));
             var actions=new WrapPanel();
             var progress=Paragraph("");
             var stop=ActionButton("停止核验",()=>work.Cancel(),"Link");
@@ -88,7 +94,8 @@ public partial class MainWindow
 
     private async Task RunBtCheck(BtProbeTarget[] queue,TextBlock progress,CancellationToken token)
     {
-        int attempts=0,matched=0,misses=0;
+        int attempts=0,matched=0,misses=0,rejected=0,unavailable=0,videoTimeouts=0;
+        string lastSafety="";
         var blocked=new HashSet<string>();
         var reader=new BtDirectory(_desk.Http);
         foreach(var target in queue)
@@ -98,8 +105,9 @@ public partial class MainWindow
             timeout.CancelAfter(TimeSpan.FromSeconds(40));
             var ct=timeout.Token;
             int index=attempts+1;
-            progress.Text=$"{index} / {queue.Length}    已通过 {matched}\n"+Display.Join(target.Film.Title,BtListing.Label(target.Quality));
+            progress.Text=$"{index} / {queue.Length}    已通过 {matched}    已拦截 {rejected}\n"+Display.Join(target.Film.Title,BtListing.Label(target.Quality));
             bool passed=false;
+            var status=new BtProbeStatus();
             try
             {
                 foreach(var listing in target.Listings.Where(l=>!blocked.Contains(l.Provider)))
@@ -111,12 +119,15 @@ public partial class MainWindow
                     var option=options.Where(o=>o.Quality==target.Quality && BtMeasurement.FingerprintOf(o.Magnet)!=null)
                         .OrderByDescending(o=>o.Seeds??0).FirstOrDefault();
                     if(option==null)continue;
+                    var metadata=await ReadBtManifest(option,ct);
                     var row=await Task.Run(async ()=>
                     {
                         var root=Path.Combine(Path.GetTempPath(),"Togata","probe");
-                        await using var stream=await TorrentPlayback.OpenProbeAsync(
-                            TorrentPlayback.DirectoryMagnet(option.Magnet),root,ProbeBytes,ct);
-                        var state=await BtDecoder.SampleAsync(stream,ct);
+                        var stream=await TorrentPlayback.OpenProbeAsync(
+                            TorrentPlayback.DirectoryMagnet(option.Magnet),root,ProbeBytes-metadata.Length,ct,status,metadata);
+                        Togata.Playback.PlayerState state;
+                        await using(stream)state=await BtDecoder.SampleAsync(stream,ct);
+                        if(stream.SafetyRejected)throw new BtSafetyException("系统防护未放行视频分片。");
                         return BtMeasurement.Observe(listing,option,state.Width,state.Height,(int)state.Duration,DateTimeOffset.UtcNow);
                     },ct);
                     token.ThrowIfCancellationRequested();
@@ -125,6 +136,9 @@ public partial class MainWindow
                 }
             }
             catch(OperationCanceledException) when(token.IsCancellationRequested){break;}
+            catch(BtSafetyException e){rejected++;lastSafety=e.Message;}
+            catch(OperationCanceledException) when(status.Stage=="metadata"){unavailable++;}
+            catch(OperationCanceledException) when(status.Stage is "video" or "decode"){videoTimeouts++;}
             catch(Exception e){App.Log("BT sample "+e.GetType().Name);}
             _btTried.Add(target.Key);
             attempts++;
@@ -136,7 +150,10 @@ public partial class MainWindow
             }
         }
         progress.Text=(token.IsCancellationRequested?"已停止":misses>=6?"连续 6 项未通过，已暂停":"本轮完成")+
-            $"  ·  已检查 {attempts} 项，通过 {matched} 项";
+            $"  ·  已检查 {attempts} 项，通过 {matched} 项"+
+            (unavailable>0?$"\n获取清单超时 {unavailable} 项":"")+
+            (videoTimeouts>0?$"\n等待视频超时 {videoTimeouts} 项":"")+
+            (rejected>0?$"\n安全检查拦截 {rejected} 项。最近一次提示为「{lastSafety}」":"");
         if(matched==0 || _leaving || InPlayer)return;
         if(_page==Page.Library)BuildList();
         else if(_page==Page.Discover){RefreshPicks();UpdateHero();BuildShelves();}

@@ -183,13 +183,15 @@ public partial class PlayerPane : UserControl
             if(route.TorrentInput is {} input)
             {
                 _transport="BT";
-                ShowStill("正在连接 BT 节点","获取种子信息并选择正片，按 Esc 可退出",false);
+                ShowStill("正在连接 BT 节点","检查文件清单和视频分片，按 Esc 可退出",false);
+                var option=route.TorrentOption;
                 if(route.BtEdition is {} release)
                 {
-                    input=await _owner.VerifiedMagnet(release,token);
+                    option=await _owner.VerifiedOption(release,token);
+                    input=Togata.Torrent.TorrentPlayback.DirectoryMagnet(option.Magnet);
                     if(token.IsCancellationRequested)return;
                 }
-                var session=await BeginTorrent(input,token);
+                var session=await BeginTorrent(input,option,token);
                 if(token.IsCancellationRequested || session==null)return;
 
                 _address=session.Address.AbsoluteUri;
@@ -248,6 +250,10 @@ public partial class PlayerPane : UserControl
             {
                 _creating=null;
                 ShowFailure("无法启动播放器，请确认解压了完整的 Windows 包。");
+            }
+            else if(e is Togata.Torrent.BtSafetyException)
+            {
+                RejectBt(route,e.Message);
             }
             else if(route.BtEdition is {} edition)
             {
@@ -313,6 +319,7 @@ public partial class PlayerPane : UserControl
         if (Now>=_noticeUntil && Feedback.Visibility==Visibility.Visible) Feedback.Visibility=Visibility.Collapsed;
         CheckChrome();
         if (!Busy || _scrub.AtEnd) return;
+        if(_torrent?.SafetyRejected==true){RejectBt(_source,"系统防护未放行视频分片，已停止播放。");return;}
         if (!_playing)
         {
             if(_source?.TorrentInput!=null)
@@ -449,6 +456,7 @@ public partial class PlayerPane : UserControl
     private void Fail(string reason,bool retry=true)
     {
         if (!Busy || _source==null) return;
+        if(_torrent?.SafetyRejected==true){RejectBt(_source,"系统防护未放行视频分片，已停止播放。");return;}
         if (_scrub.Pending is { } request) _resume=request.Target;
         App.Log($"fallback path={_transport} pos={_resume:F1} reason={reason}");
         if(retry) Commit();
@@ -468,6 +476,12 @@ public partial class PlayerPane : UserControl
             Start(next,false);
         }
         else ShowFailure(reason);
+    }
+
+    private void RejectBt(MovieSource? route,string reason)
+    {
+        _owner.RevokeBt(route);
+        ShowFailure("BT 安全检查未通过。"+reason);
     }
 
     private void ShowFailure(string reason)

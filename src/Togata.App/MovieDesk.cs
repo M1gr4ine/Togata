@@ -121,6 +121,7 @@ internal sealed partial class MovieDesk : IDisposable
             var available=DirectoryFilms.Select(f=>f.Identity).ToHashSet();
             Features=_features.Where(f=>available.Contains(f.Identity)).ToArray();
         }
+        if(_btMeasurements.Length>0)SetBtMeasurements(_btMeasurements,false);
     }
 
     public IEnumerable<MovieSource> Eligible(Film f)

@@ -9,12 +9,13 @@ public partial class PlayerPane
 
     // Ownership transfers only on the UI thread. A late result from an old
     // route must release its own engine, never close the current session.
-    private Task<TorrentPlayback?> BeginTorrent(string input,CancellationToken token)
+    private Task<TorrentPlayback?> BeginTorrent(string input,BtOption? option,CancellationToken token)
     {
         async Task<TorrentPlayback?> Open()
         {
             var folder=Path.Combine(Path.GetTempPath(),"Togata","bt");
-            var stream=await Task.Run(()=>TorrentPlayback.OpenAsync(input,folder,token),token);
+            var metadata=option==null?Array.Empty<byte>():await _owner.ReadBtManifest(option,token);
+            var stream=await Task.Run(()=>TorrentPlayback.OpenAsync(input,folder,token,metadata),token);
             if(token.IsCancellationRequested)
             {
                 await ReleaseTorrent(stream);

@@ -17,13 +17,16 @@ internal static class BtDecoder
         player.SetMuted(true);
         var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         player.PlaybackStarted+=_=>started.TrySetResult();
-        player.Error+=_=>started.TrySetException(new InvalidDataException("无法解码"));
+        int failed=0;
+        Exception Failure()=>stream.SafetyRejected?new BtSafetyException("扫描未通过，试播已停止。"):new InvalidDataException("无法解码");
+        player.Error+=_=>{Interlocked.Exchange(ref failed,1);started.TrySetException(Failure());};
         player.Load(stream.Address.AbsoluteUri,0,false,true);
         await started.Task.WaitAsync(ct).ConfigureAwait(false);
         double first=player.State.Position;
         while(true)
         {
             ct.ThrowIfCancellationRequested();
+            if(stream.SafetyRejected || Volatile.Read(ref failed)!=0)throw Failure();
             var state=player.State;
             if(Decoded(state) && state.Position-first>=.25)return state;
             if(stream.ProbeLimitReached)throw new IOException("已用完本次探测流量");
