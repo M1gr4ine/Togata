@@ -170,7 +170,7 @@ PNG 和检查结果写入对应 DLL 旁边的同名子目录。测试使用开�
 
 在同一份干净的 Git 检出中构建完两个平台后，运行 `python -B tools/package.py`。脚本会检查桌面组件的提交号、两个平台的版本与随包素材，再生成 Windows 便携包、当前提交的源码包及包含 APK 的 SHA-256 清单。文件放在 `outputs/`，不会自动上传。
 
-想同时保留旧版时，Windows 构建可加 `-Folder Togata-1.10.2`，打包时加 `--versioned`。再次生成同名压缩包需显式加 `--replace`。
+想同时保留旧版时，Windows 构建可加 `-Folder Togata-1.10.3`，打包时加 `--versioned`。再次生成同名压缩包需显式加 `--replace`。
 
 </details>
 

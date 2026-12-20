@@ -55,7 +55,7 @@ def sign(aligned,output):
 def verify(checked):
     run(tools/'zipalign.exe','-c','4',checked)
     manifest=subprocess.check_output([str(tools/'aapt2.exe'),'dump','badging',str(checked.relative_to(root))],cwd=root)
-    assert b"package: name='app.togata' versionCode='18' versionName='1.10.2'" in manifest
+    assert b"package: name='app.togata' versionCode='19' versionName='1.10.3'" in manifest
     assert b"launchable-activity: name='app.togata.MainActivity'" in manifest
     assert b"minSdkVersion:'26'" in manifest and b"targetSdkVersion:'35'" in manifest
     permissions={line.split(b"'")[1] for line in manifest.splitlines() if line.startswith(b'uses-permission')}
@@ -80,7 +80,7 @@ def verify(checked):
             assert dex_name(name) in dex,name
         for name in ('液态玻璃','黑白漫画','diffuseBehind','screenTone','inkFrame'):
             assert dex_name(name) not in dex,name
-        print("PASS 1.10.2 versionCode 18, editorial and Material 3 only")
+        print("PASS 1.10.3 versionCode 19, editorial and Material 3 only")
         for desc in (b'Lapp/togata/Quality;',b'Lapp/togata/CaptionTranslator;',b'Lapp/togata/DeviceTranslate;',b'Lapp/togata/VideoHeader;',b'Lapp/togata/FrameShot;',b'Lapp/togata/Transport;',b'Lapp/togata/CinemaSeekBar;',b'Lapp/togata/HlsText;',b'Lapp/togata/CommentLayer;',b'Lapp/togata/Captions;',b'Lapp/togata/MainActivity;',b'Landroidx/media3/exoplayer/ExoPlayer;',
                 b'Landroidx/media3/exoplayer/hls/HlsMediaSource;',b'Lokhttp3/OkHttpClient;'):
             assert desc in dex, desc
