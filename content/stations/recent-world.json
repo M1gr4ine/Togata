@@ -1,0 +1,123 @@
+[
+  {
+    "id": "recent:world-kde",
+    "title": "KDE 纪录片 · 自由软件的追梦人",
+    "originalTitle": "KDE: The Documentary — The Story of Free Software Underdogs",
+    "director": "CultRepo（制作）",
+    "year": 2026,
+    "website": "https://commons.wikimedia.org/wiki/File:KDE-_The_Documentary_%E2%80%94_The_Story_of_Free_Software_Underdogs.webm",
+    "region": "国际",
+    "genres": [
+      "纪录",
+      "科技",
+      "人文"
+    ],
+    "poster": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/77/KDE-_The_Documentary_%E2%80%94_The_Story_of_Free_Software_Underdogs.webm/500px-KDE-_The_Documentary_%E2%80%94_The_Story_of_Free_Software_Underdogs.webm.jpg",
+    "description": "一名德国学生在新闻组里发帖，想给 Linux 做一套好用的桌面。三十年后，来自各国的开发者回忆起一起写代码的日子，也谈到那些几乎让社区分裂的争执。",
+    "credit": "Wikimedia Commons · KDE · CultRepo 制作 · CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ · 原片链接，未修改。https://commons.wikimedia.org/wiki/File:KDE-_The_Documentary_%E2%80%94_The_Story_of_Free_Software_Underdogs.webm",
+    "language": "en",
+    "durationSeconds": 3739,
+    "sources": [
+      {
+        "url": "https://upload.wikimedia.org/wikipedia/commons/7/77/KDE-_The_Documentary_%E2%80%94_The_Story_of_Free_Software_Underdogs.webm",
+        "label": "Wikimedia Commons · WebM",
+        "codec": "AV1",
+        "audioCodec": "Opus",
+        "width": 3840,
+        "height": 1920,
+        "bytes": 1334297430,
+        "durationSeconds": 3739,
+        "fps": 23.976
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English · CC",
+        "language": "en",
+        "url": "https://commons.wikimedia.org/w/api.php?action=timedtext&title=File%3AKDE-_The_Documentary_%E2%80%94_The_Story_of_Free_Software_Underdogs.webm&lang=en&trackformat=vtt&origin=%2A"
+      }
+    ]
+  },
+  {
+    "id": "recent:world-dominion",
+    "title": "统治 · 动物伤害画面慎看",
+    "originalTitle": "Dominion",
+    "director": "Chris Delforce",
+    "year": 2018,
+    "website": "https://dominionmovement.com/download",
+    "region": "澳大利亚",
+    "genres": [
+      "纪录",
+      "社会",
+      "动物"
+    ],
+    "poster": "https://dominionmovement.com/images/Poster-6-web-small.jpg",
+    "description": "含真实动物伤害与屠宰画面，请谨慎观看。导演克里斯·德尔福斯通过农场、运输和屠宰场的影像，追问人类如何对待被饲养的动物。",
+    "credit": "Chris Delforce · Farm Transparency Project · 片方允许符合其核心价值的下载和分享。原片链接及使用条件 https://dominionmovement.com/download · 字幕 https://dominionmovement.com/subtitles",
+    "language": "en",
+    "durationSeconds": 7200,
+    "sources": [
+      {
+        "url": "https://www.dropbox.com/scl/fi/arwfs8qf1z4gw3m1e51k2/DOMINION-20mbps-25fps-4K-original.mp4?rlkey=7s3of7f6w0lscd5inur9hddb7&raw=1",
+        "label": "Dropbox · 官方 4K 原片",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "width": 3840,
+        "height": 2160,
+        "bytes": 18226436888,
+        "durationSeconds": 7200,
+        "fps": 25
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "简体中文",
+        "language": "zh-Hans",
+        "url": "https://dominionmovement.com/downloads/subtitles/Dominion.Chinese.srt"
+      },
+      {
+        "label": "繁體中文",
+        "language": "zh-Hant",
+        "url": "https://dominionmovement.com/downloads/subtitles/Dominion.Chinese_traditional.srt"
+      },
+      {
+        "label": "English · CC",
+        "language": "en",
+        "url": "https://dominionmovement.com/downloads/subtitles/Dominion.English.srt"
+      }
+    ]
+  },
+  {
+    "id": "recent:world-gondoliers",
+    "title": "贡多拉船夫 · 2023 舞台实录",
+    "originalTitle": "The Gondoliers (Lakeshore Light Opera 2023)",
+    "director": "Coralie Heiler",
+    "year": 2023,
+    "website": "https://commons.wikimedia.org/wiki/File:The_Gondoliers_(Lakeshore_Light_Opera_2023).webm",
+    "region": "加拿大",
+    "genres": [
+      "舞台",
+      "音乐",
+      "喜剧"
+    ],
+    "poster": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/10/The_Gondoliers_%28Lakeshore_Light_Opera_2023%29.webm/500px-The_Gondoliers_%28Lakeshore_Light_Opera_2023%29.webm.jpg",
+    "description": "威尼斯的两位船夫刚刚结婚，便得知其中一人可能是流落民间的王子。谁才是王位继承人？加拿大湖畔轻歌剧团以合唱和闹剧讲述这场身份之谜。",
+    "credit": "Wikimedia Commons · Daniel Benjamin Miller/Lakeshore Light Opera · 演出录像 CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/ · 作曲 Arthur Sullivan，剧本 W. S. Gilbert。原片链接，未修改。https://commons.wikimedia.org/wiki/File:The_Gondoliers_(Lakeshore_Light_Opera_2023).webm",
+    "language": "en",
+    "durationSeconds": 8471,
+    "sources": [
+      {
+        "url": "https://upload.wikimedia.org/wikipedia/commons/1/10/The_Gondoliers_%28Lakeshore_Light_Opera_2023%29.webm",
+        "label": "Wikimedia Commons · WebM",
+        "codec": "AV1",
+        "audioCodec": "Opus",
+        "width": 3996,
+        "height": 2160,
+        "bytes": 4448905706,
+        "durationSeconds": 8471,
+        "fps": 23.976
+      }
+    ],
+    "subtitles": []
+  }
+]

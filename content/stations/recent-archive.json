@@ -1,0 +1,406 @@
+[
+  {
+    "id": "recent:ia-m-doll",
+    "title": "人偶 M",
+    "originalTitle": "M doll",
+    "director": "Imagination Rabbit",
+    "year": 2021,
+    "website": "https://archive.org/details/mdoll-alt-mix-4k",
+    "region": "美国",
+    "genres": [
+      "动画",
+      "奇幻"
+    ],
+    "poster": "https://archive.org/services/img/mdoll-alt-mix-4k",
+    "description": "一个人偶坠入黑暗世界。这里收录互动动画的线性电影版，采用 Yeltsin Is Illuminati 配乐，由 Imagination Rabbit 重新混音。",
+    "credit": "Imagination Rabbit · Alt MIX · 官网公开免费播放非互动版 https://mdollmovie.com/ · Internet Archive 观看地址 https://archive.org/details/mdoll-alt-mix-4k",
+    "language": "en",
+    "durationSeconds": 7158,
+    "sources": [
+      {
+        "url": "https://archive.org/download/mdoll-alt-mix-4k/Mdoll_altMix4k.mp4",
+        "label": "Internet Archive · MP4 · Alt MIX",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "width": 4096,
+        "height": 1716,
+        "bytes": 36064100942,
+        "durationSeconds": 7158,
+        "fps": 24,
+        "bitrateBps": 40306344
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "recent:ia-sky-in-2165",
+    "title": "2165 年的斯凯",
+    "originalTitle": "Sky in 2165",
+    "director": "Celestial Film Productions",
+    "year": 2020,
+    "website": "https://archive.org/details/sky-in-2165-4-k-30-fps",
+    "region": "英国",
+    "genres": [
+      "科幻",
+      "悬疑"
+    ],
+    "poster": "https://archive.org/services/img/sky-in-2165-4-k-30-fps",
+    "description": "2165 年，一家神秘公司雇斯凯·利文斯顿拍电影。随着拍摄失控，眼前的一切都变得可疑。4K 版本为重制版，另有原版 1080p。",
+    "credit": "Celestial Film Productions · 原版文件标注 2020 年 https://archive.org/details/sky-in-2165-2020 · Internet Archive 2026 年收录 4K 重制版，条目标记 CC BY-NC-ND 4.0。 https://archive.org/details/sky-in-2165-4-k-30-fps",
+    "language": "en",
+    "durationSeconds": 5508,
+    "sources": [
+      {
+        "url": "https://archive.org/download/sky-in-2165-4-k-30-fps/SkyIn2165%284K%20-%2030FPS%29.mp4",
+        "label": "Internet Archive · MP4 · 4K 重制版",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "width": 3840,
+        "height": 2160,
+        "bytes": 45277521711,
+        "durationSeconds": 5508,
+        "fps": 30,
+        "bitrateBps": 65762559
+      },
+      {
+        "url": "https://archive.org/download/sky-in-2165-2020/SKY%20IN%202165%20%282020%29.ia.mp4",
+        "label": "Internet Archive · MP4 · 1080p 原版",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "width": 1920,
+        "height": 1080,
+        "bytes": 5012862866,
+        "durationSeconds": 5508,
+        "fps": 24,
+        "bitrateBps": 7280847
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "recent:ia-little-black-submarines",
+    "title": "黑色小潜艇",
+    "originalTitle": "Little Black Submarines",
+    "director": "Jordan Ros",
+    "year": 2024,
+    "website": "https://archive.org/details/little-black-submarines-complete-feature-film",
+    "region": "美国",
+    "genres": [
+      "悬疑",
+      "冒险"
+    ],
+    "poster": "https://archive.org/services/img/little-black-submarines-complete-feature-film",
+    "description": "父亲去世后，格洛丽亚沿着他留下的线索追查五十万美元的下落。很快她发现，还有人在追这笔钱。",
+    "credit": "Doomed Productions、RC Films、922 Films · 制作方提供档案馆观看入口 https://www.youtube.com/watch?v=u5k83_eHdYQ · Internet Archive https://archive.org/details/little-black-submarines-complete-feature-film",
+    "language": "en",
+    "durationSeconds": 7333,
+    "sources": [
+      {
+        "url": "https://archive.org/download/little-black-submarines-complete-feature-film/Timeline%2007.19.24.m4v",
+        "label": "Internet Archive · M4V",
+        "codec": "H.265",
+        "audioCodec": "AAC",
+        "width": 3840,
+        "height": 2160,
+        "bytes": 16415500635,
+        "durationSeconds": 7333,
+        "fps": 23.98,
+        "bitrateBps": 17908633,
+        "bitDepth": 10
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "recent:ia-project-iceberg",
+    "title": "冰山计划：人类的终结",
+    "originalTitle": "Project Iceberg: The End of Humanity",
+    "director": "snvlpkinq",
+    "year": 2025,
+    "website": "https://archive.org/details/project-iceberg-the-end-of-humanity-gmod-machinima_6gb",
+    "region": "俄语作品",
+    "genres": [
+      "动画",
+      "科幻",
+      "动作"
+    ],
+    "poster": "https://archive.org/services/img/project-iceberg-the-end-of-humanity-gmod-machinima_6gb",
+    "description": "一批看上几秒就会致命的录像带在旧货摊重现。灾情最重的城市派出特工，试图重建这套节目的原貌。俄语配音，文件内含简中、英文等五轨 ASS 字幕。",
+    "credit": "DISFULVERSExSHINGA · 使用 Garry’s Mod 和 Blender 制作的动画长片，创作团队另有公开放映版 https://youtu.be/9UQVaPvFJr0 · Internet Archive https://archive.org/details/project-iceberg-the-end-of-humanity-gmod-machinima_6gb",
+    "language": "ru",
+    "durationSeconds": 4162,
+    "sources": [
+      {
+        "url": "https://archive.org/download/project-iceberg-the-end-of-humanity-gmod-machinima_6gb/Project%20Iceberg%20-%20The%20end%20of%20Humanity%20Web%20Release%206gb%20H.265%2010bit%201440p%20AAC%20Ru%20Audio%20%28english%2C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%2C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%2C%20%ED%95%9C%EA%B5%AD%EC%96%B4%2C%20espa%C3%B1ol%20sub%29.mkv",
+        "label": "Internet Archive · MKV",
+        "codec": "H.265",
+        "audioCodec": "AAC",
+        "width": 2560,
+        "height": 1440,
+        "bytes": 6345280936,
+        "durationSeconds": 4162,
+        "fps": 23.98,
+        "bitrateBps": 12196600,
+        "bitDepth": 10
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "recent:ia-duality",
+    "title": "双重身份",
+    "originalTitle": "DUALITY",
+    "director": "IMU Film Society",
+    "year": 2022,
+    "website": "https://archive.org/details/duality_final-cut",
+    "region": "马来西亚",
+    "genres": [
+      "动作",
+      "剧情"
+    ],
+    "poster": "https://archive.org/services/img/duality_final-cut",
+    "description": "伊森既是医学生，也是杀手。当他卷入情报机构之间的阴谋，校园生活和秘密任务开始彼此牵连。马来西亚国际医药大学电影社以手机完成拍摄。",
+    "credit": "IMU Film Society · 2021 至 2022 年学生作品，英文字幕来自同一条目。Internet Archive https://archive.org/details/duality_final-cut",
+    "language": "en",
+    "durationSeconds": 10307,
+    "sources": [
+      {
+        "url": "https://archive.org/download/duality_final-cut/FINAL%20CUT.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "width": 3840,
+        "height": 2160,
+        "bytes": 59809962134,
+        "durationSeconds": 10307,
+        "fps": 23.98,
+        "bitrateBps": 46422790
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://archive.org/download/duality_final-cut/FINAL%20CUT.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "recent:ia-le-geant",
+    "title": "巨人照镜，空无一物",
+    "originalTitle": "Le Géant se regarde dans le Miroir et ne vit rien",
+    "director": "Clément Grimm、Antoine Poudret",
+    "year": 2024,
+    "website": "https://archive.org/details/le-geant-se-regarde-dans-le-miroir-et-ne-vit-rien",
+    "region": "瑞士",
+    "genres": [
+      "悬疑",
+      "奇幻",
+      "实验"
+    ],
+    "poster": "https://archive.org/services/img/le-geant-se-regarde-dans-le-miroir-et-ne-vit-rien",
+    "description": "一位画家正处在创作的紧要关头。失窃的画作、零碎的谈话和陌生访客不断出现，画中的景象逐渐闯入现实。",
+    "credit": "© 2024 Clément Grimm & Antoine Poudret · 保留所有权利，创作者在档案条目明确允许免费个人观看。Internet Archive https://archive.org/details/le-geant-se-regarde-dans-le-miroir-et-ne-vit-rien",
+    "language": "fr",
+    "durationSeconds": 4656,
+    "sources": [
+      {
+        "url": "https://archive.org/download/le-geant-se-regarde-dans-le-miroir-et-ne-vit-rien/Le%20GEANT%20-%204K%20-%20VOSTEN%20FiNAL%20v2.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "width": 3840,
+        "height": 2160,
+        "bytes": 26645667862,
+        "durationSeconds": 4656,
+        "fps": 59.94,
+        "bitrateBps": 45782934
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "recent:ia-never-hike-alone-2",
+    "title": "切勿独自徒步 2",
+    "originalTitle": "Never Hike Alone 2",
+    "director": "Vincente DiSanti",
+    "year": 2023,
+    "website": "https://archive.org/details/never-hike-alone-2-a-friday-the-13th-fan-film-en-sub-embedded",
+    "region": "美国",
+    "genres": [
+      "恐怖",
+      "惊悚"
+    ],
+    "poster": "https://archive.org/services/img/never-hike-alone-2-a-friday-the-13th-fan-film-en-sub-embedded",
+    "description": "水晶湖附近接连发生失踪事件。一名受伤的徒步者被送到医院，唤醒了当地人想要忘却的记忆。《十三号星期五》影迷独立创作的非官方长片。",
+    "credit": "Womp Stomp Films · 影迷电影，制作方公开的 2023 年正片 https://www.youtube.com/watch?v=ck8YlthYIzI · Internet Archive 英文字幕版 https://archive.org/details/never-hike-alone-2-a-friday-the-13th-fan-film-en-sub-embedded",
+    "language": "en",
+    "durationSeconds": 4378,
+    "sources": [
+      {
+        "url": "https://archive.org/download/never-hike-alone-2-a-friday-the-13th-fan-film-en-sub-embedded/Never%20Hike%20Alone%202%EF%BC%9A%20A%20Friday%20the%2013th%20Fan%20Film%20%28en%20sub%20embedded%29.webm",
+        "label": "Internet Archive · WEBM",
+        "codec": "VP9",
+        "audioCodec": "Opus",
+        "width": 3840,
+        "height": 1608,
+        "bytes": 2756968451,
+        "durationSeconds": 4378,
+        "fps": 23.98,
+        "bitrateBps": 5037859
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://archive.org/download/never-hike-alone-2-a-friday-the-13th-fan-film-en-sub-embedded/Never%20Hike%20Alone%202%EF%BC%9A%20A%20Friday%20the%2013th%20Fan%20Film%20%28en%20sub%20seperate%20file%29.vtt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "recent:ia-a-spy-movie",
+    "title": "一部间谍电影",
+    "originalTitle": "A Spy Movie",
+    "director": "Stephanie Koenig",
+    "year": 2021,
+    "website": "https://archive.org/details/a-spy-movie",
+    "region": "美国",
+    "genres": [
+      "喜剧",
+      "动作"
+    ],
+    "poster": "https://archive.org/services/img/a-spy-movie",
+    "description": "北极任务搞砸后，一群间谍不得不再次联手。他们的对手是国际杀手伊芙琳娜，偏偏她手下的犯罪集团也不太靠谱。",
+    "credit": "Stephanie Koenig · 主创公开放映的正片 https://www.youtube.com/watch?v=YziovxOn6kE · Internet Archive 英文字幕版 https://archive.org/details/a-spy-movie",
+    "language": "en",
+    "durationSeconds": 4991,
+    "sources": [
+      {
+        "url": "https://archive.org/download/a-spy-movie/A%20Spy%20Movie%20-%20FULL%20MOVIE.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "VP9",
+        "audioCodec": "AAC",
+        "width": 3840,
+        "height": 2160,
+        "bytes": 6297143667,
+        "durationSeconds": 4991,
+        "fps": 23.98,
+        "bitrateBps": 10093598
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://archive.org/download/a-spy-movie/A%20Spy%20Movie%20-%20FULL%20MOVIE.en.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "recent:ia-the-mountain",
+    "title": "山巅追凶",
+    "originalTitle": "The Mountain",
+    "director": "James Ito",
+    "year": 2023,
+    "website": "https://archive.org/details/the-mountain_202401",
+    "region": "英语作品",
+    "genres": [
+      "科幻",
+      "动作"
+    ],
+    "poster": "https://archive.org/services/img/the-mountain_202401",
+    "description": "米娜率领一队曼达洛人攀上高山，追捕两名涉嫌谋杀的同族成员。James Ito 执导的《星球大战》非官方影迷电影。",
+    "credit": "James Ito · 影迷独立创作，导演公开放映版 https://www.youtube.com/watch?v=FZYfdCwzHx0 · Internet Archive https://archive.org/details/the-mountain_202401",
+    "language": "en",
+    "durationSeconds": 3921,
+    "sources": [
+      {
+        "url": "https://archive.org/download/the-mountain_202401/The%20Mountain.webm",
+        "label": "Internet Archive · WebM",
+        "codec": "VP9",
+        "audioCodec": "Opus",
+        "width": 2560,
+        "height": 1440,
+        "bytes": 2222719875,
+        "durationSeconds": 3921,
+        "fps": 24,
+        "bitrateBps": 4535006
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "recent:ia-spider-man-lotus",
+    "title": "蜘蛛侠：逝去之莲",
+    "originalTitle": "Spider-Man: Lotus",
+    "director": "Gavin J. Konop",
+    "year": 2023,
+    "website": "https://archive.org/details/youtube-mBrUx6M6R7U",
+    "region": "美国",
+    "genres": [
+      "动作",
+      "剧情"
+    ],
+    "poster": "https://archive.org/services/img/youtube-mBrUx6M6R7U",
+    "description": "彼得没能救下挚爱，一直无法原谅自己。一个身患绝症的孩子希望见蜘蛛侠一面，他必须决定能否再次戴上面罩。影迷自筹的非官方长片。",
+    "credit": "Gavin J. Konop · 非营利影迷作品，导演公开的正片 https://www.youtube.com/watch?v=mBrUx6M6R7U · Internet Archive 归档版 https://archive.org/details/youtube-mBrUx6M6R7U",
+    "language": "en",
+    "durationSeconds": 7200,
+    "sources": [
+      {
+        "url": "https://archive.org/download/youtube-mBrUx6M6R7U/mBrUx6M6R7U.webm",
+        "label": "Internet Archive · WebM",
+        "codec": "AV1",
+        "audioCodec": "Opus",
+        "width": 3840,
+        "height": 1518,
+        "bytes": 1831348010,
+        "durationSeconds": 7200,
+        "fps": 24,
+        "bitrateBps": 2034831
+      }
+    ],
+    "subtitles": []
+  },
+  {
+    "id": "recent:ia-emesis-blue",
+    "title": "蓝色呕吐物",
+    "originalTitle": "Emesis Blue",
+    "director": "Chad Payne",
+    "year": 2023,
+    "website": "https://archive.org/details/youtube-V0ODG8bFme0",
+    "region": "澳大利亚",
+    "genres": [
+      "动画",
+      "恐怖",
+      "悬疑"
+    ],
+    "poster": "https://archive.org/services/img/youtube-V0ODG8bFme0",
+    "description": "成人向心理恐怖动画，含强烈闪光和血腥画面。1968 年万圣夜，一名公司高管离奇失踪。私家侦探和退伍军人结伴寻人，逐渐察觉目标人物比想象中更危险。《军团要塞 2》影迷制作的非官方长片。",
+    "credit": "Fortress Films · 影迷作品，工作室公开的正片 https://www.youtube.com/watch?v=V0ODG8bFme0 · Internet Archive 归档版 https://archive.org/details/youtube-V0ODG8bFme0",
+    "language": "en",
+    "durationSeconds": 6514,
+    "sources": [
+      {
+        "url": "https://archive.org/download/youtube-V0ODG8bFme0/EMESIS%20BLUE%20%5BSFM%5D%20%282160p_24fps_AV1-128kbit_AAC%29.mp4",
+        "label": "Internet Archive · MP4",
+        "codec": "AV1",
+        "audioCodec": "AAC",
+        "width": 3840,
+        "height": 2160,
+        "bytes": 3777015949,
+        "durationSeconds": 6514,
+        "fps": 24,
+        "bitrateBps": 4638644
+      }
+    ],
+    "subtitles": [
+      {
+        "language": "en",
+        "label": "English · ASR",
+        "url": "https://archive.org/download/youtube-V0ODG8bFme0/EMESIS%20BLUE%20%5BSFM%5D%20%282160p_24fps_AV1-128kbit_AAC%29.English.srt"
+      }
+    ]
+  }
+]

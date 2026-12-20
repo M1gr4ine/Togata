@@ -1,0 +1,380 @@
+[
+  {
+    "id": "doc:planetary-defenders",
+    "title": "行星防御者",
+    "originalTitle": "Planetary Defenders (NASA+ Original)",
+    "year": 2025,
+    "website": "https://images.nasa.gov/details/Planetary%20Defenders%20Full%20Documentary",
+    "region": "美国",
+    "genres": [
+      "纪录片"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/Planetary%20Defenders%20Full%20Documentary/Planetary%20Defenders%20Full%20Documentary~medium_2.jpg",
+    "description": "一颗小行星如果正向地球飞来，人类能提前多久发现它？跟随搜寻、跟踪和尝试改变小行星轨道的团队，看一次预警如何走向行动。",
+    "credit": "NASA Image and Video Library · LaRC · Planetary Defenders (NASA+ Original) · https://images.nasa.gov/details/Planetary%20Defenders%20Full%20Documentary",
+    "language": "en",
+    "durationSeconds": 4503,
+    "sources": [
+      {
+        "width": 3840,
+        "height": 2160,
+        "durationSeconds": 4503,
+        "bytes": 44372978443,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 29.97,
+        "url": "https://images-assets.nasa.gov/video/Planetary%20Defenders%20Full%20Documentary/Planetary%20Defenders%20Full%20Documentary~orig.mp4",
+        "label": "NASA · 4K"
+      },
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 4503,
+        "bytes": 2864874742,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 30.0,
+        "url": "https://images-assets.nasa.gov/video/Planetary%20Defenders%20Full%20Documentary/Planetary%20Defenders%20Full%20Documentary~large.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/Planetary%20Defenders%20Full%20Documentary/Planetary%20Defenders%20Full%20Documentary.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:extreme-weather",
+    "title": "极端天气的踪迹",
+    "originalTitle": "NASA Science Live: Climate Edition - Extreme Weather [Episode 57]",
+    "year": 2024,
+    "website": "https://images.nasa.gov/details/GSFC_NSL_ExtremeWeather_Ep57",
+    "region": "美国",
+    "genres": [
+      "纪录片",
+      "科普"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/GSFC_NSL_ExtremeWeather_Ep57/GSFC_NSL_ExtremeWeather_Ep57~medium_2.jpg",
+    "description": "NASA Science Live 科普节目。从洪水、干旱到山火和飓风，NASA 研究人员结合观测资料，解释气候变化如何影响极端天气的强度。",
+    "credit": "NASA Image and Video Library · GSFC · NASA Science Live: Climate Edition - Extreme Weather [Episode 57] · https://images.nasa.gov/details/GSFC_NSL_ExtremeWeather_Ep57",
+    "language": "en",
+    "durationSeconds": 3499,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 3499,
+        "bytes": 2545451319,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 29.97,
+        "url": "https://images-assets.nasa.gov/video/GSFC_NSL_ExtremeWeather_Ep57/GSFC_NSL_ExtremeWeather_Ep57~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/GSFC_NSL_ExtremeWeather_Ep57/GSFC_NSL_ExtremeWeather_Ep57.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:on-ice",
+    "title": "给冰层量身高",
+    "originalTitle": "NASA Science Live: On Ice [Episode 16]",
+    "year": 2020,
+    "website": "https://images.nasa.gov/details/GSFC_202000512_NSL_Ep16",
+    "region": "美国",
+    "genres": [
+      "纪录片",
+      "科普"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/GSFC_202000512_NSL_Ep16/GSFC_202000512_NSL_Ep16~medium_2.jpg",
+    "description": "NASA Science Live 科普节目。从 ICESat-2 发出的激光脉冲出发，科学家讲解怎样测出冰层高度的细微变化，以及极地融冰与低纬度海岸的联系。",
+    "credit": "NASA Image and Video Library · GSFC · NASA Science Live: On Ice [Episode 16] · https://images.nasa.gov/details/GSFC_202000512_NSL_Ep16",
+    "language": "en",
+    "durationSeconds": 1753,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 1753,
+        "bytes": 3572061927,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 29.97,
+        "url": "https://images-assets.nasa.gov/video/GSFC_202000512_NSL_Ep16/GSFC_202000512_NSL_Ep16~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/GSFC_202000512_NSL_Ep16/GSFC_202000512_NSL_Ep16.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:aurora",
+    "title": "极光背后的电流",
+    "originalTitle": "NASA Science Live: Aurora Glow, Electric Flow & the EZIE Mission [Episode #63]",
+    "year": 2025,
+    "website": "https://images.nasa.gov/details/20250324_NSL_EZIE",
+    "region": "美国",
+    "genres": [
+      "纪录片",
+      "科普"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/20250324_NSL_EZIE/20250324_NSL_EZIE~medium_2.jpg",
+    "description": "NASA Science Live 科普节目。绚丽极光出现时，高空还有肉眼看不见的强电流。研究人员介绍三颗 EZIE 卫星怎样协力追踪这些电流。",
+    "credit": "NASA Image and Video Library · GSFC · NASA Science Live: Aurora Glow, Electric Flow & the EZIE Mission [Episode #63] · https://images.nasa.gov/details/20250324_NSL_EZIE",
+    "language": "en",
+    "durationSeconds": 3387,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 3387,
+        "bytes": 2455872404,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 29.97,
+        "url": "https://images-assets.nasa.gov/video/20250324_NSL_EZIE/20250324_NSL_EZIE~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/20250324_NSL_EZIE/20250324_NSL_EZIE.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:eclipse",
+    "title": "日全食穿过澳大利亚",
+    "originalTitle": "NASA Science Live: Watch a Total Solar Eclipse in Australia [Episode 46]",
+    "year": 2023,
+    "website": "https://images.nasa.gov/details/GSFC_2023_04_19_NSL_Ep46",
+    "region": "美国",
+    "genres": [
+      "纪录片",
+      "科普"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/GSFC_2023_04_19_NSL_Ep46/GSFC_2023_04_19_NSL_Ep46~medium_2.jpg",
+    "description": "NASA Science Live 科普节目。跟着望远镜画面观看 2023 年 4 月的日全食。月影越过澳大利亚，日冕在天空短暂显现。",
+    "credit": "NASA Image and Video Library · GSFC · NASA Science Live: Watch a Total Solar Eclipse in Australia [Episode 46] · https://images.nasa.gov/details/GSFC_2023_04_19_NSL_Ep46",
+    "language": "en",
+    "durationSeconds": 4238,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 4238,
+        "bytes": 8238883669,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 29.97,
+        "url": "https://images-assets.nasa.gov/video/GSFC_2023_04_19_NSL_Ep46/GSFC_2023_04_19_NSL_Ep46~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/GSFC_2023_04_19_NSL_Ep46/GSFC_2023_04_19_NSL_Ep46.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:rising-heat",
+    "title": "升温中的地球",
+    "originalTitle": "NASA Science Live: Climate Edition - Rising Heat [Episode 56]",
+    "year": 2024,
+    "website": "https://images.nasa.gov/details/GSFC_20240628_NSL_Climate",
+    "region": "美国",
+    "genres": [
+      "纪录片",
+      "科普"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/GSFC_20240628_NSL_Climate/GSFC_20240628_NSL_Climate~medium_2.jpg",
+    "description": "NASA Science Live 科普节目。当热浪更频繁地到来，农田和海洋会发生什么变化？科学家从观测数据讲起，追踪高温怎样影响相互关联的自然系统。",
+    "credit": "NASA Image and Video Library · GSFC · NASA Science Live: Climate Edition - Rising Heat [Episode 56] · https://images.nasa.gov/details/GSFC_20240628_NSL_Climate",
+    "language": "en",
+    "durationSeconds": 3264,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 3264,
+        "bytes": 2374651683,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 29.97,
+        "url": "https://images-assets.nasa.gov/video/GSFC_20240628_NSL_Climate/GSFC_20240628_NSL_Climate~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/GSFC_20240628_NSL_Climate/GSFC_20240628_NSL_Climate.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:europa",
+    "title": "木卫二的冰下海洋",
+    "originalTitle": "NASA Science Live: Could Jupiter's Moon Europa Support Life? | Europa Clipper Mission to Investigate [Episode 58]",
+    "year": 2024,
+    "website": "https://images.nasa.gov/details/GSFC_NSL_EuropaClipper_EP58",
+    "region": "美国",
+    "genres": [
+      "纪录片",
+      "科普"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/GSFC_NSL_EuropaClipper_EP58/GSFC_NSL_EuropaClipper_EP58~medium_2.jpg",
+    "description": "NASA Science Live 科普节目。冰壳下的海洋是否适合生命存在？任务团队介绍欧罗巴快船探测器将如何寻找线索，揭开这颗冰卫星的内部结构。",
+    "credit": "NASA Image and Video Library · GSFC · NASA Science Live: Could Jupiter's Moon Europa Support Life? | Europa Clipper Mission to Investigate [Episode 58] · https://images.nasa.gov/details/GSFC_NSL_EuropaClipper_EP58",
+    "language": "en",
+    "durationSeconds": 3619,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 3619,
+        "bytes": 2648134144,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 29.97,
+        "url": "https://images-assets.nasa.gov/video/GSFC_NSL_EuropaClipper_EP58/GSFC_NSL_EuropaClipper_EP58~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/GSFC_NSL_EuropaClipper_EP58/GSFC_NSL_EuropaClipper_EP58.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:parker",
+    "title": "飞向太阳的帕克号",
+    "originalTitle": "NASA Science Live: Parker Solar Probe Nears Historic Close Encounter with the Sun [Episode 61]",
+    "year": 2024,
+    "website": "https://images.nasa.gov/details/GSFC_NSL_Parker_Solar_Probe_Ep61",
+    "region": "美国",
+    "genres": [
+      "纪录片",
+      "科普"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/GSFC_NSL_Parker_Solar_Probe_Ep61/GSFC_NSL_Parker_Solar_Probe_Ep61~medium_2.jpg",
+    "description": "NASA Science Live 科普节目。帕克太阳探测器逼近太阳之际，任务团队回顾这艘高速飞行器如何穿越日冕、采集数据，研究太阳风的起源。",
+    "credit": "NASA Image and Video Library · GSFC · NASA Science Live: Parker Solar Probe Nears Historic Close Encounter with the Sun [Episode 61] · https://images.nasa.gov/details/GSFC_NSL_Parker_Solar_Probe_Ep61",
+    "language": "en",
+    "durationSeconds": 3641,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 3641,
+        "bytes": 2645111411,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 29.97,
+        "url": "https://images-assets.nasa.gov/video/GSFC_NSL_Parker_Solar_Probe_Ep61/GSFC_NSL_Parker_Solar_Probe_Ep61~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/GSFC_NSL_Parker_Solar_Probe_Ep61/GSFC_NSL_Parker_Solar_Probe_Ep61.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:color-of-space",
+    "title": "太空的颜色",
+    "originalTitle": "The Color of Space: A NASA Documentary Showcasing the Stories of Black Astronauts",
+    "year": 2022,
+    "website": "https://images.nasa.gov/details/NHQ_2022_0619_The%20Color%20of%20Space%20%20Stories%20of%20Inspiration%20from%20Black%20NASA%20Astronauts",
+    "region": "美国",
+    "genres": [
+      "纪录片"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/NHQ_2022_0619_The%20Color%20of%20Space%20%20Stories%20of%20Inspiration%20from%20Black%20NASA%20Astronauts/NHQ_2022_0619_The%20Color%20of%20Space%20%20Stories%20of%20Inspiration%20from%20Black%20NASA%20Astronauts~medium_2.jpg",
+    "description": "七名美国黑人宇航员讲述自己如何一步步走进航天员队伍，也谈到家人、前辈和改变他们人生的飞行经历。",
+    "credit": "NASA Image and Video Library · HQ · The Color of Space: A NASA Documentary Showcasing the Stories of Black Astronauts · https://images.nasa.gov/details/NHQ_2022_0619_The%20Color%20of%20Space%20%20Stories%20of%20Inspiration%20from%20Black%20NASA%20Astronauts",
+    "language": "en",
+    "durationSeconds": 3004,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 3004,
+        "bytes": 10614593209,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 23.976,
+        "url": "https://images-assets.nasa.gov/video/NHQ_2022_0619_The%20Color%20of%20Space%20%20Stories%20of%20Inspiration%20from%20Black%20NASA%20Astronauts/NHQ_2022_0619_The%20Color%20of%20Space%20%20Stories%20of%20Inspiration%20from%20Black%20NASA%20Astronauts~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/NHQ_2022_0619_The%20Color%20of%20Space%20%20Stories%20of%20Inspiration%20from%20Black%20NASA%20Astronauts/NHQ_2022_0619_The%20Color%20of%20Space%20%20Stories%20of%20Inspiration%20from%20Black%20NASA%20Astronauts.srt",
+        "language": "en"
+      }
+    ]
+  },
+  {
+    "id": "doc:x15",
+    "title": "X-15 飞向太空边缘",
+    "originalTitle": "X-15 Documentary",
+    "year": 2021,
+    "website": "https://images.nasa.gov/details/NDTV001077-X-15_Documentary_Revised",
+    "region": "美国",
+    "genres": [
+      "纪录片"
+    ],
+    "poster": "https://images-assets.nasa.gov/video/NDTV001077-X-15_Documentary_Revised/NDTV001077-X-15_Documentary_Revised~medium_2.jpg",
+    "description": "从 B-52 载机升空到研究机返回地面，早期试飞影像串起 X-15 在高空飞行、地面指挥和伴飞追踪中的关键环节。",
+    "credit": "NASA Image and Video Library · AFRC · X-15 Documentary · https://images.nasa.gov/details/NDTV001077-X-15_Documentary_Revised",
+    "language": "en",
+    "durationSeconds": 1884,
+    "sources": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "durationSeconds": 1884,
+        "bytes": 4751423929,
+        "codec": "H.264",
+        "audioCodec": "AAC",
+        "fps": 23.976,
+        "url": "https://images-assets.nasa.gov/video/NDTV001077-X-15_Documentary_Revised/NDTV001077-X-15_Documentary_Revised~orig.mp4",
+        "label": "NASA · 1080p"
+      }
+    ],
+    "subtitles": [
+      {
+        "label": "English CC",
+        "url": "https://images-assets.nasa.gov/video/NDTV001077-X-15_Documentary_Revised/NDTV001077-X-15_Documentary_Revised.srt",
+        "language": "en"
+      }
+    ]
+  }
+]

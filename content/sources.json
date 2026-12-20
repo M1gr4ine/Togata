@@ -1,10 +1,12 @@
 [
   {
     "name": "非凡资源",
+    "recommended": true,
     "url": "https://api.ffzyapi.com/api.php/provide/vod"
   },
   {
     "name": "魔都资源",
+    "recommended": true,
     "url": "https://www.mdzyapi.com/api.php/provide/vod"
   },
   {
@@ -29,17 +31,26 @@
   },
   {
     "name": "索尼资源",
+    "recommended": true,
     "url": "https://suoniapi.com/api.php/provide/vod",
     "indexCategory": "4K电影"
   },
   {
     "name": "闪电资源",
+    "recommended": true,
     "url": "https://caiji.shandianzy.vip/api.php/provide/vod",
     "indexCategory": "4K电影"
   },
   {
     "name": "鸭鸭资源",
+    "recommended": true,
     "url": "https://cj.yayazy.net/api.php/provide/vod",
     "indexCategory": "4K电影"
+  },
+  {
+    "name": "芒果资源",
+    "recommended": true,
+    "url": "https://caiji.mgzyapi.com/api.php/provide/vod",
+    "featureOnly": true
   }
 ]
