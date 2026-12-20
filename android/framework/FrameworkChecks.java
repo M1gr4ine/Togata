@@ -38,7 +38,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.10.0",pkg.versionName);assertEquals(16,pkg.versionCode);
+        assertEquals("1.10.1",pkg.versionName);assertEquals(17,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));

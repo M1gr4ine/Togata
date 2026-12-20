@@ -98,7 +98,7 @@ final class BtPage {
     }
     private static void confirm(MainActivity a,BtCatalog.Entry film,String link){
         Sheet confirm=new Sheet(a,film.title);
-        confirm.body("BT 客户端可能向其他节点公开 IP、上传分片并占用流量。请仅使用有权使用的资源。站点标称画质，尚未核验。");
+        confirm.body("BT 客户端可能向其他节点公开 IP、上传分片并占用流量。请仅使用有权分享的资源。Android 端只传递磁力链接，无法扫描外部客户端接收的文件。请先检查文件清单，勿打开可执行附件。");
         confirm.row("交给 BT 客户端","",()->{
             try{a.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(link)));}
             catch(ActivityNotFoundException e){a.notice("未找到 BT 客户端，可复制磁力链接");confirm(a,film,link);}
