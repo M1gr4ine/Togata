@@ -63,8 +63,17 @@ final class Discovery {
             try{feeds=new JSONArray(a.asset("comments.json"));}catch(JSONException invalid){feeds=new JSONArray();}
             JSONArray loadedFeeds=feeds;
             JSONArray records=a.optionalArray("stations/quality.json");
+            JSONArray verified=a.optionalArray("stations/bt-verified.json");
+            List<BtCatalog.Entry> btListings=verified.length()==0?Collections.emptyList():
+                BtCatalog.expanded(a.optionalArray("stations/bt-features.json"),
+                    BtCatalog.read(a.optionalArray("stations/bt-russia.json"),a.optionalArray("stations/bt-international.json"),
+                        a.optionalArray("stations/bt-qhd.json"),a.optionalArray("stations/bt-upgrades.json")));
+            BtVerified btData=new BtVerified(verified,System.currentTimeMillis(),btListings);
             a.ui.post(()->{
                 if(a.isDestroyed())return;
+                a.btVerified=btData;
+                List<Film> known=new ArrayList<>(a.catalog);known.addAll(selected.values());
+                a.catalog.addAll(a.btVerified.addCards(known));
                 feedData=loadedFeeds;loadingTitles=false;curated.map=selected;featured.addAll(selected.values());
                 snapshots=records;measurements.load(records,a.selectedBuiltins,curated.map);updateGrades();
                 rebuildShelves();
@@ -74,7 +83,8 @@ final class Discovery {
     }
     boolean enabled(){return a.library.prefs.getBoolean("sourcesChosen",false)&&a.providers.length()>0;}
     boolean browse(Film f){
-        return f.longEnough()&&(a.library.visible(f)||measurements.size(f,a.library.quality())!=null);
+        return f.longEnough()&&(a.library.visible(f)||measurements.size(f,a.library.quality())!=null||
+            a.library.fixedQuality()&&!a.btVerified.forFilm(f,a.library.quality()).isEmpty());
     }
     void resetMeasurements(){
         cancelSamples();
@@ -85,7 +95,8 @@ final class Discovery {
         if(measurements.record(f,System.currentTimeMillis()))updateGrades();
     }
     private void updateGrades(){
-        byQuality.clear();byQuality.putAll(measurements.shelves(a.catalog));
+        List<Film> candidates=new ArrayList<>(a.catalog);candidates.addAll(featured);
+        byQuality.clear();byQuality.putAll(a.btVerified.shelves(measurements.shelves(a.catalog),candidates));
         if(counts!=null)for(Quality q:Quality.FILTERS)counts.get(q).setText(byQuality.get(q).size()+" 部");
         if(a.tab==4&&locked!=null&&a.library.fixedQuality()&&grid!=null){
             fillLocked();
@@ -417,6 +428,10 @@ final class Discovery {
                 String size=((MainActivity)a).discovery.measurements.size(f,grade);
                 if(size!=null)details=Film.join(size,"实测 · 播放前复查");
             }
+            if(a instanceof MainActivity){
+                List<BtVerified.Record> bt=((MainActivity)a).btVerified.forFilm(f,grade);
+                if(!bt.isEmpty())details=Film.join(details,bt.get(0).width+"×"+bt.get(0).height+" · BT 外部客户端");
+            }
             ((TextView)row.getChildAt(0)).setText(title);
             ((TextView)row.getChildAt(1)).setText(details);
             row.setContentDescription(Film.join(title,details,
@@ -426,11 +441,19 @@ final class Discovery {
     }
     private void filters(Page page){
         Sheet sheet=new Sheet(a,"筛选电影");
-        sheet.row("BT 大片","站点标称 4K / 2K",()->BtPage.show(a,""));
         addQualityRows(sheet);a.rule(sheet.content,20);
+        sheet.row("影片片单","",()->shelfFilters(page));
+        sheet.row("地区、年代和类型","",()->detailFilters(page));
+        sheet.show();
+    }
+    private void shelfFilters(Page page){
+        Sheet sheet=new Sheet(a,"影片片单");
         for(Shelf shelf:Shelf.values())
             sheet.row(shelf.title,shelves==null?"":shelf.films(shelves).stream().filter(a.library::visible).count()+" 部",()->shelf(shelf));
-        a.rule(sheet.content,20);
+        sheet.show();
+    }
+    private void detailFilters(Page page){
+        Sheet sheet=new Sheet(a,"地区、年代和类型");
         sheet.row("地区",region.isEmpty()?"全部":region,()->choose(page,true));
         sheet.row("年代",decade.isEmpty()?"全部":decade,()->choose(page,false));
         if(page==locked||genre.equals("片源目录"))sheet.row("类型",tag.isEmpty()?"全部":tag,()->chooseTag(page));

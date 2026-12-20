@@ -88,8 +88,15 @@ final class BtCatalog {
     }
     static String parse(Entry entry,String body)throws IOException{return parse(entry,body,entry.quality);}
     static String parse(Entry entry,String body,String grade)throws IOException{
+        return parse(entry,body,grade,null);
+    }
+    static String parse(Entry entry,String body,String grade,BtVerified.Record record)throws IOException{
         if(!entry.has(grade))throw new IOException("当前站点没有所选版本");
         if(!entry.valid())throw new IOException("不支持的来源");
+        if(record!=null && (!record.source.provider.equals(entry.provider) ||
+            !record.source.url.equals(entry.url) || record.source.year!=entry.year ||
+            !record.grade.equals(grade) || !entry.imdb.isEmpty()&&!record.source.imdb.equals(entry.imdb)))
+            throw new IOException("来源或影片不匹配");
         if(entry.provider.equals("Rutor")){
             Matcher section=Pattern.compile("(?is)<div\\b[^>]*\\bid\\s*=\\s*['\"]download['\"][^>]*>(.*?)</div\\s*>").matcher(body);
             if(!section.find())throw new IOException("站点主下载区不存在");
@@ -137,6 +144,10 @@ final class BtCatalog {
                 for(int j=0;j<torrents.length();j++){
                     JSONObject t=torrents.optJSONObject(j);
                     if(t==null||!t.optString("quality").equals(grade)||!t.optString("hash").matches("(?i)[a-f0-9]{40}"))continue;
+                    if(record!=null){
+                        try{record.verify(magnet(t.optString("hash"),entry.original+" "+entry.year));}
+                        catch(IOException mismatch){continue;}
+                    }
                     if(best==null||t.optInt("seeds")>best.optInt("seeds"))best=t;
                 }
             }

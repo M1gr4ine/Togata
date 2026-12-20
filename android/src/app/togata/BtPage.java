@@ -68,12 +68,30 @@ final class BtPage {
         });
     }
     private static void resolve(MainActivity a,BtCatalog.Entry e,String grade){
+        resolve(a,e,grade,null);
+    }
+    static void resolveVerified(MainActivity a,BtVerified.Record record){
+        if(!record.valid(System.currentTimeMillis())){a.notice("验证记录已过期，请重新核验");return;}
+        resolve(a,record.source,record.grade,record);
+    }
+    private static void resolve(MainActivity a,BtCatalog.Entry e,String grade,BtVerified.Record record){
         a.notice("正在读取 "+e.provider+" 的公开资源信息");
         a.searches.submit(()->{
             try{
-                Net.Reply reply=Net.get(e.request(),1024*1024,false);
-                String data=e.provider.equals("NNM-Club")?new String(reply.data,java.nio.charset.Charset.forName("windows-1251")):reply.text();
-                String link=BtCatalog.parse(e,data,grade);
+                BtCatalog.Entry route=e;
+                if(record!=null && e.provider.equals("NNM-Club")){
+                    for(BtCatalog.Entry candidate:BtCatalog.read(a.optionalArray("stations/bt-qhd.json")))
+                        if(candidate.url.equals(e.url) && candidate.provider.equals(e.provider) &&
+                            candidate.year==e.year && candidate.has(grade) &&
+                            (candidate.imdb.isEmpty()||candidate.imdb.equals(e.imdb))){route=candidate;break;}
+                }
+                Net.Reply reply=Net.get(route.request(),1024*1024,false);
+                String data=route.provider.equals("NNM-Club")?new String(reply.data,java.nio.charset.Charset.forName("windows-1251")):reply.text();
+                String link=BtCatalog.parse(route,data,grade,record);
+                if(record!=null){
+                    if(!record.valid(System.currentTimeMillis()))throw new java.io.IOException("验证记录已过期");
+                    record.verify(link);
+                }
                 a.ui.post(()->{if(!a.isDestroyed()&&a.foreground)confirm(a,e,link);});
             }catch(Exception error){a.ui.post(()->{if(!a.isDestroyed()&&a.foreground)a.notice("解析失败，请稍后重试或换来源");});}
         });

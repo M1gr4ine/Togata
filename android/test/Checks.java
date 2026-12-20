@@ -1144,5 +1144,58 @@ public final class Checks {
         ok(!new BtCatalog.Entry(new JSONObject().put("title","x").put("originalTitle","x").put("year",2024).put("quality","2160p").put("provider","Rutor").put("url","https://rutor.info.example.com/torrent/1/x")).valid());
         System.out.println("PASS BT index filtering, exact IMDb, magnet extraction and source restrictions");
     }
-    public static void main(String[] args)throws Exception{content=Paths.get(args[0]);unit();bt();if(Boolean.parseBoolean(args[1]))live();}
+    static void verifiedBt()throws Exception{
+        long now=System.currentTimeMillis();
+        String id="0123456789ABCDEF0123456789ABCDEF01234567";
+        byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.US_ASCII));
+        StringBuilder hash=new StringBuilder();for(byte b:digest)hash.append(String.format(Locale.ROOT,"%02x",b&255));
+        JSONObject row=new JSONObject().put("title","沙丘2").put("originalTitle","Dune: Part Two").put("year",2024)
+            .put("imdb","tt15239678").put("provider","YTS")
+            .put("url","https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt15239678&limit=5")
+            .put("quality","2160p").put("width",3840).put("height",1608).put("seconds",9960)
+            .put("checkedAt",java.time.Instant.ofEpochMilli(now-1000).toString()).put("fingerprint",hash.toString());
+        Film f=new Film(new JSONObject().put("id","feature:test").put("title","沙丘2")
+            .put("originalTitle","Dune: Part Two").put("year",2024).put("durationSeconds",9960)
+            .put("pending",true).put("sources",new JSONArray()));
+        List<BtCatalog.Entry> listings=Collections.singletonList(new BtCatalog.Entry(new JSONObject(row.toString()).put("durationSeconds",9960)));
+        BtVerified data=new BtVerified(new JSONArray().put(row),now,listings);
+        ok(data.records.size()==1 && data.forFilm(f,Quality.UHD).size()==1 && data.forFilm(f,Quality.HD).isEmpty());
+        ok(!data.records.get(0).matches(new Film(new JSONObject(f.data.toString()).put("year",2023))));
+        ok(!data.records.get(0).matches(new Film(new JSONObject(f.data.toString()).put("durationSeconds",4500))));
+        ok(data.addCards(Collections.singletonList(f)).isEmpty());
+        List<Film> cards=data.addCards(Collections.emptyList());ok(cards.size()==1);
+        Map<Quality,List<Film>> shelves=data.shelves(Quality.shelves(Collections.emptyList()),Arrays.asList(f,cards.get(0)));
+        ok(shelves.get(Quality.UHD).size()==1 && shelves.get(Quality.HD).isEmpty());
+        data.records.get(0).verify("magnet:?xt=urn:btih:"+id.toLowerCase(Locale.ROOT)+"&dn=x");
+        String response="{\"status\":\"ok\",\"data\":{\"movies\":[{\"imdb_code\":\"tt15239678\",\"year\":2024,\"runtime\":166,\"torrents\":["+
+            "{\"quality\":\"2160p\",\"hash\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"seeds\":100},"+
+            "{\"quality\":\"2160p\",\"hash\":\""+id+"\",\"seeds\":1}]}]}}";
+        ok(BtCatalog.parse(data.records.get(0).source,response,"2160p",data.records.get(0)).contains(id.toLowerCase(Locale.ROOT)));
+        BtCatalog.Entry other=new BtCatalog.Entry(new JSONObject(row.toString()).put("imdb","tt0000001")
+            .put("url","https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt0000001&limit=5")
+            .put("durationSeconds",9960));
+        boolean failed=false;try{BtCatalog.parse(other,response,"2160p",data.records.get(0));}catch(IOException expected){failed=true;}ok(failed);
+        failed=false;try{data.records.get(0).verify("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");}catch(IOException expected){failed=true;}ok(failed);
+        ok(new BtVerified(new JSONArray().put(new JSONObject(row.toString()).put("checkedAt",java.time.Instant.ofEpochMilli(now-30L*86400000).toString())),now,listings).records.isEmpty());
+        ok(new BtVerified(new JSONArray().put(new JSONObject(row.toString()).put("seconds",120)),now,listings).records.isEmpty());
+        ok(new BtVerified(new JSONArray().put(new JSONObject(row.toString()).put("seconds",36001)),now,listings).records.isEmpty());
+        ok(new BtVerified(new JSONArray().put(new JSONObject(row.toString()).put("width",1920).put("height",1080)),now,listings).records.isEmpty());
+        ok(new BtVerified(new JSONArray().put(new JSONObject(row.toString()).put("width",319)),now,listings).records.isEmpty());
+        ok(new BtVerified(new JSONArray().put(new JSONObject(row.toString()).put("height",8641)),now,listings).records.isEmpty());
+        ok(new BtVerified(new JSONArray().put(new JSONObject(row.toString()).put("fingerprint","garbage")),now,listings).records.isEmpty());
+        ok(new BtVerified(new JSONArray().put(new JSONObject(row.toString()).put("url","https://other.example/")),now,listings).records.isEmpty());
+        ok(new BtVerified(new JSONArray().put(row),now,Collections.emptyList()).records.isEmpty());
+        ok(new BtVerified(new JSONArray(),now,listings).shelves(Quality.shelves(Collections.emptyList()),Collections.singletonList(f)).get(Quality.UHD).isEmpty());
+        JSONObject ru=new JSONObject(row.toString()).put("title","测试影片").put("originalTitle","Test Film")
+            .put("imdb","").put("provider","Rutor").put("url","https://rutor.info/torrent/123/test-film")
+            .put("durationSeconds",9960);
+        List<BtCatalog.Entry> russian=Collections.singletonList(new BtCatalog.Entry(ru));
+        BtVerified rus=new BtVerified(new JSONArray().put(ru),now,russian);
+        ok(rus.records.size()==1 && rus.addCards(Collections.emptyList()).size()==1 &&
+            rus.addCards(Collections.emptyList()).get(0).id.startsWith("btverified:") &&
+            rus.addCards(Collections.emptyList()).get(0).id.equals(rus.addCards(Collections.emptyList()).get(0).id));
+        ok(new BtVerified(new JSONArray().put(new JSONObject(ru.toString()).put("imdb","tt15239678")),now,russian).records.isEmpty());
+        System.out.println("PASS verified BT dimensions, time, cut, source, fingerprint and shelves");
+    }
+    public static void main(String[] args)throws Exception{content=Paths.get(args[0]);unit();bt();verifiedBt();if(Boolean.parseBoolean(args[1]))live();}
 }

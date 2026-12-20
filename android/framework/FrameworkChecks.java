@@ -38,7 +38,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.9.0",pkg.versionName);assertEquals(15,pkg.versionCode);
+        assertEquals("1.10.0",pkg.versionName);assertEquals(16,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));
@@ -135,6 +135,13 @@ public class FrameworkChecks {
             a.discovery.rebuildShelves();
             TextView filter=named(a.items,"筛选");assertNotNull(filter);assertTrue(filter.performClick());
             android.app.Dialog filterSheet=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            View topLevel=filterSheet.getWindow().getDecorView();
+            assertNotNull(named(topLevel,"地区、年代和类型"));
+            assertNull(named(topLevel,"随片字幕"));
+            TextView collections=named(topLevel,"影片片单");
+            assertNotNull(collections);
+            assertTrue(((View)collections.getParent()).performClick());
+            filterSheet=org.robolectric.shadows.ShadowDialog.getLatestDialog();
             View cc=named(filterSheet.getWindow().getDecorView(),"随片字幕");
             assertNotNull(cc);
             long visibleCc=a.discovery.shelves.captions.stream().filter(a.library::visible).count();

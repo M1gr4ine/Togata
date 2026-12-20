@@ -19,6 +19,7 @@ public final class MainActivity extends Style {
     final List<Film> catalog=new ArrayList<>(),spotlights=new ArrayList<>();
     final List<Film> nasaCatalog=new ArrayList<>();
     ForeignCatalog foreign;
+    BtVerified btVerified;
     final Map<String,List<Film>> stations=new LinkedHashMap<>();
     final Set<String> bundledSites=new HashSet<>(),selectedBuiltins=new HashSet<>();
     final Map<String,Film> results=new LinkedHashMap<>();
@@ -88,6 +89,7 @@ public final class MainActivity extends Style {
             station("documentaries","doc:","NASA 科学纪录片","https://images.nasa.gov/",new ArrayList<>());
             station("world","world:","互联网档案馆 · 字幕电影","https://archive.org/details/feature_films",new ArrayList<>());
         }catch(JSONException e){throw new IllegalStateException(e);}
+        btVerified=new BtVerified(new JSONArray(),System.currentTimeMillis(),Collections.emptyList());
         library=new Library(getSharedPreferences("cinema",MODE_PRIVATE),catalog);
         JSONArray custom=optionalPreferenceArray(library.prefs.getString("sourcesCustom","[]"));
         for(int i=0;i<custom.length();i++){
@@ -793,17 +795,23 @@ public final class MainActivity extends Style {
     }
     void qualityBadges(FrameLayout box,Film film){
         List<Integer> grades=discovery.measurements.available(library.present(film),System.currentTimeMillis());
+        Set<Integer> bt=new HashSet<>();
+        for(BtVerified.Record r:btVerified.forFilm(film,null)){
+            int value=Quality.grade(r.width,r.height);bt.add(value);
+            if(!grades.contains(value))grades.add(value);
+        }
+        grades.sort(Collections.reverseOrder());
         if(grades.isEmpty())return;
         GradeBadges badges=put(box,new GradeBadges(),W,W,TOP|LEFT,6,6,6,0);
         badges.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         List<String> labels=new ArrayList<>();
         for(int value:grades){
-            String label=Quality.gradeLabel(value);labels.add(label);
+            String label=Quality.gradeLabel(value)+(bt.contains(value)?" · BT":"");labels.add(label);
             boolean active=library.fixedQuality()&&library.quality().grade==value;
             TextView badge=pad(single(label,10,WHITE,true),4,1,4,1);
             badge.setBackground(shape(active?RED:0xc9000000,5));badges.addView(badge);
         }
-        badges.setContentDescription("可用画质 "+String.join("、",labels));
+        badges.setContentDescription("可用画质 "+String.join("、",labels)+"，BT 使用外部客户端");
     }
     private final class GradeBadges extends ViewGroup {
         GradeBadges(){super(MainActivity.this);}
@@ -957,6 +965,24 @@ public final class MainActivity extends Style {
     }
     void open(Film f){open(f,null);}
     void open(Film f,Quality once){
+        if(page!=null||!foreground||f==null)return;
+        Quality strict=once!=null?once:library.fixedQuality()?library.quality():null;
+        List<BtVerified.Record> bt=btVerified.forFilm(f,strict);
+        if(!bt.isEmpty()){
+            boolean ordinary=strict==null?!f.id.startsWith("btverified:"):
+                discovery.measurements.size(f,strict)!=null || f.sources.stream().anyMatch(s->strict.listed(f,s));
+            if(!ordinary && bt.size()==1){BtPage.resolveVerified(this,bt.get(0));return;}
+            Sheet sheet=new Sheet(this,f.title);
+            sheet.body("BT 版本已验证尺寸和片长。解析时重新核对资源，使用外部 BT 客户端。");
+            if(ordinary)sheet.row("播放已有线路","",()->openOriginal(f,once));
+            for(BtVerified.Record record:bt)
+                sheet.row("BT "+BtCatalog.pretty(record.grade),record.width+"×"+record.height+" · "+record.source.provider,
+                    ()->BtPage.resolveVerified(this,record));
+            sheet.show();return;
+        }
+        openOriginal(f,once);
+    }
+    private void openOriginal(Film f,Quality once){
         if(page!=null||!foreground||f==null)return;
         discovery.cancelSamples();
         Quality strict=once!=null?once:library.fixedQuality()?library.quality():null;
