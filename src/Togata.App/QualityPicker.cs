@@ -65,7 +65,9 @@ public partial class MainWindow
         if (HasOnline)
             DrawerBody.Children.Add(ActionButton("再核对一批影片",()=>StartGradeCheck(true),"Link"));
         UpdateGradeCounts();
-        DrawerBody.Children.Add(ActionButton($"BT 大片  ·  {BtTitles.Length} 部候选（站点标称）",()=>BtLibrary(),"Secondary"));
+        var bt=ActionButton($"BT 大片  ·  {BtTitles.Length} 部候选（站点标称）",()=>BtLibrary(),"Secondary");
+        AutomationProperties.SetName(bt,$"浏览 BT 大片，{BtTitles.Length} 部候选，站点标称画质");
+        DrawerBody.Children.Add(bt);
         DrawerBody.Children.Add(Paragraph((P.QualityLocked?"点片单同步切换筛选档位。":"片单内按所选画质播放，保留平时的偏好。")+
             "\n含随附影片及已选片源的实测样本。同片同档只计一次，点播时复核线路。"));
     }

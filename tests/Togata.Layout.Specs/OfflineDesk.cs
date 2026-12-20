@@ -151,7 +151,8 @@ public partial class MainWindow : UserControl
     private int _linkPresses;
     private void OfflineLink()=>_linkPresses++;
     private static BtTitle[] BtTitles=>[];
-    private static void BtLibrary()=>throw new NotSupportedException();
+    private int _btVisits;
+    private void BtLibrary()=>_btVisits++;
     private static void StartGradeCheck(bool manual) => throw new NotSupportedException();
     private string? _collection;
     private static void Navigate(Page page) => throw new NotSupportedException();

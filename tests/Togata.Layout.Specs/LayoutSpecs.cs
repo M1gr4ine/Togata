@@ -178,7 +178,10 @@ public partial class MainWindow
                     s.Rank==q.Target() && Catalog.SameCut(f.DurationSeconds,s.DurationSeconds))).DistinctBy(f=>f.Id).Count();
                 return $"{q.Title()}   ·   {n} 部";
             }));
-        checks["pickerButtons"]=rows.Count==5 && buttons.Count==4 && actions.All(b=>
+        var bt=rows.Single(b=>AutomationProperties.GetName(b).StartsWith("浏览 BT 大片"));
+        Press(bt);
+        checks["btPicker"]=_btVisits==1 && bt.Content.ToString()!.Contains("站点标称") && _preference==null;
+        checks["pickerButtons"]=rows.Count==6 && rows[^1]==bt && buttons.Count==4 && actions.All(b=>
             b.ActualHeight>=40 && b.ActualWidth>=100 && area.Contains(Bounds(b)) &&
             actions.All(other=>other==b || !Bounds(b).IntersectsWith(Bounds(other))));
         var card=new FilmTile(this,_desk,film,true);
@@ -248,7 +251,8 @@ public partial class MainWindow
         checks["firstPick"]=choices.Length==_desk.AllRules.Count()+1 && P.SelectedSites==null &&
             recommended.Length==6 && choices.Where(b=>AutomationProperties.GetName(b).EndsWith("已选"))
                 .Select(AutomationProperties.GetName).SequenceEqual(recommended.Select(r=>r.Name+"，已选"));
-        checks["foreign"]=foreign.Length==3 && foreign.All(r=>choices.Any(b=>AutomationProperties.GetName(b)==r.Name+"，未选" &&
+        checks["foreign"]=foreign.SequenceEqual(new[]{Catalog.Recent,Catalog.Documentaries,Catalog.World,Catalog.Nasa}) &&
+            foreign.All(r=>choices.Any(b=>AutomationProperties.GetName(b)==r.Name+"，未选" &&
             b.ToolTip?.ToString()?.Contains($"{_desk.Count(r)} 部")==true)) &&
             presets.Length==4 && presets.All(b=>Bounds(b).Right<=Bounds(Drawer).Right) &&
             DrawerBody.Children.OfType<TextBlock>().Any(t=>t.Text=="外网");
