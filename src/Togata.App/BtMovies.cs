@@ -17,140 +17,100 @@ public partial class MainWindow
     private Button BtRow(string heading,string detail,Action select)
     {
         var button=ActionButton("",select,"Flat");
-        var panel=new StackPanel{MaxWidth=360};
+        var panel=new StackPanel();
         var main=Label(heading,null,true);
         main.FontWeight=FontWeights.SemiBold;
         panel.Children.Add(main);
-        var second=Label(detail,"Small",true);
+        var second=Label(detail,"Small");
         second.Margin=new Thickness(0,2,0,0);
         panel.Children.Add(second);
         button.Content=panel;
         button.Height=double.NaN;
         button.MinHeight=60;
-        button.HorizontalContentAlignment=HorizontalAlignment.Left;
+        button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        button.ToolTip=detail;
         button.Padding=new Thickness(12,8,12,8);
         AutomationProperties.SetName(button,Display.Join(heading,detail));
         return button;
     }
 
-    private void BtLibrary(string initial="",bool russian=false,string? selectedGrade=null,bool upgrades=false,bool recent=false)
+    private void CloseBtBrowser()
+    {
+        CancelBtRead();
+        if(BtWorkspace.Content is not BtBrowser browser)return;
+        browser.Stop();
+        BtWorkspace.Content=null;
+        BtFilters.Children.Clear();
+    }
+
+    private void OrdinaryClick(object sender,RoutedEventArgs e)
+    {
+        if(BtWorkspace.Visibility!=Visibility.Visible)return;
+        if(BtWorkspace.Content is BtBrowser browser){browser.CloseSide();browser.CollapsePanel();}
+        ShowLibraryLayer(true,false);
+        SetQuery("");
+        BuildNavigation();
+        if(CinemaFilters.Visibility!=Visibility.Visible)CinemaPage();
+    }
+
+    private void BtClick(object sender,RoutedEventArgs e)=>BtLibrary();
+    private void CheckBtClick(object sender,RoutedEventArgs e)=>OpenBtCheck();
+
+    private void BtLibrary(string initial="",string? selectedGrade=null)
     {
         if(_leaving)return;
         if(InPlayer)LeaveMovie();
-        AbortMatch();
-        ShowDrawer("BT 大片");
-        var field=Input("搜索 BT 大片","搜片名、年份或 IMDb 号，也可粘贴磁力或站点链接");
-        field.Text=initial;
-        var bar=new WrapPanel();
-        var local=ActionButton("全部站点",()=>{},"Link");
-        var ru=ActionButton("只看俄站",()=>{},"Link");
-        string? quality=selectedGrade;
-        bool Include(BtListing l)=>(!russian || l.Provider is "Rutor" or "NNM-Club") && l.Has(quality);
-        var extra=new WrapPanel();
-        var improve=ActionButton("",()=>{},"Link");
-        var years=ActionButton("",()=>{},"Link");
-        extra.Children.Add(improve);
-        extra.Children.Add(years);
-        bool Listed(BtTitle t,string? grade)=> (!recent || t.Year>=2021) &&
-            (upgrades?t.Upgrade(grade,russian):t.Includes(grade,russian));
-        var grades=new WrapPanel();
-        var buttons=new Dictionary<string,Button>();
-        void SubmitBt()
+        bool fromLibrary=_page==Page.Library;
+        if(fromLibrary && _filterPanel!=""){_filterPanel="";CinemaPage();}
+        if(!fromLibrary)Navigate(Page.Library,openBt:true);
+        else
         {
-            string term=field.Text.Trim();
-            if(term==""){Render();return;}
-            if(BtDirectory.LooksLikeInput(term)){OpenBt(term);return;}
-            if(!FilmSearch.IsSearchTerm(term)){Toast("请输入片名、磁力链接或支持的站点页面");return;}
-            var matches=BtTitles.Where(BtTitle.Matcher(term)).Where(t=>Listed(t,quality)).ToArray();
-            if(matches.Length==1)
-            {
-                BtVersions(matches[0],term,russian,quality:quality,upgrades:upgrades,recent:recent);
-                return;
-            }
-            var (title,year)=FilmSearch.SplitTitle(term);
-            var feature=_desk.Features.FirstOrDefault(f=>Display.Key(f.Title)==Display.Key(title) &&
-                (year==0 || f.Year==year) && FilmSearch.IsSearchTerm(f.OriginalTitle));
-            BtVersions(null,term,russian,feature?.OriginalTitle??title,feature?.Year??year,quality:quality,upgrades:upgrades,recent:recent);
+            AbortMatch();
+            HideDrawer();
+            ShowLibraryLayer(true,true);
         }
-        var lookup=ActionButton("查找版本",()=>{},"Strong");
-        bar.Children.Add(lookup);
-        bar.Children.Add(local);
-        bar.Children.Add(ru);
-        DrawerBody.Children.Add(bar);
-        DrawerBody.Children.Add(grades);
-        DrawerBody.Children.Add(extra);
-        var count=Paragraph("");
-        count.Margin=new Thickness(2,14,0,8);
-        DrawerBody.Children.Add(count);
-        var rows=new StackPanel();
-        DrawerBody.Children.Add(rows);
-        void Render()
+        if(initial.Length>0)CloseBtBrowser();
+        if(BtWorkspace.Content is not BtBrowser active)
         {
-            string term=field.Text.Trim();
-            var matches=BtTitles.Where(BtTitle.Matcher(term)).ToArray();
-            foreach(var (grade,pick) in buttons)
+            var filter=new BtBrowseFilter(initial.Trim(),selectedGrade);
+            if(fromLibrary && initial.Length==0 && selectedGrade==null)
             {
-                int n=matches.Count(t=>Listed(t,grade));
-                pick.Content=(grade==""?"全部":BtListing.Label(grade))+"  "+n;
-                pick.IsEnabled=grade!=(quality??"");
+                var grade=P.FilterGrade??(_channel=="典藏"?QualityPolicy.ShelfGrade(_filter):null);
+                int order=Array.IndexOf(Orders,_order);
+                filter=filter with {Genre=_group,Region=_area,Period=_era,Order=BtOrders[Math.Max(0,order)],
+                    Quality=BtListing.Tiers.FirstOrDefault(q=>BtListing.Label(q)==grade?.Title())};
             }
-            improve.Content=(upgrades?"✓ ":"")+"原片升级  "+matches.Count(t=>(!recent || t.Year>=2021) && t.Upgrade(quality,russian));
-            years.Content=(recent?"✓ ":"")+"2021 年起";
-            var items=matches.Where(t=>Listed(t,quality)).ToArray();
-            local.IsEnabled=russian;
-            ru.IsEnabled=!russian;
-            count.Text=items.Length>0?$"{items.Length} 部  ·  画质为站点标注，开播后实测。选片只读取站点目录。":
-                BtDirectory.LooksLikeInput(term)?"按回车解析链接":"片单暂无匹配。点「查找版本」联网搜索，建议用英文或俄文原名。";
-            rows.Children.Clear();
-            int cursor=0;
-            void Next()
-            {
-                int end=Math.Min(cursor+24,items.Length);
-                while(cursor<end)
-                {
-                    var title=items[cursor++];
-                    var choices=title.Listings.Where(Include).ToArray();
-                    string badges=string.Join(" / ",BtListing.Tiers.Where(g=>choices.Any(l=>l.Has(g))).Select(BtListing.Label));
-                    string? upgrade=title.UpgradeFrom>0?$"原 {title.UpgradeFrom}p":null;
-                    rows.Children.Add(BtRow(title.Title+"  ·  "+title.Year,
-                        Display.Join(title.Title==title.OriginalTitle?null:title.OriginalTitle,title.Minutes>0?$"{title.Minutes} 分":null,upgrade,badges,string.Join(" + ",choices.Select(l=>l.Provider).Distinct())),
-                        ()=>BtVersions(title,term,russian,quality:quality,upgrades:upgrades,recent:recent)));
-                }
-                if(cursor<items.Length)
-                {
-                    var more=ActionButton($"再看 {Math.Min(24,items.Length-cursor)} 部",()=>{},"Secondary");
-                    more.Click+=(_,_)=>{rows.Children.Remove(more);Next();};
-                    rows.Children.Add(more);
-                }
-            }
-            Next();
+            active=new BtBrowser(_desk.BrowseBt,Search,filter,BuildBtFilters,SelectBt,CancelBtRead,_desk.GetBtPoster);
+            BtWorkspace.Content=active;
         }
-        foreach(var grade in BtListing.Tiers.Prepend(""))
-        {
-            var pick=ActionButton("",()=>{quality=grade==""?null:grade;Render();},"Link");
-            buttons.Add(grade,pick);
-            grades.Children.Add(pick);
-        }
-        improve.Click+=(_,_)=>{upgrades=!upgrades;Render();};
-        years.Click+=(_,_)=>{recent=!recent;Render();};
-        local.Click+=(_,_)=>{russian=false;Render();};
-        ru.Click+=(_,_)=>{russian=true;Render();};
-        field.TextChanged+=(_,_)=>Render();
-        lookup.Click+=(_,_)=>SubmitBt();
-        field.KeyDown+=(_,e)=>{if(e.Key==Key.Enter){e.Handled=true;SubmitBt();}};
-        Render();
-        if(!App.BackgroundCheck){field.Focus();field.SelectAll();}
+        else if(selectedGrade!=null)active.SetFilters(active.Filter with {Quality=selectedGrade});
+        else BuildBtFilters(active);
+        _delay.Stop();
+        SetQuery(active.Filter.Query);
+        BuildNavigation();
     }
 
-    private async void BtVersions(BtTitle? film,string back,bool russian,string? term=null,int year=0,string? page=null,string? quality=null,bool upgrades=false,bool recent=false)
+    private void SelectBt(BtTitle? film,BtBrowseFilter filter)
     {
-        if(_leaving)return;
-        AbortMatch();
-        ShowDrawer(film?.Title??"BT 版本");
-        DrawerBody.Children.Add(ActionButton("← 返回 BT 大片",()=>BtLibrary(back,russian,quality,upgrades,recent),"Link"));
-        if(film!=null)DrawerBody.Children.Add(Paragraph(Display.Join(film.OriginalTitle,film.Year.ToString(),
-            film.Minutes>0?$"{film.Minutes} 分钟":null,film.UpgradeFrom>0?$"原有实测 {film.UpgradeFrom}p":null)));
-        DrawerBody.Children.Add(Paragraph("以下为站点标注。种源可能失效，做种数会变化。俄语站可能包含俄语配音，开始播放后可在音轨菜单切换。"));
+        if(ActiveBt==null || _leaving || InPlayer)return;
+        if(film!=null){BtVersions(film,filter);return;}
+        string term=filter.Query;
+        if(BtDirectory.LooksLikeInput(term)){OpenBt(term);return;}
+        if(!FilmSearch.IsSearchTerm(term)){Toast("请输入片名、磁力链接或支持的站点页面");return;}
+        var (title,year)=FilmSearch.SplitTitle(term);
+        var key=Display.Key(title);
+        var feature=_desk.Features.FirstOrDefault(f=>Display.Key(f.Title)==key &&
+            (year==0 || f.Year==year) && FilmSearch.IsSearchTerm(f.OriginalTitle));
+        BtVersions(null,filter,feature?.OriginalTitle??title,feature?.Year??year);
+    }
+
+    private async void BtVersions(BtTitle? film,BtBrowseFilter filter,string? term=null,int year=0,string? page=null)
+    {
+        if(_leaving || BtWorkspace.Content is not BtBrowser browser)return;
+        var body=browser.ShowVersions(film?.Title??term??"BT 版本");
+        if(film!=null)body.Children.Add(Paragraph(Display.Join(film.OriginalTitle,film.Year.ToString(),
+            film.Minutes>0?$"{film.Minutes} 分钟":null,film.UpgradeFrom>0?$"原片实测 {film.UpgradeFrom}p":null)));
+        body.Children.Add(Paragraph("站点标称画质和做种数仅供参考。俄站版本可能含俄语配音。"));
         using var reading=_btRead=new CancellationTokenSource();
         var token=reading.Token;
         var directory=new BtDirectory(_desk.Http);
@@ -160,7 +120,7 @@ public partial class MainWindow
         async Task Lookup(string name,Func<Task<BtOption[]>> read,BtListing? listing=null)
         {
             var result=new StackPanel();
-            DrawerBody.Children.Add(result);
+            body.Children.Add(result);
             result.Children.Add(Paragraph("正在查询 "+name+"…"));
             try
             {
@@ -168,10 +128,14 @@ public partial class MainWindow
                 if(token.IsCancellationRequested || _leaving)return;
                 result.Children.Clear();
                 context.Remember(options,listing);
-                foreach(var option in options.Where(o=>(quality==null || o.Quality==quality) &&
-                    (!upgrades || film==null || film.Upgrade(o.Quality,russian)) && seen.Add(o.Magnet)))
-                    result.Children.Add(BtRow(option.Description,option.Name,()=>BtConfirm(option,context,()=>
-                        BtVersions(film,back,russian,term,year,page,quality,upgrades,recent),listing)));
+                foreach(var option in options.Where(o=>filter.Allows(film,o.Quality) && seen.Add(o.Magnet))
+                    .OrderByDescending(o=>BtListing.Bit(o.Quality)).ThenByDescending(o=>o.Seeds))
+                {
+                    var label=Display.Join(option.Quality==""?null:"标称 "+BtListing.Label(option.Quality),
+                        option.Provider,option.Size,option.Seeds is {} n?$"做种 {n}":null);
+                    result.Children.Add(BtRow(label,option.Name,()=>BtConfirm(option,context,
+                        ()=>browser.Back(),listing,browser)));
+                }
                 if(result.Children.Count==0)result.Children.Add(Paragraph(name+" 暂无其他匹配的高清版本。"));
             }
             catch(Exception e)
@@ -189,13 +153,13 @@ public partial class MainWindow
         {
             lookups.Add(Lookup("Rutor",()=>directory.SearchAsync(term,year,true,token)));
             lookups.Add(Lookup("NNM-Club",()=>directory.SearchNnmAsync(term,year,token)));
-            if(!russian && quality!="1440p")lookups.Add(Lookup("YTS",()=>directory.SearchAsync(term,year,false,token)));
+            if(!filter.Russian && filter.Quality!="1440p")lookups.Add(Lookup("YTS",()=>directory.SearchAsync(term,year,false,token)));
         }
         else if(film!=null)
         {
-            foreach(var item in film.Listings.Where(l=>(!russian || l.Provider is "Rutor" or "NNM-Club") && l.Has(quality)))
+            foreach(var item in film.Listings.Where(l=>filter.Includes(film,l)))
                 lookups.Add(Lookup(item.Provider,()=>directory.ResolveAsync(item.Url,item,token),item));
-            DrawerBody.Children.Add(ActionButton("搜索更多版本",()=>BtVersions(film,back,russian,film.OriginalTitle,film.Year,quality:quality,upgrades:upgrades,recent:recent),"Secondary"));
+            body.Children.Add(ActionButton("搜索更多版本",()=>BtVersions(film,filter,film.OriginalTitle,film.Year),"Secondary"));
         }
         await Task.WhenAll(lookups);
         if(_btRead==reading)_btRead=null;
@@ -205,7 +169,13 @@ public partial class MainWindow
     {
         if(InPlayer)LeaveMovie();
         AbortMatch();
-        if(BtDirectory.Host(input)!=""){BtVersions(null,"",false,page:input);return;}
+        if(BtDirectory.Host(input)!="")
+        {
+            if(BtWorkspace.Visibility!=Visibility.Visible || BtWorkspace.Content==null)BtLibrary();
+            else if(Shade.Visibility==Visibility.Visible)HideDrawer();
+            BtVersions(null,new(),page:input);
+            return;
+        }
         if(input.StartsWith("magnet:",StringComparison.OrdinalIgnoreCase))
         {
             if(BtDirectory.HashMagnet(input) is not {} magnet)
@@ -225,19 +195,20 @@ public partial class MainWindow
         if(picker.ShowDialog(this)==true)OpenBt(picker.FileName);
     }
 
-    private void BtConfirm(BtOption option,BtRouteContext context,Action back,BtListing? listing=null)
+    private void BtConfirm(BtOption option,BtRouteContext context,Action back,BtListing? listing=null,BtBrowser? browser=null)
     {
-        ShowDrawer("BT 播放");
+        if(browser==null)ShowDrawer("BT 播放");
+        var body=browser?.ShowConfirmation()??DrawerBody;
         var film=context.Title;
-        AddHeading(film?.Title??option.Name);
-        if(film!=null)DrawerBody.Children.Add(Paragraph(option.Name));
-        DrawerBody.Children.Add(Paragraph(option.Description));
-        DrawerBody.Children.Add(Paragraph("点「开始 BT 播放」后会连接公开 P2P 网络，目录资源还会使用公共 Tracker。其他节点可见你的 IP，播放时可能上传已收到的分片。只播放有权分享的内容。"));
-        DrawerBody.Children.Add(Paragraph("只选正片，跳过样片和附件。安全检查通过后才会缓存和播放视频分片。临时文件可能占用整片大小的磁盘空间，退出播放时清理。本次不会写入想看或播放历史。"));
+        body.Children.Add(Label(film?.Title??option.Name,"Heading",true));
+        if(film!=null)body.Children.Add(Paragraph(option.Name));
+        body.Children.Add(Paragraph(option.Description));
+        body.Children.Add(Paragraph("点「开始 BT 播放」后会连接公开 P2P 网络，目录资源还会使用公共 Tracker。其他节点可见你的 IP，播放时可能上传已收到的分片。只播放有权分享的内容。"));
+        body.Children.Add(Paragraph("只选正片，跳过样片和附件。安全检查通过后才会缓存和播放视频分片。临时文件可能占用整片大小的磁盘空间，退出播放时清理。本次不会写入想看或播放历史。"));
         var actions=new WrapPanel();
         actions.Children.Add(ActionButton("开始 BT 播放",()=>StartBt(option,context,listing),"Strong"));
-        actions.Children.Add(ActionButton("返回",back,"Link"));
-        DrawerBody.Children.Add(actions);
+        if(browser==null)actions.Children.Add(ActionButton("返回",back,"Link"));
+        body.Children.Add(actions);
     }
 
     internal void StartBt(BtOption option,BtRouteContext context,BtListing? listing,bool replace=false)

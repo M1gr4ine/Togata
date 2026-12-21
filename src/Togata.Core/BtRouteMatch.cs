@@ -2,6 +2,35 @@ namespace Togata.Core;
 
 public static class BtRouteMatch
 {
+    // Only proposes a directory title. The resolved versions remain unverified
+    // until explicitly selected and checked during playback.
+    public static BtTitle? DirectoryTitle(Film film,IEnumerable<BtTitle> titles)
+    {
+        if(film.Origin==Origin.Personal || film.Year is <1880 or >2200 ||
+           film.DurationSeconds is >0 and <3600)return null;
+        var names=new[]{film.Title,film.OriginalTitle}.Select(Display.Key)
+            .Where(n=>n.Length>0).ToHashSet(StringComparer.Ordinal);
+        string original=Display.Key(film.OriginalTitle);
+        if(names.Count==0)return null;
+        var matches=titles.Where(t=>
+        {
+            if(t.Year!=film.Year || t.Listings.Length==0 || t.Listings.Any(l=>l.Year!=t.Year))return false;
+            var aliases=new[]{t.Title,t.OriginalTitle}
+                .Concat(t.Listings.SelectMany(l=>new[]{l.Title,l.OriginalTitle}))
+                .Select(Display.Key).Where(n=>n.Length>0);
+            if(!aliases.Any(names.Contains))return false;
+            var durations=t.Listings.Select(l=>l.DurationSeconds).Where(s=>s>0).ToArray();
+            if(durations.Any(s=>s<3600))return false;
+            if(film.DurationSeconds>0 && durations.Length>0)
+                return durations.All(s=>Math.Abs((long)film.DurationSeconds-s)<=90);
+            // Without runtimes, require agreement on the original name to
+            // avoid attaching a translation-only match to an unknown cut.
+            return original.Length>0 && t.Listings.Select(l=>Display.Key(l.OriginalTitle))
+                .Append(Display.Key(t.OriginalTitle)).Any(n=>n.Length>0 && n==original);
+        }).Take(2).ToArray();
+        return matches.Length==1?matches[0]:null;
+    }
+
     public static Film? LibraryCard(BtTitle title,IEnumerable<Film> library)
     {
         if(title.Year is <1880 or >2200 || title.Listings.Length==0 ||

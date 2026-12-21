@@ -35,7 +35,7 @@ public partial class PlayerPane
     private readonly List<MovieSource> _started=[];
     private object? _menuAnchor=null;
     private object LineButton {get;}=new();
-    private static (bool IsOpen,bool Detached) Sheet=>(false,true);
+    private (bool IsOpen,bool Detached) Sheet=(false,true);
     private (bool HoldsPosition,bool Other) _scrub=(false,false);
     private void RenderLines() { }
     private void RefreshLines() { }
@@ -84,6 +84,14 @@ public partial class PlayerPane
         Merge(auto,uhd);
         check(auto._source==hd && auto._started.Count==3 && auto.CompatibleRoute()==sd,
             "failed upgrade cannot create a retry loop");
+
+        var browsing=Playing(sd,QualityMode.Highest);
+        browsing.Sheet.IsOpen=true;
+        browsing._menuAnchor=browsing.LineButton;
+        browsing._showingBt=true;
+        Merge(browsing,hd);
+        check(browsing._started.Count==0 && browsing._movie!.Sources.Contains(hd),
+            "late direct routes remain available without interrupting BT selection");
 
         var standard=Playing(sd);
         Merge(standard,uhd);

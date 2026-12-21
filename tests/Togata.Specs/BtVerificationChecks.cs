@@ -113,6 +113,30 @@ internal static class BtVerificationChecks
             BtRouteMatch.LibraryCard(Title(listing),[movie,movie with {Id="other",DurationSeconds=7270}])==null &&
             BtRouteMatch.LibraryCard(Title(listing),[movie with {Title="毫不相关",OriginalTitle="Unrelated"}])==null,
             "ambiguous identities, conflicting cuts and unrelated names never attach BT to a library card");
+        var candidate=Title(listing);
+        check(ReferenceEquals(BtRouteMatch.DirectoryTitle(movie,[candidate]),candidate) &&
+            ReferenceEquals(BtRouteMatch.DirectoryTitle(movie with {Title="别名",DurationSeconds=7290},[candidate]),candidate) &&
+            BtRouteMatch.DirectoryTitle(movie with {DurationSeconds=7291},[candidate])==null &&
+            BtRouteMatch.DirectoryTitle(movie with {Year=2023},[candidate])==null &&
+            BtRouteMatch.DirectoryTitle(movie with {Origin=Origin.Personal},[candidate])==null &&
+            BtRouteMatch.DirectoryTitle(movie with {DurationSeconds=600},[candidate])==null,
+            "directory candidate matches name, year and minute-rounded length, rejecting different cuts and personal media");
+        var unknownLength=Title(listing with {DurationSeconds=0});
+        check(ReferenceEquals(BtRouteMatch.DirectoryTitle(movie,[unknownLength]),unknownLength) &&
+            ReferenceEquals(BtRouteMatch.DirectoryTitle(movie with {DurationSeconds=0},[candidate]),candidate) &&
+            BtRouteMatch.DirectoryTitle(movie with {OriginalTitle="Other"},[unknownLength])==null &&
+            BtRouteMatch.DirectoryTitle(movie with {OriginalTitle="",DurationSeconds=0},[candidate])==null,
+            "unknown length requires agreement on the original title");
+        var conflictingTitle=new BtTitle(listing.Title,listing.OriginalTitle,listing.Year,
+            [listing,listing with {DurationSeconds=8000,Url="https://rutor.info/torrent/124/other"}]);
+        var aliasTitle=new BtTitle("译名","Another",2024,
+            [listing with {Title="译名",OriginalTitle="Another"},listing with {Title="测试长片",OriginalTitle="Sample Film"}]);
+        check(BtRouteMatch.DirectoryTitle(movie,[conflictingTitle])==null &&
+            BtRouteMatch.DirectoryTitle(movie,[candidate,aliasTitle])==null &&
+            ReferenceEquals(BtRouteMatch.DirectoryTitle(movie,[aliasTitle]),aliasTitle) &&
+            BtRouteMatch.DirectoryTitle(movie,[Title(listing with {DurationSeconds=500})])==null &&
+            BtRouteMatch.DirectoryTitle(movie with {Title="无关",OriginalTitle="Other"},[candidate])==null,
+            "directory candidate rejects ambiguous identities, conflicting cuts and unrelated names, while recognizing listing aliases");
         var current=new MovieSource {TorrentOption=option,TorrentInput=option.Magnet,Width=3840,Height=2160};
         var same=Option("2160p",'b') with {Seeds=3};
         var sameFast=Option("2160p",'c') with {Seeds=30};
@@ -213,6 +237,8 @@ internal static class BtVerificationChecks
             ballerina.Listings.Any(l=>l.Provider=="Rutor") && realCard is {Year:2025} &&
             realCard.Title=="疾速追杀：芭蕾杀姬",
             "real Ballerina YTS and Rutor directory matches its original library card");
+        check(realCard!=null && ReferenceEquals(BtRouteMatch.DirectoryTitle(realCard,real),ballerina),
+            "real library Ballerina matches its local BT directory title");
         var plans=BtVerifiedIndex.Plan(real,sampleGrades,[]).ToArray();
         int up4=plans.Count(x=>x.Upgrade && x.Quality=="2160p");
         int up2=plans.Count(x=>x.Upgrade && x.Quality=="1440p");

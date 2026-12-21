@@ -17,6 +17,7 @@ internal sealed partial class MovieDesk : IDisposable
     public readonly Profile Profile;
     public readonly GradeIndex Grades=new();
     public readonly Artwork Pictures;
+    private readonly Task<BtPosters> _btPosters;
     public readonly FilmSearch Finder;
     public readonly CinemaIndex Index;
     private readonly IReadOnlyList<Film> _features;
@@ -95,9 +96,24 @@ internal sealed partial class MovieDesk : IDisposable
         }) { Sites=sites };
         RefreshStations();
         LoadBtMeasurements();
+        var posterFilms=_features.Concat(Films).Concat(_optional).Concat(DirectoryFilms).Distinct().ToArray();
+        _btPosters=Task.Run(()=>new BtPosters(posterFilms));
         Pictures = new Artwork(Http, _features.Concat(Films).Concat(_optional).DistinctBy(f=>f.Id).ToArray(),
             path=>SiteIndex.CoverAllowed(path,ActiveRules) &&
                 !_optional.Any(f=>(f.Poster==path || f.Backdrop==path) && !Selected(Catalog.Station(f)!)));
+    }
+
+    public async Task<BitmapSource?> GetBtPoster(BtTitle title,int width)
+    {
+        var index=await _btPosters.ConfigureAwait(false);
+        var poster=index.LibraryPoster(title);
+        if(poster!=null && (Profile.Online || !Links.IsPublicWeb(poster)))
+        {
+            var image=await Pictures.Get(poster,width).ConfigureAwait(false);
+            if(image!=null)return image;
+        }
+        if(!Profile.Online || BtPosters.ServicePoster(title) is not {} fallback)return null;
+        return await Pictures.Get(fallback,width).ConfigureAwait(false);
     }
 
     public SourceRule[] ActiveRules { get; private set; } = [];

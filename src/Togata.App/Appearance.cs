@@ -83,7 +83,14 @@ public partial class MainWindow
         else
         {
             var offset=CanvasScroll.VerticalOffset;
-            Navigate(_page);
+            if(ActiveBt is {} browser)
+            {
+                HideDrawer();
+                BuildNavigation();
+                BuildBtFilters(browser);
+                if(CinemaFilters.Visibility==Visibility.Visible)CinemaPage();
+            }
+            else Navigate(_page);
             CanvasScroll.ScrollToVerticalOffset(offset);
         }
         LayoutPage();
@@ -126,7 +133,12 @@ public partial class MainWindow
         RailTabs.Children.Clear(); RailLower.Children.Clear();
         Utilities.Children.Clear();
         bool searching=_page==Page.Results;
-        SearchBox.Visibility=Visible(Material||searching);
+        bool bt=ActiveBt!=null;
+        SearchBox.Visibility=Visible(Material||searching||bt);
+        SearchHint.Text=bt?"搜索 BT 片名、年份、IMDb 或链接":Material?"搜索电影、导演或视频链接":"片名、导演或视频链接";
+        ClearSearch.ToolTip=bt?"清空关键词":"关闭搜索";
+        AutomationProperties.SetName(ClearSearch,(string)ClearSearch.ToolTip);
+        AutomationProperties.SetName(Search,bt?"搜索 BT 片库":"搜索电影");
         SearchShortcut.Visibility=Visible(Search.Text.Length==0);
         ClearSearch.Visibility=Visible(Search.Text.Length!=0);
         foreach(var (page,caption,shape,click) in new (Page,string,string,Action)[]
@@ -179,8 +191,8 @@ public partial class MainWindow
         if(Material)quality.Background=Paint("#F4E2DA");
         quality.ToolTip=P.QualityLocked?$"只看有 {P.Quality.Title()} 的电影，点此切换或取消筛选":P.Quality.Hint()+"   ·   更改播放画质";
         AutomationProperties.SetName(quality,(P.QualityLocked?"只看，":"播放画质，")+P.Quality.Title());
-        Utilities.Children.Add(quality);
-        if(!searching && !Material) HeaderItem(Utilities,"search","搜索",OpenSearch,"搜索电影   Ctrl + K");
+        if(!bt)Utilities.Children.Add(quality);
+        if(!bt && !searching && !Material) HeaderItem(Utilities,"search","搜索",OpenSearch,"搜索电影   Ctrl + K");
         if(searching) HeaderItem(Utilities,"back","退出搜索",()=>Navigate(Page.Discover));
         HeaderItem(Utilities,"dice","帮我挑一部",ShowDraw,"按时间挑一部   Ctrl + R");
         HeaderItem(Utilities,"appearance","外观",ShowLooks);

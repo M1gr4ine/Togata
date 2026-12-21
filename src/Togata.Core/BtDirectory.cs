@@ -19,10 +19,13 @@ public sealed record BtListing(string Title,string OriginalTitle,int Year,string
 
 public sealed record BtTitle(string Title,string OriginalTitle,int Year,BtListing[] Listings)
 {
+    public string Region {get;init;}="";
+    public string[] Genres {get;init;}=[];
     public int Grades {get;}=Listings.Aggregate(0,(mask,l)=>mask|l.Grades);
     public int RussianGrades {get;}=Listings.Where(l=>l.Provider!="YTS").Aggregate(0,(mask,l)=>mask|l.Grades);
     public int UpgradeFrom {get;}=Listings.Max(l=>l.UpgradeFrom);
-    public int Minutes {get;}=Listings.Max(l=>l.DurationSeconds)/60;
+    public int DurationSeconds {get;}=Listings.Max(l=>l.DurationSeconds);
+    public int Minutes=>DurationSeconds/60;
     private readonly string search=string.Join('|',Listings.SelectMany(l=>new[]{Display.Key(l.Title),
         Display.Key(l.OriginalTitle),l.Imdb}).Distinct());
     public static Func<BtTitle,bool> Matcher(string input)

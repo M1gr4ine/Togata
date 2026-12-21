@@ -70,8 +70,6 @@ public partial class MainWindow
             _area="不限地区"; _era="不限年代"; _order="默认顺序"; _filterPanel="";
         }
         BuildLibraryFilters(channels);
-        Suggestions.Children.Add(ActionButton("BT 待测",()=>BtLibrary(),"Link"));
-        Suggestions.Children.Add(ActionButton("核验 BT 片源",OpenBtCheck,"Link"));
         if (_channel=="外网")
         {
             if(P.QualityLocked)
@@ -175,6 +173,7 @@ public partial class MainWindow
         "较早上映"=>films.OrderBy(f=>f.Year),
         "片长由短到长"=>films.OrderBy(f=>f.DurationSeconds<=0?int.MaxValue:f.DurationSeconds),
         "片长由长到短"=>films.OrderByDescending(f=>f.DurationSeconds),
+        "片名排序"=>films.OrderBy(f=>f.Title,StringComparer.CurrentCultureIgnoreCase),
         _=>films
     };
     private bool InFilters(Film f) => CinemaIndex.InRegion(f.Region,_area) && CinemaIndex.InPeriod(f.Year,_era);

@@ -78,8 +78,8 @@ public partial class MainWindow
 
         InitializeComponent();
         UseLook(look, false);
-        Grid.SetRow(CanvasScroll, FullBleed ? 0 : 1);
-        Grid.SetRowSpan(CanvasScroll, FullBleed ? 2 : 1);
+        Grid.SetRow(CanvasScroll, FullBleed ? 0 : 2);
+        Grid.SetRowSpan(CanvasScroll, FullBleed ? 3 : 1);
         RefreshPicks();
         BuildNavigation();
         UpdateHero();
@@ -414,6 +414,7 @@ public partial class MainWindow
         checks["noFallback"]=_focus.Count==0 && HeroFrame.Visibility==Visibility.Collapsed &&
             _shelves.Count==0 && Shelves.Children.OfType<Button>().Any(b=>Equals(b.Content,"显示全部画质") &&
                 Bounds(b).Top>HeadHeight.ActualHeight && new Rect(size).Contains(Bounds(b)));
+        RunBtBrowserChecks(checks,output,look,classics);
         File.WriteAllText(Path.Combine(output, look + ".json"),
             JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         return checks.Values.All(x => x);

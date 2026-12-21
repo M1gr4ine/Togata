@@ -9,6 +9,7 @@ public partial class PlayerPane
     private bool _strictTier, _autoChoice;
     private CancellationTokenSource? _changingGrade;
     private bool _awaitingSize;
+    private bool _showingBt=false;
 
     private void ConfigureQuality(Film movie, MovieSource? selected, bool manual, QualityMode? once=null)
     {
@@ -139,7 +140,11 @@ public partial class PlayerPane
         if (more==null || more.Sources.All(s=>_movie.Sources.Any(old=>old.Url==s.Url))) return;
         _movie=QualityPolicy.MergeDuringPlayback(_movie,more);
         RefreshLines();
-        if (Sheet.IsOpen && _menuAnchor==LineButton) RenderLines();
+        if (Sheet.IsOpen && _menuAnchor==LineButton)
+        {
+            if(_showingBt)return; // Late direct results must not dismiss a BT selection or confirmation.
+            RenderLines();
+        }
         if (_changingGrade!=null) return;
         var best=CompatibleRoute();
         if (best==null) return;

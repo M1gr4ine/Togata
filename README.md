@@ -25,9 +25,9 @@
 
 Windows 在 **片库 → 核验 BT 片源** 批量试播，优先为只有 1080p 或更低画质的长片寻找 4K、2K。匹配到候选的影片详情也能直接试播。核验成功后，影片出现在普通片库、搜索和对应画质片单，同片同档只计一次。筛选栏可按范围、类型、地区、年份、画质和排序展开，点「清除筛选」复位。
 
-**Ctrl+B** 仍能浏览[全部 32,647 部 BT 候选](docs/BT大片.md)。站点标称与播放器实测分别计数。Android 读取随包核验记录，BT 传输交给外部客户端。
+在「片库」顶部切换普通片库和 [BT 片库](docs/BT大片.md)。Windows 按 **Ctrl+B** 也能直接进入。两端默认以海报墙浏览，并可切换列表、搜索和筛选。Windows 按影片合并后有 32,647 部 BT 候选，Android 按站点来源显示。站点标称与播放器实测分别计数。Android 读取随包核验记录，BT 传输交给外部客户端。
 
-选片时只查公开目录。Windows 确认后通过 [MonoTorrent](https://github.com/alanmcgovern/monotorrent) 播放，Android 可交给独立 BT 客户端。使用 P2P 可能公开 IP 并上传分片，请仅播放有权分享的内容。实际分辨率以解码信息为准。
+浏览海报不会启动 BT。开启在线功能时，部分 BT 海报会向 Metahub 图片服务请求影片 IMDb 编号，服务可见 IP。图片会按需缓存，加载失败时显示片名。选择版本会查询公开目录。Windows 确认后通过 [MonoTorrent](https://github.com/alanmcgovern/monotorrent) 播放，Android 可交给独立 BT 客户端。使用 P2P 可能公开 IP 并上传分片，请仅播放有权分享的内容。实际分辨率以解码信息为准。
 
 Windows 在请求 BT 视频前先检查清单，只选正片，忽略域名标记和无关附件。视频分片写入临时文件前和送往解码器前都调用系统防护扫描，无法完成扫描时停止。分片扫描无法保证整片安全。Android 的外部客户端自行管理下载和安全检查。
 
@@ -170,7 +170,7 @@ PNG 和检查结果写入对应 DLL 旁边的同名子目录。测试使用开�
 
 在同一份干净的 Git 检出中构建完两个平台后，运行 `python -B tools/package.py`。脚本会检查桌面组件的提交号、两个平台的版本与随包素材，再生成 Windows 便携包、当前提交的源码包及包含 APK 的 SHA-256 清单。文件放在 `outputs/`，不会自动上传。
 
-想同时保留旧版时，Windows 构建可加 `-Folder Togata-1.10.5`，打包时加 `--versioned`。再次生成同名压缩包需显式加 `--replace`。
+想同时保留旧版时，Windows 构建可加 `-Folder Togata-1.11.0`，打包时加 `--versioned`。再次生成同名压缩包需显式加 `--replace`。
 
 </details>
 

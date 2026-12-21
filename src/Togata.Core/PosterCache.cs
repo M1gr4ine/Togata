@@ -277,7 +277,7 @@ internal sealed class PosterFiles(string root, IEnumerable<string> featured, lon
         return allowed;
     }
 
-    internal bool Allows(string url) => limit > Header && _allowed.Value.Contains(url);
+    internal bool Allows(string url) => limit > Header && (BtPosters.IsServicePoster(url) || _allowed.Value.Contains(url));
     private static string Key(string url) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))) + ".poster";
     private static bool FileError(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 

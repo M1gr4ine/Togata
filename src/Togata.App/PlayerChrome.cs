@@ -295,6 +295,16 @@ public partial class PlayerPane : UserControl
         OtherSources.Visibility=ShowWhen(source?.TorrentInput!=null || count>1 || source?.AvailableTiers.Length>1);
     }
 
+    internal void BtChoiceButton(BtTitle? title,IReadOnlyList<MovieSource> verified,Action browse,Panel slot)
+    {
+        if(title==null && verified.Count==0)return;
+        string grades=string.Join(" / ",BtListing.Tiers.Where(t=>title?.Includes(t)==true ||
+            verified.Any(s=>s.BtEdition?.Measurement.Quality==t)).Select(BtListing.Label));
+        Option("BT 片源  ·  "+grades+"   ›",browse,detail:Display.Join(
+            verified.Count>0?$"{verified.Count} 个已核验":null,
+            title!=null?"查看站点标称版本":null),keepOpen:true,parent:slot);
+    }
+
     internal void BtOptionButton(BtOption option,Action confirm,Panel parent) =>
         Option(option.Description,confirm,detail:Display.Limit(option.Name,100),keepOpen:true,parent:parent);
 

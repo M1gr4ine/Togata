@@ -34,12 +34,44 @@ public partial class MainWindow
         EmptyAction.Visibility=Visibility.Visible;
     }
 
-    private void BuildLibraryFilters(string[] channels)
+    private static readonly string[] AllGenres=["全部类型",..CinemaIndex.Genres,"奇幻","冒险"];
+    private static readonly string[] Regions=["不限地区","华语","香港","台湾","日本","韩国","美国","英国","法国","欧美","印度","其他"];
+    private static readonly string[] Periods=["不限年代","近两年","2020 年代","2010 年代","2000 年代","90 年代","更早"];
+    private static readonly string[] Grades=["不限画质","4K","2K","1080p","720p"];
+    private static readonly string[] Orders=["默认顺序","较新上映","较早上映","片长由短到长","片长由长到短","片名排序"];
+    private static readonly BtOrder[] BtOrders=[BtOrder.Recommended,BtOrder.Newest,BtOrder.Oldest,BtOrder.Shortest,BtOrder.Longest,BtOrder.Title];
+
+    private void BuildBtFilters(BtBrowser browser)=>BuildLibraryFilters([],browser);
+
+    private void BuildLibraryFilters(string[] channels,BtBrowser? browser=null)
     {
+        var host=browser==null?CinemaFilters:BtFilters;
+        host.Children.Clear();
+        string panel=browser?.PanelName??_filterPanel;
         var bar=new WrapPanel{Margin=new Thickness(-3,0,0,0)};
         var choices=new WrapPanel{Margin=new Thickness(-7,11,0,1)};
-        CinemaFilters.Children.Add(bar);
-        CinemaFilters.Children.Add(choices);
+        host.Children.Add(bar);
+        host.Children.Add(choices);
+        void Expand(string name)
+        {
+            if(browser!=null)browser.PanelName=name;
+            else _filterPanel=name;
+            BuildLibraryFilters(channels,browser);
+            if(!App.BackgroundCheck && host.IsVisible)
+            {
+                var button=((WrapPanel)host.Children[0]).Children.OfType<Button>()
+                    .FirstOrDefault(b=>Equals(b.ToolTip,name==""?panel:name));
+                button?.Focus();
+            }
+        }
+        void Finish(bool active,Action reset)
+        {
+            var clear=ActionButton("清除筛选",reset,"Link");
+            clear.IsEnabled=active;
+            clear.Margin=new Thickness(3,0,0,4);
+            bar.Children.Add(clear);
+            choices.Visibility=Visible(choices.Children.Count>0);
+        }
         void Changed(bool clearOnline=false)
         {
             _pageNumber=1;
@@ -49,12 +81,8 @@ public partial class MainWindow
         void Row(string name,IEnumerable<string> source,string selected,Action<string> select,bool active=false)
         {
             var items=source.ToArray();
-            var control=ActionButton("",()=>
-            {
-                _filterPanel=_filterPanel==name?"":name;
-                CinemaPage();
-            },"Flat");
-            bool open=name==_filterPanel;
+            bool open=name==panel;
+            var control=ActionButton("",()=>Expand(open?"":name),"Flat");
             bool changed=active || items[0]!=selected;
             var caption=new StackPanel {Orientation=Orientation.Horizontal};
             var heading=Label(name,"Small");
@@ -77,9 +105,33 @@ public partial class MainWindow
             if(!open)return;
             foreach(var item in items)choices.Children.Add(TextTab(item,()=>
             {
-                _filterPanel="";
-                if(item!=selected)select(item); else CinemaPage();
+                if(item==selected){Expand("");return;}
+                if(browser==null)_filterPanel="";
+                else browser.PanelName="";
+                select(item);
             },item==selected));
+        }
+
+        if(browser!=null)
+        {
+            var f=browser.Filter;
+            void Apply(BtBrowseFilter next)=>browser.SetFilters(next with {Query=browser.Filter.Query});
+            string scope=(f.Russian,f.Upgrades) switch
+            {
+                (true,true)=>"俄站升级",(true,_)=>"只看俄站",(_,true)=>"原片升级",_=>"全部"
+            };
+            Row("范围",["全部","原片升级","只看俄站","俄站升级"],scope,value=>
+                Apply(f with {Russian=value is "只看俄站" or "俄站升级",Upgrades=value is "原片升级" or "俄站升级"}));
+            Row("类型",AllGenres,f.Genre,value=>Apply(f with {Genre=value}));
+            Row("地区",Regions,f.Region,value=>Apply(f with {Region=value}));
+            Row("年份",[..Periods,"2021 年起"],f.Recent?"2021 年起":f.Period,value=>
+                Apply(f with {Period=value=="2021 年起"?Periods[0]:value,Recent=value=="2021 年起"}));
+            Row("画质",Grades,f.Quality==null?Grades[0]:BtListing.Label(f.Quality),
+                value=>Apply(f with {Quality=BtListing.Tiers.FirstOrDefault(g=>BtListing.Label(g)==value)}));
+            Row("排序",Orders,Orders[Math.Max(0,Array.IndexOf(BtOrders,f.Order))],
+                value=>Apply(f with {Order=BtOrders[Array.IndexOf(Orders,value)]}));
+            Finish(f!=new BtBrowseFilter(f.Query),()=>Apply(new(f.Query)));
+            return;
         }
 
         Row("范围",channels,_channel,value=>ChooseChannel(value),false);
@@ -96,16 +148,15 @@ public partial class MainWindow
             Row("站点",hosts,_externalSite,value=>{_externalSite=value;Changed();});
             Row("字幕",["不限字幕","英文字幕","有字幕"],_externalSubs,value=>{_externalSubs=value;Changed();});
         }
-        var groups=_channel=="精选"?new[]{"全部类型","剧情","科幻","动作","动画","喜剧","爱情","犯罪","悬疑","战争","奇幻","冒险","恐怖","纪录"}:
-            new[]{"全部类型"}.Concat(CinemaIndex.Genres);
+        var groups=_channel=="在线"?new[]{"全部类型"}.Concat(CinemaIndex.Genres):AllGenres;
         if(_channel!="片源目录" || _desk.DirectoryFilms.Any(f=>f.Genres.Length>0))
             Row("类型",groups,_group,value=>{_group=value;Changed(true);});
-        Row("地区",["不限地区","华语","香港","台湾","日本","韩国","美国","英国","法国","欧美","印度","其他"],
+        Row("地区",Regions,
             _area,value=>{_area=value;Changed();});
-        Row("年份",["不限年代","近两年","2020 年代","2010 年代","2000 年代","90 年代","更早"],
+        Row("年份",Periods,
             _era,value=>{_era=value;Changed();});
         string grade=(P.FilterGrade??(_channel=="典藏"?QualityPolicy.ShelfGrade(_filter):null))?.Title()??"不限画质";
-        Row("画质",["不限画质","4K","2K","1080p","720p"],grade,value=>
+        Row("画质",Grades,grade,value=>
         {
             if(_channel=="典藏" && QualityPolicy.ShelfGrade(_filter)!=null)_filter="全部";
             if(value=="不限画质")
@@ -120,11 +171,7 @@ public partial class MainWindow
             }
         });
         Row("排序",_channel=="片源目录"?["默认顺序","较新上映","较早上映"]:
-            ["默认顺序","较新上映","较早上映","片长由短到长","片长由长到短"],_order,value=>{_order=value;Changed();});
-        var clear=ActionButton("清除筛选",ClearLibraryFilters,"Link");
-        clear.IsEnabled=LibraryFiltersActive;
-        clear.Margin=new Thickness(3,0,0,4);
-        bar.Children.Add(clear);
-        choices.Visibility=Visible(choices.Children.Count>0);
+            Orders,_order,value=>{_order=value;Changed();});
+        Finish(LibraryFiltersActive,ClearLibraryFilters);
     }
 }

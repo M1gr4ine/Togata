@@ -80,6 +80,104 @@ final class BtCatalog {
         if(bit(q)>0)return e.has(q);
         return q.isEmpty()||e.search.contains(q);
     }
+    // Candidate suggestions are temporary and require a known compatible runtime.
+    static List<Entry> forFilm(Film film,List<Entry> entries){
+        if(film.year<1888 || film.year>2100 || film.seconds<3600 ||
+            !MovieQuery.safe(film.title) || film.sources.stream().anyMatch(Source::offline))return Collections.emptyList();
+        List<Entry> matches=new ArrayList<>();Set<String> ids=new HashSet<>();
+        for(Entry e:entries){
+            if(e.year!=film.year || e.minutes<60 || !Source.sameCut(film.seconds,e.minutes*60))continue;
+            String title=Film.norm(e.title),original=Film.norm(e.original);
+            if(!film.titleKey.equals(title) && !film.titleKey.equals(original) &&
+                (film.altKey.isEmpty() || !film.altKey.equals(title) && !film.altKey.equals(original)))continue;
+            matches.add(e);if(!e.imdb.isEmpty())ids.add(e.imdb);
+        }
+        return ids.size()>1?Collections.emptyList():matches;
+    }
+    // Only assign artwork for an unambiguous title and year from permitted films.
+    static Map<Entry,Film> posterMatches(List<Entry> entries,List<Film> films){return matchedFilms(entries,films,true);}
+    static Map<Entry,Film> matchedFilms(List<Entry> entries,List<Film> films,boolean needPoster){
+        Map<String,List<Film>> byName=new HashMap<>();
+        for(Film film:films){
+            if(film.year<1888 || needPoster&&film.poster.isEmpty())continue;
+            for(String name:new HashSet<>(Arrays.asList(film.titleKey,film.altKey))){
+                if(name.isEmpty())continue;
+                byName.computeIfAbsent(name+":"+film.year,k->new ArrayList<>()).add(film);
+            }
+        }
+        Map<Entry,Film> result=new IdentityHashMap<>();
+        for(Entry e:entries){
+            Set<Film> candidates=new LinkedHashSet<>();
+            candidates.addAll(byName.getOrDefault(Film.norm(e.title)+":"+e.year,Collections.emptyList()));
+            candidates.addAll(byName.getOrDefault(Film.norm(e.original)+":"+e.year,Collections.emptyList()));
+            Film chosen=null;boolean ambiguous=false;
+            for(Film f:candidates){
+                if(e.minutes>0 && f.seconds>0 && !Source.sameCut(e.minutes*60,f.seconds))continue;
+                if(chosen!=null && (!chosen.key().equals(f.key()) || needPoster&&!chosen.poster.equals(f.poster))){
+                    ambiguous=true;break;
+                }
+                chosen=f;
+            }
+            if(chosen!=null&&!ambiguous)result.put(e,chosen);
+        }
+        return result;
+    }
+    static final class Tags {
+        final Set<String> regions=new LinkedHashSet<>(),genres=new LinkedHashSet<>();
+    }
+    static Map<Entry,Tags> tags(List<Entry> entries,Map<Entry,Film> matches,JSONArray rows){
+        Map<String,Tags> byId=new HashMap<>();
+        for(int i=0;i<rows.length();i++){
+            JSONArray row=rows.optJSONArray(i);
+            if(row==null||row.length()!=3)continue;
+            String id=row.optString(0),region=row.optString(1),genre=row.optString(2);
+            if(!id.matches("tt[0-9]{7,10}")||region.length()>300||genre.length()>300)continue;
+            Tags t=byId.computeIfAbsent(id,k->new Tags());
+            addNames(t.regions,region,true);addNames(t.genres,genre,false);
+        }
+        Map<Entry,Tags> found=new IdentityHashMap<>();
+        for(Entry e:entries){
+            Tags t=new Tags();Film film=matches.get(e);
+            if(film!=null){
+                addNames(t.regions,film.region,true);
+                JSONArray genres=film.data.optJSONArray("genres");
+                if(genres!=null)for(int n=0;n<genres.length();n++)addNames(t.genres,genres.optString(n),false);
+            }
+            Tags extra=byId.get(e.imdb);
+            if(extra!=null){t.regions.addAll(extra.regions);t.genres.addAll(extra.genres);}
+            found.put(e,t);
+        }
+        return found;
+    }
+    private static void addNames(Set<String> names,String input,boolean region){
+        for(String s:input.split("[,，/、 ]+")){
+            if(region&&s.matches("中国大陆|中国内地|内地|大陆"))s="大陆";
+            else if(region&&s.equals("中国香港"))s="香港";
+            else if(region&&s.equals("中国台湾"))s="台湾";
+            if(!s.isEmpty()&&s.length()<=40)names.add(s);
+        }
+    }
+    static boolean filtered(Entry e,Tags tags,String grade,String region,String decade,String genre,boolean russian,boolean upgrade){
+        return (grade.isEmpty()||e.has(grade))&&(!russian||!e.provider.equals("YTS"))&&
+            (!upgrade||e.prior>0&&(grade.isEmpty()?(e.grades&(e.prior==720?14:12))!=0:bit(grade)>bit(e.prior+"p")))&&
+            (region.isEmpty()||tags!=null&&tags.regions.contains(region))&&
+            (genre.isEmpty()||tags!=null&&tags.genres.contains(genre))&&
+            (decade.isEmpty()||decade.equals((e.year/10*10)+" 年代"));
+    }
+    static List<String> allowedGrades(Entry e,boolean upgrade){
+        List<String> available=new ArrayList<>();
+        for(String grade:TIERS)if(e.has(grade)&&(!upgrade||e.prior>0&&bit(grade)>bit(e.prior+"p")))
+            available.add(grade);
+        return available;
+    }
+    static String posterUrl(String imdb){
+        return imdb!=null&&imdb.matches("tt[0-9]{7,10}")?
+            "https://images.metahub.space/poster/medium/"+imdb+"/img":"";
+    }
+    static boolean isGradeQuery(String query){
+        String q=query.trim().toLowerCase(Locale.ROOT);
+        return q.equals("4k")||q.equals("2k")||bit(q)>0;
+    }
     static String magnet(String hash,String name)throws IOException{
         if(!hash.matches("(?i)[a-f0-9]{40}"))throw new IOException("资源标识格式不正确");
         try{return "magnet:?xt=urn:btih:"+hash.toLowerCase(Locale.ROOT)+"&dn="+URLEncoder.encode(name,"UTF-8")+

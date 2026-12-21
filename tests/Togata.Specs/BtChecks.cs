@@ -218,6 +218,72 @@ internal static class BtChecks
             $"BT long films {all.Length} unique, expanded {large.Length}, upgrades {all.Count(t=>t.UpgradeFrom>0)}");
         foreach(string grade in BtListing.Tiers)
             Console.WriteLine($"BT {grade} {all.Count(t=>t.Includes(grade))} Russian {all.Count(t=>t.Includes(grade,true))}");
+        var taggedDirectory=BtTags.Apply(all,[],Path.Combine(folder,"stations","bt-tags.json"));
+        var taggedCount=taggedDirectory.Count(t=>t.Region!="" || t.Genres.Length>0);
+        check(taggedCount>25000 && new BtBrowseFilter(Genre:"科幻",Region:"美国",Period:"2020 年代",Quality:"2160p")
+            .Search(taggedDirectory).Items.Any(i=>i.Film.Listings.Any(l=>l.Imdb=="tt15239678")),
+            $"BT tags bundled for {taggedCount} titles, Dune Part Two matches the combined filters");
+        var tagFile=Path.Combine(Path.GetFullPath("artifacts"),"bt-tags-test-"+Guid.NewGuid().ToString("N")+".json");
+        Directory.CreateDirectory(Path.GetDirectoryName(tagFile)!);
+        try
+        {
+            File.WriteAllText(tagFile,"[[\"tt1234567\",\"美国/英国\",\"科幻/剧情\"],[\"tt1234568\",\"日本\",\"动画\"],[\"tt1234569\",\"法国\",\"剧情\"],[\"tt1234569\",\"英国\",\"犯罪\"]]");
+            BtTitle TagTitle(string name,string id,int seconds,int year=2024) =>
+                new(name,name,year,[new BtListing(name,name,year,id,"https://rutor.info/torrent/1/a","2160p","Rutor",DurationSeconds:seconds)]);
+            var one=TagTitle("Alpha","tt1234567",7200);
+            var two=TagTitle("Beta","tt1234568",6600,2016);
+            var unknown=TagTitle("Gamma","tt1234569",0,1985);
+            var card=new Film {Title="Alpha",OriginalTitle="Alpha",Year=2024,DurationSeconds=7200,
+                Origin=Origin.Community,Region="加拿大",Genres=["动作"]};
+            var tagged=BtTags.Apply([one,two,unknown],[card],tagFile);
+            check(tagged[0].Region=="加拿大" && tagged[0].Genres.SequenceEqual(["动作"]) &&
+                tagged[1].Region=="日本" && tagged[1].Genres.SequenceEqual(["动画"]) &&
+                tagged[2].Region=="" && tagged[2].Genres.Length==0,
+                "BT tags prefer a unique matching local card, fill from IMDb and reject duplicate rows");
+            var selected=new BtBrowseFilter(Genre:"动画",Region:"日本",Period:"2010 年代");
+            check(selected.Matches(tagged[1]) && !selected.Matches(tagged[0]) &&
+                selected.Search(tagged).Items.Select(i=>i.Film).SequenceEqual([tagged[1]]) &&
+                !new BtBrowseFilter(Region:"其他").Matches(tagged[2]) &&
+                new BtBrowseFilter(Region:"欧美").Matches(tagged[0]),
+                "BT genre, region and period filters agree with matches and do not classify missing region as other");
+            check(new BtBrowseFilter(Order:BtOrder.Shortest).Search(tagged).Items.Select(i=>i.Film)
+                    .SequenceEqual([tagged[1],tagged[0],tagged[2]]) &&
+                new BtBrowseFilter(Order:BtOrder.Longest).Search(tagged).Items.Select(i=>i.Film)
+                    .SequenceEqual([tagged[0],tagged[1],tagged[2]]),
+                "BT runtime sorting uses known durations first in both directions");
+            var missing=BtTags.Apply([one],[card with {Region="",Genres=[]}],tagFile+"-missing");
+            check(missing[0].Region=="" && missing[0].Genres.Length==0,
+                "BT tags tolerate missing data files");
+            var ambiguous=BtTags.Apply([one,one with {Title="Alias"}],[],tagFile);
+            check(ambiguous.All(x=>x.Region=="" && x.Genres.Length==0),
+                "BT tags never attach a duplicated IMDb to different titles");
+        }
+        finally {File.Delete(tagFile);}
+        var browse=new BtBrowseFilter().Search(all);
+        check(browse.Items.Select(i=>i.Film).SequenceEqual(all) && browse.Counts[""]==all.Length &&
+            BtListing.Tiers.All(g=>browse.Counts[g]==all.Count(t=>t.Includes(g))),
+            "BT browser exposes the whole directory in its original order with distinct title counts");
+        var newer=new BtBrowseFilter(Quality:"2160p",Russian:true,Recent:true,Order:BtOrder.Newest).Search(all);
+        check(newer.Items.Length>0 && newer.Items.Select(i=>i.Film).SequenceEqual(
+                all.Where(t=>t.Year>=2021 && t.Includes("2160p",true)).OrderByDescending(t=>t.Year)) &&
+            newer.Items.All(i=>i.Grades=="4K" && !i.Providers.Contains("YTS")) &&
+            newer.Counts["720p"]==0 && newer.Counts[""]>=newer.Items.Length,
+            "BT browser combines recent, grade, site and newest ordering without showing hidden providers");
+        var improvements=new BtBrowseFilter(Upgrades:true,Order:BtOrder.Oldest).Search(all);
+        check(improvements.Items.Length==browse.Upgrades && improvements.Items.Select(i=>i.Film)
+            .SequenceEqual(all.Where(t=>t.Upgrade(null,false)).OrderBy(t=>t.Year)) &&
+            improvements.Items.All(i=>!i.Grades.Contains("720p") && (i.Film.UpgradeFrom!=1080 || !i.Grades.Contains("1080p")) &&
+                i.Providers.Length!=0 && i.Subtitle.Contains("原片")) && improvements.Counts["720p"]==0,
+            "BT browser upgrade filters, badges, listing resolution and counts honor the previous grade");
+        var byId=new BtBrowseFilter("tt15239678",Order:BtOrder.Title).Search(all);
+        check(byId.Items.Length==1 && byId.Items[0].Film.Matches("沙丘2") &&
+            new BtBrowseFilter("Dune Part Two 2024","2160p").Search(all).Items.Any(i=>i.Film==byId.Items[0].Film) &&
+            new BtBrowseFilter("Dune Part Two 2021").Search(all).Items.Length==0,
+            "BT browser preserves IMDb, translated title, original title and year search");
+        bool cancelled=false;
+        try {new BtBrowseFilter().Search(all,new CancellationToken(true));}
+        catch(OperationCanceledException){cancelled=true;}
+        check(cancelled,"superseded BT browser searches can be cancelled");
         var upgraded=all.Where(t=>t.Upgrade("",false)).ToList();
         check(upgraded.Count>=20 && upgraded.All(t=>!t.Upgrade("720p",false)) &&
             upgraded.Where(t=>t.UpgradeFrom==1080).All(t=>!t.Upgrade("1080p",false)) &&

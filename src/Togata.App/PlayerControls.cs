@@ -87,7 +87,7 @@ public partial class PlayerPane
     public void HandleKey(KeyEventArgs e)
     {
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) return;
-        if (Sheet.IsOpen && e.Key==Key.Escape) { Sheet.IsOpen=false; e.Handled=true; return; }
+        if (Sheet.IsOpen && e.Key==Key.Escape) { if(!BackRouteMenu())Sheet.IsOpen=false; e.Handled=true; return; }
         if (Keyboard.FocusedElement is TextBox) return;
         if (Keyboard.Modifiers==ModifierKeys.Control && e.Key is Key.D1 or Key.D2)
         {
@@ -437,7 +437,7 @@ public partial class PlayerPane
     }
     private void MenuKey(object sender,KeyEventArgs e)
     {
-        if(e.Key==Key.Escape) { Sheet.IsOpen=false;e.Handled=true;return; }
+        if(e.Key==Key.Escape) { if(!BackRouteMenu())Sheet.IsOpen=false;e.Handled=true;return; }
         if(e.OriginalSource is TextBox || e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right)) return;
         var direction=e.Key switch
         {
@@ -502,6 +502,7 @@ public partial class PlayerPane
     private void SheetClosed(object? sender,EventArgs e)
     {
         if (Sheet.IsOpen) return;
+        ClearRouteMenuHistory();
         _btLookup?.Cancel();
         if(_menuAnchor is {} anchor && Mouse.LeftButton==MouseButtonState.Pressed &&
             new Rect(anchor.RenderSize).Contains(Mouse.GetPosition(anchor)))
@@ -541,10 +542,14 @@ public partial class PlayerPane
         if (_movie==null) return;
         SheetList.Children.Clear();
         if(_source?.TorrentInput!=null){RenderBtLines();return;}
+        _showingBt=false;
+        SheetHeading.Text="画质与线路";
+        SheetScroll.ScrollToTop();
         var routes=_desk.Sources(_movie,_playQuality);
         var current=_playing && _source is {KnownSize:true} && !_playQuality.Matches(_source)
             ? ForSource(_source) : _playQuality;
         GradeMenu(routes.Where(SameEdition),current,SwitchGrade);
+        if(_source!=null && _movie.Origin!=Origin.Personal)AddBtChoice(_movie,_source);
         foreach(var s in routes)
         {
             bool active=s.Url==_source?.Url;

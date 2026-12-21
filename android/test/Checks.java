@@ -1118,6 +1118,56 @@ public final class Checks {
         String response="{\"status\":\"ok\",\"data\":{\"movies\":[{\"imdb_code\":\"tt15239678\",\"year\":2024,\"torrents\":[{\"quality\":\"2160p\",\"hash\":\""+h+"\",\"seeds\":10}]}]}}";
         BtCatalog.Entry feature=new BtCatalog.Entry(new JSONArray().put("tt15239678").put("Dune: Part Two").put("沙丘2").put(2024).put(166).put(11).put(1080));
         ok(BtCatalog.matches(feature,"升级") && BtCatalog.matches(feature,"tt15239678"));
+        ok(BtCatalog.matches(feature,"") && BtCatalog.matches(feature,"   "));
+        ok(BtCatalog.isGradeQuery(" 4K ") && BtCatalog.isGradeQuery("1080p") &&
+            !BtCatalog.isGradeQuery("沙丘 4K") && !BtCatalog.isGradeQuery(""));
+        Film same=new Film(new JSONObject().put("id","web:dune").put("title","沙丘2")
+            .put("originalTitle","Dune: Part Two").put("year",2024).put("durationSeconds",9960));
+        BtCatalog.Entry alias=new BtCatalog.Entry(new JSONArray().put("tt15239678").put("Dune: Part Two")
+            .put("另一译名").put(2024).put(166).put(8).put(0));
+        BtCatalog.Entry wrongYear=new BtCatalog.Entry(new JSONArray().put("tt15239678").put("Dune: Part Two")
+            .put("沙丘2").put(2023).put(166).put(8).put(0));
+        BtCatalog.Entry wrongCut=new BtCatalog.Entry(new JSONArray().put("tt15239678").put("Dune: Part Two")
+            .put("沙丘2").put(2024).put(90).put(8).put(0));
+        ok(BtCatalog.forFilm(same,Arrays.asList(feature,alias,wrongYear,wrongCut)).equals(Arrays.asList(feature,alias)));
+        BtCatalog.Entry ambiguous=new BtCatalog.Entry(new JSONArray().put("tt99999999").put("Dune: Part Two")
+            .put("沙丘2").put(2024).put(166).put(8).put(0));
+        ok(BtCatalog.forFilm(same,Arrays.asList(feature,ambiguous)).isEmpty());
+        Film noTime=new Film(new JSONObject().put("title","沙丘2").put("year",2024));
+        ok(BtCatalog.forFilm(noTime,Arrays.asList(feature)).isEmpty());
+        Film offline=new Film(new JSONObject().put("title","沙丘2").put("year",2024).put("durationSeconds",9960)
+            .put("sources",new JSONArray().put(new JSONObject().put("url","videos/test.mp4"))));
+        ok(BtCatalog.forFilm(offline,Arrays.asList(feature)).isEmpty());
+        ok(BtCatalog.posterUrl("tt15239678").equals("https://images.metahub.space/poster/medium/tt15239678/img"));
+        for(String invalid:new String[]{"","tt123","tt15239678/evil","https://example.com","TT15239678"})
+            ok(BtCatalog.posterUrl(invalid).isEmpty());
+        Film poster=new Film(new JSONObject().put("id","web:dune").put("title","沙丘2")
+            .put("originalTitle","Dune: Part Two").put("year",2024).put("durationSeconds",9960).put("poster","images/example.jpg"));
+        Film badPoster=new Film(new JSONObject().put("id","web:wrong").put("title","沙丘2")
+            .put("year",2024).put("durationSeconds",5400).put("poster","images/wrong.jpg"));
+        ok(BtCatalog.posterMatches(Arrays.asList(feature),Arrays.asList(poster,badPoster)).get(feature)==poster);
+        Film collision=new Film(new JSONObject().put("id","web:collision").put("title","另一译名")
+            .put("originalTitle","Dune: Part Two").put("year",2024).put("durationSeconds",9960).put("poster","images/other.jpg"));
+        ok(BtCatalog.posterMatches(Arrays.asList(feature),Arrays.asList(poster,collision)).isEmpty());
+        Film tagsFilm=new Film(new JSONObject(poster.data.toString()).put("region","美国 / 英国")
+            .put("genres",new JSONArray().put("科幻").put("剧情")));
+        Map<BtCatalog.Entry,Film> known=BtCatalog.matchedFilms(Arrays.asList(feature),Arrays.asList(tagsFilm),false);
+        JSONArray extraTags=new JSONArray().put(new JSONArray().put("tt15239678").put("中国香港").put("冒险"))
+            .put(new JSONArray().put("bad").put("无效地区").put("无效类型"));
+        BtCatalog.Tags metadata=BtCatalog.tags(Arrays.asList(feature),known,extraTags).get(feature);
+        ok(metadata.regions.containsAll(Arrays.asList("美国","英国","香港"))&&metadata.genres.containsAll(Arrays.asList("科幻","剧情","冒险")));
+        ok(BtCatalog.filtered(feature,metadata,"2160p","美国","2020 年代","科幻",false,true));
+        ok(!BtCatalog.filtered(feature,metadata,"1080p","美国","2020 年代","科幻",false,true));
+        ok(!BtCatalog.filtered(feature,metadata,"2160p","法国","","",false,false));
+        BtCatalog.Tags missing=BtCatalog.tags(Arrays.asList(feature),Collections.emptyMap(),new JSONArray()).get(feature);
+        ok(BtCatalog.filtered(feature,missing,"","","","",false,false));
+        ok(!BtCatalog.filtered(feature,missing,"","美国","","",false,false));
+        BtCatalog.Entry noUpgrade=new BtCatalog.Entry(new JSONArray().put("tt15239678").put("Dune: Part Two")
+            .put("沙丘2").put(2024).put(166).put(3).put(1080));
+        ok(!BtCatalog.filtered(noUpgrade,null,"","","","",false,true));
+        ok(BtCatalog.allowedGrades(feature,true).equals(Arrays.asList("2160p")));
+        ok(BtCatalog.allowedGrades(feature,false).equals(Arrays.asList("2160p","1080p","720p")));
+        ok(BtCatalog.allowedGrades(noUpgrade,true).isEmpty());
         String full=response.replace("\"year\":2024","\"year\":2024,\"runtime\":166");
         ok(BtCatalog.parse(feature,full.replace("2160p","720p"),"720p").startsWith("magnet:?"));
         boolean shortRejected=false;

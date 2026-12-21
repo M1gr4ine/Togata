@@ -12,7 +12,7 @@ public partial class MainWindow
 
     private void OpenSearch()
     {
-        if(!Searching) SearchLanding();
+        if(!Searching && ActiveBt==null) SearchLanding();
         if(!App.BackgroundCheck) {Search.Focus();Search.SelectAll();}
     }
     private void SearchLanding()
@@ -45,6 +45,7 @@ public partial class MainWindow
         SearchHint.Visibility=SearchShortcut.Visibility=clear ? Visibility.Visible : Visibility.Collapsed;
         ClearSearch.Visibility=clear ? Visibility.Collapsed : Visibility.Visible;
         if (_changing || !_started) return;
+        if (ActiveBt is {} bt){bt.SearchTerm(Search.Text);return;}
         _delay.Stop();
         StopSearch();
         if (clear)
@@ -57,17 +58,20 @@ public partial class MainWindow
     }
     private void SearchKey(object sender, KeyEventArgs e)
     {
+        if(ActiveBt is {} bt){bt.SearchKeys(sender,e);return;}
         if (e.Key!=Key.Enter) return;
         e.Handled=true;
         Submit(Search.Text);
     }
     private void SearchClick(object sender,RoutedEventArgs e)
     {
+        if(ActiveBt is {} bt){bt.Submit(sender,e);return;}
         if (Search.Text.Trim().Length==0) OpenSearch();
         else Submit(Search.Text);
     }
     private void ClearQuery(object sender,RoutedEventArgs e)
     {
+        if(ActiveBt!=null){Search.Clear();Search.Focus();return;}
         Navigate(Page.Discover);
         if (Material && !App.BackgroundCheck) Search.Focus();
     }
@@ -344,6 +348,7 @@ public partial class MainWindow
             }
             else AbortMatch();
         }
+        if(BtWorkspace.Content is BtBrowser browser)browser.CloseSide();
         HideDrawer();
         Notice.Visibility=Visibility.Collapsed;
         _toast.Stop();
@@ -380,6 +385,7 @@ public partial class MainWindow
                 if(HeroMovie.Indexed) FocusIndex(HeroMovie,1150); else _desk.Warm(HeroMovie,800);
                 break;
             case Page.Results: RenderResults(); break;
+            case Page.Library when ActiveBt!=null: break;
             case Page.Library: case Page.Saved: case Page.History: BuildList(); break;
         }
         LayoutPage();

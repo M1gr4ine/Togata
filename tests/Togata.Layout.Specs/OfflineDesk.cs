@@ -16,6 +16,8 @@ namespace Togata.App;
 // intentionally absent. Only the in-memory model and the compiled view are used.
 internal static class App
 {
+    internal static bool BackgroundCheck=>true;
+    internal static void Log(string text)=>throw new InvalidOperationException(text);
     internal static string ContentPath => Path.Combine(AppContext.BaseDirectory, "content");
 }
 
@@ -133,7 +135,7 @@ public partial class MainWindow : UserControl
     private enum Page { Discover, Library, Saved, History, Results, Options }
     private readonly MovieDesk _desk = new();
     private Profile P => _desk.Profile;
-    private readonly Page _page = Page.Discover;
+    private Page _page = Page.Discover;
     private readonly List<Film> _focus = [];
     private readonly List<(WrapPanel Panel, bool Wide, Film[] Films)> _shelves = [];
     private int _heroIndex;

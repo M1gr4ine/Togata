@@ -296,7 +296,7 @@ final class Discovery {
     }
     void resetQualityFilters(){number=1;region=decade=tag="";locked=null;}
     boolean needsReload(){return enabled()&&!genre.equals("精选")&&!pages.containsKey(key());}
-    private static Set<String> regions(Film f){
+    static Set<String> regions(Film f){
         Set<String> found=new LinkedHashSet<>();
         for(String name:f.region.split("[,，/、 ]+")){
             if(name.matches("中国大陆|中国内地|内地|大陆"))name="大陆";
@@ -306,7 +306,7 @@ final class Discovery {
         }
         return found;
     }
-    private static Set<String> tags(Film f){
+    static Set<String> tags(Film f){
         Set<String> found=new LinkedHashSet<>();
         JSONArray list=f.data.optJSONArray("genres");
         if(list!=null)for(int i=0;i<list.length();i++){
@@ -494,16 +494,9 @@ final class Discovery {
             }else visible.clear();
         }else visible.sort(Comparator.comparing((Film f)->f.poster.isEmpty()).thenComparingInt(f->-f.sources.size()));
         int edge=a.margin();
-        LinearLayout bar=a.add(grid,a.pad(a.row(),a.material?edge:edge-4,0,a.material?edge:4,0),F,W);
-        LinearLayout filters=a.add(bar,a.row(),F,W);
-        if(a.material){filters.setBackground(a.panel(28));a.pad(filters,8,0,2,0);}
-        TextView type=a.add(filters,a.iconText("down",local?(tag.isEmpty()?"全部类型":tag):genre,a.PAPER,17,true,local?()->chooseTag(p):this::genres),W,52);
-        type.setContentDescription("类型，"+(local?(tag.isEmpty()?"全部类型":tag):genre));
-        a.gap(filters,10);
         boolean filtered=!region.isEmpty()||!decade.isEmpty()||!tag.isEmpty();
-        TextView refine=a.add(filters,a.iconText("filter","筛选",filtered?a.RED:a.DIM,14,false,()->filters(p)),0,52,1);
-        refine.setGravity(LEFT|VC);refine.setContentDescription("筛选电影，画质、随片字幕、弹幕索引、海外有声轨、地区和年代");
-        if(a.width()<350||a.getResources().getConfiguration().fontScale>1.12f)refine.setText("");
+        LinearLayout filters=a.libraryFilterBar(grid,local?(tag.isEmpty()?"全部类型":tag):genre,filtered,
+            local?()->chooseTag(p):this::genres,()->filters(p));
         ImageView prev=a.add(filters,a.tap(a.icon("prev",a.PAPER,17,"上一页"),()->step(number-1)),48,48);
         prev.setEnabled(number>1);prev.setAlpha(prev.isEnabled()?1:.3f);
         TextView page=a.add(filters,a.tap(a.figure(a.single(number+" / "+(p.max>0?p.max:"…"),12,a.DIM,false)),()->jump(p)),W,48);

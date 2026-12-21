@@ -13,8 +13,8 @@
     <Grid x:Name="Browse" Focusable="True" FocusVisualStyle="{x:Null}" Background="{DynamicResource Base}"
           TextElement.Foreground="{DynamicResource Bright}" TextElement.FontFamily="{DynamicResource Sans}">
       <Grid.ColumnDefinitions><ColumnDefinition x:Name="Spine" Width="72"/><ColumnDefinition/></Grid.ColumnDefinitions>
-      <Grid.RowDefinitions><RowDefinition x:Name="HeadHeight" Height="70"/><RowDefinition/></Grid.RowDefinitions>
-      <Border x:Name="SideRail" Grid.RowSpan="2" Panel.ZIndex="4">
+      <Grid.RowDefinitions><RowDefinition x:Name="HeadHeight" Height="70"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+      <Border x:Name="SideRail" Grid.RowSpan="3" Panel.ZIndex="4">
         <Grid Margin="0,12,0,18">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <StackPanel VerticalAlignment="Top" HorizontalAlignment="Center" x:Name="RailUpper">
@@ -74,7 +74,7 @@
           </StackPanel>
         </Grid>
       </Border>
-      <ScrollViewer x:Name="CanvasScroll" Grid.Column="1" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+      <ScrollViewer x:Name="CanvasScroll" Grid.Column="1" Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
                     PanningMode="VerticalOnly" ScrollChanged="CanvasScrollChanged" Focusable="False">
         <StackPanel x:Name="Body" SizeChanged="BodyChanged" Margin="0,0,0,46">
           <Border x:Name="HeroFrame" Background="{DynamicResource Base}">
@@ -139,7 +139,6 @@
               <StackPanel x:Name="ListActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"/>
               <TextBlock x:Name="ListTitle" FontFamily="{DynamicResource PageFont}" FontSize="32" FontWeight="SemiBold"/>
             </DockPanel>
-            <StackPanel x:Name="CinemaFilters" Margin="0,17,0,0" Visibility="Collapsed"/>
             <WrapPanel x:Name="Suggestions" Margin="0,8,0,0"/>
             <DockPanel LastChildFill="True" Margin="1,5,0,0">
               <Border x:Name="TopPager" DockPanel.Dock="Right"/>
@@ -167,7 +166,19 @@
           <StackPanel x:Name="SettingsPage" Margin="44,25,44,0" Visibility="Collapsed" MaxWidth="760" HorizontalAlignment="Stretch"/>
         </StackPanel>
       </ScrollViewer>
-      <Grid x:Name="Shade" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="5" Background="#A5000000" Visibility="Collapsed" MouseLeftButtonDown="CloseShade">
+      <StackPanel x:Name="LibraryModes" Grid.Row="1" Grid.Column="1" Margin="27,0" Visibility="Collapsed">
+        <DockPanel Height="56" LastChildFill="False">
+          <Button Content="核验 BT 片源" DockPanel.Dock="Right" VerticalAlignment="Center" Style="{StaticResource Link}" Click="CheckBtClick"/>
+          <Button x:Name="OrdinaryTab" Content="普通片库" FontSize="17" Padding="17,7" VerticalAlignment="Center" Click="OrdinaryClick"/>
+          <Button x:Name="BtTab" Content="BT 片库" FontSize="17" Padding="17,7" Margin="6,0,0,0" VerticalAlignment="Center" Click="BtClick"/>
+        </DockPanel>
+        <Border x:Name="OrdinaryFilters">
+          <StackPanel x:Name="CinemaFilters" Visibility="Collapsed"/>
+        </Border>
+        <StackPanel x:Name="BtFilters" Visibility="Collapsed"/>
+      </StackPanel>
+      <ContentPresenter x:Name="BtWorkspace" Grid.Row="2" Grid.Column="1" Visibility="Collapsed"/>
+      <Grid x:Name="Shade" Grid.ColumnSpan="2" Grid.RowSpan="3" Panel.ZIndex="5" Background="#A5000000" Visibility="Collapsed" MouseLeftButtonDown="CloseShade">
         <Border x:Name="Drawer" HorizontalAlignment="Right" Background="{DynamicResource Panel}" Width="490" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0">
           <Grid>
             <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -182,7 +193,7 @@
           </Grid>
         </Border>
       </Grid>
-      <Grid x:Name="Resolving" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="8" Background="{DynamicResource Veil}" Visibility="Collapsed">
+      <Grid x:Name="Resolving" Grid.ColumnSpan="2" Grid.RowSpan="3" Panel.ZIndex="8" Background="{DynamicResource Veil}" Visibility="Collapsed">
         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="650">
           <TextBlock x:Name="MatchTitle" FontFamily="{DynamicResource Ink}" FontSize="36" HorizontalAlignment="Center" FontWeight="Bold"/>
           <TextBlock x:Name="MatchCaption" FontSize="14" Foreground="{DynamicResource Subtle}" HorizontalAlignment="Center" Margin="0,16,0,10"/>

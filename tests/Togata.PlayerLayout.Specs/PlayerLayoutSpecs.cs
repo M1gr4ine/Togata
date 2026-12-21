@@ -112,6 +112,9 @@ public partial class PlayerPane : UserControl
                 var source=new MovieSource {Measured=true,Width=1920,Height=1080,TargetHeight=1080,
                     Url="https://film.invalid/sample.m3u8",AvailableTiers=[720,1080,1440,2160]};
                 GradeMenu([source],QualityMode.Hd,_=>{});
+                var slot=new StackPanel();
+                SheetList.Children.Add(slot);
+                BtChoiceButton(DirectorySample,[],()=>{},slot);
                 Option("1080p  ·  当前线路",()=>{},true,"1920 × 1080  ·  H.264  ·  6.8 Mb/s");
                 Option("4K  ·  原始画幅",()=>{},false,"3840 × 1608  ·  H.265  ·  22.4 Mb/s");
                 Option("2K  ·  备用线路",()=>{},false,"2560 × 1440  ·  VP9  ·  8.2 Mb/s");

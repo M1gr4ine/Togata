@@ -31,6 +31,34 @@ string[] Files() => Directory.Exists(Path.Combine(root, "posters-v1"))
     ? Directory.GetFiles(Path.Combine(root, "posters-v1")) : [];
 Task WaitFor(Task t) => t.WaitAsync(TimeSpan.FromSeconds(5));
 
+var listing = new BtListing("测试影片","Example",2024,"tt15239678",
+    "https://rutor.info/torrent/123/movie","2160p","Rutor",DurationSeconds:7200);
+var title = new BtTitle("测试影片","Example",2024,[listing]);
+var goodFilm = new Film {Title="测试影片",OriginalTitle="Example",Year=2024,
+    DurationSeconds=7200,Origin=Origin.Classics,Poster=A};
+var posters = new BtPosters([goodFilm]);
+string service = "https://images.metahub.space/poster/medium/tt15239678/img";
+Check(posters.LibraryPoster(title)==A && BtPosters.ServicePoster(title)==service &&
+    BtPosters.IsServicePoster(service), "BT poster selects matching library image and constructs a fixed service URL");
+Check(BtPosters.ServicePoster(new BtTitle(title.Title,title.OriginalTitle,title.Year,
+    [listing,listing with {Imdb="tt15398776"}]))==null &&
+    BtPosters.ServicePoster(new BtTitle(title.Title,title.OriginalTitle,title.Year,
+    [listing with {Imdb="tt15239678/other"}]))==null &&
+    !BtPosters.IsServicePoster(service+"?x=1") &&
+    !BtPosters.IsServicePoster(service.Replace("images.metahub.space","images.metahub.space.example.org")) &&
+    !BtPosters.IsServicePoster(service.Replace("https:","http:")),
+    "BT poster rejects conflicting IDs and noncanonical service URLs");
+Check(new BtPosters([goodFilm with {DurationSeconds=8000}]).LibraryPoster(title)==null &&
+    new BtPosters([goodFilm,goodFilm with {Title="不同译名"}]).LibraryPoster(title)==null &&
+    new BtPosters([goodFilm with {Origin=Origin.Personal}]).LibraryPoster(title)==null,
+    "BT poster refuses conflicting cuts, ambiguous identity and personal media");
+var serviceCache=Cache();
+await serviceCache.Get(service,168);
+Check(Files().Length==1 && await Cache().Get(service,168)=="168" && http.Count(service)==1,
+    "canonical BT poster uses the existing disk cache");
+await serviceCache.ClearAsync();
+decoderWidths.Clear();
+
 var cache = Cache();
 http.Block();
 var first = cache.Get(A, 168);

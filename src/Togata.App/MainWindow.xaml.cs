@@ -149,14 +149,16 @@ public partial class MainWindow : Window
         Navigate(Page.Library);
     }
 
-    private void Navigate(Page page)
+    private void Navigate(Page page,bool openBt=false)
     {
         _delay.Stop();
         StopSearch();
         AbortMatch();
         StopCatalog();
         HideDrawer();
+        if(page!=Page.Library || _page!=Page.Library)CloseBtBrowser();
         _page=page;
+        ShowLibraryLayer(page==Page.Library,openBt);
         if (page!=Page.Results)
         {
             SetQuery("");
@@ -164,8 +166,8 @@ public partial class MainWindow : Window
             _results.Clear();
         }
         bool cover=page==Page.Discover && FullBleed;
-        Grid.SetRow(CanvasScroll,cover?0:1);
-        Grid.SetRowSpan(CanvasScroll,cover?2:1);
+        Grid.SetRow(CanvasScroll,cover?0:2);
+        Grid.SetRowSpan(CanvasScroll,cover?3:1);
         BuildNavigation();
         CinemaFilters.Visibility=Visibility.Collapsed;
         TopPager.Child=EndPager.Child=null;
@@ -183,6 +185,7 @@ public partial class MainWindow : Window
         switch (page)
         {
             case Page.Discover: RefreshPicks(); UpdateHero(); BuildShelves(); break;
+            case Page.Library when openBt: break;
             case Page.Results: break;
             case Page.Options: BuildSettings(); break;
             default: BuildList(); break;
@@ -212,7 +215,7 @@ public partial class MainWindow : Window
         if (!_started || InPlayer || Body.ActualWidth < 1) return;
         ArrangeCover();
         Shelves.Margin=new(Gutter,0,Gutter,0);
-        ListPage.Margin=new(Gutter,Material?10:22,Gutter,0);
+        ListPage.Margin=new(Gutter,_page==Page.Library?0:Material?10:22,Gutter,0);
         SettingsPage.Margin=new(Gutter,21,Gutter,0);
         SettingsPage.Width=Math.Min(SettingsPage.MaxWidth, Math.Max(1,Body.ActualWidth-2*Gutter));
         foreach (var (panel,wide,films) in _shelves) FillShelf(panel,wide,films);
@@ -557,6 +560,15 @@ public partial class MainWindow : Window
         if (e.Key==Key.Escape)
         {
             if(Shade.Visibility==Visibility.Visible) HideDrawer();
+            else if(BtWorkspace.Visibility==Visibility.Visible && BtWorkspace.Content is BtBrowser browser)
+            {
+                if(!browser.Back())
+                {
+                    if(Search.Text.Length>0)ClearQuery(sender,e);
+                    else FocusBrowse();
+                }
+            }
+            else if(_page==Page.Library && _filterPanel!=""){_filterPanel="";CinemaPage();}
             else if (Search.Text.Length>0 || _page==Page.Results) Navigate(Page.Discover);
             else FocusBrowse();
             e.Handled=true; return;
@@ -588,7 +600,7 @@ public partial class MainWindow : Window
         if (_full) MarkFullscreen(new WindowInteropHelper(this).Handle,false);
         IsEnabled=false;
         StopSearch();
-        AbortMatch(); StopCatalog(); _artworkTick.Stop();
+        AbortMatch(); StopCatalog(); CloseBtBrowser(); _artworkTick.Stop();
         _toast.Stop(); _delay.Stop(); _resize.Stop();
         try { await Task.WhenAll(Player.ShutdownAsync(),DrainBtCheck()); }
         finally

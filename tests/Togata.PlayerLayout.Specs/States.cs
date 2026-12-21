@@ -6,6 +6,8 @@ namespace Togata.App;
 // routed clicks on the local speed, quality and time controls.
 public partial class PlayerPane
 {
+    private static readonly BtTitle DirectorySample=new("示例长片","Example",2024,
+        [new("示例长片","Example",2024,"","","2160p","YTS",GradeMask:15)]);
     internal bool CheckStates(string output)
     {
         var failures = new List<string>();
@@ -207,6 +209,16 @@ public partial class PlayerPane
             Sheet.IsOpen=true;
             var group=new StackPanel();
             SheetList.Children.Add(group);
+            int lookups=0;
+            BtChoiceButton(null,[],()=>lookups++,group);
+            Check("btFromDirect",group.Children.Count==0,"no BT option without a matching title or measurement");
+            BtChoiceButton(DirectorySample,[],()=>lookups++,group);
+            var browse=group.Children.OfType<Button>().Single();
+            Check("btFromDirect",Name(browse).Contains("BT 片源") && Name(browse).Contains("4K / 2K / 1080p / 720p") &&
+                Name(browse).Contains("标称") && lookups==0,"BT grades stay separate from direct controls and require an explicit lookup");
+            Click(browse);
+            Check("btFromDirect",lookups==1 && Sheet.IsOpen,"BT lookup stays in the quality menu");
+            group.Children.Clear();
             int confirmations=0;
             BtOptionButton(new BtOption("片源测试","Rutor","2160p","fixture",8),()=>confirmations++,group);
             var route=group.Children.OfType<Button>().Single();

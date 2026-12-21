@@ -41,6 +41,7 @@ public partial class MainWindow
         var oldPreference=_preference;
         try
         {
+            ShowLibraryLayer(true,false);
             ListPage.Visibility=Visibility.Visible;
             CinemaFilters.Visibility=Visibility.Visible;
             HeroFrame.Visibility=Shelves.Visibility=Visibility.Collapsed;
@@ -155,6 +156,7 @@ public partial class MainWindow
             _channel="典藏";_filter="全部";_group="全部类型";_area="不限地区";
             _era="不限年代";_order="默认顺序";_filterPanel="";_onlinePages.Clear();
             CinemaFilters.Children.Clear();CinemaFilters.Visibility=Visibility.Collapsed;
+            ShowLibraryLayer(false,false);
             ListPage.Visibility=oldPage;HeroFrame.Visibility=oldHero;Shelves.Visibility=oldShelves;
         }
     }

@@ -6,6 +6,24 @@ namespace Togata.App;
 internal sealed partial class MovieDesk
 {
     private readonly Task<BtTitle[]> _btTitles=Task.Run(()=>BtDirectory.Read(App.ContentPath));
+    public Task<BtTitle[]> BtTitlesAsync=>_btTitles;
+    private Task<BtTitle[]>? _btBrowseTitles;
+    // Created only when BT browsing is first opened, off the UI thread.
+    internal Task<BtTitle[]> BtBrowseTitlesAsync
+    {
+        get
+        {
+            if(_btBrowseTitles!=null)return _btBrowseTitles;
+            var films=_features.Concat(Films).Concat(_optional).Concat(DirectoryFilms).Distinct().ToArray();
+            return _btBrowseTitles=Task.Run(async ()=>
+                BtTags.Apply(await _btTitles.ConfigureAwait(false),films,Path.Combine(App.ContentPath,"stations","bt-tags.json")));
+        }
+    }
+    internal async Task<BtBrowseResults> BrowseBt(BtBrowseFilter filter,CancellationToken token)
+    {
+        var titles=await BtBrowseTitlesAsync.WaitAsync(token).ConfigureAwait(false);
+        return await Task.Run(()=>filter.Search(titles,token),token).ConfigureAwait(false);
+    }
     public BtTitle[] BtTitles=>_btTitles.GetAwaiter().GetResult();
     public async Task<BtTitle?> UpgradeFor(Film film)
     {

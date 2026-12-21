@@ -363,6 +363,11 @@ public final class MainActivity extends Style {
     void cancelSearch(){
         ++request;for(Future<?> f:jobs)f.cancel(true);jobs.clear();ui.removeCallbacks(refresh);ui.removeCallbacks(suggest);
     }
+    private boolean btLibrary;
+    private int ordinaryLibraryScroll,btLibraryScroll;
+    private LinearLayout btLibraryView;
+    private EditText btLibrarySearch;
+    void registerBtSearch(EditText box){btLibrarySearch=box;}
     void show(int where){
         discovery.cancel();discovery.leaveList();
         if(tab!=3&&where==3)from=tab;
@@ -371,11 +376,30 @@ public final class MainActivity extends Style {
         tab=where;content.removeAllViews();ui.removeCallbacks(preload);
         LinearLayout layout=put(content,col(),F,F,MID);
         if(where==3)searchBar(layout);else header(layout);
+        if(where==4){
+            LinearLayout switcher=add(layout,pad(row(),margin(),0,margin(),0),F,48);
+            for(boolean bt:new boolean[]{false,true}){
+                TextView choice=add(switcher,tap(single(bt?"BT 片库":"普通片库",15,bt==btLibrary?RED:DIM,true),()->{
+                    if(bt==btLibrary)return;
+                    if(btLibrary)btLibraryScroll=body.getScrollY();else ordinaryLibraryScroll=body.getScrollY();
+                    btLibrary=bt;show(4);
+                    int target=bt?btLibraryScroll:ordinaryLibraryScroll;
+                    body.post(()->body.scrollTo(0,target));
+                }),0,F,1);
+                choice.setGravity(MID);choice.setContentDescription((bt?"BT 片库":"普通片库")+(bt==btLibrary?"，已选":""));
+            }
+        }
         body=add(layout,new ScrollView(this),F,0,1);
         body.setVerticalScrollBarEnabled(false);
         items=col();body.addView(items,new ScrollView.LayoutParams(F,W));
         if(tab==0)home();
-        else if(tab==4)discovery.view();
+        else if(tab==4){
+            if(btLibrary){
+                if(btLibraryView==null)btLibraryView=BtPage.library(this);
+                if(btLibraryView.getParent() instanceof ViewGroup)((ViewGroup)btLibraryView.getParent()).removeView(btLibraryView);
+                add(items,btLibraryView,F,W);
+            }else discovery.view();
+        }
         else if(tab==3)drawResults();
         else collection();
         if(tab!=3)navigation(layout);
@@ -384,7 +408,7 @@ public final class MainActivity extends Style {
         if(design==d)return;
         int y=body.getScrollY();
         library.prefs.edit().putString("appearance",d.id).apply();
-        appearance(d);root.setBackgroundColor(BG);show(tab);
+        appearance(d);btLibraryView=null;btLibrarySearch=null;root.setBackgroundColor(BG);show(tab);
         ScrollView target=body;target.post(()->target.scrollTo(0,y));
     }
     private void navigation(LinearLayout layout){
@@ -408,6 +432,12 @@ public final class MainActivity extends Style {
         }
     }
     void enterSearch(){
+        if(tab==4&&btLibrary&&btLibrarySearch!=null){
+            btLibrarySearch.setVisibility(View.VISIBLE);btLibrarySearch.requestFocus();
+            InputMethodManager ime=getSystemService(InputMethodManager.class);
+            if(ime!=null)ime.showSoftInput(btLibrarySearch,InputMethodManager.SHOW_IMPLICIT);
+            return;
+        }
         query="";results.clear();drafting=searchPaused=false;done=failed=online=0;
         show(3);ui.post(()->{if(tab==3)keyboard(true);});
     }
@@ -1015,6 +1045,12 @@ public final class MainActivity extends Style {
     @Override public void onBackPressed(){
         if(discovery.curtain!=null)discovery.cancel();
         else if(page!=null){if(page.full)page.toggleFullscreen();else closePlayer();}
+        else if(tab==4&&btLibrary&&btLibrarySearch!=null&&btLibrarySearch.getVisibility()==View.VISIBLE){
+            btLibrarySearch.setText("");btLibrarySearch.clearFocus();
+            InputMethodManager ime=getSystemService(InputMethodManager.class);
+            if(ime!=null)ime.hideSoftInputFromWindow(btLibrarySearch.getWindowToken(),0);
+            btLibrarySearch.setVisibility(View.GONE);
+        }
         else if(tab==3)show(from);else if(tab!=0)show(0);else super.onBackPressed();
     }
     @Override public void onConfigurationChanged(Configuration c){

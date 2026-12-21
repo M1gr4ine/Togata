@@ -12,6 +12,7 @@ public partial class MainWindow
     private void ShowDrawer(string title)
     {
         CancelBtRead();
+        if(BtWorkspace.Content is BtBrowser browser)browser.CloseSide();
         _detail=null;
         _delay.Stop();
         DrawerTitle.Text=title;
@@ -26,17 +27,17 @@ public partial class MainWindow
             shift.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(34,0,TimeSpan.FromMilliseconds(170))
                 { EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut} });
         }
-        CanvasScroll.IsEnabled=false;
+        LibraryModes.IsEnabled=BtWorkspace.IsEnabled=CanvasScroll.IsEnabled=false;
         if (!App.BackgroundCheck && IsActive && !Drawer.IsKeyboardFocusWithin) CloseDrawerButton.Focus();
     }
     private void HideDrawer()
     {
         if (_detailsRequested && !_taking) AbortMatch();
         var visible=Shade.IsVisible;
-        CancelBtRead();
+        if(visible)CancelBtRead();
         _detail=null;
         Shade.Visibility=Visibility.Collapsed;
-        CanvasScroll.IsEnabled=true;
+        LibraryModes.IsEnabled=BtWorkspace.IsEnabled=CanvasScroll.IsEnabled=true;
         DrawerBody.Children.Clear();
         DrawerActions.Content=null;
         if (visible) FocusBrowse();

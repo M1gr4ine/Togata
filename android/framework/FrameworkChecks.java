@@ -38,7 +38,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.10.5",pkg.versionName);assertEquals(21,pkg.versionCode);
+        assertEquals("1.11.0",pkg.versionName);assertEquals(22,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));
@@ -86,6 +86,76 @@ public class FrameworkChecks {
             }
         }
         return null;
+    }
+    private static <T extends View> T findView(View view,Class<T> type){
+        if(type.isInstance(view))return type.cast(view);
+        if(view instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++){
+                T found=findView(group.getChildAt(i),type);if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+    private void btLibrarySwitch(MainActivity a){
+        assertEquals(0,a.tab);
+        assertNull("首页不应出现片库切换",named(a.root,"普通片库"));
+        assertNull("首页不应出现片库切换",named(a.root,"BT 片库"));
+        TextView library=named(a.nav,"片库");assertNotNull(library);
+        assertTrue(((View)library.getParent()).performClick());
+        assertEquals(4,a.tab);
+        TextView bt=named(a.root,"BT 片库");assertNotNull(bt);
+        assertNotNull(named(a.root,"普通片库"));
+        assertTrue(bt.performClick());
+        android.widget.GridView posters=findView(a.items,android.widget.GridView.class);
+        android.widget.ListView rows=findView(a.items,android.widget.ListView.class);
+        assertNotNull(posters);assertNotNull(rows);
+        assertNotNull(named(a.items,"全部类型"));
+        TextView refine=named(a.items,"筛选");assertNotNull(refine);assertTrue(refine.performClick());
+        android.app.Dialog filters=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertNotNull(named(filters.getWindow().getDecorView(),"4K"));
+        assertNotNull(named(filters.getWindow().getDecorView(),"2K · 1440p"));
+        assertNotNull(named(filters.getWindow().getDecorView(),"地区、年代和类型"));
+        assertNotNull(named(filters.getWindow().getDecorView(),"BT 筛选"));
+        assertNotNull(named(filters.getWindow().getDecorView(),"清除筛选"));
+        TextView uhd=named(filters.getWindow().getDecorView(),"4K");
+        assertTrue(((View)uhd.getParent()).performClick());
+        assertTrue(refine.performClick());
+        filters=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        uhd=named(filters.getWindow().getDecorView(),"4K");
+        assertNotNull(named((View)uhd.getParent(),"已选 · 点按取消 · 站点标称"));filters.dismiss();
+        a.enterSearch();
+        android.widget.EditText search=findView(a.items,android.widget.EditText.class);
+        assertNotNull(search);assertEquals(View.VISIBLE,search.getVisibility());
+        search.setText("沙丘");
+        a.onBackPressed();
+        assertEquals(4,a.tab);assertEquals(View.GONE,search.getVisibility());assertEquals("",search.getText().toString());
+        assertTrue(refine.performClick());
+        filters=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        uhd=named(filters.getWindow().getDecorView(),"4K");
+        assertNotNull(named((View)uhd.getParent(),"已选 · 点按取消 · 站点标称"));
+        assertTrue(((View)uhd.getParent()).performClick());
+        assertTrue(refine.performClick());
+        filters=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        uhd=named(filters.getWindow().getDecorView(),"4K");
+        assertNotNull(named((View)uhd.getParent(),"站点标称"));filters.dismiss();
+        a.onBackPressed();assertEquals(0,a.tab);
+        a.show(4);
+        assertEquals(View.VISIBLE,posters.getVisibility());
+        assertEquals(View.GONE,rows.getVisibility());
+        TextView list=named(a.items,"列表");assertNotNull(list);assertTrue(list.performClick());
+        assertEquals(View.GONE,posters.getVisibility());
+        assertEquals(View.VISIBLE,rows.getVisibility());
+        TextView ordinary=named(a.root,"普通片库");assertNotNull(ordinary);assertTrue(ordinary.performClick());
+        assertEquals(4,a.tab);assertNull(findView(a.items,android.widget.GridView.class));
+        assertTrue(named(a.root,"BT 片库").performClick());
+        assertSame(rows,findView(a.items,android.widget.ListView.class));
+        assertEquals(View.VISIBLE,rows.getVisibility());
+        TextView grid=named(a.items,"海报");assertNotNull(grid);assertTrue(grid.performClick());
+        assertEquals(View.VISIBLE,posters.getVisibility());
+        assertTrue(named(a.root,"普通片库").performClick());
+        a.show(0);
+        pass("library switch stays off home, opens BT poster grid, toggles list and restores the view");
     }
     @Test public void fixedQualityFiltersAndBadges()throws Exception{
         prefs.edit().putBoolean("sourcesChosen",true).putBoolean("online",false).commit();
@@ -198,6 +268,7 @@ public class FrameworkChecks {
         MainActivity first=selection.create().start().resume().get();
         assertEquals(0,first.providers.length());
         assertFalse(first.discovery.enabled());
+        btLibrarySwitch(first);
         JSONObject firstRule=first.availableProviders.getJSONObject(0);
         JSONObject secondRule=first.availableProviders.getJSONObject(1);
         assertNotEquals(MainActivity.sourceKey(firstRule),MainActivity.sourceKey(secondRule));

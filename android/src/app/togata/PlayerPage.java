@@ -214,6 +214,17 @@ final class PlayerPage {
             });
         }
         a.rule(sheet.content,20);
+        boolean candidateFilm=e.current!=null && !e.current.offline() &&
+            (e.film.classic()||e.film.online()||a.catalog.stream().anyMatch(x->x.id.equals(e.film.id))) &&
+            MovieQuery.safe(e.film.title);
+        List<BtVerified.Record> bt=candidateFilm?a.btVerified.forFilm(e.film,null):Collections.emptyList();
+        for(BtVerified.Record record:bt){
+            sheet.row("BT "+BtCatalog.pretty(record.grade),record.source.provider+" · 外部客户端",
+                ()->{if(a.page==this)BtPage.resolveVerified(a,record);});
+        }
+        if(candidateFilm)
+            sheet.row("查找同片 BT 版本","外部客户端",()->{if(a.page==this)BtPage.forFilm(a,e.film);});
+        else sheet.row("搜索 BT 片库","外部客户端",()->{if(a.page==this)BtPage.show(a,"");});
         sheet.row("手动选择片源",e.tracks.size()+" 路",this::routes);
         if(a.discovery.enabled()&&MovieQuery.validYear(f.year)&&MovieQuery.safe(f.title)&&(f.seconds>=1200||f.online())){
             sheet.row("重新匹配社区片源","发送片名",()->{

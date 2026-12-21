@@ -173,6 +173,19 @@ abstract class Style extends Activity {
     TextView figure(TextView t){
         t.setFontFeatureSettings("tnum");return t;
     }
+    LinearLayout libraryFilterBar(LinearLayout target,String label,boolean selected,Runnable chooseType,Runnable chooseFilter){
+        int edge=margin();
+        LinearLayout bar=add(target,pad(row(),material?edge:edge-4,0,material?edge:4,0),F,W);
+        LinearLayout filters=add(bar,row(),F,W);
+        if(material){filters.setBackground(panel(28));pad(filters,8,0,2,0);}
+        TextView type=add(filters,iconText("down",label,PAPER,17,true,chooseType),W,52);
+        type.setContentDescription("类型，"+label);
+        gap(filters,10);
+        TextView refine=add(filters,iconText("filter","筛选",selected?RED:DIM,14,false,chooseFilter),0,52,1);
+        refine.setGravity(LEFT|VC);refine.setContentDescription("筛选电影，地区、年代、类型和画质");
+        if(width()<350||getResources().getConfiguration().fontScale>1.12f)refine.setText("");
+        return filters;
+    }
     void rule(LinearLayout container,int inset){
         View v=new View(this);v.setBackgroundColor(RULE);
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(F,1);
