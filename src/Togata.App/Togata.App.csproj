@@ -10,7 +10,7 @@
     <StartupObject>Togata.App.Bootstrap</StartupObject>
     <RootNamespace>Togata.App</RootNamespace>
     <Product>Togata</Product>
-    <Version>1.10.4</Version>
+    <Version>1.10.5</Version>
     <ApplicationIcon>Assets/Togata.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
