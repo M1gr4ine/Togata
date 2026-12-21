@@ -7,11 +7,31 @@ public partial class PlayerPane
     // UI-thread samples of peer payload, independent of whether the info panel is open.
     private readonly Queue<(long At,long Bytes)> _btSamples=new();
     private double? _btReceiveRate;
+    private long _btWaitStarted,_btWaitTotal;
+    private int _btInterruptions;
 
     private void ResetBtStats()
     {
         _btSamples.Clear();
         _btReceiveRate=null;
+        _btWaitStarted=_btWaitTotal=_btInterruptions=0;
+    }
+
+    private void ObserveBtWait(PlayerState state)
+    {
+        if(_torrent==null)return;
+        long now=Now;
+        bool waiting=state.IsBuffering && !state.IsPaused && !_pauseRequested && !_scrub.HoldsPosition;
+        if(waiting && _btWaitStarted==0)
+        {
+            _btWaitStarted=now;
+            _btInterruptions++;
+        }
+        else if(!waiting && _btWaitStarted!=0)
+        {
+            _btWaitTotal+=now-_btWaitStarted;
+            _btWaitStarted=0;
+        }
     }
 
     private void SampleBtStats()
@@ -48,12 +68,15 @@ public partial class PlayerPane
         Stat("BT 接收",_btReceiveRate is double received ? $"近 10 秒 {received:0.00} MB/s" : "采样中（约 10 秒）");
         Stat("估算需求",needed is double rate ? $"{rate:0.00} MB/s（全片平均 · 当前倍速）" : "等待影片时长");
         Stat("BT 节点",$"{Math.Max(0,_torrent.ConnectedPeers)} 个已连接");
+        long total=_btWaitTotal+(_btWaitStarted==0?0:Now-_btWaitStarted);
+        Stat("中途缓冲",$"{_btInterruptions} 次 · 共 {total/1000d:0.0} 秒");
         bool waiting=state.IsBuffering && !state.IsPaused && !_pauseRequested && !_scrub.HoldsPosition;
-        string note=waiting
-            ? _btReceiveRate is double current && needed is double target && current<target*.8
-                ? "接收速度低于全片平均需求"
-                : "正在等待连续分片或补足缓存"
-            : "缓存充足时可能暂时停止接收";
+        double pieceWait=_torrent.PieceWaitSeconds;
+        string note=!waiting ? "缓存充足时可能暂时停止接收" :
+            _torrent.ConnectedPeers==0 ? "等待节点连接，可在「画质」换源" :
+            pieceWait>=1 ? $"等待 {_torrent.PieceBytes/1048576d:0.##} MiB 分片，已等 {pieceWait:0} 秒" :
+            _btReceiveRate is double current && needed is double target && current<target*.8
+                ? "近 10 秒接收低于全片平均需求" : $"正在补足 {state.BtResumeSeconds:0.#} 秒缓存";
         Stat("缓冲说明",note);
     }
 }

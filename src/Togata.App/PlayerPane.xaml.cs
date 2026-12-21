@@ -61,6 +61,13 @@ public partial class PlayerPane : UserControl
         player.PlaybackStarted+=timing=>Dispatch(timing.Source,()=>Started(timing));
         player.Error+=message=>Dispatch(player.State.Source,()=>
         {
+            if(_torrent!=null && message.StartsWith("BT 视频读取中断",StringComparison.Ordinal))
+            {
+                if(_torrent.SafetyRejected){RejectBt(_source,"系统防护未放行视频分片，已停止播放。");return;}
+                _resume=_scrub.Pending?.Target??_resume;
+                ShowFailure(message);
+                return;
+            }
             if (!_playing || message.StartsWith("无法播放影片") || message.StartsWith("不支持自动展开"))
                 Fail(_source?.TorrentInput!=null?"播放器未能读取 BT 视频，可在「画质」换源。":"视频读取失败");
             else InfoMessage(message);
@@ -358,6 +365,7 @@ public partial class PlayerPane : UserControl
             return;
         }
         SampleBtStats();
+        ObserveBtWait(state);
         UpdateState(state);
         if (!Busy) return;
         UpdateSpeech(state);
