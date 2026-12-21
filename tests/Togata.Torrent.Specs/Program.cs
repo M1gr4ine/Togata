@@ -3,12 +3,53 @@ using System.Net.Http.Headers;
 using System.Reflection;
 using Togata.Torrent;
 using Togata.Core;
+using Togata.Playback;
 
 static void Check(bool condition, string message)
 {
     if(!condition)throw new Exception(message);
     Console.WriteLine("PASS "+message);
 }
+if(args is ["--native-seek",var fixture])
+{
+    await NativeSeekChecks.Run(fixture,Check);
+    return;
+}
+if(args is ["--native-buffer",var longFixture])
+{
+    await NativeSeekChecks.Buffer(longFixture,Check);
+    return;
+}
+const long GiB=1024L*1024*1024;
+Check(BtBufferPolicy.Budget(4*GiB)==256 && BtBufferPolicy.Budget(16*GiB)==640 &&
+    BtBufferPolicy.Budget(32*GiB)==1024,"BT read-ahead ceiling scales with available memory and is bounded");
+var reserve=new BtBufferPolicy(24*GiB,0);
+var moving=new PlayerState{IsPlaying=true,Duration=7200};
+var waiting=moving with{IsBuffering=true,IsPlaying=false};
+reserve.Observe(moving,0);
+reserve.Observe(waiting,2000);
+reserve.Observe(moving with{Position=.1},5000);
+Check(reserve.ResumeSeconds==.5,"startup waits for actual motion, not wall time");
+reserve.Observe(moving with{Position=.6},5500);
+Check(reserve.ResumeSeconds==12,"first steady BT recovery reserve");
+reserve.Observe(waiting,6500);
+reserve.Observe(waiting,8000);
+reserve.Observe(moving,9800);
+Check(reserve.ResumeSeconds==18,"one interruption counts once across multiple updates");
+reserve.Observe(waiting,10500);
+reserve.Observe(waiting,30500);
+Check(reserve.ResumeSeconds==6,"avoid excessive recovery targets for very slow peers");
+reserve.Observe(moving,30800);
+Check(reserve.ResumeSeconds==24,"repeated starvation increases the next reserve within bounds");
+reserve.Seek(10);
+reserve.Observe(moving with{Position=4500},31000);
+reserve.Observe(moving with{Position=4501},32000);
+Check(reserve.ResumeSeconds==.5,"stale position after backward seek cannot restore steady reserve");
+reserve.Observe(moving with{Position=10},32100);
+reserve.Observe(moving with{Position=10.6},32800);
+Check(reserve.ResumeSeconds==24,"resume previous reserve after successful seek");
+reserve.Observe(moving with{Position=105},125000);
+Check(reserve.ResumeSeconds==12,"healthy playback clears starvation history");
 var phases=new BtProbeStatus();
 Check(phases.TimeoutMessage.Contains("启动准备"),"report initial BT preparation phase");
 phases.Stage="metadata";
@@ -91,6 +132,17 @@ try
         Check(active.Name=="fixture.mp4" && active.Length==data.Length,"synthetic torrent file selection");
         foreach(var part in new[]{(0,8191),(data.Length/2,data.Length/2+8191),(data.Length-8192,data.Length-1)})
         {
+            var block=new byte[8192];
+            int total=0;
+            while(total<block.Length)
+            {
+                var chunk=new byte[block.Length-total];
+                int n=await active.ReadAtAsync(part.Item1+total,chunk,chunk.Length,timeout.Token);
+                if(n<=0)throw new EndOfStreamException();
+                chunk.AsSpan(0,n).CopyTo(block.AsSpan(total));
+                total+=n;
+            }
+            Check(block.AsSpan().SequenceEqual(data.AsSpan(part.Item1,8192)),"direct verified range "+part.Item1);
             using var read=new HttpRequestMessage(HttpMethod.Get,active.Address);
             read.Headers.Range=new RangeHeaderValue(part.Item1,part.Item2);
             using var answer=await http.SendAsync(read,timeout.Token);
@@ -106,7 +158,7 @@ try
             string? error=null;
             player.PlaybackStarted+=_=>started.TrySetResult();
             player.Error+=message=>{error=message;started.TrySetException(new Exception(message));};
-            player.Load(active.Address.ToString(),0,false,torrent:true);
+            player.LoadTorrent(active.Address.AbsoluteUri,0,false,active.Length,active.ReadAtAsync);
             await started.Task.WaitAsync(timeout.Token);
             async Task Until(Func<bool> condition)
             {

@@ -121,3 +121,31 @@ Check(switching.CarryOver(22,true,127)==0 && switching.CarryOver(22,false,180)==
 switching.Reset();
 Check(switching.CarryOver(double.NaN,true,300)==0 && switching.CarryOver(-4,true,100)==0 &&
     switching.CarryOver(0,true,100)==0,"invalid route positions never reach the player");
+
+var bt=new PlayerScrub();
+bt.Queue(1707.77,3558,0);
+bt.Take(3558,10);
+Check(bt.BtTimeout(13510)==null && bt.Pending is {Target:1707.77} &&
+    bt.BtTimeout(90009)==null && bt.BtTimeout(90010) is {Target:1707.77} &&
+    bt.Pending is {Target:1707.77},"BT retains target beyond ordinary remote timeout and returns it for explicit retry");
+bt.Begin();
+Check(bt.BtTimeout(100000)==null,"BT timeout cannot interrupt another drag");
+bt.Release(2000,3558,100010);
+bt.Take(3558,100020);
+Check(bt.BtTimeout(100100)==null && bt.Pending is {Target:2000},"new BT seek replaces older timeout and target");
+Check(!bt.ReconcileBt(2000,true,true,100150) &&
+    !bt.ReconcileBt(2000,false,false,100250) &&
+    !bt.ReconcileBt(2000,false,true,100350) &&
+    !bt.ReconcileBt(2000,false,true,100500) &&
+    bt.Pending is {Target:2000},"a buffered, paused or stationary time-pos cannot confirm a BT seek");
+Check(bt.ReconcileBt(2000.15,false,true,100600) && bt.Pending==null,
+    "two actively advancing non-buffering samples near BT target confirm a missing restart");
+bt.Queue(90,3558,200000);
+bt.Take(3558,200000);
+Check(!bt.ReconcileBt(90,false,true,200100),"first target sample alone is insufficient");
+bt.Queue(91,3558,200101);
+bt.Take(3558,200101);
+Check(!bt.ReconcileBt(91.2,false,true,200300) && bt.Pending is {Target:91},
+    "a later BT seek cannot reuse an earlier seek sample");
+bt.Reset();
+Check(bt.BtTimeout(400000)==null && bt.Pending==null,"BT close clears pending timeout and sample");

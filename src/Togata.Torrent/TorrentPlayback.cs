@@ -363,6 +363,40 @@ public sealed class TorrentPlayback : IAsyncDisposable
         return requested;
     }
 
+    // A native player read and the optional loopback adapter share a single
+    // MonoTorrent LocalStream. Never read the partially downloaded file directly.
+    public async ValueTask<int> ReadAtAsync(long offset,byte[] buffer,int count,CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        if(offset<0 || offset>Length || count<0 || count>buffer.Length)
+            throw new ArgumentOutOfRangeException();
+        if(offset==Length || count==0)return 0;
+        ObjectDisposedException.ThrowIf(disposed!=0,this);
+        using var read=CancellationTokenSource.CreateLinkedTokenSource(token,stopping.Token);
+        // Native callbacks bypass the HTTP network timeout.
+        read.CancelAfter(TimeSpan.FromSeconds(85));
+        await streamLock.WaitAsync(read.Token).ConfigureAwait(false);
+        try
+        {
+            read.Token.ThrowIfCancellationRequested();
+            if(stream.Position!=offset)stream.Seek(offset,SeekOrigin.Begin);
+            count=(int)Math.Min(Math.Min(count,256*1024),Length-offset);
+            return await ReadVerifiedAsync(buffer,count,read.Token).ConfigureAwait(false);
+        }
+        catch(BtSafetyException){Reject();throw;}
+        finally{streamLock.Release();}
+    }
+
+    private async ValueTask<int> ReadVerifiedAsync(byte[] buffer,int requested,CancellationToken ct)
+    {
+        int amount=ReadyPrefix(fileOffset+stream.Position,requested,pieceLength,manager?.Bitfield);
+        int count=await stream.ReadAsync(buffer.AsMemory(0,amount),ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if(count>0)safety?.Scan(buffer,count,Name);
+        if(rejected)throw new BtSafetyException("视频分片未获放行。");
+        return count;
+    }
+
     private async Task HandleAsync(TcpClient client)
     {
         using(client)
@@ -423,13 +457,9 @@ public sealed class TorrentPlayback : IAsyncDisposable
                         int nextSize=32*1024;
                         while(remaining>0)
                         {
-                            int amount=ReadyPrefix(fileOffset+stream.Position,(int)Math.Min(nextSize,remaining),
-                                pieceLength,manager?.Bitfield);
-                            int count=await stream.ReadAsync(buffer.AsMemory(0,amount),read.Token);
+                            int count=await ReadVerifiedAsync(buffer,(int)Math.Min(nextSize,remaining),read.Token);
                             nextSize=block;
                             if(count==0)break;
-                            if(rejected)return;
-                            safety?.Scan(buffer,count,Name);
                             await network.WriteAsync(buffer.AsMemory(0,count),read.Token);
                             remaining-=count;
                         }
@@ -467,7 +497,9 @@ public sealed class TorrentPlayback : IAsyncDisposable
             {
                 try
                 {
-                    stream.Dispose();
+                    await streamLock.WaitAsync();
+                    try{stream.Dispose();}
+                    finally{streamLock.Release();}
                     await manager.StopAsync(TimeSpan.FromSeconds(2));
                 }
                 finally

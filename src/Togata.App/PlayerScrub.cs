@@ -6,6 +6,7 @@ internal sealed class PlayerScrub
     internal readonly record struct Request(long Id,double Target,double ReleasedMs,double? SentMs=null);
     private long _id;
     private double? _unmatchedRestart;
+    private double? _btWitnessPosition, _btWitnessAt;
 
     public bool Dragging { get; private set; }
     public Request? Pending { get; private set; }
@@ -63,6 +64,7 @@ internal sealed class PlayerScrub
     {
         if (Dragging || !double.IsFinite(duration) || duration<=0 || !double.IsFinite(target)) return false;
         _unmatchedRestart=null;
+        _btWitnessPosition=_btWitnessAt=null;
         Pending=new Request(++_id,Clamp(target,duration),nowMs);
         return true;
     }
@@ -99,6 +101,38 @@ internal sealed class PlayerScrub
         return true;
     }
 
+    // Some demuxers advance at the target without emitting a matching restart.
+    // A single time-pos can be speculative, so require two non-buffering,
+    // actively playing samples near the latest target with real progression.
+    public bool ReconcileBt(double position,bool buffering,bool playing,double nowMs)
+    {
+        if(AtEnd || Dragging || Pending is not {SentMs:double sent} request ||
+           buffering || !playing || !double.IsFinite(position) || nowMs<sent+100 ||
+           position<request.Target-0.5 || position>request.Target+2)
+        {
+            _btWitnessPosition=_btWitnessAt=null;
+            return false;
+        }
+        if(_btWitnessPosition is double prior && _btWitnessAt is double at &&
+           nowMs-at>=100 && position>prior+0.05)
+        {
+            Pending=null;
+            _btWitnessPosition=_btWitnessAt=null;
+            return true;
+        }
+        if(_btWitnessAt==null || nowMs-_btWitnessAt>2000)
+        {
+            _btWitnessPosition=position;
+            _btWitnessAt=nowMs;
+        }
+        return false;
+    }
+
+    // Do not silently revert the scrubber while waiting for remote pieces.
+    // Once this deadline elapses the caller displays a retryable failure.
+    public Request? BtTimeout(double nowMs) =>
+        !AtEnd && !Dragging && Pending is {SentMs:double sent} request && nowMs-sent>=90000 ? request : null;
+
     // An old HTTP read can outlast our UI deadline. Reopen once at the last
     // release, rather than losing the target to the stale decoder clock.
     public Request? RetryAt(double position,bool buffering,double nowMs,double speed)
@@ -124,6 +158,7 @@ internal sealed class PlayerScrub
     {
         AtEnd=false;
         _unmatchedRestart=null;
+        _btWitnessPosition=_btWitnessAt=null;
         Dragging=false;
         Pending=null;
     }

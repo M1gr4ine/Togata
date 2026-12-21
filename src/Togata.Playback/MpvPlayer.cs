@@ -32,6 +32,10 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     private bool _started, _seekObserved, _metadataDirty;
     private long _nextRefresh;
     private HlsStream? _hls;
+    private MpvTorrentInput? _torrentInput;
+    private BtBufferPolicy? _btBuffer;
+    private double? _pendingBtPosition;
+    private Action? _interruptOnSeek;
     private bool _networkFile;
     private long _lastSeekRestart;
     private int _commentTrack;
@@ -81,20 +85,30 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     // read-ahead policy separate from the byte-limited probe.
     public void LoadTorrentProbe(string source)=>LoadCore(source,0,false,true,probe:true);
 
-    private void LoadCore(string source,double startSeconds,bool paused,bool torrent,bool probe)
+    public void LoadTorrent(string source,double startSeconds,bool paused,long length,
+        Func<long,byte[],int,CancellationToken,ValueTask<int>> readAt)
+    {
+        ArgumentNullException.ThrowIfNull(readAt);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
+        LoadCore(source,startSeconds,paused,true,false,new(length,readAt));
+    }
+
+    private void LoadCore(string source,double startSeconds,bool paused,bool torrent,bool probe,
+        MpvTorrentInput.Source? input=null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         bool hls = MpvOptions.ValidateSource(source);
         var relay = hls ? HlsStream.Find(source) : null;
         var options = new List<string>();
+        var buffer=torrent && !probe ? new BtBufferPolicy(input?.Length??0,startSeconds) : null;
         if(torrent)
         {
             options.Add("network-timeout=85");
             // Scope these options to this playlist entry. Never delay the
             // initial frame or a new seek to fill the entire read-ahead window.
-            if(!probe)
-                options.Add("cache=yes,cache-secs=120,demuxer-max-bytes=256MiB,demuxer-max-back-bytes=32MiB,"+
-                    "cache-pause=yes,cache-pause-initial=no,cache-pause-wait=6");
+            if(buffer!=null)
+                options.Add($"cache=yes,cache-secs=240,demuxer-max-bytes={buffer.ForwardMiB}MiB,demuxer-max-back-bytes=32MiB,"+
+                    $"cache-pause=yes,cache-pause-initial=no,cache-pause-wait={Number(buffer.ResumeSeconds)}");
         }
         if (startSeconds != 0) options.Add("start=" + Number(Math.Max(0, startSeconds)));
         if (hls)
@@ -112,10 +126,15 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
             if (_commentTrack!=0) Set("secondary-sid","no");
             _commentTrack=0;
             Set("sid","auto");
+            if(input!=null)_torrentInput??=new MpvTorrentInput(_handle);
+            _torrentInput?.Select(input);
+            _interruptOnSeek=null;
+            _btBuffer=buffer;
+            _pendingBtPosition=null;
             _loadTime = Stopwatch.GetTimestamp();
             _entry = options.Count == 0
                 ? Command(_handle, "loadfile", source, "replace")
-                : Command(_handle, "loadfile", source, "replace", "-1", string.Join(',', options));
+                : Command(_handle, "loadfile", input?.Uri??source, "replace", "-1", string.Join(',', options));
             if (_entry <= 0) throw new InvalidOperationException("libmpv 未返回有效的媒体编号。");
             _hls = relay;
             _networkFile = !hls && !Path.IsPathFullyQualified(source);
@@ -265,6 +284,9 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
 
     public void Stop() => Queue(() =>
     {
+        _torrentInput?.Select(null);
+        _interruptOnSeek=null;
+        _btBuffer=null;
         Command(_handle, "stop");
         _hls = null;
         _entry = _active = _seekTime = 0;
@@ -279,11 +301,23 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
         {
             if (_entry == 0 || _loadedMs == null) return;
             long start = Stopwatch.GetTimestamp();
+            // A -> B -> A can coalesce back to a still-pending A. Do not
+            // cancel the very piece needed to satisfy the last command.
+            if(_btBuffer!=null && exact && !relative && _seekTime!=0 &&
+                _pendingBtPosition==seconds && Elapsed(_seekTime)<1000)return;
+            _pendingBtPosition=_btBuffer!=null && exact && !relative ? seconds : null;
             if (exact && !relative)
             {
                 // time-pos queues an absolute seek without the delay used by
                 // mpv's key-repeat command. hr-seek=absolute retains precision.
-                bool outside = _hls != null && OutsideCache(_handle, seconds);
+                bool outside = (_hls!=null || _btBuffer!=null) && OutsideCache(_handle,seconds);
+                _interruptOnSeek=null;
+                if(_btBuffer!=null)
+                {
+                    if(outside)_interruptOnSeek=_torrentInput?.CaptureInterrupt();
+                    _btBuffer.Seek(seconds);
+                    SetBtRecovery(Number(_btBuffer.ResumeSeconds));
+                }
                 Set("time-pos", value);
                 _hls?.PrepareSeek(seconds, outside);
             }
@@ -304,6 +338,13 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     }
 
     private void Set(string key, string value) => Check(mpv_set_property_string(_handle, key, value), key);
+
+    private void SetBtRecovery(string seconds)
+    {
+        // A file can close between the last restart and this update.
+        int result=mpv_set_property_string(_handle,"file-local-options/cache-pause-wait",seconds);
+        if(result<0)Trace.TraceWarning("BT cache recovery: {0}",Message(result));
+    }
 
     private void Queue(Action execute, bool replace = false, string? key = null, double? exactTarget = null)
     {
@@ -353,7 +394,7 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
             while (!_closing)
             {
                 // Drain events before each new command. Only poll the timeline
-                // during playback, at 10 Hz. Idle and paused clients sleep.
+                // while playing or refilling BT data, including user pauses.
                 bool refresh = false;
                 var ev = Wait(TimeoutSeconds());
                 while (!_closing && ev.Id != EventId.None)
@@ -369,23 +410,28 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
                     catch (Exception ex) { Report(ex.Message); }
                     refresh = true;
                 }
-                if (refresh || _state.IsPlaying) Refresh(timelineOnly: !refresh);
+                if (refresh || PollTimeline) Refresh(timelineOnly: !refresh);
             }
         }
         catch (Exception ex) { Report(ex.Message); }
         finally
         {
             lock (_gate) _closing = true;
+            _torrentInput?.Select(null);
             mpv_terminate_destroy(_handle);
+            GC.KeepAlive(_torrentInput);
             _closed.TrySetResult();
         }
     }
+
+    private bool PollTimeline => _state.IsPlaying || (_btBuffer!=null && _started &&
+        (_state.IsBuffering || _state.IsPaused));
 
     private double TimeoutSeconds()
     {
         lock (_gate)
             if (_commands.Count != 0) return RemainingDelay();
-        if (!_state.IsPlaying) return -1;
+        if (!PollTimeline) return -1;
         return Math.Max(0, (_nextRefresh - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency);
     }
 
@@ -398,7 +444,11 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     {
         if (!_networkFile || _commands.Count != 1 || _commands.First!.Value.Due == 0 ||
             (_seekTime == 0 && (_lastSeekRestart == 0 || Elapsed(_lastSeekRestart) > 400))) return 0;
-        return Math.Max(0, (_commands.First.Value.Due - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency);
+        // Redirecting the BT piece picker for every intermediate request
+        // wastes the peer's in-flight blocks. While a jump is outstanding
+        // allow a 150 ms quiet interval for the final distant target.
+        double remaining=(_commands.First.Value.Due-Stopwatch.GetTimestamp())/(double)Stopwatch.Frequency;
+        return Math.Max(0,remaining+(_btBuffer!=null && _seekTime!=0 ? .086 : 0));
     }
 
     private Event Wait(double timeout) => Marshal.PtrToStructure<Event>(mpv_wait_event(_handle, timeout));
@@ -419,6 +469,10 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
             case EventId.EndFile:
                 var end = Marshal.PtrToStructure<EndFile>(ev.Data);
                 if (_entry == 0 || _entry != end.PlaylistEntryId) break;
+                bool readFailed=_torrentInput?.Failed==true;
+                _torrentInput?.Select(null);
+                _interruptOnSeek=null;
+                _btBuffer=null;
                 _hls = null;
                 _active = _entry = _seekTime = 0;
                 _started = false;
@@ -427,9 +481,10 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
                     IsLoading = false,
                     IsPlaying = false,
                     IsBuffering = false,
-                    Position = end.Reason == 0 && _state.Duration > 0 ? _state.Duration : _state.Position
+                    Position = end.Reason == 0 && !readFailed && _state.Duration > 0 ? _state.Duration : _state.Position
                 });
-                if (end.Reason == 0) Notify(() => Ended?.Invoke());
+                if (readFailed) Report("BT 视频读取中断，可重试或在「画质」换源。");
+                else if (end.Reason == 0) Notify(() => Ended?.Invoke());
                 else if (end.Reason == 4) Report($"无法播放影片（{Message(end.Error)}）");
                 else if (end.Reason == 5) Report("不支持自动展开播放列表。");
                 break;
@@ -446,6 +501,8 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
                 break;
             case EventId.Seek when Current:
                 _seekObserved = _seekTime != 0;
+                if(_seekObserved)_interruptOnSeek?.Invoke();
+                _interruptOnSeek=null;
                 break;
             case EventId.PlaybackRestart when Current:
                 if (!_started && _loadedMs is double loaded)
@@ -484,7 +541,6 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
 
     private void Refresh(bool timelineOnly = false)
     {
-        _nextRefresh = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 10;
         var state = _state;
         if (!timelineOnly)
         {
@@ -501,6 +557,7 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
                 IsLoading = _entry != 0 && !_started
             };
         }
+        _nextRefresh = Stopwatch.GetTimestamp() + Stopwatch.Frequency / (state.IsPaused ? 2 : 10);
         if (Current && _loadedMs.HasValue)
         {
             state = state with
@@ -530,6 +587,13 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
                     Tracks = ReadTracks()
                 };
             }
+        }
+        if(_btBuffer is {} bt && Current && _started)
+        {
+            double prior=bt.ResumeSeconds;
+            if(_seekTime==0)bt.Observe(state,Environment.TickCount64);
+            if(bt.ResumeSeconds!=prior)SetBtRecovery(Number(bt.ResumeSeconds));
+            state=state with {BtResumeSeconds=bt.ResumeSeconds};
         }
         Publish(state);
     }

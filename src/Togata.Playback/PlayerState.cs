@@ -20,6 +20,7 @@ public sealed record PlayerState
     public double Volume { get; init; } = 100;
     public double Speed { get; init; } = 1;
     public double CacheSeconds { get; init; }
+    public double BtResumeSeconds { get; init; }
     public double Fps { get; init; }
     public bool IsPaused { get; init; }
     public bool IsMuted { get; init; }

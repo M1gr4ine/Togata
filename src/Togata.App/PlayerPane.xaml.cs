@@ -239,7 +239,9 @@ public partial class PlayerPane : UserControl
             player.SetMuted(P.Muted);
             player.SetVolume(P.Volume);
             player.SetSpeed(_speed);
-            player.Load(_address,_resume,_pauseRequested,_torrent!=null);
+            if(_torrent is {} bt)
+                player.LoadTorrent(_address,_resume,_pauseRequested,bt.Length,bt.ReadAtAsync);
+            else player.Load(_address,_resume,_pauseRequested);
             _loadQueued=true;
             if (_progressive?.IsFaulted==true || _hls?.IsFaulted==true) TransportError(v);
         }
@@ -357,6 +359,7 @@ public partial class PlayerPane : UserControl
         }
         SampleBtStats();
         UpdateState(state);
+        if (!Busy) return;
         UpdateSpeech(state);
         if (state.IsBuffering && !state.IsPaused && !_pauseRequested && !_scrub.Dragging)
         {
@@ -372,13 +375,22 @@ public partial class PlayerPane : UserControl
         if (s.Source!=_address) return;
         var old=_state;
         _state=s;
-        if (_scrub.Pending is { } missed && _scrub.Reconcile(s.Position,s.IsBuffering,SeekNow))
+        if (_scrub.Pending is { } missed && (_scrub.Reconcile(s.Position,s.IsBuffering,SeekNow) ||
+            _source?.TorrentInput!=null && _scrub.ReconcileBt(s.Position,s.IsBuffering,s.IsPlaying,SeekNow)))
         {
             _stall=0;
             _resume=s.Position;
             App.Log($"seek reconciled id={missed.Id} releaseMs={SeekNow-missed.ReleasedMs:F1} target={missed.Target:F3} position={s.Position:F3} errorMs={(s.Position-missed.Target)*1000:F1}");
         }
-        if (_scrub.Pending is { } request && _scrub.Expire(SeekNow,_source is { Local:false,IsHls:false }))
+        if (_source?.TorrentInput!=null && _scrub.BtTimeout(SeekNow) is { } timedOut)
+        {
+            _resume=timedOut.Target;
+            App.Log($"BT seek timeout id={timedOut.Id} releaseMs={SeekNow-timedOut.ReleasedMs:F1} target={timedOut.Target:F3}");
+            ShowFailure("等待目标位置的数据超时。可重试或切换线路。");
+            return;
+        }
+        if (_source?.TorrentInput==null && _scrub.Pending is { } request &&
+            _scrub.Expire(SeekNow,_source is { Local:false,IsHls:false }))
         {
             App.Log($"seek timeout id={request.Id} releaseMs={SeekNow-request.ReleasedMs:F1} target={request.Target:F3} position={s.Position:F3} errorMs={(s.Position-request.Target)*1000:F1}");
             _resume=s.Position;
@@ -395,7 +407,7 @@ public partial class PlayerPane : UserControl
         HoldScreen(s.IsPlaying);
         string status=_scrub.Pending is { } pending && SeekNow-pending.ReleasedMs>350 ? "定位中" :
             s.IsBuffering && _torrent!=null && !s.IsPaused && !_pauseRequested && !_scrub.HoldsPosition
-                ? $"缓冲 {s.CacheSeconds:0.#}秒" : s.IsBuffering ? "缓冲中" : s.IsPaused ? "已暂停" : "";
+                ? $"缓冲 {s.CacheSeconds:0.#} / {s.BtResumeSeconds:0.#} 秒" : s.IsBuffering ? "缓冲中" : s.IsPaused ? "已暂停" : "";
         if (PlayState.Text!=status) PlayState.Text=status;
         SetPlayButton(s.IsPaused);
         bool selected=_speechMode!=null || s.Tracks.Any(t=>t.Type=="sub" && t.IsSelected);
