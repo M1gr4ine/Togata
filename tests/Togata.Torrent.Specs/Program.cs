@@ -20,6 +20,8 @@ if(args is ["--native-buffer",var longFixture])
     await NativeSeekChecks.Buffer(longFixture,Check);
     return;
 }
+StreamRequesterChecks.Run(Check);
+if(args is ["--requester-only"])return;
 const long GiB=1024L*1024*1024;
 Check(BtBufferPolicy.Budget(4*GiB)==256 && BtBufferPolicy.Budget(16*GiB)==640 &&
     BtBufferPolicy.Budget(32*GiB)==1024,"BT read-ahead ceiling scales with available memory and is bounded");

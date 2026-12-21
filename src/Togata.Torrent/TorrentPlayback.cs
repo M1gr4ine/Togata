@@ -32,6 +32,7 @@ public sealed class TorrentPlayback : IAsyncDisposable
     private readonly Stream stream;
     private long fileOffset;
     private int pieceLength;
+    private long waitingSince;
     private readonly TcpListener listener;
     private readonly CancellationTokenSource stopping = new();
     private readonly SemaphoreSlim streamLock = new(1, 1);
@@ -82,6 +83,17 @@ public sealed class TorrentPlayback : IAsyncDisposable
     public long DownloadedBytes=>budget?.Received??manager.Monitor.DataBytesReceived+manager.Monitor.ProtocolBytesReceived;
     public long PayloadBytesReceived=>manager.Monitor.DataBytesReceived;
     public int ConnectedPeers=>manager.OpenConnections;
+    public int PieceBytes=>pieceLength;
+    // This is the pending read at the demuxer's prefetch frontier. It
+    // indicates a playback interruption only when mpv also runs out of data.
+    public double PieceWaitSeconds
+    {
+        get
+        {
+            long since=Interlocked.Read(ref waitingSince);
+            return since==0?0:Math.Max(0,Environment.TickCount64-since)/1000d;
+        }
+    }
     /// <summary>Bytes written to BT peer connections, including protocol. Excludes DHT and tracker traffic.</summary>
     public long UploadedBytes=>budget?.Sent??manager.Monitor.DataBytesSent+manager.Monitor.ProtocolBytesSent;
     public bool ProbeLimitReached=>budget?.Exhausted==true;
@@ -152,6 +164,9 @@ public sealed class TorrentPlayback : IAsyncDisposable
         ITorrentManagerFile? selected=null;
         try
         {
+            if(budget==null)
+                factories=factories.WithStreamingPieceRequesterCreator(()=>
+                    new BtStreamRequester{Feature=()=>Volatile.Read(ref selected)});
             scanner=new BtSafety();
             factories=BtScannedWriter.Attach(factories,scanner,reject.Cancel,
                 file=>ReferenceEquals(file,Volatile.Read(ref selected)));
@@ -389,8 +404,16 @@ public sealed class TorrentPlayback : IAsyncDisposable
 
     private async ValueTask<int> ReadVerifiedAsync(byte[] buffer,int requested,CancellationToken ct)
     {
-        int amount=ReadyPrefix(fileOffset+stream.Position,requested,pieceLength,manager?.Bitfield);
-        int count=await stream.ReadAsync(buffer.AsMemory(0,amount),ct).ConfigureAwait(false);
+        long offset=fileOffset+stream.Position;
+        var have=manager?.Bitfield;
+        int amount=ReadyPrefix(offset,requested,pieceLength,have);
+        // LocalStream checks the inclusive end position except at EOF.
+        bool missing=have!=null && pieceLength>0 && (!have[(int)(offset/pieceLength)] ||
+            stream.Position+amount<Length && !have[(int)((offset+amount)/pieceLength)]);
+        if(missing)Interlocked.Exchange(ref waitingSince,Environment.TickCount64);
+        int count;
+        try{count=await stream.ReadAsync(buffer.AsMemory(0,amount),ct).ConfigureAwait(false);}
+        finally{if(missing)Interlocked.Exchange(ref waitingSince,0);}
         ct.ThrowIfCancellationRequested();
         if(count>0)safety?.Scan(buffer,count,Name);
         if(rejected)throw new BtSafetyException("视频分片未获放行。");
