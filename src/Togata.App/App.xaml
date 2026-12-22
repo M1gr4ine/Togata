@@ -154,6 +154,9 @@
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip"><Border Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ScrollBar">
+      <Style.Triggers>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0"/></Trigger>
+      </Style.Triggers>
       <Setter Property="Width" Value="9"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="ScrollBar">

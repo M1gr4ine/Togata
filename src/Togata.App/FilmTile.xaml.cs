@@ -1,4 +1,5 @@
 using System.Windows.Automation;
+using System.Windows.Media.Animation;
 
 namespace Togata.App;
 
@@ -29,20 +30,34 @@ public partial class FilmTile : UserControl
             TextMat.Padding=new Thickness(7,9,5,0);
             NameLabel.FontWeight=FontWeights.Medium;
         }
-        Info.GotKeyboardFocus+=(_,_)=>Info.Opacity=1;
-        Info.LostKeyboardFocus+=(_,_)=>{if(!IsMouseOver) Info.Opacity=0;};
+        Info.GotKeyboardFocus+=(_,_)=>Fade(Info,1,120);
+        Info.LostKeyboardFocus+=(_,_)=>{if(!IsMouseOver) Fade(Info,0,150);};
+        Hit.PreviewMouseLeftButtonDown+=(_,_)=>Press(true);
+        Hit.PreviewMouseLeftButtonUp+=(_,_)=>Press(false);
         Refresh(film);
     }
 
+    internal static double ArtHeight(double width,bool wide) =>
+        Math.Round((Math.Max(114,width)-16)*(wide ? .5625 : 1.408));
+
     public void SizeTile(double width)
     {
+        if(Width==Math.Max(114,width))return;
         Width = Math.Max(114,width);
         Resolution.Compact=Width<155;
-        ImageArea.Height = Math.Round((Width-16) * (_wide ? 0.5625 : 1.408));
+        ImageArea.Height = ArtHeight(Width,_wide);
     }
 
     public void Refresh(Film movie)
     {
+        if(Movie.Id!=movie.Id)
+        {
+            // A recycled slot must never display the previous movie while a
+            // request is still in flight. Load the new art only in the viewport.
+            _image="";
+            Picture.Background=null;
+            Fallback.Visibility=Visibility.Visible;
+        }
         Movie = movie;
         NameLabel.Text = Movie.Title;
         Fallback.Text = Movie.Title;
@@ -82,13 +97,23 @@ public partial class FilmTile : UserControl
     {
         if(!IsVisible || !IsLoaded || !viewer.IsAncestorOf(this)) return;
         var pos=TransformToAncestor(viewer).Transform(new Point(0,0));
-        if(pos.Y<=viewer.ActualHeight+220 && pos.Y+ActualHeight>=-125) LoadPicture();
-        else if (_image.Length>0 && (pos.Y>viewer.ActualHeight*3 || pos.Y+ActualHeight < -viewer.ActualHeight*2))
-        {
-            _image="";
-            Picture.Background=null;
-            Fallback.Visibility=Visibility.Visible;
-        }
+        LoadAt(pos.Y,viewer.ActualHeight);
+    }
+
+    internal void LoadAt(double y,double viewport)
+    {
+        if(y<=viewport+250 && y+HeightOfTile>=-165)LoadPicture();
+        else UnloadDistantArt(y,viewport);
+    }
+
+    private double HeightOfTile=>ActualHeight>0?ActualHeight:ImageArea.Height+74;
+
+    internal void UnloadDistantArt(double y,double viewport)
+    {
+        if (_image.Length==0 || y<=viewport*3 && y+HeightOfTile>=-viewport*2)return;
+        _image="";
+        Picture.Background=null;
+        Fallback.Visibility=Visibility.Visible;
     }
 
     private async void LoadPicture()
@@ -99,8 +124,37 @@ public partial class FilmTile : UserControl
         var bitmap = await _desk.Pictures.Get(url, _wide ? 660 : 394);
         if (_image != url) return;
         if (bitmap==null) { _image=""; Picture.Background=null; Fallback.Visibility=Visibility.Visible; return; }
-        Picture.Background = new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill };
+        var brush=new ImageBrush(bitmap){Stretch=Stretch.UniformToFill};
+        if(brush.CanFreeze)brush.Freeze();
+        Picture.Background=brush;
         Fallback.Visibility = Visibility.Hidden;
+    }
+
+    // Animate only the active tile. Render-only opacity and scale avoid relayout.
+    // Restart from the current value when the pointer reverses direction.
+    private void Animate(DependencyObject element,DependencyProperty property,double value,int milliseconds)
+    {
+        double from=(double)element.GetValue(property);
+        var animated=(IAnimatable)element;
+        animated.BeginAnimation(property,null);
+        element.SetValue(property,value);
+        if(!BrowseMotion.Enabled(this) || Math.Abs(from-value)<0.001) return;
+        animated.BeginAnimation(property,new DoubleAnimation(from,value,TimeSpan.FromMilliseconds(milliseconds))
+        {
+            EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},
+            FillBehavior=FillBehavior.Stop
+        },HandoffBehavior.SnapshotAndReplace);
+    }
+
+    private void Fade(UIElement element,double value,int milliseconds)=>
+        Animate(element,OpacityProperty,value,milliseconds);
+
+    private void Press(bool pressed)
+    {
+        if(PlayMark.Visibility!=Visibility.Visible) return;
+        var scale=pressed ? .91 : 1;
+        Animate(PlayScale,ScaleTransform.ScaleXProperty,scale,pressed?85:160);
+        Animate(PlayScale,ScaleTransform.ScaleYProperty,scale,pressed?85:160);
     }
 
     private void Entered(object sender, MouseEventArgs e)
@@ -108,18 +162,30 @@ public partial class FilmTile : UserControl
         Tint.Visibility=Visibility.Visible;
         PlayMark.Visibility=Resolution.ActualHeight+12<(ImageArea.ActualHeight-PlayMark.Height)/2
             ?Visibility.Visible:Visibility.Collapsed;
+        Fade(Tint,1,160);
+        if(PlayMark.Visibility==Visibility.Visible)
+        {
+            Fade(PlayMark,1,180);
+            Animate(PlayScale,ScaleTransform.ScaleXProperty,1,180);
+            Animate(PlayScale,ScaleTransform.ScaleYProperty,1,180);
+        }
         SavedMark.Visibility=Visibility.Collapsed;
-        Info.Opacity=1;
+        Fade(Info,1,140);
         _owner.FocusFilm(Movie,_oneTime);
     }
 
     private void LeftTile(object sender, MouseEventArgs e)
     {
-        Tint.Visibility=PlayMark.Visibility=Visibility.Collapsed;
-        if(!Info.IsKeyboardFocused) Info.Opacity=0;
+        Fade(Tint,0,150);
+        Fade(PlayMark,0,150);
+        Animate(PlayScale,ScaleTransform.ScaleXProperty,.94,150);
+        Animate(PlayScale,ScaleTransform.ScaleYProperty,.94,150);
+        if(!Info.IsKeyboardFocused) Fade(Info,0,150);
         SavedMark.Visibility=_desk.Profile.IsSaved(Movie)?Visibility.Visible:Visibility.Collapsed;
         if (!Hit.IsKeyboardFocused) FocusRing.Visibility = Visibility.Collapsed;
     }
+
+    internal void FocusCard() { Hit.BringIntoView();Hit.Focus(); }
 
     private void PlayClick(object sender, RoutedEventArgs e)
     {

@@ -45,6 +45,21 @@ for key in stills:
 if "://" in json.dumps(fixtures):
     raise ValueError("No external addresses allowed")
 save("films.json", json.dumps(fixtures, ensure_ascii=False, indent=2))
+# Three locally bundled stills for the new home layouts. Strip all addresses and media.
+forma_ids = ("charge", "wing-it", "spring")
+source_films = json.loads((content / "films.json").read_text(encoding="utf-8-sig"))
+forma = []
+for key in forma_ids:
+    film, = (f for f in source_films if f["id"] == key)
+    item = {k: film[k] for k in ("id", "title", "originalTitle", "year", "genres", "director", "durationSeconds", "description", "poster", "backdrop")}
+    if any(not re.fullmatch(r"images/[a-z0-9-]+\.jpg", item[k]) or not (content / item[k]).is_file() for k in ("poster", "backdrop")):
+        raise ValueError("Unexpected local feature artwork")
+    item["credit"] = re.split(r" · https?://", film["credit"])[0]
+    item["sources"] = [dict(width=int(s.get("width", 0)), height=int(s.get("height", 0)), measured=True) for s in film["sources"]]
+    forma.append(item)
+if "://" in json.dumps(forma):
+    raise ValueError("No external addresses allowed in feature fixture")
+save("forma-films.json", json.dumps(forma, ensure_ascii=False, indent=2))
 
 # Only integers and a measurement flag are needed to exercise real shelf counts.
 # Do not embed media URLs or retrieve any catalogue images in the layout test.
@@ -93,7 +108,7 @@ browse = next(e for e in window.iter() if e.get(f"{{{x}}}Name") == "Browse")
 view.append(browse)
 for element in view.iter():
     for event in ("Click", "MouseLeftButtonDown", "TextChanged", "PreviewKeyDown", "GotKeyboardFocus",
-                  "LostKeyboardFocus", "ScrollChanged", "SizeChanged"):
+                  "LostKeyboardFocus", "SizeChanged"):
         element.attrib.pop(event, None)
     if "UriSource" in element.attrib:
         if element.get("UriSource") != "Assets/Eri.png":
@@ -128,11 +143,21 @@ def between(text, first, last):
 
 home = between(look, "using System.Windows.Controls.Primitives;", "        if(!redraw) return;") + "    }\n"
 home += between(look, "    private Button GlyphButton(", "    private void ShowLooks()")
+search = (app / "FindAndPlay.cs").read_text(encoding="utf-8-sig")
+home += between(search, "    private bool _previewing;", "    private void Submit(string value)")
+bt = (app / "BtMovies.cs").read_text(encoding="utf-8-sig")
+home += between(bt, "    private void OrdinaryClick(", "    private void BtClick(")
 home += between(source, "    private double UsableWidth", "    public MainWindow()")
 home += between(source, "    private static Button ActionButton(", "    private void HomeClick(")
-home += between(source, "    private void RefreshPicks()", "    private async void UpdateHero()")
+# Use real navigation and tile binding in a separate, windowless round-trip fixture.
+navigation = between(source, "    private void Navigate(Page page,bool openBt=false)", "    private static bool DeferTiles")
+home += navigation.replace("void Navigate(", "void VisitFixturePage(").replace("        HideDrawer();", "        Shade.Visibility=Visibility.Collapsed;")
+home += between(source, "    private void CanvasScrollChanged(", "    private void LayoutPage()")
+home += between(source, "    private void LayoutMovies()", "    private void EmptyActionClick(")
+home += between(source, "    private void RefreshPicks()", "    private string? _loadedHero;")
+home += "    private void ResumeHome() => ArrangeCover();\n"
 home += "    private void UpdateHero()\n    {\n"
-home += between(source, "        HeroFrame.Visibility=Visible(_focus.Count>0);", "        var still=_desk.Pictures.Get")
+home += between(source, "        HeroFrame.Visibility=Visible(_focus.Count>0 && !Forma);", "        var still=_desk.Pictures.Get")
 home += between(source, "        for(int i=0;i<_focus.Count;i++) HeroDots.Children.Add", "        if(!InPlayer)\n        {\n            if (f.Indexed)")
 home += "        HeroImage.Source=_desk.Pictures.Read(f.Backdrop.Length>0?f.Backdrop:f.Poster,2240);\n    }\n"
 home += between(source, "    private void UpdateHeroActions()", "    private void PlayHero(")

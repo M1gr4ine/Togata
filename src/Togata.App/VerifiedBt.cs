@@ -56,6 +56,7 @@ internal sealed partial class MovieDesk
         _btMeasurements=rows.Where(r=>r is {Url:{Length:>0}} &&
             listings[r.Url].Any(l=>r.Valid(l,now))).DistinctBy(r=>(r.Url,r.Fingerprint)).ToArray();
         Bt=new(titles,_btMeasurements,PublicFilms.Concat(_features).Concat(DirectoryFilms),now);
+        BrowseRevision++;
         if(!save)return;
         try { BtMeasurement.Save(BtFile,_btMeasurements); }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException)

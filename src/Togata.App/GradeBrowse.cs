@@ -34,7 +34,12 @@ public partial class MainWindow
     private void UpdateCoverGrades(Film movie)
     {
         if(_page==Page.Discover && _focus.Count>0 && HeroMovie.Identity==movie.Identity)
+        {
             SetBadges(HeroQuality,HeroMovie,large:true);
+            if(Look is "dusk" or "poster" && _featureBadges!=null)
+                SetBadges(_featureBadges,HeroMovie,large:true);
+            RefreshCoverAfterLayout();
+        }
         var visible=_page==Page.Discover?_shelves.SelectMany(s=>s.Panel.Children.OfType<FilmTile>()):
             Movies.Children.OfType<FilmTile>();
         foreach(var tile in visible)

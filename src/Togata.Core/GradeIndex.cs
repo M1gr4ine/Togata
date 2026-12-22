@@ -11,6 +11,24 @@ public sealed class GradeIndex
     private readonly Dictionary<(string Identity,string Provider,string Url,int Target),MovieSource> _samples=[];
     private readonly Func<long> _clock;
 
+    public long Revision { get; private set; }
+
+    // A retained page is valid only until the next route or sample expires.
+    public long NextExpiry()
+    {
+        var now=_clock();
+        long deadline=long.MaxValue;
+        void Include(long until){if(until>now && until<deadline)deadline=until;}
+        foreach(var entry in _recent.Values)
+        {
+            Include(entry.Until);
+            foreach(var source in entry.Film.Sources)Include(source.CheckedUntil);
+        }
+        foreach(var sample in _samples.Values)Include(sample.CheckedUntil);
+        foreach(var until in _invalid.Values)Include(until);
+        return deadline;
+    }
+
     public GradeIndex(Func<long>? clock=null) => _clock=clock ?? (()=>Environment.TickCount64);
 
     public void Reset(IEnumerable<Film> catalog)
@@ -23,6 +41,7 @@ public sealed class GradeIndex
 
     public void Clear()
     {
+        Revision++;
         _recent.Clear();
         _invalid.Clear();
         _samples.Clear();
@@ -30,6 +49,7 @@ public sealed class GradeIndex
 
     public void Forget(string url)
     {
+        Revision++;
         if (_invalid.Count>=256) _invalid.Remove(_invalid.MinBy(x=>x.Value).Key);
         _invalid[url]=_clock()+55_000;
         foreach(var key in _samples.Keys.Where(k=>k.Url==url).ToArray()) _samples.Remove(key);
@@ -45,6 +65,7 @@ public sealed class GradeIndex
     public void Remember(Film movie)
     {
         if (movie.Indexed || movie.Identity.Length==0) return;
+        Revision++;
         var now=_clock();
         var routes=movie.Sources.Where(s=>s.KnownSize && s.Url.Length>0 &&
             (s.Verified || movie.Origin==Origin.Personal) && Catalog.SameCut(movie.DurationSeconds,s.DurationSeconds) &&

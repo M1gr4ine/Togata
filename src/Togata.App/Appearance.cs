@@ -6,12 +6,18 @@ namespace Togata.App;
 
 public partial class MainWindow
 {
-    private sealed record Skin(string Key,string Title,string Canvas,string Panel,string Raised,string Hair,string Accent,
-        string Text,string Quiet,string Muted,string Action,string OnAction,string Hover,string Veil,string PageFont,double Radius,double Art);
+    private sealed record Skin(string Key,string Canvas,string Panel,string Raised,string Hair,string Accent,
+        string Text,string Quiet,string Muted,string Action,string OnAction,string Hover,string Veil,string PageFont,double Radius,double Art)
+    {
+        public string Title=>AppearanceCatalog.TitleOf(Key);
+    }
     private static readonly Skin[] Styles =
     [
-        new("editorial","电影刊物","#111110","#1D1D1B","#2B2B28","#373735","#FF795C","#F5F2EC","#B8B6AE","#898881","#F4F1E9","#1A1917","#26FFFFFF","#F0111110","./#Smiley Sans, Noto Sans SC, Microsoft YaHei UI",6,3),
-        new("material","Material 3","#FFF8F5","#F9EDE7","#F4E2DA","#E4CCC1","#904832","#261C17","#685049","#806C63","#904832","#FFFFFF","#2483432A","#F6FFF8F5","Segoe UI Variable Display, Microsoft YaHei UI",23,20)
+        new("editorial","#111110","#1D1D1B","#2B2B28","#373735","#FF795C","#F5F2EC","#B8B6AE","#898881","#F4F1E9","#1A1917","#26FFFFFF","#F0111110","./#Smiley Sans, Noto Sans SC, Microsoft YaHei UI",6,3),
+        new("material","#FFF8F5","#F9EDE7","#F4E2DA","#E4CCC1","#904832","#261C17","#685049","#806C63","#904832","#FFFFFF","#2483432A","#F6FFF8F5","Segoe UI Variable Display, Microsoft YaHei UI",23,20),
+        new("dusk","#0B1014","#151D23","#222C34","#34404A","#FF865B","#FFF9F2","#C3CDD0","#95A4AB","#FFF9F2","#141A1C","#36FFFFFF","#F00B1014","Segoe UI Variable Display, Microsoft YaHei UI",23,15),
+        new("poster","#F6F3EB","#FFFDF7","#EAE6DD","#C9C5BA","#B43714","#171915","#514F49","#67645D","#171915","#FFFDF7","#22171714","#F4F6F3EB","Segoe UI Variable Display, Microsoft YaHei UI",2,1),
+        new("weekend","#F6F5ED","#FFFFFF","#E5EFDF","#DADDD2","#275842","#203029","#50665A","#647669","#275842","#FFFFFF","#1B254C38","#F5F6F5ED","Segoe UI Variable Display, Microsoft YaHei UI",22,18)
     ];
     // Ship the original OFL typeface with the app. Only large display text
     // uses it. Body text and captions keep the system UI fonts.
@@ -21,7 +27,8 @@ public partial class MainWindow
     private Skin _skin=Styles[0];
     internal string Look=>_skin.Key;
     private bool Material=>Look=="material";
-    private bool FullBleed=>!Material;
+    private bool Forma=>Look is "dusk" or "poster" or "weekend";
+    private bool FullBleed=>Look is "editorial" or "dusk";
     private static SolidColorBrush Paint(string hex)
     {
         var b=new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
@@ -42,8 +49,8 @@ public partial class MainWindow
             ["Hover"]=t.Hover,["Veil"]=t.Veil
         }) theme[pair.Key]=Paint(pair.Value);
         theme["PageFont"]=DisplayFace(t);
-        theme["Ink"]=Material?FindResource("Ink"):EditorialFace;
-        MatchTitle.FontWeight=Material?FontWeights.Bold:FontWeights.Normal;
+        theme["Ink"]=Forma?DisplayFace(t):Material?FindResource("Ink"):EditorialFace;
+        MatchTitle.FontWeight=Material||Forma?FontWeights.Bold:FontWeights.Normal;
         theme["Sans"]=new FontFamily("Segoe UI, Microsoft YaHei UI, Microsoft YaHei");
         theme["ControlRadius"]=new CornerRadius(t.Radius);
         theme["ArtRadius"]=new CornerRadius(t.Art);
@@ -53,29 +60,33 @@ public partial class MainWindow
         SideRail.Background=Paint(Material?"#FBEEE7":t.Canvas);
         AvatarBack.Background=Paint(Material?"#FFE1D0":"#F3EEE5");
         Header.Margin=new Thickness(Material?24:22,0,14,0);
-        SearchBox.CornerRadius=new CornerRadius(Material?25:0);
+        SearchBox.CornerRadius=new CornerRadius(Material?25:9);
         SearchBox.Height=Material?51:44;
-        SearchBox.Background=Material?Paint("#F4E6DE"):Brushes.Transparent;
-        SearchBox.BorderThickness=Material?new(0):new(0,0,0,1);
+        SearchBox.Background=Material?Paint("#F4E6DE"):Paint("#DA202221");
+        SearchBox.BorderThickness=new Thickness(1);
         SearchBox.BorderBrush=Paint(t.Hair);
-        SearchBox.HorizontalAlignment=Material?HorizontalAlignment.Left:HorizontalAlignment.Stretch;
+        SearchBox.HorizontalAlignment=HorizontalAlignment.Stretch;
         SearchHint.Text=Material?"搜索电影、导演或视频链接":"片名、导演或视频链接";
         Drawer.CornerRadius=new CornerRadius(Material?26:0);
         Drawer.Margin=Material?new Thickness(15):new Thickness(0);
         Drawer.Background=Paint(t.Panel);
         DrawerTitle.FontSize=Material?25:22;
-        DrawerTitle.FontWeight=Material?FontWeights.Medium:FontWeights.Normal;
-        ListTitle.FontWeight=Material?FontWeights.Medium:FontWeights.Normal;
+        DrawerTitle.FontWeight=Forma?FontWeights.Bold:Material?FontWeights.Medium:FontWeights.Normal;
+        ListTitle.FontWeight=Forma?FontWeights.Bold:Material?FontWeights.Medium:FontWeights.Normal;
         ListTitle.FontSize=Material?34:32;
+        Header.ColumnDefinitions[2].Width=new GridLength(1,GridUnitType.Star);
+        SearchBox.MaxWidth=760;
+        Drawer.BorderThickness=new Thickness(1,0,0,0);
+        ResetHeader();
         StyleHero();
         if(!redraw) return;
         _desk.Save();
-        if(Searching)
+        if(Searching && ActiveBt==null)
         {
             // A theme change should never send the text in the search field to providers.
             HideDrawer();
             BuildNavigation();
-            var visible=Movies.Children.OfType<FilmTile>().Select(t=>t.Movie).ToList();
+            var visible=ListedMovies.ToList();
             Movies.Children.Clear();
             RenderMovies(Filtered(visible).ToList(),_queryBusy);
             if(_query.Length>0) UpdateCount();
@@ -87,8 +98,14 @@ public partial class MainWindow
             {
                 HideDrawer();
                 BuildNavigation();
+                SelectMovieSurface(_page,true);
+                SelectLibraryTab(true);
                 BuildBtFilters(browser);
-                if(CinemaFilters.Visibility==Visibility.Visible)CinemaPage();
+                if(!_ordinaryNeedsRefresh)
+                {
+                    if(CinemaFilters.Visibility==Visibility.Visible)CinemaPage();
+                    else if(Searching) RenderResults();
+                }
             }
             else Navigate(_page);
             CanvasScroll.ScrollToVerticalOffset(offset);
@@ -109,15 +126,7 @@ public partial class MainWindow
     private void HeaderItem(Panel panel,string icon,string name,Action click,string? tip=null)
     {
         var b=GlyphButton(icon,name,click,20,tip,42);
-        if (icon=="appearance") b.ToolTip="外观   Ctrl + 1 / Ctrl + 2";
-        if (icon=="search")
-        {
-            var content=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(11,0,12,0)};
-            content.Children.Add(new LineIcon(icon,19));
-            var text=Label("搜索");text.Margin=new Thickness(8,0,0,0);content.Children.Add(text);
-            b.Width=double.NaN;
-            b.Content=content;
-        }
+        if (icon=="appearance") b.ToolTip="外观   Ctrl + 1 – 5";
         if (Material && icon=="open")
         {
             b.Width=b.Height=51;
@@ -128,19 +137,30 @@ public partial class MainWindow
         panel.Children.Add(b);
     }
 
+    // Keep the same buttons (including their keyboard focus and hover state)
+    // until the theme or the responsive navigation layout actually changes.
+    private readonly List<Action> _navUpdates=[];
     private void BuildNavigation()
     {
-        RailTabs.Children.Clear(); RailLower.Children.Clear();
-        Utilities.Children.Clear();
-        bool searching=_page==Page.Results;
-        bool bt=ActiveBt!=null;
-        SearchBox.Visibility=Visible(Material||searching||bt);
-        SearchHint.Text=bt?"搜索 BT 片名、年份、IMDb 或链接":Material?"搜索电影、导演或视频链接":"片名、导演或视频链接";
-        ClearSearch.ToolTip=bt?"清空关键词":"关闭搜索";
-        AutomationProperties.SetName(ClearSearch,(string)ClearSearch.ToolTip);
-        AutomationProperties.SetName(Search,bt?"搜索 BT 片库":"搜索电影");
-        SearchShortcut.Visibility=Visible(Search.Text.Length==0);
-        ClearSearch.Visibility=Visible(Search.Text.Length!=0);
+        SearchBox.Visibility=Visibility.Visible;
+        UpdateSearchScope();
+        if(_navUpdates.Count==0 || Forma && _headerTier!=HeaderTier)
+        {
+            _navUpdates.Clear();
+            TopNav.Children.Clear();
+            RailTabs.Children.Clear();
+            RailLower.Children.Clear();
+            if(Forma)BuildFormaNavigation();
+            else BuildRailNavigation();
+        }
+        TopTrack.Select(null,Brushes.Transparent,default);
+        RailTrack.Select(null,Brushes.Transparent,default);
+        foreach(var update in _navUpdates)update();
+        UpdateHomeScroll();
+    }
+
+    private void BuildRailNavigation()
+    {
         foreach(var (page,caption,shape,click) in new (Page,string,string,Action)[]
         {
             (Page.Discover,"发现","discover",()=>Navigate(Page.Discover)),
@@ -149,61 +169,149 @@ public partial class MainWindow
             (Page.History,"历史","history",()=>Navigate(Page.History))
         })
         {
-            var selected=page==_page;
             var b=ActionButton("",click,"Flat");
             b.ToolTip=caption;
             AutomationProperties.SetName(b,caption);
-            b.Foreground=Paint(selected?(Material?"#672E19":_skin.Text):_skin.Quiet);
-            if (Material)
+            var glyph=new LineIcon(shape,22);
+            var marker=new Border();
+            TextBlock? text=null;
+            if(Material)
             {
                 var col=new StackPanel();
-                col.Children.Add(new Border{Width=57,Height=34,CornerRadius=new(18),Background=selected?Paint("#FFD6C1"):Brushes.Transparent,
-                    Child=new LineIcon(selected&&page==Page.Saved?"marked":shape,22)});
-                var text=Label(caption);
+                marker.Width=57;marker.Height=34;
+                marker.Child=glyph;
+                col.Children.Add(marker);
+                text=Label(caption);
                 text.FontSize=12; text.HorizontalAlignment=HorizontalAlignment.Center;
-                text.FontWeight=selected?FontWeights.Bold:FontWeights.Medium;
                 text.Margin=new Thickness(0,4,0,1); col.Children.Add(text);
-                b.Content=col;b.Width=67;b.Height=68;b.Margin=new Thickness(0,0,0,7);
+                b.Content=col;b.Width=67;b.Height=64;b.Margin=new Thickness(0,0,0,5);
             }
             else
             {
                 b.Width=b.Height=46;
                 b.Margin=new Thickness(0,0,0,10);
                 var icon=new Grid{Width=46,Height=46};
-                icon.Children.Add(new LineIcon(selected&&page==Page.Saved?"marked":shape,22));
-                if (selected) icon.Children.Add(new Ellipse{Width=5,Height=5,Fill=Paint(_skin.Accent),HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,0,0)});
+                marker.Width=marker.Height=6;
+                marker.HorizontalAlignment=HorizontalAlignment.Left;
+                icon.Children.Add(glyph);
+                icon.Children.Add(marker);
                 b.Content=icon;
             }
+            _navUpdates.Add(()=>
+            {
+                bool selected=page==_page || page==Page.Library && LibraryHeader;
+                AutomationProperties.SetItemStatus(b,selected?"已选中":"");
+                glyph.Kind=selected && page==Page.Saved?"marked":shape;
+                BrowseMotion.Ink(b,Paint(selected?(Material?"#672E19":_skin.Text):_skin.Quiet));
+                if(text!=null)text.FontWeight=selected?FontWeights.Bold:FontWeights.Medium;
+                if(selected)RailTrack.Select(marker,Paint(Material?"#FFD6C1":_skin.Accent),new(Material?18:3));
+            });
             RailTabs.Children.Add(b);
         }
-        var quality=ActionButton("",ShowQuality,"Flat");
-        quality.Height=40;
-        quality.Margin=new Thickness(0,0,6,0);
-        var qualityLine=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12,0,11,0)};
-        var gradeLabel=Label(P.QualityLocked?"只看":"画质");
-        gradeLabel.FontSize=12; gradeLabel.Opacity=0.8;gradeLabel.Margin=new Thickness(0,0,8,0);
-        var tier=Label(P.Quality.Title());
-        tier.FontSize=14; tier.FontWeight=FontWeights.SemiBold;
-        qualityLine.Children.Add(gradeLabel);
-        qualityLine.Children.Add(tier);
-        qualityLine.Children.Add(new LineIcon("down",13){Margin=new Thickness(7,0,0,0)});
-        quality.Content=qualityLine;
-        if(Material)quality.Background=Paint("#F4E2DA");
-        quality.ToolTip=P.QualityLocked?$"只看有 {P.Quality.Title()} 的电影，点此切换或取消筛选":P.Quality.Hint()+"   ·   更改播放画质";
-        AutomationProperties.SetName(quality,(P.QualityLocked?"只看，":"播放画质，")+P.Quality.Title());
-        if(!bt)Utilities.Children.Add(quality);
-        if(!bt && !searching && !Material) HeaderItem(Utilities,"search","搜索",OpenSearch,"搜索电影   Ctrl + K");
-        if(searching) HeaderItem(Utilities,"back","退出搜索",()=>Navigate(Page.Discover));
-        HeaderItem(Utilities,"dice","帮我挑一部",ShowDraw,"按时间挑一部   Ctrl + R");
-        HeaderItem(Utilities,"appearance","外观",ShowLooks);
+        RailTabs.Children.Add(DrawButton(false));
+        HeaderItem(RailLower,"appearance","外观",ShowLooks);
         HeaderItem(RailLower,"open","打开影片",OpenPanel,"文件、链接或片单   Ctrl + O");
         HeaderItem(RailLower,"settings","片源与设置",()=>Navigate(Page.Options));
-        UpdateHeader();
     }
-    private void UpdateHeader()
+
+    private void UpdateSearchScope()
     {
-        bool overArt=_page==Page.Discover && FullBleed && CanvasScroll.VerticalOffset<10;
-        Masthead.Background=overArt?Brushes.Transparent:Paint(_skin.Canvas);
+        var bt=BtHeader;
+        SearchHint.Text=bt?"搜索 BT 片名、年份、IMDb 或链接":"搜索电影、导演或视频链接";
+        ClearSearch.ToolTip="清空关键词";
+        Search.ToolTip=bt?"输入预览 BT 片单，回车查找版本，Esc 清空":"输入预览片库，回车搜索片源，Esc 清空";
+        AutomationProperties.SetName(ClearSearch,(string)ClearSearch.ToolTip);
+        AutomationProperties.SetName(Search,bt?"搜索 BT 片库":LibraryHeader?"搜索普通片库":"搜索电影");
+        SearchHint.Visibility=SearchShortcut.Visibility=Visible(string.IsNullOrWhiteSpace(Search.Text));
+        ClearSearch.Visibility=Visible(!string.IsNullOrWhiteSpace(Search.Text));
+    }
+
+    // Scroll the text a little slower than the artwork while there is space
+    // below it. Once that space runs out, let each whole row fade before it
+    // reaches the toolbar. Never crop a glyph or move the cover itself.
+    private readonly TranslateTransform _coverShift=new();
+    private StackPanel? _coverCopy;
+    private readonly List<FrameworkElement> _homeRows=[];
+
+    private void SetCoverCopy(StackPanel? copy)
+    {
+        if(_coverCopy==copy)return;
+        _coverCopy?.ClearValue(RenderTransformProperty);
+        _coverCopy=copy;
+        if(copy!=null)copy.RenderTransform=_coverShift;
+    }
+
+    // A carousel or grade change can move text without changing the viewer's
+    // scroll offset or extent. Remeasure positions once, after the new layout.
+    private void RefreshCoverAfterLayout()
+    {
+        if(_page!=Page.Discover || CanvasScroll.VerticalOffset<=0)return;
+        Body.LayoutUpdated-=CoverLayoutReady;
+        Body.LayoutUpdated+=CoverLayoutReady;
+    }
+
+    private void CoverLayoutReady(object? sender,EventArgs e)
+    {
+        Body.LayoutUpdated-=CoverLayoutReady;
+        if(_page==Page.Discover)UpdateHomeScroll();
+    }
+
+    // Layout offsets exclude our own render translation, so reversing direction
+    // or jumping straight to an offset produces exactly the same positions.
+    private double HomeTop(FrameworkElement row)
+    {
+        double y=0;
+        for(Visual? v=row;v!=null && v!=Body;v=VisualTreeHelper.GetParent(v) as Visual)
+            y+=VisualTreeHelper.GetOffset(v).Y;
+        return y;
+    }
+
+    private static void FadeHomeRow(FrameworkElement row,double clearance,double scroll)
+    {
+        if(row.Visibility==Visibility.Collapsed)return;
+        double span=Math.Clamp(clearance-2,1,14);
+        double amount=scroll<=0?1:Math.Clamp((clearance-scroll-2)/span,0,1);
+        double opacity=amount*amount*(3-2*amount);
+        if(row.Opacity!=opacity)row.Opacity=opacity;
+        // Hidden keeps the layout slot and removes the invisible action from
+        // both keyboard navigation and pointer hit testing.
+        var state=opacity==0?Visibility.Hidden:Visibility.Visible;
+        if(row.Visibility!=state)row.Visibility=state;
+    }
+
+    private void UpdateHomeScroll()
+    {
+        bool home=_page==Page.Discover;
+        double scroll=home?CanvasScroll.VerticalOffset:0;
+        double header=home && FullBleed?HeadHeight.Height.Value:0;
+        if(_coverCopy is {} copy && VisualTreeHelper.GetParent(copy) is FrameworkElement frame)
+        {
+            double room=frame.ActualHeight-VisualTreeHelper.GetOffset(copy).Y-copy.ActualHeight-18;
+            double shift=Math.Min(scroll*.5,Math.Max(0,room));
+            if(_coverShift.Y!=shift)_coverShift.Y=shift;
+            double top=HomeTop(copy)+shift-header;
+            foreach(FrameworkElement row in copy.Children)
+                FadeHomeRow(row,top+VisualTreeHelper.GetOffset(row).Y,scroll);
+        }
+        foreach(var row in _homeRows)FadeHomeRow(row,HomeTop(row)-header,scroll);
+        // Only the card wall needs clipping behind a transparent masthead.
+        ClipTop(Shelves,header>0?scroll+header-VisualTreeHelper.GetOffset(Shelves).Y:0);
+    }
+
+    private static void ClipTop(FrameworkElement layer,double top)
+    {
+        if(top<=0 || layer.ActualHeight<=0)
+        {
+            if(layer.Clip!=null)layer.Clip=null;
+            return;
+        }
+        var region=top>=layer.ActualHeight?Rect.Empty:
+            new Rect(0,top,layer.ActualWidth,layer.ActualHeight-top);
+        if(layer.Clip is RectangleGeometry clip)
+        {
+            if(clip.Rect!=region)clip.Rect=region;
+        }
+        else layer.Clip=new RectangleGeometry(region);
     }
 
     private static LinearGradientBrush ShadeGradient(bool vertical,params (double At,string Hex)[] stops)
@@ -261,9 +369,26 @@ public partial class MainWindow
     }
     private void ArrangeCover()
     {
+        ResizeFormaNavigation();
+        RefreshCoverAfterLayout();
         var w=Body.ActualWidth;
         var gutter=Gutter;
-        var height=CanvasScroll.ViewportHeight>50?CanvasScroll.ViewportHeight:Math.Max(590,ActualHeight);
+        // During navigation the viewer can still report the previous page's
+        // viewport (including its filter bar). Use the destination geometry.
+        var height=_page==Page.Discover && Browse.ActualHeight>100
+            ?Browse.ActualHeight-(FullBleed?0:HeadHeight.Height.Value)
+            :CanvasScroll.ViewportHeight>50?CanvasScroll.ViewportHeight:Math.Max(590,ActualHeight);
+        if(Forma)
+        {
+            if(_page==Page.Discover)
+            {
+                var side=Look=="dusk"?0:gutter;
+                FormaHome.Margin=new Thickness(side,0,side,0);
+                if(Look=="weekend")ResizeWeekendHome(Math.Max(1,w-side*2),height);
+                else ResizeFeatureHome(Math.Max(1,w-side*2),height);
+            }
+            return;
+        }
         HeroFrame.Margin=Material?new Thickness(gutter,5,gutter,11):new Thickness(0);
         Hero.Height=Math.Round(Math.Clamp(Math.Min(w*(FullBleed ? .44:.388),height*(FullBleed ? .63:.61)),FullBleed?368:342,680));
         HeroTitle.FontSize=Material?(Hero.Height<422?44:Math.Clamp(w/20,48,72)):(Hero.Height<422?51:Math.Clamp(w/17.2,54,84));
@@ -274,7 +399,7 @@ public partial class MainWindow
         HeroDescription.MaxWidth=Math.Min(345,HeroText.Width-10);
         HeroButtons.Margin=new Thickness(0,Hero.Height<390?17:25,0,0);
         HeroControls.Margin=new Thickness(0,0,Material?17:gutter,Material?17:42);
-        SearchBox.Width=Material?Math.Clamp(w*.37,235,495):double.NaN;
+        SearchBox.Width=double.NaN;
         ClipCover(null,null);
     }
     private Button CoverIndexButton(int index)
@@ -296,66 +421,66 @@ public partial class MainWindow
     {
         AbortMatch();
         ShowDrawer("外观");
-        // Use poster bitmaps already visible in the window. Opening appearance
-        // must not start a catalogue search or request images from a server.
-        var posters=_shelves.Where(row=>!row.Wide).SelectMany(row=>row.Panel.Children.OfType<FilmTile>())
+        // One screen of choices. Use only already decoded art, including when offline.
+        var posters=_shelves.SelectMany(row=>row.Panel.Children.OfType<FilmTile>())
             .Concat(Movies.Children.OfType<FilmTile>()).Select(tile=>tile.Preview).OfType<ImageSource>()
-            .Distinct().Take(6).ToArray();
-        bool showRow=posters.Length>=4;
+            .Distinct().Take(5).ToArray();
         for(int i=0;i<Styles.Length;i++)
         {
             var choice=Styles[i];
-            bool active=choice.Key==Look, light=choice.Key=="material";
-            var line=new Grid{Margin=new Thickness(0,12,0,13)};
-            line.RowDefinitions.Add(new(){Height=GridLength.Auto});
-            line.RowDefinitions.Add(new(){Height=GridLength.Auto});
-            var preview=new Grid{Height=showRow?162:111,ClipToBounds=true};
-            var surface=new Border{Child=preview,Background=Paint(choice.Canvas),BorderThickness=new Thickness(1),
-                CornerRadius=new CornerRadius(light?15:4),BorderBrush=Paint(active?_skin.Accent:_skin.Hair)};
-            line.Children.Add(surface);
-            var still=new Border { Margin=light?new Thickness(33,15,12,showRow?60:9):new Thickness(22,0,0,showRow?57:6),
-                CornerRadius=new CornerRadius(light?11:0),Background=HeroImage.Source is {} shot?
-                    new ImageBrush(shot){Stretch=Stretch.UniformToFill}:Paint(light?"#92533C":"#3D3834") };
-            preview.Children.Add(still);
-            preview.Children.Add(new Border{Margin=still.Margin,CornerRadius=still.CornerRadius,
-                Background=ShadeGradient(false,(0,"#F2181818"),(.65,"#12181818"),(1,"#00181818"))});
-            var title=Label(HeroMovie.Title);
-            title.FontFamily=DisplayFace(choice);title.FontWeight=light?FontWeights.Bold:FontWeights.Normal;
-            title.Foreground=Brushes.White;title.FontSize=light?16:21;
-            title.VerticalAlignment=VerticalAlignment.Top;title.Margin=new Thickness(light?47:35,42,0,0);
-            preview.Children.Add(title);
-            var action=new Border{Width=33,Height=11,Background=Paint(light?"#FFDBC7":"#F4F1E9"),
-                CornerRadius=new CornerRadius(light?6:1),Margin=new Thickness(light?47:36,71,0,0),
-                VerticalAlignment=VerticalAlignment.Top,HorizontalAlignment=HorizontalAlignment.Left,
-                Child=new LineIcon("play",8){Foreground=Paint("#27221E")}};
-            preview.Children.Add(action);
-            var rail=new StackPanel{Width=light?25:22,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,7,0,0)};
-            foreach(string glyph in new[]{"discover","library","saved","history"})
-                rail.Children.Add(new LineIcon(glyph,10){Foreground=Paint(choice.Text),Margin=new Thickness(0,2,0,10)});
-            preview.Children.Add(rail);
-            if (showRow)
+            bool active=choice.Key==Look;
+            var preview=new Canvas{Width=126,Height=72,Background=Paint(choice.Canvas),ClipToBounds=true};
+            void RectAt(int x,int y,int w,int h,Brush brush,int r=0)
             {
-                var deck=new UniformGrid{Rows=1,Columns=posters.Length,Margin=new Thickness(light?32:29,112,9,6)};
-                foreach (var poster in posters)
-                    deck.Children.Add(new Border{CornerRadius=new CornerRadius(light?5:1),
-                        Background=new ImageBrush(poster){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Top},
-                        Margin=new Thickness(2,0,2,0)});
-                RenderOptions.SetBitmapScalingMode(deck,BitmapScalingMode.HighQuality);
-                preview.Children.Add(deck);
+                var box=new Border{Width=w,Height=h,Background=brush,CornerRadius=new CornerRadius(r)};
+                Canvas.SetLeft(box,x);Canvas.SetTop(box,y);preview.Children.Add(box);
             }
-            var caption=new DockPanel{Margin=new Thickness(0,10,1,0)};
-            var shortcut=Label("Ctrl + "+(i+1),"Small");
-            DockPanel.SetDock(shortcut,Dock.Right); caption.Children.Add(shortcut);
-            if(active) caption.Children.Add(new LineIcon("check",17){Foreground=Paint(_skin.Accent),Margin=new Thickness(0,0,8,0)});
-            var name=Label(choice.Title);name.FontSize=16; name.FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;
-            caption.Children.Add(name);
-            Grid.SetRow(caption,1);line.Children.Add(caption);
+            Brush Frame(int index)=>posters.Length>index?new ImageBrush(posters[index]){Stretch=Stretch.UniformToFill}
+                :Paint(choice.Raised);
+            var image=HeroImage.Source is {} art?new ImageBrush(art){Stretch=Stretch.UniformToFill}:Frame(0);
+            bool side=choice.Key is "editorial" or "material" or "weekend";
+            int x=side?14:4;
+            if(side) for(int j=0;j<4;j++) RectAt(4,8+j*13,5,5,Paint(j==0?choice.Accent:choice.Quiet),3);
+            if(choice.Key=="weekend")
+            {
+                RectAt(x,12,54,30,image,5);RectAt(71,12,23,30,Paint("#FFDE7A"),5);
+                RectAt(97,12,25,30,Paint("#E3DCF7"),5);
+                RectAt(x,45,64,23,Frame(1),5);RectAt(81,45,41,23,Paint("#CCE7D0"),5);
+            }
+            else
+            {
+                bool film=choice.Key=="poster",dusk=choice.Key=="dusk";
+                int radius=choice.Key=="material"?6:dusk?3:0;
+                RectAt(x,10,122-x,34,image,radius);
+                if(film) RectAt(x,10,46,34,Paint("#FF5021"));
+                else RectAt(x,10,122-x,34,ShadeGradient(false,(0,"#E70A0F13"),(1,"#00000000")),radius);
+                RectAt(x+5,21,30,4,Paint(film?"#171715":"#FFFFFF"));
+                RectAt(x+5,32,14,5,Paint(choice.Action),radius);
+                for(int j=0;j<5;j++) RectAt(x+j*(side?22:24),48,side?19:21,20,Frame(j),radius/2);
+            }
+            RectAt(x,4,29,3,Paint(choice.Text),2);
+            RectAt(76,4,41,3,Paint(choice.Quiet),2);
+            RenderOptions.SetBitmapScalingMode(preview,BitmapScalingMode.HighQuality);
+            var line=new DockPanel{Margin=new Thickness(9,7,12,7)};
+            var surface=new Border{Background=Paint(choice.Canvas),Child=preview,BorderThickness=new Thickness(1),
+                BorderBrush=Paint(active?_skin.Accent:_skin.Hair)};
+            line.Children.Add(surface);
+            if(active)
+            {
+                var check=new LineIcon("check",20){Foreground=Paint(_skin.Accent)};
+                DockPanel.SetDock(check,Dock.Right);line.Children.Add(check);
+            }
+            var caption=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(18,0,0,0)};
+            var name=Label(choice.Title);name.FontSize=17;name.FontWeight=FontWeights.SemiBold;
+            var key=Label("Ctrl + "+(i+1),"Small");key.Margin=new Thickness(0,6,0,0);
+            caption.Children.Add(name);caption.Children.Add(key);line.Children.Add(caption);
             var b=ActionButton("",()=>UseLook(choice.Key,true),"Flat");
             b.Content=line;
+            if(active)b.Background=Paint(_skin.Raised);
             b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-            b.Padding=new Thickness(10,0,10,0);b.Margin=new Thickness(-10,0,-10,4);
+            b.Margin=new Thickness(0,1,0,1);
             AutomationProperties.SetName(b,choice.Title);
-            AutomationProperties.SetHelpText(b,active?"当前外观":"按 "+shortcut.Text+" 切换");
+            AutomationProperties.SetHelpText(b,active?"当前外观":"按 "+key.Text+" 切换");
             DrawerBody.Children.Add(b);
         }
     }

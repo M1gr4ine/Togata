@@ -71,7 +71,7 @@ public partial class PlayerPane
         }
 
         EndButton.Click += ClockClick;
-        foreach (var look in new[] { "editorial", "material", "editorial", "material" })
+        foreach (var look in new[] { "editorial", "material", "dusk", "poster", "weekend", "editorial", "material" })
         foreach (int width in new[] { 905, 1320, 1080, 1060, 1040, 1039 })
         {
             scene = look + "/" + width;
@@ -87,6 +87,12 @@ public partial class PlayerPane
                 Shown(ClockInBar) == material && LanguageGroup.Parent == (material ? RightBank : LeftBank) &&
                 Displayed<Button>(this).All(b => !string.IsNullOrWhiteSpace(Name(b))) &&
                 Sheet.Child == MenuSurface && !Sheet.IsOpen, "reparent, menu and accessible names");
+            Check("lookDetails", (look=="dusk") == (VolumePercent.Visibility==Visibility.Visible) || width<1150,
+                "wide dusk volume percentage");
+            Check("lookDetails", (look=="poster" ? Transport.Children.IndexOf(Toggle)==0 : Transport.Children.IndexOf(Toggle)==1) &&
+                (look=="dusk" || look=="weekend" ? (CornerRadius)Resources["KeyShape"]==new CornerRadius(26) :
+                 look=="poster" ? (CornerRadius)Resources["KeyShape"]==new CornerRadius(6) : true),
+                "transport order and radius reset");
             Placement(AudioButton, false);
             Placement(LiveBadge, true);
             Placement(SpeedButton, false);
@@ -123,9 +129,9 @@ public partial class PlayerPane
             foreach (var target in Displayed<Button>(this).Cast<FrameworkElement>().Append(Position).Append(Volume))
             {
                 var misses = MissedTargets(target).ToArray();
-                Check("busyHits", misses.Length == 0, $"{target.Name} missed {string.Join(", ", misses)}");
+                Check("busyHits", misses.Length == 0, $"{target.Name} missed {string.Join(", ", misses)} capture={Bounds(CaptureButton)} expand={Bounds(Expand)} bank={Bounds(RightBank)}");
             }
-            Check("busyBank", material ? Bounds(EndButton).Right + 8 <= Bounds(RightBank).Left :
+            Check("busyBank", look=="poster" ? Bounds(Transport).Right <= Bounds(LeftBank).Left + 1 && Bounds(LeftBank).Right + 8 <= Bounds(RightBank).Left : material ? Bounds(EndButton).Right + 8 <= Bounds(RightBank).Left :
                 Bounds(LeftBank).Right + 8 <= Bounds(Transport).Left,
                 $"loading and 17 routes, time={Bounds(EndButton)} right={Bounds(RightBank)} left={Bounds(LeftBank)} play={Bounds(Transport)}");
             PlayState.Text = "";

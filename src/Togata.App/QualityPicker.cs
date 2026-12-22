@@ -126,13 +126,7 @@ public partial class MainWindow
         _pageNumber=1;
         _onlinePages.Clear();
         if(QualityPolicy.ShelfGrade(_filter)!=null) _filter="全部";
-        if (Searching)
-        {
-            var text=Search.Text.Trim();
-            if (FilmSearch.IsSearchTerm(text)) BeginSearch(text,false);
-            else SearchLanding();
-        }
-        else Navigate(_page);
+        RefreshAfterSelection();
     }
 
     private static string QualityNote(Profile profile,Film film,IReadOnlyList<MovieSource> ordered)

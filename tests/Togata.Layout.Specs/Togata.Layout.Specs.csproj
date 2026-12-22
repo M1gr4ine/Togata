@@ -15,8 +15,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Togata.Core/Togata.Core.csproj" />
-    <Compile Include="LayoutSpecs.cs;OfflineDesk.cs;LibraryFilterChecks.cs;$(Inputs)HomeMethods.cs" />
-    <Compile Include="$(Studio)/LineIcon.cs;$(Studio)/FilmTile.xaml.cs;$(Studio)/QualityBadges.cs;$(Studio)/GradeBrowse.cs;$(Studio)/LibraryFilters.cs" />
+    <Compile Include="LayoutSpecs.cs;NavigationChecks.cs;FormaSpecs.cs;OfflineDesk.cs;LibraryFilterChecks.cs;$(Inputs)HomeMethods.cs" />
+    <Compile Include="$(Studio)/BrowseMotion.cs;$(Studio)/BrowsePages.cs;$(Studio)/AppearanceCatalog.cs;$(Studio)/FeatureHome.cs;$(Studio)/WeekendHome.cs;$(Studio)/FormaNavigation.cs;$(Studio)/LineIcon.cs;$(Studio)/FilmTile.xaml.cs;$(Studio)/QualityBadges.cs;$(Studio)/GradeBrowse.cs;$(Studio)/LibraryFilters.cs" />
     <Compile Include="BtBrowserChecks.cs;$(Studio)/BtBrowser.xaml.cs;$(Studio)/LibraryMode.cs" />
     <Page Include="$(Studio)/BtBrowser.xaml" Link="BtBrowser.xaml"/>
     <Page Include="$(Studio)/FilmTile.xaml" Link="FilmTile.xaml" />
@@ -24,6 +24,8 @@
     <Page Include="$(Inputs)Styles.xaml" Link="Styles.xaml" />
     <Resource Include="$(Studio)/Assets/Eri.png" Link="Assets/Logo.png" />
     <Content Include="$(Inputs)films.json" Link="content/films.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(Inputs)forma-films.json" Link="content/forma-films.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(Data)/images/charge.jpg;$(Data)/images/charge-poster.jpg;$(Data)/images/wing-it.jpg;$(Data)/images/wing-it-poster.jpg;$(Data)/images/spring.jpg;$(Data)/images/spring-poster.jpg" Link="content/images/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(Inputs)tiers.json" Link="content/tiers.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(Inputs)stations.json" Link="content/stations.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(Data)/fonts/SmileySans-Oblique.ttf;$(Data)/fonts/OFL.txt"

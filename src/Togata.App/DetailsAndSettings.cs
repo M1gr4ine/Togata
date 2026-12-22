@@ -9,6 +9,32 @@ namespace Togata.App;
 
 public partial class MainWindow
 {
+    private void ShowTools()
+    {
+        AbortMatch();
+        ShowDrawer("更多");
+        foreach(var (glyph,name,hint,action) in new (string,string,string,Action)[]
+        {
+            ("appearance","外观","Ctrl + 1 – 5",ShowLooks),
+            ("open","打开影片","Ctrl + O",OpenPanel),
+            ("layers","选择片源","",ChooseSources),
+            ("settings","片源与设置","",()=>Navigate(Page.Options))
+        })
+        {
+            var row=new DockPanel();
+            row.Children.Add(new LineIcon(glyph,20){Margin=new Thickness(0,0,12,0)});
+            var key=Label(hint,"Small");DockPanel.SetDock(key,Dock.Right);row.Children.Add(key);
+            row.Children.Add(Label(name));
+            var button=ActionButton("",action,"Flat");
+            button.Content=row;button.Height=48;button.Padding=new Thickness(12,0,12,0);
+            button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            AutomationProperties.SetName(button,name);
+            DrawerBody.Children.Add(button);
+        }
+    }
+
+    private UIElement? _drawerOrigin;
+
     private void ShowDrawer(string title)
     {
         CancelBtRead();
@@ -19,19 +45,61 @@ public partial class MainWindow
         DrawerBody.Children.Clear();
         DrawerActions.Content=null;
         DrawerScroll.ScrollToTop();
-        if (Shade.Visibility!=Visibility.Visible)
+        bool opening=Shade.Visibility!=Visibility.Visible;
+        if(opening) _drawerOrigin=Keyboard.FocusedElement as UIElement;
+        CancelDrawerExit();
+        bool top=title=="更多";
+        bool center=title is "外观" or "随机放映" or "跳到哪一页？" or "清空观看历史";
+        Drawer.HorizontalAlignment=top?HorizontalAlignment.Left:center?HorizontalAlignment.Center:HorizontalAlignment.Right;
+        Drawer.VerticalAlignment=top?VerticalAlignment.Top:center?VerticalAlignment.Center:VerticalAlignment.Stretch;
+        Drawer.Width=top?295:490;
+        Drawer.Margin=top?new Thickness(Math.Clamp(TopNavHost.TranslatePoint(new Point(TopNavHost.ActualWidth,0),Browse).X-295,
+            12,Math.Max(12,Browse.ActualWidth-310)),Math.Max(10,HeadHeight.ActualHeight-3),0,10):
+            center?new Thickness(16):Material||Forma && Look!="poster"?new Thickness(12):new Thickness(0);
+        Drawer.CornerRadius=new CornerRadius(top||center?Math.Clamp(_skin.Radius,6,22):Material?26:Forma&&Look!="poster"?18:0);
+        Drawer.BorderThickness=top||center||Drawer.Margin.Left>0?new Thickness(1):new Thickness(1,0,0,0);
+        Shade.Visibility=Visibility.Visible;
+        Drawer.RenderTransform=Transform.Identity;
+        Drawer.BeginAnimation(OpacityProperty,null);
+        if(opening)
         {
-            Shade.Visibility=Visibility.Visible;
-            var shift=new TranslateTransform();
-            Drawer.RenderTransform=shift;
-            shift.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(34,0,TimeSpan.FromMilliseconds(170))
-                { EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut} });
+            BrowseMotion.Reveal(Drawer,dx:top||center?0:36,dy:top?-14:0,milliseconds:245);
+            if(BrowseMotion.Enabled(Shade))
+                Shade.BeginAnimation(OpacityProperty,BrowseMotion.Ease(.25,1,160));
         }
+        else BrowseMotion.Reveal(DrawerScroll,dx:top||center?0:14,dy:top?-7:0,milliseconds:175);
         LibraryModes.IsEnabled=BtWorkspace.IsEnabled=CanvasScroll.IsEnabled=false;
         if (!App.BackgroundCheck && IsActive && !Drawer.IsKeyboardFocusWithin) CloseDrawerButton.Focus();
     }
+    private DoubleAnimation? _drawerExit;
+    private void CancelDrawerExit()
+    {
+        _drawerExit=null;
+        Shade.BeginAnimation(OpacityProperty,null);
+        Drawer.IsHitTestVisible=true;
+    }
+
+    // Only explicit dismissals animate out. Navigation, playback and commands
+    // still close synchronously and invalidate any pending completion.
+    private void DismissPanel()
+    {
+        if(_drawerExit!=null)return;
+        if(!BrowseMotion.Enabled(Shade)){HideDrawer();return;}
+        var exit=_drawerExit=new DoubleAnimation(Shade.Opacity,0,TimeSpan.FromMilliseconds(125));
+        exit.Completed+=(_,_)=>{if(_drawerExit==exit)HideDrawer();};
+        Drawer.IsHitTestVisible=false;
+        if(Drawer.RenderTransform is TranslateTransform shift)
+        {
+            if(Drawer.HorizontalAlignment==HorizontalAlignment.Right)
+                shift.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(shift.X,18,exit.Duration));
+            else if(Drawer.VerticalAlignment==VerticalAlignment.Top)
+                shift.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(shift.Y,-9,exit.Duration));
+        }
+        Shade.BeginAnimation(OpacityProperty,exit);
+    }
     private void HideDrawer()
     {
+        CancelDrawerExit();
         if (_detailsRequested && !_taking) AbortMatch();
         var visible=Shade.IsVisible;
         if(visible)CancelBtRead();
@@ -40,12 +108,18 @@ public partial class MainWindow
         LibraryModes.IsEnabled=BtWorkspace.IsEnabled=CanvasScroll.IsEnabled=true;
         DrawerBody.Children.Clear();
         DrawerActions.Content=null;
-        if (visible) FocusBrowse();
+        if(visible)
+        {
+            if(!App.BackgroundCheck && IsActive && _drawerOrigin is {IsVisible:true,IsEnabled:true,Focusable:true} origin)
+                origin.Focus();
+            else FocusBrowse();
+        }
+        _drawerOrigin=null;
     }
-    private void DismissDrawer(object sender,RoutedEventArgs e) => HideDrawer();
+    private void DismissDrawer(object sender,RoutedEventArgs e) => DismissPanel();
     private void CloseShade(object sender,MouseButtonEventArgs e)
     {
-        if (e.OriginalSource==Shade) { HideDrawer(); e.Handled=true; }
+        if (e.OriginalSource==Shade) { DismissPanel(); e.Handled=true; }
     }
 
     private void Divider() => DrawerBody.Children.Add(new Border
@@ -271,26 +345,48 @@ public partial class MainWindow
 
     private int _preference=0;
 
+    private readonly TabTrack _preferenceTrack=new();
+    private readonly StackPanel _preferenceBody=new();
+
     private void BuildSettings()
     {
-        var content=SettingsPage.Children;
-        content.Clear();
+        SettingsPage.Children.Clear();
         var heading=Label("偏好设置");
         heading.FontFamily=DisplayFace(_skin);
         heading.FontSize=31;
         heading.FontWeight=Material?FontWeights.Medium:FontWeights.Normal;
         heading.Margin=new Thickness(0,0,0,22);
-        content.Add(heading);
+        SettingsPage.Children.Add(heading);
         var tabs=new WrapPanel{Margin=new Thickness(-6,0,0,22)};
         string[] sections=["放映","片源","存储与隐私","关于"];
         for(int i=0;i<sections.Length;i++)
         {
             int index=i;
-            var tab=TextTab(sections[i],()=>{_preference=index; BuildSettings();CanvasScroll.ScrollToTop();},_preference==i);
+            var tab=TextTab(sections[i],()=>
+            {
+                if(index==_preference)return;
+                int direction=Math.Sign(index-_preference);
+                _preference=index;
+                BuildSettings();
+                CanvasScroll.ScrollToTop();
+                BrowseMotion.Reveal(_preferenceBody,dx:direction*22,milliseconds:240);
+                if(_preferenceTrack.Children[1] is WrapPanel row)row.Children[index].Focus();
+            },_preference==i);
+            if(_preference==i)
+            {
+                tab.Background=Brushes.Transparent;
+                _preferenceTrack.Select(tab,Material?Paint("#FFDACA"):BrushOf("Accent"),
+                    new CornerRadius(Material?19:1),!Material);
+            }
             tab.Margin=new Thickness(0,0,8,0);tab.Padding=new Thickness(13,8,13,8);tab.FontSize=15;
             tabs.Children.Add(tab);
         }
-        content.Add(tabs);
+        if(_preferenceTrack.Children.Count>1)_preferenceTrack.Children.RemoveAt(1);
+        _preferenceTrack.Children.Add(tabs);
+        SettingsPage.Children.Add(_preferenceTrack);
+        SettingsPage.Children.Add(_preferenceBody);
+        var content=_preferenceBody.Children;
+        content.Clear();
 
         void Note(string text)
         {
@@ -329,10 +425,11 @@ public partial class MainWindow
         {
             var choose=ActionButton(_skin.Title,ShowLooks,"Secondary");
             AutomationProperties.SetName(choose,"切换外观");
-            Entry("外观","按 Ctrl + 1 或 Ctrl + 2 切换。",choose);
+            Entry("外观","按 Ctrl + 1 至 Ctrl + 5 切换。",choose);
             var quality=QualityBar();
             quality.Width=316;
             Entry("首选画质","默认优先 1080p。选定一档只看有该画质的电影，选自动显示全部。",quality);
+            Entry("按画质找片","查看各档位的影片数量和核验状态。",ActionButton("查看片单",ShowQuality,"Link"));
             Entry("提前准备片头","在发现页和停留的海报上查找片源。只预读一部影片的片头或前两个视频分片。",
                 Toggle("提前准备片头",P.Warmup,v=>{P.Warmup=v;if(!v)_desk.CancelWarm();}));
             Entry("自动选择字幕","优先简体、其他中文，再选 CC。本机视频也会查找同名字幕。",
@@ -344,13 +441,13 @@ public partial class MainWindow
             Entry("自动显示弹幕","有匹配版本时读取哔哩哔哩的公开弹幕。播放中按 D 开关。",
                 Toggle("自动显示弹幕",P.ShowComments,v=>P.ShowComments=v));
             Entry("弹幕来源与屏蔽词",P.CommentService.Length>0 ? "已配置兼容弹幕库。可在播放器中按片名搜索。" : "指定 B 站视频、导入文件，或接入自己的弹幕库。",ActionButton("管理",CommentSettings,"Link"));
-            Entry("帮我挑一部","根据手头的时间和上次进度选片。",ActionButton("挑一部",ShowDraw,"Link"));
+            Entry("随机放映","按 Ctrl + R 从想看里抽一部，可按剩余时长筛选。",ActionButton("抽一部",ShowDraw,"Link"));
             return;
         }
         if(_preference==1)
         {
             Entry("搜索片源",_desk.SiteCount==0 ? "只搜索随附片库和本机影片。" :
-                $"已选 {_desk.SiteCount} 个来源。输入片名稍作停顿或按回车后，按片名和年份匹配。",SourcesButton());
+                $"已选 {_desk.SiteCount} 个来源。输入片名预览本地结果，按回车搜索所选片源。",SourcesButton());
             Note("实时站点按片名查找，已编目站点只接收匹配的影片编号。精选海报按需联网加载。第三方片源的可用性和授权请以提供方为准。");
             var buttons=new WrapPanel{Margin=new Thickness(0,5,0,22)};
             buttons.Children.Add(ActionButton("添加片源",AddRuleForm,"Secondary"));
@@ -384,7 +481,8 @@ public partial class MainWindow
             return;
         }
         var version=typeof(App).Assembly.GetName().Version?.ToString(3);
-        Entry("Togata",$"Windows x64    /    {version}    /    libmpv 与 D3D11",new LineIcon("play",21));
+        Entry("Togata",$"Windows x64    /    {version}    /    libmpv 与 D3D11",
+            new Image{Source=TitleEmblem.Source,Width=38,Height=38});
         Entry("浏览","Ctrl + K 搜索，Ctrl + R 挑片，Ctrl + O 打开文件。右键海报查看影片详情和各条线路。",new LineIcon("search",21));
         Entry("放映","空格暂停，上下调音量，左右跳 10 秒，F 全屏，S 留影，D 弹幕，I 播放信息，Esc 返回。",new LineIcon("camera",21));
         var logo=System.IO.Path.Combine(App.ContentPath,"images","discover","tmdb.png");

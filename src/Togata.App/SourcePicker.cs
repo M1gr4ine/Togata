@@ -104,7 +104,6 @@ public partial class MainWindow
     {
         StopGradeCheck();
         _gradeOffset=0;
-        var query=_query;
         _delay.Stop(); StopSearch(); StopCatalog(); AbortMatch();
         _desk.CancelWarm();_desk.Finder.Reset();_desk.Index.Reset();
         _onlinePages.Clear();_catalogPage.Clear();_desk.Status.Clear();
@@ -113,9 +112,7 @@ public partial class MainWindow
         _desk.Pictures.CancelPending();
         _desk.Save();
         HideDrawer();
-        if (Searching && query.Length>0) BeginSearch(query,true);
-        else if (Searching) SearchLanding();
-        else Navigate(_page);
+        RefreshAfterSelection();
         StartGradeCheck();
     }
 }

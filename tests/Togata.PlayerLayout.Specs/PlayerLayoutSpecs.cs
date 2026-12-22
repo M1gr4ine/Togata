@@ -45,7 +45,7 @@ internal static class PlayerLayoutSpecs
             var frame = BitmapFrame.Create(file, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
             if (frame.PixelWidth != 1920 || frame.PixelHeight != 1080) throw new InvalidDataException("Frame dimensions");
             bool passed = new PlayerPane().CheckStates(output);
-            foreach (var look in new[] { "editorial", "material" })
+            foreach (var look in new[] { "editorial", "material", "dusk", "poster", "weekend" })
                 foreach (var scene in new[] { "", "-menu", "-quality", "-quality-narrow", "-narrow", "-1060", "-1080", "-1100" })
                     passed &= new PlayerPane().RenderScene(frame, look, scene, output);
             return passed ? 0 : 1;

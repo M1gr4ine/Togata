@@ -10,27 +10,33 @@ public partial class MainWindow
     private void SearchFocused(object sender, KeyboardFocusChangedEventArgs e) => SearchBox.BorderBrush=BrushOf("Accent");
     private void SearchBlur(object sender, KeyboardFocusChangedEventArgs e) => SearchBox.BorderBrush=BrushOf("Line");
 
+    private bool _previewing;
     private void OpenSearch()
     {
-        if(!Searching && ActiveBt==null) SearchLanding();
         if(!App.BackgroundCheck) {Search.Focus();Search.SelectAll();}
     }
-    private void SearchLanding()
+    // A setting change may invalidate the hidden ordinary list. Never feed the
+    // BT field to a movie provider, and never promote a draft to a submitted query.
+    private void RefreshAfterSelection()
     {
-        Navigate(Page.Results);
-        _query="";
-        _results.Clear();
-        ListTitle.Text="搜索电影";
-        ListSubtitle.Text=P.Remember && P.Queries.Count>0?"最近的搜索和精选影片":"可在片名后加上年份，区分不同版本的同名电影。";
-        foreach(var q in P.Queries.Take(6)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
-        ListActions.Children.Add(SourcesButton());
-        ListActions.Children.Add(ActionButton("BT 大片",()=>BtLibrary(_query),"Link"));
-        ListActions.Children.Add(ActionButton("打开文件或链接",OpenPanel,"Link"));
-        var featured=P.QualityLocked ? Filtered(RecentGrades.Concat(BrowseMovies)).DistinctBy(f=>f.Identity).Take(12) :
-            HasFeatures?_desk.Features.Take(12):_desk.PublicFilms.Take(10);
-        if(P.QualityLocked) ListSubtitle.Text=$"只看 {P.Quality.Title()}   ·   输入片名可核对已选片源。";
-        RenderMovies(featured.ToList(),false);
+        if(BtHeader)
+        {
+            _ordinaryNeedsRefresh=true;
+            return;
+        }
+        var term=Search.Text.Trim();
+        if(FilmSearch.IsSearchTerm(term))
+        {
+            bool preview=!Searching || _previewing || term!=_query;
+            BeginSearch(term,false,preview);
+        }
+        else
+        {
+            Navigate(Searching?_searchOrigin:_page);
+            if(term.Length>0) SetQuery(term);
+        }
     }
+
     private void SetQuery(string value)
     {
         _changing=true;
@@ -50,7 +56,11 @@ public partial class MainWindow
         StopSearch();
         if (clear)
         {
-            if (Searching) { SearchLanding(); if (!App.BackgroundCheck) Search.Focus(); }
+            if (Searching)
+            {
+                Navigate(_searchOrigin);
+                if(!App.BackgroundCheck) Search.Focus();
+            }
             return;
         }
         if (FilmSearch.LooksLikeAddress(Search.Text)) return;
@@ -58,22 +68,25 @@ public partial class MainWindow
     }
     private void SearchKey(object sender, KeyEventArgs e)
     {
+        if(e.IsRepeat && e.Key==Key.Enter){e.Handled=true;return;}
+        if(e.Key==Key.Enter){e.Handled=true;SearchClick(sender,e);return;}
         if(ActiveBt is {} bt){bt.SearchKeys(sender,e);return;}
-        if (e.Key!=Key.Enter) return;
-        e.Handled=true;
-        Submit(Search.Text);
+        if(e.Key==Key.Down && Searching && Movies.Children.OfType<FilmTile>().FirstOrDefault() is {} first)
+        {
+            first.FocusCard();e.Handled=true;return;
+        }
     }
     private void SearchClick(object sender,RoutedEventArgs e)
     {
-        if(ActiveBt is {} bt){bt.Submit(sender,e);return;}
-        if (Search.Text.Trim().Length==0) OpenSearch();
+        if(string.IsNullOrWhiteSpace(Search.Text)) { OpenSearch(); return; }
+        if(ActiveBt is {} bt) bt.Submit(sender,e);
         else Submit(Search.Text);
     }
     private void ClearQuery(object sender,RoutedEventArgs e)
     {
-        if(ActiveBt!=null){Search.Clear();Search.Focus();return;}
-        Navigate(Page.Discover);
-        if (Material && !App.BackgroundCheck) Search.Focus();
+        if(Search.Text.Length>0) Search.Clear();
+        if(!BtHeader && Searching) Navigate(_searchOrigin);
+        if(!App.BackgroundCheck)Search.Focus();
     }
     private void Submit(string value)
     {
@@ -89,12 +102,27 @@ public partial class MainWindow
         SetQuery(q);
         P.AddQuery(q);
         _desk.Save();
-        if (_query==q && Searching && _queryBusy) { FocusBrowse(); return; }
+        if (_query==q && Searching && _queryBusy) return;
         BeginSearch(q,true);
     }
 
-    private void StopSearch()
+    private readonly HashSet<string> _dirtyFilms=[];
+    private readonly DispatcherTimer _resultTick=new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(40)};
+
+    // Many providers can finish in the same dispatcher turn. Keep the first
+    // useful hit immediate and coalesce the later list and count redraws.
+    private void FlushResults()
     {
+        _resultTick.Stop();
+        if(!Searching || _leaving)return;
+        if(_dirtyFilms.Count>0)RenderResults();
+        else UpdateCount();
+    }
+
+    private void StopSearch(bool complete=false)
+    {
+        _resultTick.Stop();
+        if(!complete)_dirtyFilms.Clear();
         _find?.Cancel();
         _find?.Dispose();
         _find=null;
@@ -104,21 +132,25 @@ public partial class MainWindow
         ProgressLine.Visibility=Visibility.Collapsed;
     }
 
-    private async void BeginSearch(string text, bool explicitSubmit)
+    private async void BeginSearch(string text, bool explicitSubmit,bool preview=false)
     {
         Navigate(Page.Results);
         _query=text;
+        _previewing=preview;
         _results.Clear();
         var matches=FilmSearch.Matcher(text);
         _results.AddRange(BrowseMovies.Where(matches));
         if(HasOnline)
             _results.AddRange(FilmSearch.LocalCards(text,_desk.Features,_desk.DirectoryFilms));
-        _searchCount=_desk.ActiveRules.Length+(P.SearchArchive?1:0);
+        _searchCount=preview?0:_desk.ActiveRules.Length+(P.SearchArchive?1:0);
         _searchDone=0;
         _queryBusy=_searchCount>0;
-        if (explicitSubmit) FocusBrowse();
+        if(explicitSubmit && !App.BackgroundCheck)Search.Focus();
         ListTitle.Text="“"+text+"”";
-        ListActions.Children.Add(ActionButton("重新搜索",()=>{ _desk.Grades.Clear(); _desk.Finder.Reset(); Submit(text); },"Link"));
+        ListActions.Children.Add(ActionButton(preview?"搜索片源":"重新搜索",()=>{
+            if(!preview){ _desk.Grades.Clear();_desk.Finder.Reset(); }
+            Submit(text);
+        },"Link"));
         ListActions.Children.Add(SourcesButton());
         ListActions.Children.Add(ActionButton("BT 大片",()=>BtLibrary(_query),"Link"));
         foreach(var q in P.Queries.Where(x=>x!=text).Take(5)) Suggestions.Children.Add(Chip(q,()=>Submit(q)));
@@ -144,7 +176,9 @@ public partial class MainWindow
                 {
                     _results.Add(update.Movie);
                     App.Log($"search route={update.Name} size={update.Movie.Sources[0].Width}x{update.Movie.Sources[0].Height} after={clock.ElapsedMilliseconds}");
-                    RenderResults(update.Movie.Identity);
+                    _dirtyFilms.Add(update.Movie.Identity);
+                    if(_results.Count==1)FlushResults();
+                    else if(!_resultTick.IsEnabled)_resultTick.Start();
                 }
                 if (update.Completed)
                 {
@@ -152,7 +186,7 @@ public partial class MainWindow
                     _desk.Status[update.Name]=update.Issue ?? (update.Verified>0 ? $"可用 {update.Verified} 条" : "未匹配");
                     diagnostics.Add(update.Name+"    "+_desk.Status[update.Name]);
                     ListSubtitle.ToolTip=string.Join(Environment.NewLine,diagnostics);
-                    UpdateCount();
+                    if(!_resultTick.IsEnabled)_resultTick.Start();
                 }
             }
         }
@@ -166,27 +200,31 @@ public partial class MainWindow
         {
             if (!token.IsCancellationRequested && Searching)
             {
-                StopSearch();
+                StopSearch(complete:true);
                 RenderResults();
                 if (explicitSubmit && _results.Count>0) P.AddQuery(text);
             }
         }
     }
 
-    private void RenderResults(string? updated=null)
+    private void RenderResults()
     {
         var merged=Catalog.Merge(_results.Select(_desk.Grades.Current),_query);
-        if(updated!=null && merged.FirstOrDefault(f=>f.Identity==updated) is { } film)
+        if(_dirtyFilms.Count!=0)
         {
-            _desk.Grades.Remember(film);
-            if(P.Remember) _desk.Samples.Add(film,_desk.Eligible(film));
+            foreach(var film in merged.Where(f=>_dirtyFilms.Contains(f.Identity)))
+            {
+                _desk.Grades.Remember(film);
+                if(P.Remember)_desk.Samples.Add(film,_desk.Eligible(film));
+            }
+            _dirtyFilms.Clear();
             UpdateGradeCounts();
         }
         var sorted=Filtered(merged.Where(Catalog.Browseable)).ToList();
         RenderMovies(sorted,_queryBusy);
         UpdateCount();
         if (InPlayer) { Player.MergeAvailable(merged); return; }
-        if (sorted.Count==0) return;
+        if (sorted.Count==0 || BtHeader || _previewing) return;
         if (_detail!=null)
         {
             var replacement=sorted.FirstOrDefault(f=>f.Identity==_detail.Identity);
@@ -200,9 +238,9 @@ public partial class MainWindow
     }
     private void UpdateCount()
     {
-        var movies=Movies.Children.OfType<FilmTile>().Select(t=>t.Movie).ToArray();
-        int count=movies.Where(f=>!f.Indexed).Sum(f=>_desk.Sources(f).Count);
-        var status=_queryBusy ? $"正检查片源  {_searchDone}/{_searchCount}" : _searchCount>0 ? $"已查 {_searchCount} 个片源" : "当前仅搜索片库";
+        var movies=ListedMovies.ToArray();
+        int count=movies.Where(f=>!f.Indexed).Sum(f=>_desk.Eligible(f).Count());
+        var status=_previewing?"按回车搜索片源":_queryBusy ? $"正检查片源  {_searchDone}/{_searchCount}" : _searchCount>0 ? $"已查 {_searchCount} 个片源" : "当前仅搜索片库";
         int unverified=movies.Count(f=>f.Indexed);
         ListSubtitle.Text=Display.Join(P.QualityLocked?"只看 "+P.Quality.Title():"",$"{movies.Length} 部电影", count>0?$"{count} 条可选线路":"",
             !_queryBusy && unverified>0?$"{unverified} 部仅有资料，点开再查":"",status);

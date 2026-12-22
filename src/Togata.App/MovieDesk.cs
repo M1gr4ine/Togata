@@ -35,6 +35,7 @@ internal sealed partial class MovieDesk : IDisposable
     public IReadOnlyList<CommentReference> CommentIndex=>_comments.Value;
     public readonly List<SourceRule> DefaultRules;
     private readonly List<Film> _optional=[];
+    private readonly ILookup<string,Film> _optionalCover;
     private readonly StationGrades.Sample[] _measurements=[];
     public readonly StationGrades Samples=new();
     public IEnumerable<Film> PublicFilms=>Films.Where(Catalog.Browseable);
@@ -48,6 +49,8 @@ internal sealed partial class MovieDesk : IDisposable
     private CancellationTokenSource? _warm;
     private readonly WarmSelection _routing=new();
     private bool _disposed;
+    // Invalidates retained browse views after profile or library changes.
+    internal long BrowseRevision {get;private set;}
     public event Action<string>? Message;
 
     public MovieDesk()
@@ -63,6 +66,10 @@ internal sealed partial class MovieDesk : IDisposable
             catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
             { App.Log("station "+e.GetType().Name); }
         }
+        // Keep every matching film so a shared URL remains blocked if any
+        // associated station is disabled. The selection itself stays live.
+        _optionalCover=_optional.SelectMany(f=>new[]{(Path:f.Poster,Film:f),(Path:f.Backdrop,Film:f)})
+            .ToLookup(x=>x.Path,x=>x.Film,StringComparer.Ordinal);
         try { _measurements=StationGrades.Read(App.ContentPath); }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         { App.Log("grades "+e.GetType().Name); }
@@ -100,7 +107,7 @@ internal sealed partial class MovieDesk : IDisposable
         _btPosters=Task.Run(()=>new BtPosters(posterFilms));
         Pictures = new Artwork(Http, _features.Concat(Films).Concat(_optional).DistinctBy(f=>f.Id).ToArray(),
             path=>SiteIndex.CoverAllowed(path,ActiveRules) &&
-                !_optional.Any(f=>(f.Poster==path || f.Backdrop==path) && !Selected(Catalog.Station(f)!)));
+                !_optionalCover[path].Any(f=>!Selected(Catalog.Station(f)!)));
     }
 
     public async Task<BitmapSource?> GetBtPoster(BtTitle title,int width)
@@ -124,6 +131,7 @@ internal sealed partial class MovieDesk : IDisposable
 
     public void RefreshStations()
     {
+        BrowseRevision++;
         Films.RemoveAll(f=>Catalog.Station(f)!=null);
         Films.AddRange(_optional.Where(f=>Selected(Catalog.Station(f)!)));
         ForeignFilms=Catalog.ExternalFilms(Films);
@@ -214,7 +222,12 @@ internal sealed partial class MovieDesk : IDisposable
     }
 
     public void Save() => _ = SaveAsync();
-    public Task SaveAsync() => _disposed ? Task.CompletedTask : _writer.SaveAsync(Profile);
+    public Task SaveAsync()
+    {
+        if(_disposed)return Task.CompletedTask;
+        BrowseRevision++;
+        return _writer.SaveAsync(Profile);
+    }
 
     public void Dispose()
     {

@@ -224,6 +224,7 @@ public partial class MainWindow
         if (number==_pageNumber) return;
         _pageNumber=number;
         Navigate(Page.Library);
+        BrowseMotion.Reveal(CanvasScroll,dx:Math.Sign(delta)*26,milliseconds:245);
     }
     private void DrawPage()
     {

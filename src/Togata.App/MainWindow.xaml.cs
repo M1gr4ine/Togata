@@ -18,7 +18,7 @@ public partial class MainWindow : Window
     private int _heroIndex;
     private Film HeroMovie => _focus.Count>0 ? _focus[_heroIndex] : new Film {Title="Togata"};
     private readonly DispatcherTimer _resize = new() { Interval = TimeSpan.FromMilliseconds(95) };
-    private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(580) };
+    private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly DispatcherTimer _toast = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly List<(WrapPanel Panel, bool Wide, Film[] Films)> _shelves = [];
     private readonly List<Film> _results = [];
@@ -32,8 +32,15 @@ public partial class MainWindow : Window
     private bool InPlayer => Player.Visibility == Visibility.Visible;
     internal bool Searching => _page == Page.Results;
     private double UsableWidth => Math.Max(584,Body.ActualWidth-2*Gutter+16);
-    private double Gutter => Material ? 26 : Body.ActualWidth>=1210 ? 36 : 28;
-    private int Columns(bool wide) => Math.Clamp((int)(UsableWidth / (wide ? 288 : Material?180:190)),wide?2:4,wide?6:10);
+    private double Gutter => Look switch
+    {
+        "dusk" => Body.ActualWidth>=1210?54:32,
+        "poster" => Body.ActualWidth>=1210?46:28,
+        "weekend" => Body.ActualWidth>=1210?38:24,
+        "material" => 26,
+        _ => Body.ActualWidth>=1210?36:28
+    };
+    private int Columns(bool wide) => Math.Clamp((int)(UsableWidth / (wide ? 288 : Look=="poster"?165:Material?180:190)),wide?2:4,wide?6:10);
 
     public MainWindow()
     {
@@ -58,6 +65,7 @@ public partial class MainWindow : Window
         RefreshPicks();
         _choose.Tick+=(_,_)=>{ _choose.Stop(); PresentVerified(true); };
         _artworkTick.Tick+=(_,_)=>{_artworkTick.Stop(); ShowVisibleArt();};
+        _resultTick.Tick+=(_,_)=>FlushResults();
         Resolving.IsVisibleChanged+=(_,_)=>MatchPulse.BeginAnimation(TranslateTransform.XProperty,Resolving.IsVisible?
             new DoubleAnimation(-60,176,TimeSpan.FromMilliseconds(980)) { RepeatBehavior=RepeatBehavior.Forever }:null);
         _desk.Message += Toast;
@@ -67,8 +75,8 @@ public partial class MainWindow : Window
         {
             _delay.Stop();
             var q = Search.Text.Trim();
-            if (q.Length>=2 && FilmSearch.IsSearchTerm(q) && !InPlayer && !Resolving.IsVisible && !Shade.IsVisible)
-                BeginSearch(q, false);
+            if (!BtHeader && FilmSearch.IsSearchTerm(q) && !InPlayer && !Resolving.IsVisible && !Shade.IsVisible)
+                BeginSearch(q,false,preview:true);
         };
         Player.Initialize(_desk, this);
         Player.Return += LeaveMovie;
@@ -107,6 +115,7 @@ public partial class MainWindow : Window
         if (InPlayer) { Player.InfoMessage(text); return; }
         NoticeText.Text=text;
         Notice.Visibility=Visibility.Visible;
+        BrowseMotion.Reveal(Notice,dy:10,milliseconds:195);
         _toast.Stop(); _toast.Start();
     }
 
@@ -151,14 +160,14 @@ public partial class MainWindow : Window
 
     private void Navigate(Page page,bool openBt=false)
     {
+        var from=_page;
+        bool wasBt=BtHeader;
         _delay.Stop();
         StopSearch();
         AbortMatch();
         StopCatalog();
         HideDrawer();
-        if(page!=Page.Library || _page!=Page.Library)CloseBtBrowser();
-        _page=page;
-        ShowLibraryLayer(page==Page.Library,openBt);
+        ChangePage(page,openBt);
         if (page!=Page.Results)
         {
             SetQuery("");
@@ -169,28 +178,27 @@ public partial class MainWindow : Window
         Grid.SetRow(CanvasScroll,cover?0:2);
         Grid.SetRowSpan(CanvasScroll,cover?3:1);
         BuildNavigation();
-        CinemaFilters.Visibility=Visibility.Collapsed;
-        TopPager.Child=EndPager.Child=null;
-        ListSubtitle.ToolTip=null;
-        HeroFrame.Visibility=Shelves.Visibility=Visible(page==Page.Discover);
-        ListPage.Visibility=page is Page.Discover or Page.Options ? Visibility.Collapsed : Visibility.Visible;
-        SettingsPage.Visibility=page==Page.Options ? Visibility.Visible : Visibility.Collapsed;
-        ListActions.Children.Clear();
-        Suggestions.Children.Clear();
-        Movies.Children.Clear();
-        SettingsPage.Children.Clear();
-        _shelves.Clear(); Shelves.Children.Clear();
+        SelectMovieSurface(from,openBt);
         CanvasScroll.ScrollToTop();
-        if (page!=Page.Results) FocusBrowse();
-        switch (page)
+        if(page!=Page.Results) FocusBrowse();
+        ShowBrowsePage(from,openBt);
+        if(from!=page)
         {
-            case Page.Discover: RefreshPicks(); UpdateHero(); BuildShelves(); break;
-            case Page.Library when openBt: break;
-            case Page.Results: break;
-            case Page.Options: BuildSettings(); break;
-            default: BuildList(); break;
+            int direction=page.CompareTo(from);
+            var content=openBt?(FrameworkElement)BtWorkspace:CanvasScroll;
+            if(page==Page.Results || from==Page.Results)
+                BrowseMotion.Reveal(content,dy:9,milliseconds:185);
+            else if(Look is "dusk" or "poster")
+                BrowseMotion.Reveal(content,dx:direction*22,milliseconds:255);
+            else
+                BrowseMotion.Reveal(content,dy:direction*16,milliseconds:245);
+            if(page==Page.Library)BrowseMotion.Reveal(LibraryModes,dy:-9);
         }
+        else if(page==Page.Library && !wasBt && !openBt)
+            BrowseMotion.Reveal(CanvasScroll,dy:10,milliseconds:195);
     }
+
+    private static bool DeferTiles=>!App.BackgroundCheck;
 
     private void BodyChanged(object sender, SizeChangedEventArgs e)
     {
@@ -201,7 +209,7 @@ public partial class MainWindow : Window
     private void CanvasScrollChanged(object sender, ScrollChangedEventArgs e)
     {
         if (!_started) return;
-        if (_page==Page.Discover) UpdateHeader();
+        if(_page==Page.Discover)UpdateHomeScroll();
         if (e.VerticalChange!=0 || e.ViewportHeightChange!=0)
         {
             if (!_artworkTick.IsEnabled) _artworkTick.Start();
@@ -218,16 +226,30 @@ public partial class MainWindow : Window
         ListPage.Margin=new(Gutter,_page==Page.Library?0:Material?10:22,Gutter,0);
         SettingsPage.Margin=new(Gutter,21,Gutter,0);
         SettingsPage.Width=Math.Min(SettingsPage.MaxWidth, Math.Max(1,Body.ActualWidth-2*Gutter));
-        foreach (var (panel,wide,films) in _shelves) FillShelf(panel,wide,films);
-        LayoutMovies();
+        if(_page==Page.Discover)
+        {
+            foreach(var (panel,wide,films) in _shelves)
+                if(panel.MinHeight==0)FillShelf(panel,wide,films);
+        }
+        else if(ListPage.Visibility==Visibility.Visible)LayoutMovies();
         if (!_artworkTick.IsEnabled) _artworkTick.Start();
     }
-    private readonly DispatcherTimer _artworkTick=new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(85)};
+    private readonly DispatcherTimer _artworkTick=new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(48)};
     private void ShowVisibleArt()
     {
         if (_leaving || InPlayer) return;
-        foreach(var tile in _shelves.SelectMany(x=>x.Panel.Children.OfType<FilmTile>()).Concat(Movies.Children.OfType<FilmTile>()))
-            tile.LoadInView(CanvasScroll);
+        if(BtHeader)return;
+        if(_page==Page.Discover)
+        {
+            foreach(var (panel,wide,films) in _shelves)
+            {
+                var top=panel.TranslatePoint(new Point(),CanvasScroll).Y;
+                if(panel.MinHeight>0 && top<CanvasScroll.ActualHeight+440 && top+panel.MinHeight> -340)
+                    QueueShelf(panel,wide,films);
+                foreach(FilmTile tile in panel.Children)tile.LoadAt(top,CanvasScroll.ActualHeight);
+            }
+        }
+        else if(ListPage.Visibility==Visibility.Visible && FillViewport(2))ScheduleViewport();
     }
 
     private void RefreshPicks()
@@ -256,11 +278,18 @@ public partial class MainWindow : Window
         _heroIndex=Math.Max(0,_focus.FindIndex(x=>x.Id==old));
     }
 
+    private string? _loadedHero;
+    private void ResumeHome()
+    {
+        if(_focus.Count!=0 && (_loadedHero!=HeroMovie.Id || HeroImage.Source==null))UpdateHero();
+        ArrangeCover();
+    }
+
     private async void UpdateHero()
     {
         AbortMatch();
-        HeroFrame.Visibility=Visible(_focus.Count>0);
-        if (_focus.Count==0) { HeroImage.Source=null; HeroDots.Children.Clear(); return; }
+        HeroFrame.Visibility=Visible(_focus.Count>0 && !Forma);
+        if (_focus.Count==0) { HeroImage.Source=PreviousHero.Source=null; HeroDots.Children.Clear(); return; }
         var f=HeroMovie;
         HeroNo.Text=$"{_heroIndex+1:00}   /   {_focus.Count:00}";
         HeroTitle.Text=f.Title;
@@ -285,29 +314,45 @@ public partial class MainWindow : Window
             if (f.Indexed) FocusIndex(f,300);
             else _desk.Warm(f,60);
         }
-        if(!still.IsCompletedSuccessfully) HeroImage.Source=null;
+        // Leave the current frame in place while the next one decodes.
         var image=await still;
         if (_leaving || _focus.Count==0 || !ReferenceEquals(HeroMovie,f) || _page!=Page.Discover) return;
         if (image==null)
         {
-            HeroImage.Source=null;
+            HeroImage.Source=PreviousHero.Source=null;
             if (f.Indexed && !InPlayer && !_taking && !_detailsRequested && !Shade.IsVisible &&
                 _focus.FindIndex(x=>x.Id=="charge") is int fallback && fallback>=0)
             { _heroIndex=fallback; UpdateHero(); }
             return;
         }
+        _loadedHero=f.Id;
+        if(ReferenceEquals(HeroImage.Source,image))return;
+        bool fade=BrowseMotion.Enabled(CanvasScroll) && HeroImage.Source!=null;
+        PreviousHero.Source=fade?HeroImage.Source:null;
+        HeroImage.BeginAnimation(OpacityProperty,null);
         HeroImage.Source=image;
-        HeroImage.BeginAnimation(OpacityProperty,new DoubleAnimation(.4,1,TimeSpan.FromMilliseconds(200)));
+        if(fade)
+        {
+            var dissolve=BrowseMotion.Ease(0,1,320);
+            dissolve.Completed+=(_,_)=>{if(ReferenceEquals(HeroImage.Source,image))PreviousHero.Source=null;};
+            HeroImage.BeginAnimation(OpacityProperty,dissolve);
+        }
     }
 
     private void UpdateHeroActions()
     {
+        if(_page==Page.Discover && FormaHome.Children.Count>0)
+        {
+            if(Look=="weekend") UpdateWeekendHero();
+            else if(Forma) UpdateFeatureHero();
+        }
         bool saved=P.IsSaved(HeroMovie);
         HeroSaveLabel.Text=saved ? "已想看":"想看";
         HeroSaveIcon.Kind=saved?"marked":"saved";
         HeroSave.ToolTip=saved?"移出想看":"加入想看";
         AutomationProperties.SetName(HeroSave,saved?"移出想看":"加入想看");
         var progress=P.Find(HeroMovie);
+        RefreshCoverAfterLayout();
         HeroAction.Text=progress?.Resume > 0 ? "继续播放" : progress?.Finished==true ? "再看一次" : "立即播放";
     }
 
@@ -320,8 +365,21 @@ public partial class MainWindow : Window
     private void BuildShelves()
     {
         _shelves.Clear();
+        _homeRows.Clear();
+        RefreshCoverAfterLayout();
         Shelves.Children.Clear();
-        AddShelf("继续观看", P.History.Where(h=> h.Resume>0 && Catalog.Browseable(h.Movie)).Select(h=>h.Movie), true, ()=>Navigate(Page.History));
+        SetCoverCopy(Forma?null:HeroText);
+        if(!Forma)_homeRows.AddRange([HeroQuality,HeroControls]);
+        if(Forma)
+        {
+            FormaHome.Visibility=Visibility.Visible;
+            if(Look=="weekend") BuildWeekendHome();
+            else BuildFeatureHome();
+            ArrangeCover();
+        }
+        if(Look=="poster" && !P.QualityLocked)
+            AddShelf("海报放映单",_desk.PublicFilms.Where(f=>f.Poster.Length>0 && f.Id!=HeroMovie.Id),false,()=>ShowCollection("全部"));
+        if(Look!="weekend") AddShelf("继续观看", P.History.Where(h=> h.Resume>0 && Catalog.Browseable(h.Movie)).Select(h=>h.Movie), true, ()=>Navigate(Page.History));
         if(P.QualityLocked) { GradeShelves(); return; }
         var classics=_desk.PublicFilms.Where(f=>f.Origin==Origin.Classics).ToArray();
         if(HasFeatures)
@@ -347,7 +405,7 @@ public partial class MainWindow : Window
     private void AddShelf(string name, IEnumerable<Film> available, bool wide, Action more)
     {
         bool enable=HasOnline;
-        var films=Filtered(available).Where(m=>m.Indexed?enable:_desk.Sources(m).Count>0).Take(wide?6:10).ToArray();
+        var films=Filtered(available).Where(m=>m.Indexed?enable:_desk.Eligible(m).Any()).Take(wide?6:10).ToArray();
         if (films.Length==0) return;
         var bar=new DockPanel{Margin=new(0,11,0,Material?13:15)};
         var all=GlyphButton("arrow","查看全部"+name,more,20, "查看全部",34);
@@ -360,16 +418,45 @@ public partial class MainWindow : Window
         heading.Padding=new(0,2,8,2);
         if(heading.Content is TextBlock h)
         {
-            h.FontSize=Material?22:24;
-            h.FontWeight=Material?FontWeights.Medium:FontWeights.Normal;
+            h.FontSize=Look=="poster"?27:Material?22:24;
+            h.FontWeight=Forma?FontWeights.Bold:Material?FontWeights.Medium:FontWeights.Normal;
             if(!Material) TextOptions.SetTextRenderingMode(h,TextRenderingMode.Grayscale);
         }
         AutomationProperties.SetName(heading,name);
         bar.Children.Add(heading);
+        _homeRows.Add(bar);
         var panel=new WrapPanel { Margin = new Thickness(0,0,-16,0) };
-        Shelves.Children.Add(bar); Shelves.Children.Add(panel);
+        if(Look=="poster")
+        {
+            bar.Margin=new(0,20,0,12);
+            Shelves.Children.Add(new Border{Child=bar,BorderBrush=Paint(_skin.Text),
+                BorderThickness=new Thickness(0,0,0,1),Margin=new Thickness(0,0,0,16)});
+        }
+        else Shelves.Children.Add(bar);
+        Shelves.Children.Add(panel);
         _shelves.Add((panel,wide,films));
-        FillShelf(panel,wide,films);
+        if(_shelves.Count<=2 || App.BackgroundCheck) FillShelf(panel,wide,films);
+        else
+        {
+            panel.MinHeight=FilmTile.ArtHeight(TileWidth(Columns(wide)),wide)+(Material?74:73);
+            if(!_artworkTick.IsEnabled)_artworkTick.Start();
+        }
+    }
+
+    private void QueueShelf(WrapPanel panel,bool wide,Film[] films)
+    {
+        if(panel.Tag is true)return;
+        panel.Tag=true;
+        BrowseMotion.AfterInput(panel,()=>
+        {
+            panel.Tag=null;
+            if(_page!=Page.Discover || !Shelves.Children.Contains(panel) || panel.MinHeight==0)return;
+            int n=Math.Min(Columns(wide),films.Length);
+            FillShelf(panel,wide,films,2);
+            if(panel.Children.Count>=n)panel.MinHeight=0;
+            else QueueShelf(panel,wide,films);
+            if(!_artworkTick.IsEnabled)_artworkTick.Start();
+        });
     }
 
     private double TileWidth(int columns)
@@ -377,15 +464,17 @@ public partial class MainWindow : Window
         var scale=VisualTreeHelper.GetDpi(this).DpiScaleX;
         return Math.Floor((UsableWidth*scale-1)/columns)/scale;
     }
-    private void FillShelf(WrapPanel panel, bool wide, Film[] films)
+    private void FillShelf(WrapPanel panel, bool wide, Film[] films,int batch=0)
     {
         int cols=Columns(wide);
         int n=Math.Min(cols,films.Length);
+        if(batch>0)n=Math.Min(n,panel.Children.Count+batch);
+        double width=TileWidth(cols);
         while(panel.Children.Count>n) panel.Children.RemoveAt(panel.Children.Count-1);
         for(int i=0;i<n;i++)
         {
             if (panel.Children.Count<=i) panel.Children.Add(new FilmTile(this,_desk,films[i],wide));
-            ((FilmTile)panel.Children[i]).SizeTile(TileWidth(cols));
+            ((FilmTile)panel.Children[i]).SizeTile(width);
         }
     }
 
@@ -401,6 +490,7 @@ public partial class MainWindow : Window
         {
             case Page.Saved:
                 ListTitle.Text="想看";
+                ListActions.Children.Add(DrawButton(true));
                 films=P.Watchlist;
                 ListSubtitle.Text=$"已收藏 {P.Watchlist.Count} 部";
                 break;
@@ -432,7 +522,15 @@ public partial class MainWindow : Window
         if (Movies.Children.Count==0) return;
         bool wide=Movies.Tag is true;
         double width=TileWidth(Columns(wide));
-        foreach (FilmTile card in Movies.Children) card.SizeTile(width);
+        foreach(UIElement entry in Movies.Children)
+        {
+            if(entry is FilmTile card)card.SizeTile(width);
+            else if(entry is PendingTile pending)
+            {
+                pending.Width=Math.Max(114,width);
+                pending.Height=FilmTile.ArtHeight(width,wide)+(Material?74:73);
+            }
+        }
     }
 
     private void RenderMovies(IReadOnlyList<Film> films,bool busy)
@@ -441,22 +539,39 @@ public partial class MainWindow : Window
             films.Count>0 && films.All(x=>x.Origin==Origin.Classics);
         if ((Movies.Tag is true) != wide) Movies.Children.Clear();
         Movies.Tag=wide;
-        var reuse=Movies.Children.OfType<FilmTile>().GroupBy(c=>c.Movie.Id).ToDictionary(x=>x.Key,x=>x.First());
+        // A new local library page can rebind the same 36 slots. Live search
+        // and online updates instead preserve each film's identity and focus.
+        bool slots=_page==Page.Library && _channel!="在线" && !busy &&
+            !Movies.IsKeyboardFocusWithin && !Movies.IsMouseCaptureWithin;
+        var reuse=slots?null:Movies.Children.Cast<UIElement>().ToDictionary(c=>BoundMovie(c).Id);
+        int immediate=DeferTiles?Columns(wide):int.MaxValue;
         var grade=_page==Page.Library && _channel=="典藏" ? QualityPolicy.ShelfGrade(_filter) : null;
         int index=0;
         foreach (var movie in films.DistinctBy(f=>f.Id))
         {
-            if (!reuse.TryGetValue(movie.Id,out var tile)) tile=new FilmTile(this,_desk,movie,wide,grade);
-            else { tile.ShelfGrade=grade; tile.Refresh(movie); }
+            var tile=slots && index<Movies.Children.Count?Movies.Children[index]:reuse?.GetValueOrDefault(movie.Id);
+            if(tile is FilmTile ready)
+            {
+                ready.ShelfGrade=grade;
+                ready.Refresh(movie);
+            }
+            else if(index<immediate)tile=new FilmTile(this,_desk,movie,wide,grade);
+            else if(tile is PendingTile waiting)
+            {
+                waiting.Movie=movie;
+                waiting.Grade=grade;
+            }
+            else tile=new PendingTile(movie,grade);
             if (index>=Movies.Children.Count || Movies.Children[index]!=tile)
             {
-                if (Movies.Children.Contains(tile)) Movies.Children.Remove(tile);
+                if(VisualTreeHelper.GetParent(tile)==Movies)Movies.Children.Remove(tile);
                 Movies.Children.Insert(index,tile);
             }
             index++;
         }
         while (Movies.Children.Count>index) Movies.Children.RemoveAt(Movies.Children.Count-1);
         LayoutMovies();
+        ScheduleViewport();
         if(!_artworkTick.IsEnabled) _artworkTick.Start();
         Empty.Visibility=films.Count==0 ? Visibility.Visible : Visibility.Collapsed;
         if (films.Count>0) return;
@@ -467,6 +582,14 @@ public partial class MainWindow : Window
                 "未核实画质的影片暂时隐藏。可以换个片名搜索，或取消画质筛选。";
             EmptyAction.Visibility=Visible(!busy);
             EmptyAction.Content="显示全部画质";
+            return;
+        }
+        if(Searching && _previewing)
+        {
+            EmptyTitle.Text="本地片库暂时没有匹配的影片";
+            EmptyHint.Text="按回车在已选片源中查找。";
+            EmptyAction.Visibility=Visibility.Visible;
+            EmptyAction.Content="搜索片源";
             return;
         }
         EmptyTitle.Text=busy?"正在查找可播线路":_page switch
@@ -488,6 +611,7 @@ public partial class MainWindow : Window
     }
     private void EmptyActionClick(object sender,RoutedEventArgs e)
     {
+        if(Searching && _previewing) { Submit(Search.Text); return; }
         if(_page==Page.Library && LibraryFiltersActive){ ClearLibraryFilters(); return; }
         if(P.QualityLocked) SetQuality(QualityMode.Hd,false);
         else if(_page==Page.Library && _channel=="在线") ReloadPage();
@@ -559,8 +683,8 @@ public partial class MainWindow : Window
         }
         if (e.Key==Key.Escape)
         {
-            if(Shade.Visibility==Visibility.Visible) HideDrawer();
-            else if(BtWorkspace.Visibility==Visibility.Visible && BtWorkspace.Content is BtBrowser browser)
+            if(Shade.Visibility==Visibility.Visible) DismissPanel();
+            else if(ActiveBt is {} browser)
             {
                 if(!browser.Back())
                 {
@@ -568,16 +692,16 @@ public partial class MainWindow : Window
                     else FocusBrowse();
                 }
             }
-            else if(_page==Page.Library && _filterPanel!=""){_filterPanel="";CinemaPage();}
-            else if (Search.Text.Length>0 || _page==Page.Results) Navigate(Page.Discover);
+            else if(Search.Text.Length>0 || Searching) ClearQuery(sender,e);
+            else if(_page==Page.Library && _filterPanel!="")CollapseOrdinaryFilters();
             else FocusBrowse();
             e.Handled=true; return;
         }
         var ctrl=Keyboard.Modifiers==ModifierKeys.Control;
         if (Shade.Visibility==Visibility.Visible && DrawerTitle.Text!="外观") return;
-        if (ctrl && e.Key is Key.D1 or Key.D2)
+        if (ctrl && e.Key is >= Key.D1 and <= Key.D5)
         {
-            if(!e.IsRepeat) UseLook(Styles[(int)e.Key-(int)Key.D1].Key,true);
+            if(!e.IsRepeat) UseLook(AppearanceCatalog.KeyAt((int)e.Key-(int)Key.D1),true);
             e.Handled=true;
         }
         else if (Shade.Visibility==Visibility.Visible) return;
@@ -585,7 +709,13 @@ public partial class MainWindow : Window
         {
             OpenSearch();e.Handled=true;
         }
-        else if(ctrl && e.Key==Key.R) { ShowDraw();e.Handled=true; }
+        else if(ctrl && e.Key==Key.R) { if(!e.IsRepeat)ShowDraw();e.Handled=true; }
+        else if(Forma && _page==Page.Discover && Keyboard.Modifiers==ModifierKeys.None &&
+            Keyboard.FocusedElement is not TextBox && e.Key is Key.Left or Key.Right)
+        {
+            if(e.Key==Key.Left)PrevHero(sender,e);else NextHero(sender,e);
+            e.Handled=true;
+        }
         else if(ctrl && e.Key==Key.B) { BtLibrary(); e.Handled=true; }
         else if(ctrl && e.Key==Key.O) { OpenPanel(); e.Handled=true; }
     }

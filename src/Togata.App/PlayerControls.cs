@@ -89,9 +89,9 @@ public partial class PlayerPane
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) return;
         if (Sheet.IsOpen && e.Key==Key.Escape) { if(!BackRouteMenu())Sheet.IsOpen=false; e.Handled=true; return; }
         if (Keyboard.FocusedElement is TextBox) return;
-        if (Keyboard.Modifiers==ModifierKeys.Control && e.Key is Key.D1 or Key.D2)
+        if (Keyboard.Modifiers==ModifierKeys.Control && e.Key is Key.D1 or Key.D2 or Key.D3 or Key.D4 or Key.D5)
         {
-            if(!e.IsRepeat && !_scrub.Dragging && !Volume.IsMouseCaptured) ChangeLook(e.Key==Key.D2?"material":"editorial");
+            if(!e.IsRepeat && !_scrub.Dragging && !Volume.IsMouseCaptured) ChangeLook(AppearanceCatalog.KeyAt((int)e.Key-(int)Key.D1));
             e.Handled=true;
             return;
         }

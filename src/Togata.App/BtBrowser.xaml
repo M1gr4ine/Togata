@@ -4,29 +4,11 @@
     xmlns:sys="clr-namespace:System;assembly=mscorlib"
     Foreground="{DynamicResource Bright}" FontFamily="{DynamicResource Sans}"
     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-  <UserControl.Resources>
-    <Style x:Key="BrowseTab" TargetType="Button" BasedOn="{StaticResource Link}">
-      <Setter Property="Margin" Value="0,2,4,2"/>
-      <Setter Property="Padding" Value="10,6"/>
-      <Style.Triggers>
-        <Trigger Property="Tag" Value="on">
-          <Setter Property="Foreground" Value="{DynamicResource ActionText}"/>
-          <Setter Property="Background" Value="{DynamicResource Action}"/>
-          <Setter Property="FontWeight" Value="SemiBold"/>
-        </Trigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="Column" TargetType="TextBlock" BasedOn="{StaticResource Small}">
-      <Setter Property="FontSize" Value="12"/>
-    </Style>
-  </UserControl.Resources>
   <Grid Margin="27,0,25,20">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition/>
     </Grid.RowDefinitions>
-    <DockPanel Margin="0,5,0,10">
-      <Button x:Name="ListMode" Content="列表" Style="{StaticResource BrowseTab}" DockPanel.Dock="Right" Click="ChangeView"/>
-      <Button x:Name="WallMode" Content="海报" Style="{StaticResource BrowseTab}" DockPanel.Dock="Right" Click="ChangeView"/>
+    <DockPanel Margin="0,5,0,10" MinHeight="30">
       <Button x:Name="Lookup" Content="查找版本" Style="{StaticResource Link}" DockPanel.Dock="Right" Click="Submit"
               ToolTip="用搜索框内的片名联网查询版本，或解析磁力和站点链接"/>
       <TextBlock x:Name="Count" FontWeight="SemiBold" Margin="6,0,16,0" Text="正在读取片单…"/>
@@ -34,153 +16,65 @@
     </DockPanel>
     <Grid Grid.Row="1">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <Grid x:Name="Table" SizeChanged="ResizeColumns">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-        <Border x:Name="TableHead" Height="34" CornerRadius="{DynamicResource ControlRadius}" Background="{DynamicResource Raised}">
-          <DockPanel x:Name="Columns" Margin="13,0,22,0">
-            <TextBlock Text="来源" x:Name="ProviderColumn" Width="162" DockPanel.Dock="Right" Style="{StaticResource Column}"/>
-            <TextBlock x:Name="GradeColumn" Text="标称画质" Width="179" DockPanel.Dock="Right" Style="{StaticResource Column}"/>
-            <TextBlock Text="片长" x:Name="TimeColumn" Width="75" DockPanel.Dock="Right" Style="{StaticResource Column}"/>
-            <TextBlock x:Name="YearColumn" Text="年份" Width="62" DockPanel.Dock="Right" Style="{StaticResource Column}"/>
-            <TextBlock Text="片名 / 原名" Style="{StaticResource Column}"/>
-          </DockPanel>
-        </Border>
-        <ListBox Grid.Row="1" x:Name="Films" AutomationProperties.Name="BT 影片列表" Background="Transparent"
-            Foreground="{DynamicResource Bright}" BorderThickness="0" Padding="0" KeyDown="ListKeys"
-            ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
-            ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True"
-            VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
-          <ListBox.Resources>
-            <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">60</sys:Double>
-          </ListBox.Resources>
-          <ListBox.ItemContainerStyle>
-            <Style TargetType="ListBoxItem">
-              <Setter Property="AutomationProperties.Name" Value="{Binding Description}"/>
-              <Setter Property="Template">
-                <Setter.Value>
-                  <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="Row" Background="Transparent" CornerRadius="{DynamicResource ControlRadius}">
-                      <Grid>
-                        <Border x:Name="Mark" Background="Transparent" Width="3" Margin="0,12" HorizontalAlignment="Left"/>
-                        <Border Height="1" Margin="13,0,13,0" VerticalAlignment="Bottom" Opacity=".45" Background="{DynamicResource Line}"/>
-                        <ContentPresenter/>
+      <ListBox x:Name="Gallery" SizeChanged="ResizePosters" Background="Transparent" BorderThickness="0" Padding="0"
+          AutomationProperties.Name="BT 电影海报" Foreground="{DynamicResource Bright}"
+          ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
+          ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.CacheLength="0.25"
+          VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
+          ScrollViewer.ScrollChanged="GalleryScrolled" IsVisibleChanged="GalleryShown">
+        <ListBox.Resources>
+          <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">60</sys:Double>
+        </ListBox.Resources>
+        <ListBox.ItemContainerStyle>
+          <Style TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </ListBox.ItemContainerStyle>
+        <ListBox.ItemTemplate>
+          <DataTemplate>
+            <ItemsControl ItemsSource="{Binding}" Focusable="False">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Button x:Name="Hit" Style="{StaticResource Flat}" Click="PickPoster" AutomationProperties.Name="{Binding Description}"
+                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" Padding="7,0,7,0"
+                          ToolTip="{Binding Description}" ToolTipService.InitialShowDelay="650"
+                          Width="{Binding DataContext.CardWidth, RelativeSource={RelativeSource AncestorType=ListBox}}">
+                    <StackPanel>
+                      <Grid Height="{Binding DataContext.CoverHeight, RelativeSource={RelativeSource AncestorType=ListBox}}" ClipToBounds="True">
+                        <Border CornerRadius="{DynamicResource ArtRadius}" Background="{DynamicResource Raised}"/>
+                        <TextBlock Text="{Binding Film.Title}" FontFamily="{DynamicResource Ink}" FontSize="21" Foreground="{DynamicResource Subtle}"
+                                   Margin="12,32,12,12" MaxHeight="98" TextAlignment="Center" TextWrapping="Wrap"/>
+                        <Border x:Name="Art" DataContextChanged="RecyclePoster" Loaded="PosterLoaded" Unloaded="PosterUnloaded"
+                                CornerRadius="{DynamicResource ArtRadius}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Background="#DA17191B" CornerRadius="4" Padding="6,3">
+                          <TextBlock Text="{Binding TopGrade}" Foreground="White" FontWeight="SemiBold" FontSize="12"/>
+                        </Border>
+                        <Border x:Name="Ring" CornerRadius="{DynamicResource ArtRadius}" BorderBrush="{DynamicResource Accent}" BorderThickness="2" Opacity="0"/>
                       </Grid>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
-                      <Trigger Property="IsKeyboardFocused" Value="True">
-                        <Setter TargetName="Mark" Property="Background" Value="{DynamicResource Accent}"/>
-                      </Trigger>
-                      <Trigger Property="IsSelected" Value="True">
-                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource Raised}"/>
-                        <Setter TargetName="Mark" Property="Background" Value="{DynamicResource Accent}"/>
-                      </Trigger>
-                    </ControlTemplate.Triggers>
-                  </ControlTemplate>
-                </Setter.Value>
-              </Setter>
-            </Style>
-          </ListBox.ItemContainerStyle>
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <Button Style="{StaticResource Flat}" Click="PickRow" Focusable="False" AutomationProperties.Name="{Binding Description}"
-                      Foreground="{DynamicResource Bright}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-              <DockPanel Height="58" Background="Transparent"
-                         HorizontalAlignment="Left" Width="{Binding DataContext.RowWidth, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                         ToolTip="{Binding Description}" ToolTipService.InitialShowDelay="650">
-                <Border DockPanel.Dock="Right" Width="13"/>
-                <TextBlock Text="{Binding Providers}" Width="{Binding DataContext.ProviderWidth, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                           DockPanel.Dock="Right" Style="{StaticResource Small}"/>
-                <TextBlock Text="{Binding Grades}" Width="{Binding DataContext.GradeWidth, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                           FontSize="13" DockPanel.Dock="Right" FontWeight="SemiBold">
-                  <TextBlock.Style>
-                    <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
-                      <Style.Triggers>
-                        <DataTrigger Binding="{Binding HighResolution}" Value="True">
-                          <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
-                        </DataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </TextBlock.Style>
-                </TextBlock>
-                <TextBlock Text="{Binding Duration}" Width="{Binding DataContext.TimeWidth, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                           DockPanel.Dock="Right" Style="{StaticResource Small}"/>
-                <TextBlock Text="{Binding Film.Year}" Width="{Binding DataContext.YearWidth, RelativeSource={RelativeSource AncestorType=ListBox}}" DockPanel.Dock="Right"/>
-                <StackPanel VerticalAlignment="Center" Margin="13,0,14,0">
-                  <TextBlock Text="{Binding Film.Title}" FontWeight="SemiBold" FontSize="15"/>
-                  <TextBlock Text="{Binding Subtitle}" FontSize="12" Foreground="{DynamicResource Subtle}" Margin="0,3,0,0">
-                    <TextBlock.Style>
-                      <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
-                        <Style.Triggers><DataTrigger Binding="{Binding Subtitle}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
-                      </Style>
-                    </TextBlock.Style>
-                  </TextBlock>
-                </StackPanel>
-              </DockPanel>
-              </Button>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-        <ListBox x:Name="Gallery" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0"
-            AutomationProperties.Name="BT 电影海报" Foreground="{DynamicResource Bright}"
-            ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
-            ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.CacheLength="0.25"
-            VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
-            ScrollViewer.ScrollChanged="GalleryScrolled" IsVisibleChanged="GalleryShown">
-          <ListBox.Resources>
-            <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">60</sys:Double>
-          </ListBox.Resources>
-          <ListBox.ItemContainerStyle>
-            <Style TargetType="ListBoxItem">
-              <Setter Property="Focusable" Value="False"/>
-              <Setter Property="Template">
-                <Setter.Value>
-                  <ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate>
-                </Setter.Value>
-              </Setter>
-            </Style>
-          </ListBox.ItemContainerStyle>
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <ItemsControl ItemsSource="{Binding}" Focusable="False">
-                <ItemsControl.ItemsPanel>
-                  <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate>
-                    <Button x:Name="Hit" Style="{StaticResource Flat}" Click="PickRow" AutomationProperties.Name="{Binding Description}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" Padding="7,0,7,0"
-                            ToolTip="{Binding Description}" ToolTipService.InitialShowDelay="650"
-                            Width="{Binding DataContext.CardWidth, RelativeSource={RelativeSource AncestorType=ListBox}}">
-                      <StackPanel>
-                        <Grid Height="{Binding DataContext.CoverHeight, RelativeSource={RelativeSource AncestorType=ListBox}}" ClipToBounds="True">
-                          <Border CornerRadius="{DynamicResource ArtRadius}" Background="{DynamicResource Raised}"/>
-                          <TextBlock Text="{Binding Film.Title}" FontFamily="{DynamicResource Ink}" FontSize="21" Foreground="{DynamicResource Subtle}"
-                                     Margin="12,32,12,12" MaxHeight="98" TextAlignment="Center" TextWrapping="Wrap"/>
-                          <Border x:Name="Art" DataContextChanged="RecyclePoster" CornerRadius="{DynamicResource ArtRadius}"
-                                  RenderOptions.BitmapScalingMode="HighQuality"/>
-                          <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Background="#DA17191B" CornerRadius="4" Padding="6,3">
-                            <TextBlock Text="{Binding TopGrade}" Foreground="White" FontWeight="SemiBold" FontSize="12"/>
-                          </Border>
-                          <Border x:Name="Ring" CornerRadius="{DynamicResource ArtRadius}" BorderBrush="{DynamicResource Accent}" BorderThickness="2" Opacity="0"/>
-                        </Grid>
-                        <TextBlock Text="{Binding Film.Title}" Margin="0,7,0,0" Height="23" FontWeight="SemiBold" FontSize="15"/>
-                        <TextBlock Text="{Binding Metadata}" Style="{StaticResource Small}" Height="20" Margin="0,0,0,16" FontSize="12.5"/>
-                      </StackPanel>
-                    </Button>
-                    <DataTemplate.Triggers>
-                      <Trigger SourceName="Hit" Property="IsMouseOver" Value="True"><Setter TargetName="Ring" Property="Opacity" Value="1"/></Trigger>
-                      <Trigger SourceName="Hit" Property="IsKeyboardFocused" Value="True"><Setter TargetName="Ring" Property="Opacity" Value="1"/></Trigger>
-                    </DataTemplate.Triggers>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-        <TextBlock x:Name="Empty" Grid.Row="1" HorizontalAlignment="Center" Style="{StaticResource Small}"
-                   TextWrapping="Wrap" Margin="20,0" TextAlignment="Center"/>
-      </Grid>
+                      <TextBlock Text="{Binding Film.Title}" Margin="0,7,0,0" Height="23" FontWeight="SemiBold" FontSize="15"/>
+                      <TextBlock Text="{Binding Metadata}" Style="{StaticResource Small}" Height="20" Margin="0,0,0,16" FontSize="12.5"/>
+                    </StackPanel>
+                  </Button>
+                  <DataTemplate.Triggers>
+                    <Trigger SourceName="Hit" Property="IsMouseOver" Value="True"><Setter TargetName="Ring" Property="Opacity" Value="1"/></Trigger>
+                    <Trigger SourceName="Hit" Property="IsKeyboardFocused" Value="True"><Setter TargetName="Ring" Property="Opacity" Value="1"/></Trigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <TextBlock x:Name="Empty" HorizontalAlignment="Center" Style="{StaticResource Small}"
+                 TextWrapping="Wrap" Margin="20,0" TextAlignment="Center"/>
       <Border Grid.Column="1" x:Name="Side" Visibility="Collapsed" Width="350" Padding="17,0,0,0"
               Margin="16,0,0,0" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0">
         <DockPanel>

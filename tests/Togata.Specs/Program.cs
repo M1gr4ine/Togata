@@ -112,6 +112,20 @@ Check(Showtime.Pick([lead],library,0,new HashSet<string>{lead.Identity},rnd)==nu
 library.Record(lead,lead.DurationSeconds,lead.DurationSeconds,true);
 Check(Showtime.Pick([lead],library,5,new HashSet<string>(),rnd)==null
     && Showtime.Pick([lead,features[0]],library,0,new HashSet<string>(),rnd)==features[0],"completed titles are not unfinished");
+var watchDraw=new WatchlistDraw();
+var savedOnly=new Profile {Imports=[lead]};
+Check(watchDraw.Next(savedOnly,0,_=>true,rnd)==(null,0),"empty watchlist never draws from imports or catalogue");
+savedOnly.Watchlist.AddRange(features.Take(3));
+savedOnly.Watchlist.Add(features[0]);
+var picks=Enumerable.Range(0,6).Select(_=>watchDraw.Next(savedOnly,0,_=>true,rnd)).ToArray();
+Check(picks.All(p=>p.Count==3 && p.Film!=null && savedOnly.IsSaved(p.Film)) &&
+    picks.Chunk(3).All(batch=>batch.Distinct().Count()==3) && picks[2]!=picks[3],
+    "watchlist shuffle deduplicates saved films and avoids immediate repeats across rounds");
+savedOnly.Watchlist.Clear();
+savedOnly.Toggle(inProgress);
+savedOnly.Record(inProgress,lead.DurationSeconds-220,lead.DurationSeconds,false);
+Check(watchDraw.Next(savedOnly,3,_=>true,rnd).Count==0 && watchDraw.Next(savedOnly,5,_=>true,rnd).Film?.Identity==lead.Identity &&
+    watchDraw.Next(savedOnly,0,_=>false,rnd).Count==0,"watchlist draws follow progress, filtering and live changes");
 var timingProfile=new Profile();
 foreach(var film in features.Take(300)) timingProfile.Record(film,10,7200,false);
 var clock=Stopwatch.StartNew();
@@ -188,6 +202,12 @@ Check(store.Load().Custom.Single().Id==library.Custom.Single().Id && store.Load(
     "custom provider and metadata-only profile round trip");
 store.Save(profile);
 Check(store.Load().History.Single().Movie.Title==m.Title, "profile round trip");
+foreach(var look in new[]{"editorial","dusk","poster","weekend"})
+{
+    profile.Appearance=look;
+    store.Save(profile);
+    Check(store.Load().Appearance==look,"saved desktop theme "+look);
+}
 profile.Appearance="material";
 store.Save(profile);
 Check(store.Load().Appearance=="material","material preference survives restart");

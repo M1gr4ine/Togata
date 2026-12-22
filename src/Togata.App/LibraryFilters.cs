@@ -41,10 +41,18 @@ public partial class MainWindow
     private static readonly string[] Orders=["默认顺序","较新上映","较早上映","片长由短到长","片长由长到短","片名排序"];
     private static readonly BtOrder[] BtOrders=[BtOrder.Recommended,BtOrder.Newest,BtOrder.Oldest,BtOrder.Shortest,BtOrder.Longest,BtOrder.Title];
 
+    private string[] _ordinaryChannels=[];
+    private void CollapseOrdinaryFilters()
+    {
+        _filterPanel="";
+        BuildLibraryFilters(_ordinaryChannels);
+    }
+
     private void BuildBtFilters(BtBrowser browser)=>BuildLibraryFilters([],browser);
 
     private void BuildLibraryFilters(string[] channels,BtBrowser? browser=null)
     {
+        if(browser==null)_ordinaryChannels=channels;
         var host=browser==null?CinemaFilters:BtFilters;
         host.Children.Clear();
         string panel=browser?.PanelName??_filterPanel;
@@ -55,8 +63,13 @@ public partial class MainWindow
         void Expand(string name)
         {
             if(browser!=null)browser.PanelName=name;
-            else _filterPanel=name;
+            else
+            {
+                _filterPanel=name;
+                _listStamp=null;
+            }
             BuildLibraryFilters(channels,browser);
+            if(name!="") BrowseMotion.Reveal((FrameworkElement)host.Children[1],dy:-10,milliseconds:205);
             if(!App.BackgroundCheck && host.IsVisible)
             {
                 var button=((WrapPanel)host.Children[0]).Children.OfType<Button>()
@@ -92,7 +105,11 @@ public partial class MainWindow
             label.FontWeight=changed||open?FontWeights.SemiBold:FontWeights.Normal;
             caption.Children.Add(label);
             var chevron=new LineIcon("down",14){Margin=new Thickness(9,3,0,0)};
-            if(open)chevron.LayoutTransform=new RotateTransform(180);
+            chevron.RenderTransformOrigin=new Point(.5,.5);
+            var spin=new RotateTransform(open?180:0);
+            chevron.RenderTransform=spin;
+            if(open && BrowseMotion.Enabled(host))
+                spin.BeginAnimation(RotateTransform.AngleProperty,BrowseMotion.Ease(0,180,210));
             caption.Children.Add(chevron);
             control.Content=caption;
             control.Padding=Material?new Thickness(15,8,13,8):new Thickness(6,7,8,7);

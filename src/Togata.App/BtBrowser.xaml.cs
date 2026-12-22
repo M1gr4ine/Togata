@@ -1,4 +1,3 @@
-using System.Windows.Automation;
 using System.Windows.Media.Imaging;
 
 namespace Togata.App;
@@ -17,9 +16,11 @@ public partial class BtBrowser : UserControl
     private string? _versionTitle;
     private readonly Func<BtTitle,int,Task<BitmapSource?>> _poster;
     private int _columns;
-    private double _rowHeight;
+    private double _posterWidth=-1;
+    private BtBrowseItem[] _items=[];
+    private int _selectedIndex=-1;
+    private readonly HashSet<Border> _posterArts=[];
     private bool _postersPending,_submitPending;
-    private bool Wall=>Gallery.Visibility==Visibility.Visible;
 
     internal BtBrowser(Func<BtBrowseFilter,CancellationToken,Task<BtBrowseResults>> browse,TextBox query,
         BtBrowseFilter initial,Action<BtBrowser> filters,Action<BtTitle?,BtBrowseFilter> select,
@@ -33,14 +34,16 @@ public partial class BtBrowser : UserControl
         _filters=filters;
         _query=query;
         _filter=initial;
-        SetView(true);
         SetFilters(initial);
     }
 
     internal void SetFilters(BtBrowseFilter filter)=>Refresh(filter);
     internal void SearchTerm(string term)
     {
-        if(term.Trim()!=_filter.Query)Refresh(_filter with {Query=term.Trim()},term.Length>0);
+        if(term.Trim()==_filter.Query)return;
+        // Enter is tied to the query that was visible when the key was pressed.
+        _submitPending=false;
+        Refresh(_filter with {Query=term.Trim()},term.Length>0);
     }
     internal bool CollapsePanel()
     {
@@ -61,10 +64,10 @@ public partial class BtBrowser : UserControl
         PanelName="";
         if(updateBar)_filters(this);
         Lookup.Visibility=filter.Query.Length>0?Visibility.Visible:Visibility.Collapsed;
-        Films.IsEnabled=Gallery.IsEnabled=false;
+        Gallery.IsEnabled=false;
         try
         {
-            if(typing)await Task.Delay(130,token);
+            if(typing)await Task.Delay(200,token);
             var found=await _browse(filter,token);
             if(token.IsCancellationRequested)return;
             Count.Text=$"{found.Items.Length:N0} 部";
@@ -72,16 +75,20 @@ public partial class BtBrowser : UserControl
                 BtDirectory.LooksLikeInput(filter.Query)?"按回车解析链接":
                 filter!=new BtBrowseFilter(filter.Query)?"没有符合筛选条件的电影，可清除筛选或更换范围。":
                 "片单暂无匹配。可输入原名和年份，点击「查找版本」联网搜索。";
-            Films.ItemsSource=found.Items;
+            bool animateResults=!typing && IsLoaded && Gallery.ItemsSource!=null;
+            _items=found.Items;
+            _selectedIndex=-1;
             Gallery.ItemsSource=null;
-            if(Wall)ArrangePosters(0);
-            else if(found.Items.Length>0)Films.ScrollIntoView(found.Items[0]);
+            ArrangePosters(0);
+            if(animateResults)BrowseMotion.Reveal(Gallery,dy:8,milliseconds:190);
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){}
         catch(Exception error)
         {
             App.Log("BT browse "+error.GetType().Name);
-            Films.ItemsSource=Gallery.ItemsSource=null;
+            _items=[];
+            _selectedIndex=-1;
+            Gallery.ItemsSource=null;
             Count.Text="未能载入片单";
             Empty.Text="仍可输入片名或链接，点击「查找版本」。";
         }
@@ -90,7 +97,7 @@ public partial class BtBrowser : UserControl
             if(_search==work)
             {
                 _search=null;
-                Films.IsEnabled=Gallery.IsEnabled=true;
+                Gallery.IsEnabled=true;
                 if(!token.IsCancellationRequested)
                 {
                     QueuePosters();
@@ -100,45 +107,9 @@ public partial class BtBrowser : UserControl
         }
     }
 
-    private void ResizeColumns(object sender,SizeChangedEventArgs e)
+    private void ResizePosters(object sender,SizeChangedEventArgs e)
     {
-        // A recycling panel may retain the widest row after the version pane
-        // opens. Explicitly size each row to the new viewport, including the
-        // space reserved by the vertical scrollbar in the WPF list template.
-        double width=e.NewSize.Width;
-        double gutter=SystemParameters.VerticalScrollBarWidth;
-        Columns.Margin=new Thickness(13,0,13+gutter,0);
-        ProviderColumn.Width=width>=980?206:width>=720?162:0;
-        TimeColumn.Width=width>=980?106:width>=562?75:0;
-        GradeColumn.Width=width>=980?222:width>=562?179:152;
-        YearColumn.Width=width>=980?88:62;
-        Films.DataContext=new {RowWidth=Math.Max(0,width-gutter),ProviderWidth=ProviderColumn.Width,
-            TimeWidth=TimeColumn.Width,GradeWidth=GradeColumn.Width,YearWidth=YearColumn.Width};
-        if(Wall && e.WidthChanged)ArrangePosters(Anchor());
-    }
-
-    private static void Mark(Button button,bool selected)
-    {
-        button.Tag=selected?"on":null;
-        AutomationProperties.SetItemStatus(button,selected?"已选中":"");
-    }
-
-    private void SetView(bool wall)
-    {
-        Mark(WallMode,wall);
-        Mark(ListMode,!wall);
-        Gallery.Visibility=wall?Visibility.Visible:Visibility.Collapsed;
-        Films.Visibility=TableHead.Visibility=wall?Visibility.Collapsed:Visibility.Visible;
-    }
-
-    private void ChangeView(object sender,RoutedEventArgs e)
-    {
-        bool wall=sender==WallMode;
-        if(wall==Wall)return;
-        int anchor=Anchor();
-        SetView(wall);
-        if(wall)ArrangePosters(anchor);
-        else if(anchor<Films.Items.Count)Films.ScrollIntoView(Films.Items[anchor]);
+        if(e.WidthChanged)ArrangePosters(Anchor(e.PreviousSize.Height));
     }
 
     private static IEnumerable<T> Parts<T>(DependencyObject root) where T:DependencyObject
@@ -151,34 +122,43 @@ public partial class BtBrowser : UserControl
         }
     }
 
-    // Keep the same film in view while the versions panel changes the column count.
-    private int Anchor()
+    // VirtualizingStackPanel estimates offsets for offscreen rows. Use the
+    // realized cards instead, including the old viewport when height shrinks.
+    private int Anchor(double previousHeight)
     {
-        var list=Wall?Gallery:Films;
-        double height=Wall?_rowHeight:58;
-        int columns=Wall?_columns:1;
-        if(height<=0 || columns==0 || Parts<ScrollViewer>(list).FirstOrDefault() is not {} scroll)return 0;
-        double y=Films.SelectedIndex<0?-height:Films.SelectedIndex/columns*height;
-        if(y+height>scroll.VerticalOffset && y<scroll.VerticalOffset+scroll.ViewportHeight)return Films.SelectedIndex;
-        return (int)(scroll.VerticalOffset/height)*columns;
+        if(_columns==0 || Parts<VirtualizingStackPanel>(Gallery).FirstOrDefault() is not {} panel)return 0;
+        int first=int.MaxValue;
+        foreach(ListBoxItem row in panel.Children)
+        {
+            int index=Gallery.ItemContainerGenerator.IndexFromContainer(row);
+            if(index<0)continue;
+            double top=row.TranslatePoint(new Point(),Gallery).Y;
+            if(top+row.ActualHeight<=1 || top>=previousHeight-1)continue;
+            if(_selectedIndex>=0 && index==_selectedIndex/_columns)return _selectedIndex;
+            first=Math.Min(first,index);
+        }
+        return first==int.MaxValue?0:first*_columns;
     }
 
     private void ArrangePosters(int anchor)
     {
-        double width=Table.ActualWidth-SystemParameters.VerticalScrollBarWidth;
-        if(width<1 || Films.ItemsSource is not BtBrowseItem[] items)return;
+        double width=Gallery.ActualWidth-SystemParameters.VerticalScrollBarWidth;
+        if(width<1 || _items.Length==0)return;
         int columns=Math.Clamp((int)(width/174),2,10);
         double card=Math.Floor(width/columns);
         double cover=Math.Round((card-14)*1.44);
-        _rowHeight=cover+66;
-        Gallery.DataContext=new {CardWidth=card,CoverHeight=cover};
+        if(_posterWidth!=card)
+        {
+            _posterWidth=card;
+            Gallery.DataContext=new {CardWidth=card,CoverHeight=cover};
+        }
         // Only materialize lightweight groups. WPF recycles the visible rows of buttons.
         if(_columns!=columns || Gallery.ItemsSource==null)
         {
             _columns=columns;
-            Gallery.ItemsSource=items.Chunk(columns).ToArray();
+            Gallery.ItemsSource=_items.Chunk(columns).ToArray();
         }
-        if(anchor<items.Length)Gallery.ScrollIntoView(Gallery.Items[anchor/columns]);
+        if(anchor<_items.Length)Gallery.ScrollIntoView(Gallery.Items[anchor/columns]);
         QueuePosters();
     }
 
@@ -187,8 +167,17 @@ public partial class BtBrowser : UserControl
         var art=(Border)sender;
         art.Background=null;
         art.Tag=null;
+        _posterArts.Add(art);
         QueuePosters();
     }
+
+    private void PosterLoaded(object sender,RoutedEventArgs e)
+    {
+        _posterArts.Add((Border)sender);
+        QueuePosters();
+    }
+
+    private void PosterUnloaded(object sender,RoutedEventArgs e)=>_posterArts.Remove((Border)sender);
 
     private void GalleryShown(object sender,DependencyPropertyChangedEventArgs e)=>QueuePosters();
     private void GalleryScrolled(object sender,ScrollChangedEventArgs e)=>QueuePosters();
@@ -204,9 +193,18 @@ public partial class BtBrowser : UserControl
     internal void LoadVisiblePosters()
     {
         var viewport=new Rect(Gallery.RenderSize);
-        foreach(var art in Parts<Border>(Gallery).Where(a=>a.Name=="Art"))
+        // A just-realized template can already inherit its data context before
+        // the handler is attached. Seed the set once if no live cover is known.
+        // This also works in detached layouts, where Loaded is not guaranteed.
+        if(!_posterArts.Any(art=>art.DataContext is BtBrowseItem && Gallery.IsAncestorOf(art)))
+            foreach(var art in Parts<Border>(Gallery).Where(a=>a.Name=="Art"))
+                _posterArts.Add(art);
+        // Recycling reports each realized cover directly. Avoid walking the
+        // entire visual tree every time the scroll position changes.
+        foreach(var art in _posterArts.ToArray())
         {
             if(art.Tag!=null || art.DataContext is not BtBrowseItem film ||
+                !Gallery.IsAncestorOf(art) ||
                 !viewport.IntersectsWith(art.TransformToAncestor(Gallery).TransformBounds(new Rect(art.RenderSize))))continue;
             LoadPoster(art,film);
         }
@@ -219,7 +217,11 @@ public partial class BtBrowser : UserControl
         {
             var image=await _poster(film.Film,384);
             if(image!=null && ReferenceEquals(art.Tag,film))
-                art.Background=new ImageBrush(image){Stretch=Stretch.UniformToFill};
+            {
+                var brush=new ImageBrush(image){Stretch=Stretch.UniformToFill};
+                if(brush.CanFreeze)brush.Freeze();
+                art.Background=brush;
+            }
         }
         catch(Exception error){App.Log("BT poster "+error.GetType().Name);}
     }
@@ -236,49 +238,26 @@ public partial class BtBrowser : UserControl
     private void SubmitCurrent()
     {
         _submitPending=false;
-        var unique=Films.Items.Count==1 && !BtDirectory.LooksLikeInput(_filter.Query)?(BtBrowseItem)Films.Items[0]:null;
-        if(unique!=null)Films.SelectedItem=unique;
+        var unique=_items.Length==1 && !BtDirectory.LooksLikeInput(_filter.Query)?_items[0]:null;
+        if(unique!=null)_selectedIndex=0;
         _select(unique?.Film,_filter);
     }
 
     internal void SearchKeys(object sender,KeyEventArgs e)
     {
-        if(e.Key==Key.Enter){Submit(sender,e);e.Handled=true;}
-        if(e.Key==Key.Down && Films.Items.Count>0 && Films.IsEnabled)
-        {
-            if(Wall)
-            {
-                if(Gallery.Items.Count==0)return;
-                Gallery.ScrollIntoView(Gallery.Items[0]);
-                Gallery.UpdateLayout();
-                if(Gallery.ItemContainerGenerator.ContainerFromIndex(0) is {} first)
-                    Parts<Button>(first).FirstOrDefault()?.Focus();
-                e.Handled=true;
-                return;
-            }
-            Films.SelectedIndex=0;
-            Films.ScrollIntoView(Films.SelectedItem);
-            Films.UpdateLayout();
-            (Films.ItemContainerGenerator.ContainerFromIndex(0) as ListBoxItem)?.Focus();
-            e.Handled=true;
-        }
+        if(e.Key!=Key.Down || !Gallery.IsEnabled || Gallery.Items.Count==0)return;
+        Gallery.ScrollIntoView(Gallery.Items[0]);
+        Gallery.UpdateLayout();
+        if(Gallery.ItemContainerGenerator.ContainerFromIndex(0) is {} first)
+            Parts<Button>(first).FirstOrDefault()?.Focus();
+        e.Handled=true;
     }
 
-    private void ListKeys(object sender,KeyEventArgs e)
+    private void PickPoster(object sender,RoutedEventArgs e)
     {
-        if(e.Key==Key.Enter && Films.SelectedItem is BtBrowseItem row)
-        {
-            _select(row.Film,_filter);
-            e.Handled=true;
-        }
-    }
-
-    private void PickRow(object sender,RoutedEventArgs e)
-    {
-        if(sender is not Button {DataContext:BtBrowseItem row} || !Films.IsEnabled)return;
-        Films.SelectedItem=row;
-        if(!Wall && !App.BackgroundCheck && Films.ItemContainerGenerator.ContainerFromItem(row) is ListBoxItem item)item.Focus();
-        _select(row.Film,_filter);
+        if(sender is not Button {DataContext:BtBrowseItem row} || !Gallery.IsEnabled)return;
+        _selectedIndex=Array.FindIndex(_items,item=>ReferenceEquals(item,row));
+        if(_selectedIndex>=0)_select(row.Film,_filter);
     }
 
     internal StackPanel ShowVersions(string title)
@@ -290,6 +269,7 @@ public partial class BtBrowser : UserControl
         DisplayVersions();
         Versions.Children.Clear();
         VersionScroll.ScrollToTop();
+        BrowseMotion.Reveal(Side,dx:20,milliseconds:215);
         return Versions;
     }
 
@@ -312,6 +292,7 @@ public partial class BtBrowser : UserControl
         ConfirmScroll.Visibility=Visibility.Visible;
         ConfirmScroll.ScrollToTop();
         Confirmation.Children.Clear();
+        BrowseMotion.Reveal(ConfirmScroll,dx:12,milliseconds:185);
         if(!App.BackgroundCheck)BackButton.Focus();
         return Confirmation;
     }
@@ -322,7 +303,11 @@ public partial class BtBrowser : UserControl
     private bool BackSide()
     {
         if(Side.Visibility!=Visibility.Visible)return false;
-        if(ConfirmScroll.Visibility==Visibility.Visible)DisplayVersions();
+        if(ConfirmScroll.Visibility==Visibility.Visible)
+        {
+            DisplayVersions();
+            BrowseMotion.Reveal(VersionScroll,dx:-12,milliseconds:185);
+        }
         else
         {
             CloseSide();
@@ -332,11 +317,9 @@ public partial class BtBrowser : UserControl
                 _=Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded,new Action(()=>
                 {
                     if(!IsVisible || Side.Visibility==Visibility.Visible)return;
-                    if(Wall && Films.SelectedItem!=null &&
-                        Parts<Button>(Gallery).FirstOrDefault(b=>ReferenceEquals(b.DataContext,Films.SelectedItem)) is {} poster)
+                    if(_selectedIndex>=0 && Parts<Button>(Gallery)
+                        .FirstOrDefault(b=>ReferenceEquals(b.DataContext,_items[_selectedIndex])) is {} poster)
                         poster.Focus();
-                    else if(!Wall && Films.SelectedItem is {} item && Films.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem row)
-                        row.Focus();
                     else _query.Focus();
                 }));
             }

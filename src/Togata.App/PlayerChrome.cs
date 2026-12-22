@@ -13,10 +13,6 @@ public partial class PlayerPane : UserControl
     private string? _look;
     private int _clockSecond=-1, _durationSecond=-1;
     private static readonly FontFamily MagazineClock=new("Bahnschrift, Segoe UI");
-    private static readonly FontFamily Magazine=new(
-        new Uri(Path.Combine(App.ContentPath,"fonts")+Path.DirectorySeparatorChar),
-        "./#Smiley Sans, Microsoft YaHei UI");
-
     private static SolidColorBrush Solid(string color)
     {
         var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
@@ -36,6 +32,8 @@ public partial class PlayerPane : UserControl
         if (_look==look) return;
         _look=look;
         bool m=_materialPlayer=look=="material";
+        bool dusk=look=="dusk", poster=look=="poster", weekend=look=="weekend";
+        bool forma=dusk || poster || weekend;
         void Tint(string name,string press,string material)=>Resources[name]=Solid(m?material:press);
         Tint("Bright","#FAF7EF","#FFF1EB");
         Tint("Subtle","#BDBBB4","#D9BFB5");
@@ -50,51 +48,73 @@ public partial class PlayerPane : UserControl
         Tint("Cluster","Transparent","#372925");
         Tint("Lift","#1EFFFFFF","#21FFE4D9");
         Tint("Press","#35FFFFFF","#3AFFDACD");
-        Resources["ToolShape"]=new CornerRadius(m?22:6);
-        Resources["PanelShape"]=new CornerRadius(m?22:9);
-        Resources["KeyShape"]=new CornerRadius(m?16:22);
-        TitleLabel.FontFamily=m?(FontFamily)FindResource("Sans"):Magazine;
-        TitleLabel.FontSize=m?16:23;
-        TitleLabel.FontWeight=m?FontWeights.SemiBold:FontWeights.Normal;
-        TitleLabel.Padding=m?new Thickness(0):new Thickness(0,0,6,0);
+        if(forma)
+        {
+            Resources["Bright"]=Solid("#F8F8F3");
+            Resources["Subtle"]=Solid("#C1C7C3");
+            Resources["InkControl"]=Solid("#E5EAE6");
+            Resources["Deck"]=Solid(weekend?"#121F1A":poster?"#101110":"#101519");
+            Resources["KeyLight"]=Solid(weekend?"#C6F3DB":poster?"#FF6943":"#FAF8F3");
+            Resources["OnKey"]=Solid(weekend?"#10271C":"#171917");
+            Resources["Accent"]=Solid(weekend?"#9ADCB6":poster?"#FF6943":"#FF8A6D");
+            Resources["SelectedSurface"]=Solid(weekend?"#294638":"#44302A");
+            Resources["Line"]=Solid(weekend?"#385346":"#3D4240");
+            Resources["Paper"]=Solid(weekend?"#1D3027":"#202322");
+            Resources["Cluster"]=Solid(weekend?"#293E34":"Transparent");
+        }
+        Resources["ToolShape"]=new CornerRadius(weekend?22:m?22:6);
+        Resources["PanelShape"]=new CornerRadius(weekend?18:m?22:9);
+        Resources["KeyShape"]=new CornerRadius(dusk||weekend?26:poster?6:m?16:22);
+        TitleLabel.FontFamily=(FontFamily)FindResource("Sans");
+        TitleLabel.FontSize=forma?17:m?16:21;
+        TitleLabel.FontWeight=FontWeights.SemiBold;
+        TitleLabel.Padding=new Thickness(0);
         InterTitle.FontFamily=TitleLabel.FontFamily;
         InterTitle.FontWeight=TitleLabel.FontWeight;
-        InterTitle.FontSize=m?25:32;
-        Top.Height=m?60:54;
+        InterTitle.FontSize=forma?26:m?25:30;
+        Top.Height=forma?58:m?60:54;
         Grid.SetRow(Byline,m?1:0);
         Grid.SetColumn(Byline,m?0:1);
         Grid.SetColumnSpan(Byline,m?2:1);
         Byline.Margin=m?new Thickness(0,1,0,0):new Thickness(12,2,0,0);
         SourceLabel.FontSize=m?12:13;
         BackButton.SetResourceReference(BackgroundProperty,m?"Cluster":"Deck");
+        BackButton.Tag=Heart.Tag=dusk?"ring":null;
+        BackButton.BorderBrush=Heart.BorderBrush=Solid(dusk?"#52605D":"Transparent");
+        if(dusk) { BackButton.Background=Heart.Background=Solid("#262F31"); }
+        else { BackButton.SetResourceReference(BackgroundProperty,m?"Cluster":"Deck"); Heart.Background=Brushes.Transparent; }
         LiveBadge.SetResourceReference(BackgroundProperty,"Cluster");
         MenuSurface.Padding=m?new Thickness(11,10,11,12):new Thickness(8,8,8,9);
         MenuSurface.MinWidth=m?230:208;
-        SheetHeading.FontWeight=m?FontWeights.SemiBold:FontWeights.Normal;
+        SheetHeading.FontWeight=FontWeights.SemiBold;
         SheetHeading.FontSize=m?16:19;
         SheetHeading.FontFamily=TitleLabel.FontFamily;
         var stretch=new GridLength(1,GridUnitType.Star);
-        Grid.SetColumn(LeftBank,m?1:0);
-        Grid.SetColumn(Transport,m?0:1);
-        LeftSpace.Width=m?GridLength.Auto:stretch;
-        PlaySpace.Width=m?stretch:GridLength.Auto;
-        RightSpace.Width=m?GridLength.Auto:stretch;
-        ControlRow.Height=m?50:46;
-        Toggle.Width=m?68:44;
-        Toggle.Height=m?46:44;
-        Toggle.Margin=new Thickness(m?6:12,0,m?6:12,0);
+        Grid.SetColumn(LeftBank,m||poster?1:0);
+        Grid.SetColumn(Transport,m||poster?0:1);
+        LeftSpace.Width=m||poster?GridLength.Auto:stretch;
+        PlaySpace.Width=m||poster?stretch:GridLength.Auto;
+        RightSpace.Width=m||poster?GridLength.Auto:stretch;
+        ControlRow.Height=weekend||dusk?56:m?50:46;
+        Toggle.Width=weekend||dusk?52:m?68:44;
+        Toggle.Height=weekend||dusk?52:m?46:44;
+        Toggle.Margin=new Thickness(poster?0:m?6:12,0,poster?6:m?6:12,0);
+        MoveTo(Toggle,Transport,poster?0:1);
         RewindButton.SetResourceReference(BackgroundProperty,"Cluster");
         ForwardButton.SetResourceReference(BackgroundProperty,"Cluster");
         VolumeDivider.Visibility=UtilityDivider.Visibility=ShowWhen(!m);
         LanguageGroup.Padding=FormatGroup.Padding=m?new Thickness(3,2,3,2):new Thickness(0);
         LanguageGroup.Margin=m?new Thickness(0,0,9,0):new Thickness(0);
         FormatGroup.Margin=m?new Thickness(0,0,9,0):new Thickness(0);
+        FormatGroup.Background=dusk?Solid("#343C3E"):(Brush)FindResource("Cluster");
         AudioButton.Width=SubButton.Width=m?41:44;
         Expand.SetResourceReference(BackgroundProperty,"Cluster");
         MoveTo(LanguageGroup,m?RightBank:LeftBank,m?0:3);
         Position.SetResourceReference(BackgroundProperty,"Deck");
         Volume.SetResourceReference(BackgroundProperty,"Deck");
-        Position.Configure(m,false);
+        Bottom.CornerRadius=new CornerRadius(weekend?18:0);
+        Bottom.Margin=weekend?new Thickness(16,0,16,12):new Thickness(0);
+        Position.Configure(m,false,dusk);
         Volume.Configure(m,true);
         ArrangePlayer(ActualWidth);
     }
@@ -103,16 +123,19 @@ public partial class PlayerPane : UserControl
     {
         if (width<=0) return;
         bool m=_materialPlayer, slim=width<1040;
+        bool dusk=_look=="dusk";
         int gutter=slim?14:m?20:23;
         Bottom.Padding=new Thickness(gutter,0,gutter,m?12:9);
         Volume.Width=slim?68:Math.Clamp((width-815)*.27,74,100);
+        VolumePercent.Visibility=ShowWhen(dusk && width>=1150);
         VolumeGroup.Margin=m?new Thickness(slim?9:20,0,0,0):new Thickness(0);
         VolumeDivider.Margin=UtilityDivider.Margin=new Thickness(slim?9:17,0,slim?9:17,0);
         CaptureText.Visibility=ShowWhen(!slim && !m);
         CommentGlyph.Visibility=ShowWhen(!slim);
         // Updating a nested label alone can leave a previously measured
         // button wide for a layout pass when the bank changes parents.
-        CaptureButton.Width=slim||m ? 40:double.NaN;
+        CaptureButton.Width=slim||m ? 40:80;
+        RightBank.InvalidateMeasure();
         CommentButton.Width=slim ? 40:double.NaN;
         TitleLabel.MaxWidth=Math.Max(140,width-(m?510:640));
         bool below=m;
@@ -204,6 +227,7 @@ public partial class PlayerPane : UserControl
         string action=silent?"取消静音":"静音";
         AutomationProperties.SetName(Mute,action);
         Volume.ToolTip=$"音量 {volume:0}%";
+        VolumePercent.Text=$"{volume:0}%";
         Mute.ToolTip=action+"  ·  M";
     }
 
@@ -261,8 +285,10 @@ public partial class PlayerPane : UserControl
         double scale=target.Width>0 && anchor.ActualWidth>0 ? target.Width/anchor.ActualWidth:1;
         double left=p.X*scale, top=p.Y*scale, inset=12*scale;
         double dx=Math.Clamp(left+(target.Width-popup.Width)/2,inset,Math.Max(inset,ActualWidth*scale-popup.Width-inset))-left;
-        double y=p.Y<ActualHeight/2 ? Top.ActualHeight*scale+8*scale
-            : (ActualHeight-Bottom.ActualHeight-8)*scale-popup.Height;
+        double gap=8*scale;
+        bool below=p.Y<ActualHeight/2;
+        double bottomTop=Bottom.TranslatePoint(new Point(),this).Y*scale;
+        double y=below?top+target.Height+gap:Math.Min(top,bottomTop)-popup.Height-gap;
         double dy=Math.Clamp(y,inset,Math.Max(inset,ActualHeight*scale-popup.Height-inset))-top;
         return [new CustomPopupPlacement(new Point(dx,dy),PopupPrimaryAxis.Horizontal)];
     }
@@ -335,7 +361,7 @@ public partial class PlayerPane : UserControl
         var choices=new UniformGrid {Columns=3,Rows=3,Margin=new Thickness(1,4,1,0)};
         var fine=new DockPanel {LastChildFill=true,Margin=new Thickness(4,1,4,5)};
         var value=new TextBlock {
-            FontSize=_materialPlayer?24:28, FontFamily=_materialPlayer?(FontFamily)FindResource("Sans"):Magazine,
+            FontSize=_materialPlayer?24:28, FontFamily=(FontFamily)FindResource("Sans"),
             Foreground=(Brush)FindResource("Bright"),HorizontalAlignment=HorizontalAlignment.Center
         };
         Button Step(string label,string hint,string id)
@@ -391,7 +417,7 @@ public partial class PlayerPane : UserControl
 // Only one small visual is invalidated as the native position changes.
 public sealed class PlayerRange : Slider
 {
-    private bool _level,_material,_holding;
+    private bool _level,_material,_holding,_roundThumb;
     private double _bufferedUntil;
     private Brush _empty=Brushes.DimGray,_stored=Brushes.Gray;
     internal double BufferedUntil
@@ -403,9 +429,10 @@ public sealed class PlayerRange : Slider
             InvalidateVisual();
         }
     }
-    internal void Configure(bool material,bool level)
+    internal void Configure(bool material,bool level,bool roundThumb=false)
     {
         _material=material;
+        _roundThumb=roundThumb;
         _level=level;
         _empty=Paint(material?0x604B42:0x454643);
         _stored=Paint(material?0x946E5F:0x807E78);
@@ -454,7 +481,7 @@ public sealed class PlayerRange : Slider
             Bar(_empty,start,end,h,h/2);
             if(!_level) Bar(_stored,start,X(_bufferedUntil),h,h/2);
             Bar(Foreground,start,now,h,h/2);
-            if(_level) dc.DrawEllipse(Foreground,null,new Point(now,y),hot?6:4.5,hot?6:4.5);
+            if(_level || _roundThumb) dc.DrawEllipse(Foreground,null,new Point(now,y),hot?6:4.5,hot?6:4.5);
             else
             {
                 Bar(Background,now-3.5,now+3.5,h+1,0);

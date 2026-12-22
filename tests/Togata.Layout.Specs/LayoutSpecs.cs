@@ -31,6 +31,13 @@ internal static class LayoutSpecs
                 if (app.Windows.Count != 0 || PresentationSource.FromVisual(home) != null)
                     throw new InvalidOperationException("Visual is attached to a presentation source");
             }
+            foreach (var look in new[] { "dusk", "poster", "weekend" })
+                pass &= new MainWindow().WriteFormaLayout(look, output);
+            foreach (var look in new[] { "editorial", "material", "dusk", "poster", "weekend" })
+            {
+                pass &= new MainWindow().WriteLibraryHeaderChecks(look, output);
+                pass &= new MainWindow().CheckPageChanges(look, output);
+            }
             return pass ? 0 : 1;
         }
         catch (Exception e)
@@ -129,12 +136,12 @@ public partial class MainWindow
         }).ToArray();
         var checks = new Dictionary<string,bool>
         {
-            ["qualityPicker"] = P.Quality==QualityMode.Hd && Utilities.Children.OfType<Button>().Any(b=>
-                System.Windows.Automation.AutomationProperties.GetName(b)=="播放画质，1080p" &&
-                b.ActualWidth>84 && b.ActualHeight>=38 && new Rect(size).Contains(Bounds(b))),
+            ["noHeaderQuality"] = P.Quality==QualityMode.Hd && !FindVisuals<Button>(Masthead).Any(b=>Shown(b) &&
+                (AutomationProperties.GetName(b).StartsWith("播放画质",StringComparison.Ordinal) ||
+                 AutomationProperties.GetName(b).StartsWith("只看，",StringComparison.Ordinal))),
             ["offline"] = !HasFeatures && !P.Online && !P.Warmup && P.History.Count == 0,
             ["noWindow"] = Application.Current.Windows.Count == 0 && PresentationSource.FromVisual(this) == null,
-            ["theme"] = Look == look && Material == (SearchBox.Visibility == Visibility.Visible),
+            ["theme"] = Look == look && SearchBox.Visibility == Visibility.Visible,
             ["logo"] = AvatarBack.Child is Image { Source: BitmapSource { PixelWidth: > 0 } },
             ["hero"] = HeroMovie.Id == "archive:charade_202604" && HeroTitle.Text == "谜中谜" && HeroQuality.Text == "4K / 480p" &&
                 HeroImage.Source is BitmapSource { PixelWidth: > 0 } && HeroDots.Children.Count == 5,
@@ -400,7 +407,7 @@ public partial class MainWindow
             var title=Bounds(HeroTitle);
             var frame=Bounds(HeroFrame);
             var play=Bounds(HeroGo);
-            var nav=Utilities.Children.OfType<Button>().First(b=>AutomationProperties.GetName(b)=="只看，4K");
+            var nav=SearchBox;
             checks["viewport"+w]=frame.Contains(box) && box.Bottom+4<=label.Top && box.Bottom<title.Top &&
                 frame.Contains(play) && !Bounds(HeroControls).IntersectsWith(play) &&
                 new Rect(size).Contains(Bounds(nav)) && Bounds(nav).Bottom<box.Top;

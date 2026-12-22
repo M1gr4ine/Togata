@@ -78,6 +78,9 @@
                                 RenderTransformOrigin=".5,.5" SnapsToDevicePixels="False"/>
             </Grid>
             <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="ring">
+                <Setter TargetName="Face" Property="CornerRadius" Value="22"/>
+              </Trigger>
               <Trigger Property="Tag" Value="transport">
                 <Setter TargetName="Face" Property="CornerRadius" Value="{DynamicResource KeyShape}"/>
               </Trigger>
@@ -287,6 +290,8 @@
               <local:PlayerRange x:Name="Volume" Width="96" Height="36" Style="{StaticResource Rail}"
                                  Maximum="100" Value="50" Foreground="{DynamicResource Bright}"
                                  ValueChanged="VolumeChanged" AutomationProperties.Name="音量"/>
+              <TextBlock x:Name="VolumePercent" Text="50%" Visibility="Collapsed" Width="39" Margin="5,0,0,0"
+                         Foreground="{DynamicResource Subtle}" FontSize="12" Typography.NumeralAlignment="Tabular"/>
             </StackPanel>
             <StackPanel x:Name="ClockInBar" Orientation="Horizontal" Visibility="Collapsed" Margin="15,0,0,0">
               <TextBlock x:Name="ClockDivider" Text="/" FontSize="13" Opacity=".45"/>
@@ -315,7 +320,7 @@
                 </Button>
                 <Button Style="{StaticResource Tool}" MinWidth="36" Width="36" x:Name="CommentsMore" Click="CommentMenuClick"
                         ToolTip="弹幕来源、密度和时间" AutomationProperties.Name="弹幕设置">
-                  <Path x:Name="CommentArrow" Style="{StaticResource Stroke}" RenderTransformOrigin=".5,.5" Data="M7.7,10 L12,14.3 L16.3,10"/>
+                  <Path x:Name="CommentArrow" Style="{StaticResource Stroke}" RenderTransformOrigin=".5,.5" Data="M7.7,14.3 L12,10 L16.3,14.3"/>
                 </Button>
               </StackPanel>
             </Border>
@@ -354,7 +359,7 @@
                         ToolTip="切换画质和线路" AutomationProperties.Name="画质与线路">
                   <StackPanel Orientation="Horizontal">
                     <TextBlock x:Name="RouteText" Text="画质"/>
-                    <Path x:Name="RouteArrow" Style="{StaticResource Stroke}" Margin="2,0,0,0" Width="16" RenderTransformOrigin=".5,.5" Data="M4,10 L8,14 L12,10"/>
+                    <Path x:Name="RouteArrow" Style="{StaticResource Stroke}" Margin="2,0,0,0" Width="16" RenderTransformOrigin=".5,.5" Data="M4,14 L8,10 L12,14"/>
                   </StackPanel>
                 </Button>
                 <Button Style="{StaticResource Tool}" x:Name="SpeedButton" Width="56" Content="1×" Click="SpeedClick" ToolTip="倍速  ·  逗号或句号" AutomationProperties.Name="倍速"

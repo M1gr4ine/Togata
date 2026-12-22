@@ -48,9 +48,11 @@ public partial class MainWindow
         if(BtWorkspace.Visibility!=Visibility.Visible)return;
         if(BtWorkspace.Content is BtBrowser browser){browser.CloseSide();browser.CollapsePanel();}
         ShowLibraryLayer(true,false);
-        SetQuery("");
-        BuildNavigation();
-        if(CinemaFilters.Visibility!=Visibility.Visible)CinemaPage();
+        SetQuery(_ordinaryText);
+        UpdateSearchScope();
+        if(_ordinaryNeedsRefresh || _ordinaryText.Trim()!=_query && FilmSearch.IsSearchTerm(_ordinaryText.Trim()))
+            RefreshAfterSelection();
+        else if(!Searching && CinemaFilters.Visibility!=Visibility.Visible)CinemaPage();
     }
 
     private void BtClick(object sender,RoutedEventArgs e)=>BtLibrary();
@@ -60,8 +62,10 @@ public partial class MainWindow
     {
         if(_leaving)return;
         if(InPlayer)LeaveMovie();
-        bool fromLibrary=_page==Page.Library;
-        if(fromLibrary && _filterPanel!=""){_filterPanel="";CinemaPage();}
+        bool fromLibrary=LibraryHeader;
+        _delay.Stop();
+        if(fromLibrary && !BtHeader) _ordinaryText=Search.Text;
+        if(_page==Page.Library && _filterPanel!="")CollapseOrdinaryFilters();
         if(!fromLibrary)Navigate(Page.Library,openBt:true);
         else
         {
@@ -85,9 +89,8 @@ public partial class MainWindow
         }
         else if(selectedGrade!=null)active.SetFilters(active.Filter with {Quality=selectedGrade});
         else BuildBtFilters(active);
-        _delay.Stop();
         SetQuery(active.Filter.Query);
-        BuildNavigation();
+        UpdateSearchScope();
     }
 
     private void SelectBt(BtTitle? film,BtBrowseFilter filter)

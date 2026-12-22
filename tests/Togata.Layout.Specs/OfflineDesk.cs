@@ -25,6 +25,8 @@ internal sealed class MovieDesk
 {
     public Profile Profile { get; } = new() { Online = false, Warmup = false, Remember = false, UseArchive = false };
     public Artwork Pictures { get; } = new();
+    internal long BrowseRevision {get;set;}
+    internal IReadOnlyList<BtMeasurement> BtMeasurements=>[];
     public GradeIndex Grades {get;}=new();
     public StationGrades Samples {get;}=new();
     public IEnumerable<MovieSource> Eligible(Film film)=>film.Sources;
@@ -83,10 +85,13 @@ internal sealed class MovieDesk
 
 internal sealed class Artwork
 {
-    internal static bool Known(string relative)=>Regex.IsMatch(relative, @"\Aimages/classics/[a-z0-9-]+\.jpg\z");
+    internal static bool Known(string relative)=>Regex.IsMatch(relative, @"\Aimages/classics/[a-z0-9-]+\.jpg\z") || Regex.IsMatch(relative, @"\Aimages/(charge|wing-it|spring)(-poster)?\.jpg\z");
     public Task<BitmapSource?> Get(string relative, int width) => Task.FromResult<BitmapSource?>(Read(relative, width));
+    internal bool CacheArt;
+    private readonly Dictionary<(string,int),BitmapSource> _images=[];
     internal BitmapSource Read(string relative, int width)
     {
+        if(CacheArt && _images.TryGetValue((relative,width),out var cached))return cached;
         if (!Known(relative)) throw new InvalidDataException("Unknown still");
         var image = new BitmapImage();
         using var stream = File.OpenRead(Path.Combine(App.ContentPath, relative));
@@ -97,6 +102,7 @@ internal sealed class Artwork
         image.StreamSource = stream;
         image.EndInit();
         image.Freeze();
+        if(CacheArt)_images[(relative,width)]=image;
         return image;
     }
 }
@@ -143,7 +149,7 @@ public partial class MainWindow : UserControl
     private const string DefaultChannel="典藏";
     private bool HasFeatures => _desk.Features.Count > 0;
     private bool HasOnline => P.Online;
-    internal bool Searching => false;
+    internal bool Searching => _page==Page.Results;
     private Brush BrushOf(string key) => (Brush)Browse.FindResource(key);
 
     // Event targets record arguments in memory only. No actual playback, profile
@@ -165,7 +171,31 @@ public partial class MainWindow : UserControl
     private void OpenBtCheck()=>_btChecks++;
     private static void StartGradeCheck(bool manual) => throw new NotSupportedException();
     private string? _collection;
-    private static void Navigate(Page page) => throw new NotSupportedException();
+    private bool _checkingSearch, _changing, _started;
+    private string _query="";
+    private readonly DelayProbe _delay=new();
+    private sealed class DelayProbe
+    {
+        public bool Pending;
+        public void Start()=>Pending=true;
+        public void Stop()=>Pending=false;
+    }
+    private void Navigate(Page page)
+    {
+        if(!_checkingSearch)throw new NotSupportedException();
+        ChangePage(page,false);
+        if(page!=Page.Results){SetQuery("");_query="";}
+        BuildNavigation();
+    }
+    private void CloseBtBrowser() { BtWorkspace.Content=null; }
+    private void StopSearch() { }
+    private void Submit(string text)=>BeginSearch(text,true,false);
+    private void BeginSearch(string text,bool explicitSubmit,bool preview)
+    {
+        _delay.Stop();
+        Navigate(Page.Results);
+        _query=text;_previewing=preview;
+    }
     private static void OpenPanel() => throw new NotSupportedException();
     private static void HideDrawer() => throw new NotSupportedException();
     private static void AbortMatch() { }
@@ -178,9 +208,13 @@ public partial class MainWindow : UserControl
         Shade.Visibility=Visibility.Visible;
     }
     private void SetQuality(QualityMode mode,bool picked=true) => _preference=mode;
+    private static void ShowTools() { }
     private static void ShowLooks() => throw new NotSupportedException();
-    private static void OpenSearch() => throw new NotSupportedException();
-    private static void ShowDraw() => throw new NotSupportedException();
+    private int _drawClicks;
+    private void ShowDraw() => _drawClicks++;
+    private void ShowFrames() { }
+    private Task LoadFrame(FrameMark mark,Border border,TextBlock caption) => Task.CompletedTask;
+    private void ToggleSaved(Film movie) { P.Toggle(movie);UpdateHeroActions(); }
     private static void ChooseChannel(string channel,string genre="全部类型",string kind="全部片目") => throw new NotSupportedException();
     private void ShowCollection(string filter) => _collection=filter;
     public void FocusFilm(Film film,MovieSource? selected=null) => throw new NotSupportedException();

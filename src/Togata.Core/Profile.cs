@@ -46,7 +46,7 @@ public sealed class Profile
     public string Appearance
     {
         get;
-        set => field = value=="material" ? "material" : "editorial";
+        set => field = value is "material" or "dusk" or "poster" or "weekend" ? value : "editorial";
     } = "editorial";
     public double Volume { get; set; } = 50;
     public bool Muted { get; set; }

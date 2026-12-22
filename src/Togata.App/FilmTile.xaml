@@ -14,9 +14,10 @@
           <TextBlock x:Name="Fallback" FontFamily="{DynamicResource Ink}" FontSize="21" TextAlignment="Center" TextWrapping="Wrap" MaxHeight="97" Foreground="{DynamicResource Subtle}" Margin="14"/>
           <Border x:Name="Picture" CornerRadius="{DynamicResource ArtRadius}" RenderOptions.BitmapScalingMode="HighQuality"/>
           <Border x:Name="InkBorder" IsHitTestVisible="False"/>
-          <Border x:Name="Tint" CornerRadius="{DynamicResource ArtRadius}" Background="#45000000" Visibility="Collapsed"/>
+          <Border x:Name="Tint" Opacity="0" IsHitTestVisible="False" CornerRadius="{DynamicResource ArtRadius}" Background="#45000000" Visibility="Collapsed"/>
           <local:QualityBadges x:Name="Resolution" Margin="9,9,47,0"/>
-          <Border x:Name="PlayMark" Visibility="Collapsed" Width="45" Height="45" CornerRadius="24" Background="#F4FAF8F3">
+          <Border x:Name="PlayMark" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5" Width="45" Height="45" CornerRadius="24" Background="#F4FAF8F3">
+            <Border.RenderTransform><ScaleTransform x:Name="PlayScale" ScaleX="0.94" ScaleY="0.94"/></Border.RenderTransform>
             <Path Data="M1,1 L1,17 L15,9 Z" Fill="#17191B" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="3,0,0,0"/>
           </Border>
           <Border x:Name="SavedMark" HorizontalAlignment="Right" VerticalAlignment="Top" Background="#CE17191A" CornerRadius="4" Padding="5" Margin="9" Visibility="Collapsed">
