@@ -13,7 +13,9 @@ public partial class MainWindow
         DrawerBody.Children.Add(panel);
         try
         {
-            if(await _desk.UpgradeFor(film) is not {} title || _leaving || !ReferenceEquals(film,_detail) ||
+            var index = await _desk.BtIndexAsync;
+            var title = await Task.Run(() => index.UpgradeFor(film));
+            if(title == null || _leaving || !ReferenceEquals(film,_detail) ||
                 !DrawerBody.Children.Contains(panel))return;
             var targets=missing.Where(q=>title.Includes(q)).ToArray();
             if(targets.Length==0)return;

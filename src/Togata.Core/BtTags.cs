@@ -5,8 +5,6 @@ namespace Togata.Core;
 public static class BtTags
 {
     private sealed record Tags(string Region,string[] Genres);
-    private static bool ValidId(string id)=>id.Length is >=9 and <=12 &&
-        id.StartsWith("tt",StringComparison.Ordinal) && id.Skip(2).All(char.IsAsciiDigit);
 
     private static Dictionary<string,Tags> Read(string path)
     {
@@ -24,7 +22,7 @@ public static class BtTags
                     row[0].ValueKind!=JsonValueKind.String || row[1].ValueKind!=JsonValueKind.String ||
                     row[2].ValueKind!=JsonValueKind.String)continue;
                 string id=row[0].GetString()!,region=row[1].GetString()!,genre=row[2].GetString()!;
-                if(!ValidId(id) || region.Length>200 || genre.Length>200)continue;
+                if(!BtListing.ValidImdb(id) || region.Length>200 || genre.Length>200)continue;
                 var tags=new Tags(region.Trim(),genre.Split('/',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries));
                 if(!values.TryAdd(id,tags))duplicates.Add(id);
             }
@@ -34,29 +32,14 @@ public static class BtTags
         return values;
     }
 
-    private static string? Identity(BtTitle title)
-    {
-        var ids=title.Listings.Select(l=>l.Imdb).Where(id=>!string.IsNullOrEmpty(id))
-            .Distinct(StringComparer.Ordinal).Take(2).ToArray();
-        return ids.Length==1 && ValidId(ids[0])?ids[0]:null;
-    }
-
     // Called on a background worker once. No guessed tags or remote lookups.
     public static BtTitle[] Apply(BtTitle[] titles,IEnumerable<Film> films,string file)
     {
-        var index=films.Where(f=>f.Origin!=Origin.Personal && f.Year>0)
-            .SelectMany(f=>new[]{f.Title,f.OriginalTitle}.Select(Display.Key).Where(n=>n.Length>0)
-                .Distinct().Select(n=>(Name:n,Film:f))).ToLookup(x=>(x.Name,x.Film.Year),x=>x.Film);
-        var matches=titles.Select(t=>
-        {
-            var names=new[]{t.Title,t.OriginalTitle}
-                .Concat(t.Listings.SelectMany(l=>new[]{l.Title,l.OriginalTitle}))
-                .Select(Display.Key).Where(n=>n.Length>0).Distinct();
-            return BtRouteMatch.LibraryCard(t,names.SelectMany(n=>index[(n,t.Year)]).Distinct());
-        }).ToArray();
+        var index = new BtRouteMatch.LibraryIndex(films);
+        var matches = titles.Select(index.Find).ToArray();
         var collisions=matches.Where(f=>f!=null).GroupBy(f=>f!.Identity)
             .Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet(StringComparer.Ordinal);
-        var ids=titles.Select(Identity).ToArray();
+        var ids=titles.Select(t => t.UniqueImdb()).ToArray();
         var unique=ids.Where(id=>id!=null).GroupBy(id=>id!,StringComparer.Ordinal)
             .Where(g=>g.Count()==1).Select(g=>g.Key).ToHashSet(StringComparer.Ordinal);
         var stored=Read(file);

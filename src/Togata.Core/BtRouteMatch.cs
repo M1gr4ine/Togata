@@ -2,54 +2,48 @@ namespace Togata.Core;
 
 public static class BtRouteMatch
 {
-    // Only proposes a directory title. The resolved versions remain unverified
-    // until explicitly selected and checked during playback.
-    public static BtTitle? DirectoryTitle(Film film,IEnumerable<BtTitle> titles)
+    // Posters and tags resolve many BT titles against the same library.
+    // Keep their candidate sets separate: a tag source need not have artwork.
+    internal sealed class LibraryIndex
     {
-        if(film.Origin==Origin.Personal || film.Year is <1880 or >2200 ||
-           film.DurationSeconds is >0 and <3600)return null;
-        var names=new[]{film.Title,film.OriginalTitle}.Select(Display.Key)
-            .Where(n=>n.Length>0).ToHashSet(StringComparer.Ordinal);
-        string original=Display.Key(film.OriginalTitle);
-        if(names.Count==0)return null;
-        var matches=titles.Where(t=>
+        private readonly ILookup<(int Year, string Name), Film> _byName;
+
+        public LibraryIndex(IEnumerable<Film> films)
         {
-            if(t.Year!=film.Year || t.Listings.Length==0 || t.Listings.Any(l=>l.Year!=t.Year))return false;
-            var aliases=new[]{t.Title,t.OriginalTitle}
-                .Concat(t.Listings.SelectMany(l=>new[]{l.Title,l.OriginalTitle}))
-                .Select(Display.Key).Where(n=>n.Length>0);
-            if(!aliases.Any(names.Contains))return false;
-            var durations=t.Listings.Select(l=>l.DurationSeconds).Where(s=>s>0).ToArray();
-            if(durations.Any(s=>s<3600))return false;
-            if(film.DurationSeconds>0 && durations.Length>0)
-                return durations.All(s=>Math.Abs((long)film.DurationSeconds-s)<=90);
-            // Without runtimes, require agreement on the original name to
-            // avoid attaching a translation-only match to an unknown cut.
-            return original.Length>0 && t.Listings.Select(l=>Display.Key(l.OriginalTitle))
-                .Append(Display.Key(t.OriginalTitle)).Any(n=>n.Length>0 && n==original);
-        }).Take(2).ToArray();
-        return matches.Length==1?matches[0]:null;
+            _byName = (from film in films
+                       where film.Origin != Origin.Personal && film.DurationSeconds >= 3600
+                       from name in new[] { film.Title, film.OriginalTitle }.Select(Display.Key).Distinct()
+                       where name.Length > 0
+                       select (film, name)).ToLookup(row => (row.film.Year, row.name), row => row.film);
+        }
+
+        public Film? Find(BtTitle title)
+        {
+            var candidates = title.AliasKeys().SelectMany(key => _byName[(title.Year, key)]).Distinct();
+            return ChooseEdition(title, candidates);
+        }
     }
 
-    public static Film? LibraryCard(BtTitle title,IEnumerable<Film> library)
+    // A one-off playback lookup uses the active stations at the time of the request.
+    public static Film? LibraryCard(BtTitle title, IEnumerable<Film> library)
     {
-        if(title.Year is <1880 or >2200 || title.Listings.Length==0 ||
-           title.Listings.Any(l=>l.Year!=title.Year))return null;
-        var durations=title.Listings.Select(l=>l.DurationSeconds).Where(s=>s>0).ToArray();
-        if(durations.Length==0 || durations.Any(s=>s<3600))return null;
-        var names=new[]{title.Title,title.OriginalTitle}
-            .Concat(title.Listings.SelectMany(l=>new[]{l.Title,l.OriginalTitle}))
-            .Where(n=>!string.IsNullOrWhiteSpace(n)).Select(Display.Key)
-            .Where(n=>n.Length>0).ToHashSet(StringComparer.Ordinal);
-        if(names.Count==0)return null;
-        var matches=library.Where(f=>f.Origin!=Origin.Personal && f.Year==title.Year && f.DurationSeconds>=3600 &&
-                durations.All(s=>Math.Abs((long)f.DurationSeconds-s)<=90))
-            .Where(f=>names.Contains(Display.Key(f.Title)) || names.Contains(Display.Key(f.OriginalTitle)))
-            .ToArray();
-        if(matches.Length==0 || matches.Select(f=>f.Identity).Distinct(StringComparer.Ordinal).Skip(1).Any() ||
-           matches.Max(f=>f.DurationSeconds)-matches.Min(f=>f.DurationSeconds)>60)return null;
-        return matches.OrderByDescending(f=>f.Sources.Any(s=>s.TorrentInput==null && s.BtEdition==null && Links.Web(s.Url,out _)))
-            .ThenBy(f=>f.Indexed).First();
+        var names = title.AliasKeys().ToHashSet(StringComparer.Ordinal);
+        return ChooseEdition(title, library.Where(f => f.Origin != Origin.Personal &&
+            f.Year == title.Year && f.DurationSeconds >= 3600 &&
+            (names.Contains(Display.Key(f.Title)) || names.Contains(Display.Key(f.OriginalTitle)))));
+    }
+
+    private static Film? ChooseEdition(BtTitle title, IEnumerable<Film> candidates)
+    {
+        if (title.Year is < 1880 or > 2200 || title.Listings.Any(l => l.Year != title.Year)) return null;
+        var durations = title.Listings.Select(l => l.DurationSeconds).Where(s => s > 0).ToArray();
+        if (durations.Length == 0 || durations.Any(s => s < 3600)) return null;
+        var matches = candidates.Where(f => durations.All(s => Math.Abs((long)f.DurationSeconds - s) <= 90)).ToArray();
+        if (matches.Length == 0 || matches.Any(f => f.Identity != matches[0].Identity) ||
+            matches.Max(f => f.DurationSeconds) - matches.Min(f => f.DurationSeconds) > 60) return null;
+        return matches.OrderByDescending(f => f.Sources.Any(s =>
+                s.TorrentInput == null && s.BtEdition == null && Links.Web(s.Url, out _)))
+            .ThenBy(f => f.Indexed).First();
     }
 
     public static IReadOnlyList<(BtOption Option,BtListing? Listing)> Alternatives(MovieSource current,

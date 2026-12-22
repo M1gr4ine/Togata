@@ -70,8 +70,8 @@ public sealed class Profile
         UseArchive = archive;
     }
     public List<Film> Imports { get; set; } = [];
-    public List<Film> Watchlist { get; set; } = [];
-    public List<Progress> History { get; set; } = [];
+    public ProfileEntries<Film> Watchlist { get; set; } = [];
+    public ProfileEntries<Progress> History { get; set; } = [];
     public List<FrameMark> Frames { get; set; } = [];
     public bool Mark(FrameMark mark)
     {
@@ -98,24 +98,16 @@ public sealed class Profile
         return copy;
     }
 
-    public bool IsSaved(Film f)
-    {
-        if (Watchlist.Count==0) return false;
-        var key=f.Identity;
-        return Watchlist.Any(x => x.Id == f.Id || x.Identity == key);
-    }
-    public Progress? Find(Film f)
-    {
-        if (History.Count==0) return null;
-        var key=f.Identity;
-        return History.FirstOrDefault(x => x.Movie.Id==f.Id || x.Movie.Identity==key);
-    }
+    public bool IsSaved(Film film) => Watchlist.ContainsFilm(film, static item => item);
+    public Progress? Find(Film film) => History.Find(film, static entry => entry.Movie);
+
     // The saved title can outlive a third-party playlist URL or a channel selection.
     public static Film ForLibrary(Film movie) => movie.Origin==Origin.Community
         ? movie with {Indexed=true,Sources=[],Website=""} : movie;
     public bool Toggle(Film f)
     {
-        if (Watchlist.RemoveAll(x => x.Id == f.Id || x.Identity == f.Identity) > 0) return false;
+        var identity = f.Identity;
+        if (Watchlist.RemoveAll(x => x.Id == f.Id || x.Identity == identity) > 0) return false;
         Watchlist.Insert(0, ForLibrary(f));
         return true;
     }
@@ -124,10 +116,11 @@ public sealed class Profile
     {
         if (!Remember || !double.IsFinite(position) || !double.IsFinite(duration) || position < 0 || duration < 0) return;
         if (position < 1 && !finished) return;
-        History.RemoveAll(x => x.Movie.Identity == movie.Identity || x.Movie.Id == movie.Id);
+        var identity = movie.Identity;
+        History.RemoveAll(x => x.Movie.Id == movie.Id || x.Movie.Identity == identity);
         History.Insert(0, new(ForLibrary(movie), position, duration, DateTimeOffset.UtcNow,
             finished || duration > 60 && duration - position is >= 0 and < 3));
-        if (History.Count > 300) History.RemoveRange(300, History.Count - 300);
+        while (History.Count > 300) History.RemoveAt(History.Count - 1);
     }
 
     public void AddQuery(string query)
@@ -150,8 +143,8 @@ public sealed class Profile
                 && Links.IsPublicWeb(s.Url) && s.Url.StartsWith("https://",StringComparison.OrdinalIgnoreCase));
             return current with { Sources=current.Sources.Concat(retained).DistinctBy(s=>s.Url).ToArray() };
         }
-        Watchlist = Watchlist.Select(Replace).ToList();
-        History = History.Select(x => x with { Movie = Replace(x.Movie) }).ToList();
+        Watchlist = [.. Watchlist.Select(Replace)];
+        History = [.. History.Select(x => x with { Movie = Replace(x.Movie) })];
         Volume = Math.Clamp(Volume, 0, 100);
         CommentDensity=Math.Clamp(CommentDensity,0,2);
         CommentOpacity=Math.Clamp(CommentOpacity,20,100);
@@ -271,8 +264,8 @@ public sealed class ProfileFile(string folder)
                     film.Sources.Any(s=>s.Url.Contains('?'))
                     ? film with {Indexed=true,Sources=[]} : film;
                 var saved=profile.Snapshot();
-                saved.Watchlist=saved.Watchlist.Select(Portable).ToList();
-                saved.History=saved.History.Select(h=>h with {Movie=Portable(h.Movie)}).ToList();
+                saved.Watchlist = [.. saved.Watchlist.Select(Portable)];
+                saved.History = [.. saved.History.Select(h => h with { Movie = Portable(h.Movie) })];
                 JsonSerializer.Serialize(file, saved, Catalog.Json);
                 file.Flush();
             }

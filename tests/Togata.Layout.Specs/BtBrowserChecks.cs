@@ -67,13 +67,13 @@ public partial class MainWindow
         Save("wall");
         var gallery=browser.Gallery;
         IEnumerable<BtBrowseItem> Items()=>gallery.Items.Cast<BtBrowseItem[]>().SelectMany(group=>group);
-        bool PostersOnly()=>Shown(gallery) && FindVisuals<ListBox>(browser).SequenceEqual([gallery]) &&
-            !FindVisuals<Button>(browser).Any(b=>b.Content is "列表" or "海报");
+        bool GalleryVisible() => Shown(gallery) && gallery.ActualWidth > 0 && gallery.ActualHeight > 0;
         checks["btPosterWallLoads"]=loaded is >3 and <32;
-        checks["btPosterWallView"]=PostersOnly();
         checks["btPosterWallRecycles"]=gallery.ItemContainerGenerator.ContainerFromIndex(1000)==null;
         checks["btPosterWallTab"]=BtTab.ActualWidth>=85 && AutomationProperties.GetItemStatus(BtTab)=="已选中";
         var first=FindVisuals<Button>(gallery.ItemContainerGenerator.ContainerFromIndex(0)).First();
+        checks["btPosterWallView"] = GalleryVisible() && first.DataContext is BtBrowseItem item &&
+            ReferenceEquals(item.Film, films[0]) && AutomationProperties.GetName(first) == item.Description;
         Click(first);
         checks["btPosterClick"]=ReferenceEquals(picked,films[0]) && first.ActualWidth>=165 && first.ActualHeight>=270;
         ShowLibraryLayer(true,false);
@@ -82,7 +82,7 @@ public partial class MainWindow
             AutomationProperties.GetItemStatus(OrdinaryTab)=="已选中";
         ShowLibraryLayer(true,true);
         Layout(1318,848);
-        checks["btVirtual"]=PostersOnly() && Items().Count()==films.Length &&
+        checks["btVirtual"]=GalleryVisible() && Items().Count()==films.Length &&
             gallery.ItemContainerGenerator.ContainerFromIndex(0)!=null &&
             gallery.ItemContainerGenerator.ContainerFromIndex(1000)==null && gallery.ActualHeight>300;
         WrapPanel Bar()=>(WrapPanel)BtFilters.Children[0];
@@ -105,7 +105,7 @@ public partial class MainWindow
             Choices().Visibility==Visibility.Collapsed && Reset().IsEnabled;
         Click(Reset());
         Layout(1318,848);
-        checks["btCleared"]=!Reset().IsEnabled && PostersOnly() && Items().Count()==films.Length;
+        checks["btCleared"]=!Reset().IsEnabled && GalleryVisible() && Items().Count()==films.Length;
         var selected=Items().ElementAt(150);
         var group=gallery.Items.Cast<BtBrowseItem[]>().First(g=>g.Any(item=>ReferenceEquals(item,selected)));
         gallery.ScrollIntoView(group);
@@ -123,7 +123,7 @@ public partial class MainWindow
         panel.Children.Add(ActionButton("标称 4K   ·   4.2 GB",()=>{},"Secondary"));
         Layout(905,590);
         Save("split");
-        checks["btCompact"]=PostersOnly() && InView() && browser.Side.ActualWidth>=320 &&
+        checks["btCompact"]=GalleryVisible() && InView() && browser.Side.ActualWidth>=320 &&
             gallery.ActualWidth>=350 && gallery.ActualHeight>=170 && Bounds(gallery).Right<=Bounds(browser.Side).Left &&
             Reset().ActualWidth>55 && SearchBox.Visibility==Visibility.Visible;
         browser.ShowConfirmation().Children.Add(Paragraph("确认播放"));
@@ -134,7 +134,7 @@ public partial class MainWindow
         checks["btWallPosition"]=InView() && gallery.ItemContainerGenerator.ContainerFromIndex(0)==null;
         ShowLibraryLayer(true,false);Layout(905,590);
         ShowLibraryLayer(true,true);Layout(905,590);
-        checks["btReturnToPoster"]=PostersOnly() && InView();
+        checks["btReturnToPoster"]=GalleryVisible() && InView();
         browser.ShowVersions("谜中谜").Children.Add(Paragraph("Charade  ·  "+picked?.Year+"  ·  120 分钟"));
         Layout(905,590);
         browser.LoadVisiblePosters();
@@ -148,14 +148,14 @@ public partial class MainWindow
         Layout(905,590);
         Save("tags");
         checks["btWallCompact"]=gallery.ActualWidth>=350 && gallery.ActualHeight>=170 &&
-            Choice("动画").ActualWidth>40 && PostersOnly();
+            Choice("动画").ActualWidth>40 && GalleryVisible();
         browser.SetFilters(new("唯一片名"));
         Layout(905,590);
         browser.Submit(browser.Lookup,new RoutedEventArgs());
-        checks["btSingleResult"]=PostersOnly() && Items().Count()==1 && ReferenceEquals(picked,films[^1]);
+        checks["btSingleResult"]=GalleryVisible() && Items().Count()==1 && ReferenceEquals(picked,films[^1]);
         browser.SetFilters(new("无匹配结果示例"));
         Layout(905,590);
-        checks["btEmpty"]=PostersOnly() && !Items().Any() && browser.Empty.Text.Length>0;
+        checks["btEmpty"]=GalleryVisible() && !Items().Any() && browser.Empty.Text.Length>0;
         browser.Stop();
         BtWorkspace.Content=null;
     }

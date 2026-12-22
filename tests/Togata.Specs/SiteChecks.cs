@@ -64,7 +64,7 @@ internal static class SiteChecks
         var directory=new SourceRule("编目","https://film.example.org/vod"){DirectoryOnly=true};
         var card=new Film {Id="feature:123",Title="春风",OriginalTitle="Spring Wind",Year=2001,DurationSeconds=7200,Indexed=true};
         int probes=0,runtime=7200;
-        var search=new FilmSearch(client,(url,ct)=>{
+        var search=new FilmSearch(client,(url,_,ct)=>{
             if(!url.EndsWith("/correct.m3u8"))throw new Exception("unexpected route "+url);
             probes++;
             return Task.FromResult(new CheckResult(1920,1080,runtime,20));

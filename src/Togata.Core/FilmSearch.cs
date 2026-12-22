@@ -15,8 +15,6 @@ public sealed record SearchUpdate(string Name, Film? Movie = null, bool Complete
 public sealed class FilmSearch(HttpClient client, Func<string, int, CancellationToken, Task<CheckResult>> checkHls)
 {
     public SiteIndex Sites { get; init; } = new();
-    public FilmSearch(HttpClient client, Func<string, CancellationToken, Task<CheckResult>> legacy)
-        : this(client,(url,_,ct)=>legacy(url,ct)) { }
 
     private readonly SemaphoreSlim _probeSlots = new(7);
     private readonly SemaphoreSlim _searchSlots = new(5);
@@ -53,10 +51,6 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
         return (q,0);
     }
 
-    public static bool Matches(Film movie, string query)
-    {
-        return Matcher(query)(movie);
-    }
     public static Func<Film,bool> Matcher(string query)
     {
         var (title,year)=SplitTitle(query);

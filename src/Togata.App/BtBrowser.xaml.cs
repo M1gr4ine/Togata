@@ -4,7 +4,7 @@ namespace Togata.App;
 
 public partial class BtBrowser : UserControl
 {
-    private readonly Func<BtBrowseFilter,CancellationToken,Task<BtBrowseResults>> _browse;
+    private readonly Func<BtBrowseFilter,CancellationToken,Task<BtBrowseItem[]>> _browse;
     private readonly Action<BtTitle?,BtBrowseFilter> _select;
     private readonly Action _cancelRead;
     private readonly Action<BtBrowser> _filters;
@@ -22,7 +22,7 @@ public partial class BtBrowser : UserControl
     private readonly HashSet<Border> _posterArts=[];
     private bool _postersPending,_submitPending;
 
-    internal BtBrowser(Func<BtBrowseFilter,CancellationToken,Task<BtBrowseResults>> browse,TextBox query,
+    internal BtBrowser(Func<BtBrowseFilter,CancellationToken,Task<BtBrowseItem[]>> browse,TextBox query,
         BtBrowseFilter initial,Action<BtBrowser> filters,Action<BtTitle?,BtBrowseFilter> select,
         Action cancelRead,Func<BtTitle,int,Task<BitmapSource?>> poster)
     {
@@ -70,13 +70,13 @@ public partial class BtBrowser : UserControl
             if(typing)await Task.Delay(200,token);
             var found=await _browse(filter,token);
             if(token.IsCancellationRequested)return;
-            Count.Text=$"{found.Items.Length:N0} 部";
-            Empty.Text=found.Items.Length>0?"":
+            Count.Text=$"{found.Length:N0} 部";
+            Empty.Text=found.Length>0?"":
                 BtDirectory.LooksLikeInput(filter.Query)?"按回车解析链接":
                 filter!=new BtBrowseFilter(filter.Query)?"没有符合筛选条件的电影，可清除筛选或更换范围。":
                 "片单暂无匹配。可输入原名和年份，点击「查找版本」联网搜索。";
             bool animateResults=!typing && IsLoaded && Gallery.ItemsSource!=null;
-            _items=found.Items;
+            _items=found;
             _selectedIndex=-1;
             Gallery.ItemsSource=null;
             ArrangePosters(0);

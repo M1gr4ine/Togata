@@ -13,6 +13,9 @@ final class Captions {
     }
     private static final String TIME="(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-9]{2}[.,][0-9]{1,3}";
     private static final Pattern RANGE=Pattern.compile("(?m)^\\s*("+TIME+")\\s*-->\\s*("+TIME+")[^\\n]*\\n");
+    private static final Pattern ASS_STYLE=Pattern.compile("\\{\\\\[^}]{0,200}\\}");
+    private static final Pattern TAG=Pattern.compile("<[^>]{0,200}>");
+    private static final Pattern CONTROL=Pattern.compile("[\\p{Cf}\\x00]");
     static int rank(String raw){
         String name=raw.trim().toLowerCase(Locale.ROOT);
         if(name.matches(".*(?:繁|zh[-_](?:tw|hk|mo|hant)|cht|traditional).*"))return 1;
@@ -54,9 +57,10 @@ final class Captions {
         if(body.length()>4000||result.size()>=30000)return;
         try{
             long start=stamp(a),end=stamp(b);
-            String text=body.replaceAll("\\{\\\\[^}]{0,200}\\}","").replace("\\N","\n").replace("\\n","\n")
-                .replaceAll("<[^>]{0,200}>","").replace("&lt;","<").replace("&gt;",">").replace("&amp;","&")
-                .replace("&nbsp;"," ").replaceAll("[\\p{Cf}\\x00]","").trim();
+            String text=ASS_STYLE.matcher(body).replaceAll("").replace("\\N","\n").replace("\\n","\n");
+            text=TAG.matcher(text).replaceAll("").replace("&lt;","<").replace("&gt;",">").replace("&amp;","&")
+                .replace("&nbsp;"," ");
+            text=CONTROL.matcher(text).replaceAll("").trim();
             if(!text.isEmpty()&&start>=0&&end>start&&text.length()<1200)result.add(new Line(start,end,text));
         }catch(IllegalArgumentException ignored){}
     }

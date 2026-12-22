@@ -104,6 +104,7 @@ if(args is [_, "--sites", var selected])
     if(enabled.Length!=names.Count || names.Count==0) throw new ArgumentException("Unknown station");
     using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(40));
     int routes=0,done=0;
+    var matches = FilmSearch.Matcher(query);
     await foreach(var update in search.SearchAsync(query,enabled,false,timeout.Token,targetHeight:1080))
     {
         if(!names.Contains(update.Name)) throw new InvalidDataException("Unselected provider");
@@ -111,7 +112,7 @@ if(args is [_, "--sites", var selected])
         {
             var s=movie.Sources.Single();
             Console.WriteLine($"{update.Name}: {movie.Title} ({movie.Year}), {s.Width}×{s.Height}, measured={s.Measured}, duration={s.DurationSeconds}s, {s.Codec}, {s.RateLabel}, resets={s.Discontinuities}");
-            if(!s.Verified || !FilmSearch.Matches(movie,query)) throw new InvalidDataException("Unverified movie");
+            if(!s.Verified || !matches(movie)) throw new InvalidDataException("Unverified movie");
             routes++;
         }
         if(update.Completed)

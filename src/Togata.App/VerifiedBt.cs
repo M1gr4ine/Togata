@@ -6,7 +6,10 @@ namespace Togata.App;
 internal sealed partial class MovieDesk
 {
     private readonly Task<BtTitle[]> _btTitles=Task.Run(()=>BtDirectory.Read(App.ContentPath));
-    public Task<BtTitle[]> BtTitlesAsync=>_btTitles;
+    private Task<BtTitleIndex>? _btIndex;
+    internal Task<BtTitleIndex> BtIndexAsync => _btIndex ??= Task.Run(async () =>
+        new BtTitleIndex(await _btTitles.ConfigureAwait(false)));
+
     private Task<BtTitle[]>? _btBrowseTitles;
     // Created only when BT browsing is first opened, off the UI thread.
     internal Task<BtTitle[]> BtBrowseTitlesAsync
@@ -19,21 +22,12 @@ internal sealed partial class MovieDesk
                 BtTags.Apply(await _btTitles.ConfigureAwait(false),films,Path.Combine(App.ContentPath,"stations","bt-tags.json")));
         }
     }
-    internal async Task<BtBrowseResults> BrowseBt(BtBrowseFilter filter,CancellationToken token)
+    internal async Task<BtBrowseItem[]> BrowseBt(BtBrowseFilter filter,CancellationToken token)
     {
         var titles=await BtBrowseTitlesAsync.WaitAsync(token).ConfigureAwait(false);
         return await Task.Run(()=>filter.Search(titles,token),token).ConfigureAwait(false);
     }
     public BtTitle[] BtTitles=>_btTitles.GetAwaiter().GetResult();
-    public async Task<BtTitle?> UpgradeFor(Film film)
-    {
-        var films=await _btTitles.ConfigureAwait(false);
-        var names=new[]{Display.Key(film.Title),Display.Key(film.OriginalTitle)}.Where(n=>n.Length!=0).ToHashSet();
-        var matches=films.Where(t=>t.Year==film.Year && (t.Grades&12)!=0 &&
-            Catalog.SameCut(t.Minutes*60,film.DurationSeconds) && t.Listings.Any(l=>
-                names.Contains(Display.Key(l.Title)) || names.Contains(Display.Key(l.OriginalTitle)))).Take(2).ToArray();
-        return matches.Length==1?matches[0]:null;
-    }
     private static string BtFile=>Path.Combine(App.DataPath,"bt-verified.json");
     private BtMeasurement[] _btMeasurements=[];
     public IReadOnlyList<BtMeasurement> BtMeasurements=>_btMeasurements;

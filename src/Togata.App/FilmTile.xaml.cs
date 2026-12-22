@@ -93,13 +93,6 @@ public partial class FilmTile : UserControl
         Hit.ToolTip=Display.Join(Movie.Title, Movie.Meta, available, _oneTime==null?"":"本次播放 "+_oneTime.Quality);
     }
 
-    internal void LoadInView(ScrollViewer viewer)
-    {
-        if(!IsVisible || !IsLoaded || !viewer.IsAncestorOf(this)) return;
-        var pos=TransformToAncestor(viewer).Transform(new Point(0,0));
-        LoadAt(pos.Y,viewer.ActualHeight);
-    }
-
     internal void LoadAt(double y,double viewport)
     {
         if(y<=viewport+250 && y+HeightOfTile>=-165)LoadPicture();

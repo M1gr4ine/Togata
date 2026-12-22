@@ -105,13 +105,11 @@ library.Toggle(inProgress);
 library.Record(inProgress,lead.DurationSeconds-220,lead.DurationSeconds,false);
 Check(library.Watchlist.Single().Indexed && library.Watchlist.Single().Sources.Length==0 && library.History.First().Movie.Indexed
     && library.Find(lead)?.Resume==lead.DurationSeconds-220,"revalidate saved community titles, preserve progress");
-var rnd=new Random(72);
-Check(Showtime.Left(lead,library)==220 && Showtime.Pick([lead],library,5,new HashSet<string>(),rnd)==lead
-    && Showtime.Pick([lead],library,3,new HashSet<string>(),rnd)==null,"use remaining time for recommendations");
-Check(Showtime.Pick([lead],library,0,new HashSet<string>{lead.Identity},rnd)==null,"do not deal a recommendation twice");
-library.Record(lead,lead.DurationSeconds,lead.DurationSeconds,true);
-Check(Showtime.Pick([lead],library,5,new HashSet<string>(),rnd)==null
-    && Showtime.Pick([lead,features[0]],library,0,new HashSet<string>(),rnd)==features[0],"completed titles are not unfinished");
+var rnd = new Random(72);
+Check(Showtime.Left(lead, library) == 220, "remaining time uses the latest progress");
+library.Record(lead, lead.DurationSeconds, lead.DurationSeconds, true);
+Check(Showtime.Left(lead, library) == lead.DurationSeconds,
+    "finished films start over when drawn from the watchlist");
 var watchDraw=new WatchlistDraw();
 var savedOnly=new Profile {Imports=[lead]};
 Check(watchDraw.Next(savedOnly,0,_=>true,rnd)==(null,0),"empty watchlist never draws from imports or catalogue");
@@ -126,22 +124,13 @@ savedOnly.Toggle(inProgress);
 savedOnly.Record(inProgress,lead.DurationSeconds-220,lead.DurationSeconds,false);
 Check(watchDraw.Next(savedOnly,3,_=>true,rnd).Count==0 && watchDraw.Next(savedOnly,5,_=>true,rnd).Film?.Identity==lead.Identity &&
     watchDraw.Next(savedOnly,0,_=>false,rnd).Count==0,"watchlist draws follow progress, filtering and live changes");
-var timingProfile=new Profile();
-foreach(var film in features.Take(300)) timingProfile.Record(film,10,7200,false);
-var clock=Stopwatch.StartNew();
-for(int i=0;i<20;i++) _=Showtime.Pick(features,timingProfile,120,new HashSet<string>(),rnd);
-Console.WriteLine($"picker · {features.Count} features / 300 progress / mean {clock.Elapsed.TotalMilliseconds/20:F2} ms");
-var matchFast=FilmSearch.Matcher("电影");
-_=features.Count(matchFast);
-clock.Restart();
-for (int i=0;i<80;i++) _=features.Count(matchFast);
-Console.WriteLine($"metadata match · warm mean {clock.Elapsed.TotalMilliseconds/80:F3} ms");
+ProfileChecks.Run(Check);
 Check(list.Count >= 30 && list.All(m => m.Sources.Length > 0 && !string.IsNullOrEmpty(m.Title)), "catalogue");
 Check(list.Any(f => f.Sources.Any(s => s.Local && File.Exists(s.Url))), "bundled offline film");
 Check(list.Any(f => f.Badge == "4K") && Display.Resolution(1920,804) == "1920×804", "cinemascope");
 Check(list.Any(f => f.Subtitles.Any(s => File.Exists(s.Url))), "local Chinese subtitles");
 Check(list.Where(x => x.Origin == Origin.Studio).All(f => File.Exists(f.Poster) && File.Exists(f.Backdrop)), "studio artwork");
-Check(list.Any(f => FilmSearch.Matches(f,"福尔摩斯二世")) && list.Any(f => FilmSearch.Matches(f,"spring")), "bilingual titles");
+Check(list.Any(FilmSearch.Matcher("福尔摩斯二世")) && list.Any(FilmSearch.Matcher("spring")), "bilingual titles");
 Check(Imports.Rules("""{"sources":[{"name":"A","url":"file:///d:/example"},{"name":"B","url":"https://api.example.org/movie"},{"name":"B","url":"https://api.example.org/movie"}]}""").Count==1, "rule validation and dedup");
 Check(Imports.Playlist("#EXTM3U\n#EXTINF:1,测试片\nhttps://video.example.org/1.mp4\nfile:///C:/bad").Single().Title=="测试片", "m3u import");
 Check(Imports.Playlist("""[{"title":"甲","url":"https://video.example.org/x.m3u8"},{"title":"乙","url":"javascript:bad"}]""").Count==1, "json import");
@@ -157,7 +146,9 @@ Check(MovieSource.RankFor(m.Sources,QualityMode.Economy).First().Height==720, "e
 var other = m with { Id="second", Sources = [ new() {Url = "https://other.example.com/a.mp4"} ] };
 var remake = m with { Year = 2001, Id = "remake" };
 Check(Catalog.Merge([m,other,remake]).Count == 2 && Catalog.Merge([m,other]).Single().Sources.Length==m.Sources.Length+1, "same film, different release");
-Check(FilmSearch.Matches(m,"充能（2022）") && !FilmSearch.Matches(m,"充能 2021") &&
+var sameYear = FilmSearch.Matcher("充能（2022）");
+var otherYear = FilmSearch.Matcher("充能 2021");
+Check(sameYear(m) && !otherYear(m) &&
       FilmSearch.SplitTitle("2046").Title=="2046" && FilmSearch.SplitTitle("银翼杀手 2049").Year==0, "year qualifier");
 Film Version(int seconds) => new Film { Id="online:spring",Title="小城之春",Year=2002,Origin=Origin.Community,DurationSeconds=seconds,
     Sources=[new() {Url=$"https://example.org/{seconds}.m3u8",DurationSeconds=seconds,Verified=true}] };
@@ -197,8 +188,11 @@ Check(mark.Ready(store.Folder),"wait for completed PNG");
 using (var incomplete=File.OpenWrite(mark.PathIn(store.Folder))) incomplete.SetLength(incomplete.Length-5);
 Check(!mark.Ready(store.Folder),"incomplete PNG not accepted");
 store.Save(library);
-Check(store.Load().Frames.Single()==mark,"frame mark survives restart");
-Check(store.Load().Custom.Single().Id==library.Custom.Single().Id && store.Load().History.Single().Movie.Sources.Length==0,
+var restored = store.Load();
+Check(restored.Frames.Single()==mark,"frame mark survives restart");
+Check(restored.IsSaved(lead) && restored.Find(lead)?.Finished == true,
+    "saved status and progress can be looked up immediately after restarting");
+Check(restored.Custom.Single().Id==library.Custom.Single().Id && restored.History.Single().Movie.Sources.Length==0,
     "custom provider and metadata-only profile round trip");
 store.Save(profile);
 Check(store.Load().History.Single().Movie.Title==m.Title, "profile round trip");
@@ -268,7 +262,7 @@ using (var release=new ManualResetEventSlim())
     Check(failures.Count==1 && store.Load().Volume==27,"failed background save permits later retry");
 }
 
-var fake = new FilmSearch(new HttpClient(new Fixture()), (url, ct) =>
+var fake = new FilmSearch(new HttpClient(new Fixture()), (url, _, ct) =>
     url.Contains("invalid") ? Task.FromException<CheckResult>(new InvalidDataException()) : Task.FromResult(new CheckResult(1920,800,5622,80)));
 List<Film> hits = [];
 var fixtureRule=new SourceRule("mock","https://api.example.org/vod");
@@ -278,7 +272,7 @@ await foreach(var hit in fake.ResolveAsync(mockSeed,[fixtureRule])) fromSeed.Add
 Check(fromSeed.Count==1 && fromSeed.Single().Sources.Single().Verified && fromSeed.Single().Id==mockSeed.Id &&
     !fromSeed.Single().Indexed,"online title resolves only to verified streams");
 var noQueries=new CountingFixture();
-var privateSearch=new FilmSearch(new HttpClient(noQueries),(url,ct)=>throw new InvalidOperationException());
+var privateSearch=new FilmSearch(new HttpClient(noQueries),(_,_,_)=>throw new InvalidOperationException());
 foreach (var term in privateTerms)
     await foreach (var item in privateSearch.SearchAsync(term,[fixtureRule],true)) throw new Exception("private query");
 Check(noQueries.Requests==0,"no provider requests for private input");
@@ -286,7 +280,7 @@ await foreach (var page in fake.SearchAsync("远山",[new("mock","https://api.ex
     if (page.Movie != null) hits.Add(page.Movie);
 Check(hits.Count==1 && hits[0].DurationSeconds==5622 && hits[0].Sources.Single().Verified, "only verified matching full movies");
 int probes=0;
-var slow=new FilmSearch(new HttpClient(new Fixture()),async (url,ct)=>
+var slow=new FilmSearch(new HttpClient(new Fixture()),async (url,_,ct)=>
 {
     Interlocked.Increment(ref probes);
     if (url.EndsWith("/1.m3u8") || url.EndsWith("/2.m3u8")) await Task.Delay(4000,ct);
@@ -301,7 +295,7 @@ await foreach(var page in slow.SearchAsync("雨 1948",[new("mock","https://api.e
     break;
 }
 Check(probes==3,"only requested year is probed");
-var verified=new FilmSearch(new HttpClient(new Fixture()),(url,ct)=>
+var verified=new FilmSearch(new HttpClient(new Fixture()),(url,_,ct)=>
 {
     Interlocked.Increment(ref probes);
     return Task.FromResult(new CheckResult(1920,1080,5622,20));

@@ -221,7 +221,7 @@ internal static class BtChecks
         var taggedDirectory=BtTags.Apply(all,[],Path.Combine(folder,"stations","bt-tags.json"));
         var taggedCount=taggedDirectory.Count(t=>t.Region!="" || t.Genres.Length>0);
         check(taggedCount>25000 && new BtBrowseFilter(Genre:"科幻",Region:"美国",Period:"2020 年代",Quality:"2160p")
-            .Search(taggedDirectory).Items.Any(i=>i.Film.Listings.Any(l=>l.Imdb=="tt15239678")),
+            .Search(taggedDirectory).Any(i=>i.Film.Listings.Any(l=>l.Imdb=="tt15239678")),
             $"BT tags bundled for {taggedCount} titles, Dune Part Two matches the combined filters");
         var tagFile=Path.Combine(Path.GetFullPath("artifacts"),"bt-tags-test-"+Guid.NewGuid().ToString("N")+".json");
         Directory.CreateDirectory(Path.GetDirectoryName(tagFile)!);
@@ -241,14 +241,13 @@ internal static class BtChecks
                 tagged[2].Region=="" && tagged[2].Genres.Length==0,
                 "BT tags prefer a unique matching local card, fill from IMDb and reject duplicate rows");
             var selected=new BtBrowseFilter(Genre:"动画",Region:"日本",Period:"2010 年代");
-            check(selected.Matches(tagged[1]) && !selected.Matches(tagged[0]) &&
-                selected.Search(tagged).Items.Select(i=>i.Film).SequenceEqual([tagged[1]]) &&
-                !new BtBrowseFilter(Region:"其他").Matches(tagged[2]) &&
-                new BtBrowseFilter(Region:"欧美").Matches(tagged[0]),
-                "BT genre, region and period filters agree with matches and do not classify missing region as other");
-            check(new BtBrowseFilter(Order:BtOrder.Shortest).Search(tagged).Items.Select(i=>i.Film)
+            check(selected.Search(tagged).Select(i=>i.Film).SequenceEqual([tagged[1]]) &&
+                new BtBrowseFilter(Region:"其他").Search(tagged).Length == 0 &&
+                new BtBrowseFilter(Region:"欧美").Search(tagged).Select(i=>i.Film).SequenceEqual([tagged[0]]),
+                "BT genre, region and period filters exclude unknown regions even from the other category");
+            check(new BtBrowseFilter(Order:BtOrder.Shortest).Search(tagged).Select(i=>i.Film)
                     .SequenceEqual([tagged[1],tagged[0],tagged[2]]) &&
-                new BtBrowseFilter(Order:BtOrder.Longest).Search(tagged).Items.Select(i=>i.Film)
+                new BtBrowseFilter(Order:BtOrder.Longest).Search(tagged).Select(i=>i.Film)
                     .SequenceEqual([tagged[0],tagged[1],tagged[2]]),
                 "BT runtime sorting uses known durations first in both directions");
             var missing=BtTags.Apply([one],[card with {Region="",Genres=[]}],tagFile+"-missing");
@@ -260,37 +259,35 @@ internal static class BtChecks
         }
         finally {File.Delete(tagFile);}
         var browse=new BtBrowseFilter().Search(all);
-        check(browse.Items.Select(i=>i.Film).SequenceEqual(all) && browse.Counts[""]==all.Length &&
-            BtListing.Tiers.All(g=>browse.Counts[g]==all.Count(t=>t.Includes(g))),
-            "BT browser exposes the whole directory in its original order with distinct title counts");
-        var newer=new BtBrowseFilter(Quality:"2160p",Russian:true,Recent:true,Order:BtOrder.Newest).Search(all);
-        check(newer.Items.Length>0 && newer.Items.Select(i=>i.Film).SequenceEqual(
-                all.Where(t=>t.Year>=2021 && t.Includes("2160p",true)).OrderByDescending(t=>t.Year)) &&
-            newer.Items.All(i=>i.Grades=="4K" && !i.Providers.Contains("YTS")) &&
-            newer.Counts["720p"]==0 && newer.Counts[""]>=newer.Items.Length,
+        check(browse.Select(i => i.Film).SequenceEqual(all), "BT gallery preserves the complete directory order");
+        var newer = new BtBrowseFilter(Quality:"2160p", Russian:true, Recent:true, Order:BtOrder.Newest).Search(all);
+        check(newer.Length > 0 && newer.Select(i => i.Film).SequenceEqual(
+                all.Where(t => t.Year >= 2021 && t.Includes("2160p", true)).OrderByDescending(t => t.Year)) &&
+            newer.All(i => i.Grades == "4K" && i.Providers.Length > 0 && !i.Providers.Contains("YTS")),
             "BT browser combines recent, grade, site and newest ordering without showing hidden providers");
-        var improvements=new BtBrowseFilter(Upgrades:true,Order:BtOrder.Oldest).Search(all);
-        check(improvements.Items.Length==browse.Upgrades && improvements.Items.Select(i=>i.Film)
-            .SequenceEqual(all.Where(t=>t.Upgrade(null,false)).OrderBy(t=>t.Year)) &&
-            improvements.Items.All(i=>!i.Grades.Contains("720p") && (i.Film.UpgradeFrom!=1080 || !i.Grades.Contains("1080p")) &&
-                i.Providers.Length!=0 && i.Subtitle.Contains("原片")) && improvements.Counts["720p"]==0,
-            "BT browser upgrade filters, badges, listing resolution and counts honor the previous grade");
-        var byId=new BtBrowseFilter("tt15239678",Order:BtOrder.Title).Search(all);
-        check(byId.Items.Length==1 && byId.Items[0].Film.Matches("沙丘2") &&
-            new BtBrowseFilter("Dune Part Two 2024","2160p").Search(all).Items.Any(i=>i.Film==byId.Items[0].Film) &&
-            new BtBrowseFilter("Dune Part Two 2021").Search(all).Items.Length==0,
+        var improvements = new BtBrowseFilter(Upgrades:true, Order:BtOrder.Oldest).Search(all);
+        check(improvements.Length >= 20 && improvements.Select(i => i.Film)
+            .SequenceEqual(all.Where(t => t.Upgrade(null, false)).OrderBy(t => t.Year)) &&
+            improvements.All(i => !i.Grades.Contains("720p") &&
+                (i.Film.UpgradeFrom != 1080 || !i.Grades.Contains("1080p")) &&
+                i.Providers.Length != 0 && i.Subtitle.Contains("原片")),
+            "BT upgrades only show higher grades with matching providers");
+        var dune = new BtBrowseFilter("tt15239678").Search(all).Single().Film;
+        check(dune.Includes("2160p") && dune.Includes("720p") &&
+            new BtBrowseFilter("沙丘2").Search(all).Any(i => i.Film == dune) &&
+            new BtBrowseFilter("Dune Part Two 2024", "2160p").Search(all).Any(i => i.Film == dune) &&
+            new BtBrowseFilter("Dune Part Two 2021").Search(all).Length == 0,
             "BT browser preserves IMDb, translated title, original title and year search");
+        check(new BtBrowseFilter("2024").Search([dune]).Single().Film == dune &&
+            new BtBrowseFilter("02024").Search([dune]).Length == 0,
+            "a standalone release year matches exactly");
         bool cancelled=false;
         try {new BtBrowseFilter().Search(all,new CancellationToken(true));}
         catch(OperationCanceledException){cancelled=true;}
         check(cancelled,"superseded BT browser searches can be cancelled");
-        var upgraded=all.Where(t=>t.Upgrade("",false)).ToList();
-        check(upgraded.Count>=20 && upgraded.All(t=>!t.Upgrade("720p",false)) &&
-            upgraded.Where(t=>t.UpgradeFrom==1080).All(t=>!t.Upgrade("1080p",false)) &&
-            all.Any(t=>t.Matches("沙丘2") && t.Includes("2160p") && t.Includes("720p")),
-            "only higher grades count as upgrade candidates");
-        var dune=titles.Single(t=>t.Matches("沙丘2") && t.Matches("Dune Part Two 2024"));
-        check(!dune.Matches("沙丘2 2021") && dune.Matches("tt15239678"),"BT title/IMDb/year");
+        check(new BtBrowseFilter(Quality:"720p", Upgrades:true).Search(all).Length == 0 &&
+            new BtBrowseFilter(Quality:"1080p", Upgrades:true).Search(all).All(i => i.Film.UpgradeFrom == 720),
+            "upgrade filtering excludes equal or lower tiers");
         string hash=new string('a',40), good="magnet:?xt=urn:btih:"+hash;
         check(BtDirectory.HashMagnet(good+"&tr=http://127.0.0.1&ws=file://evil")=="magnet:?xt=urn:btih:"+hash.ToUpperInvariant() &&
             BtDirectory.HashMagnet("magnet:?xt=urn:btih:hello")==null &&

@@ -10,6 +10,9 @@ public sealed record BtListing(string Title,string OriginalTitle,int Year,string
     string Quality,string Provider,int? SeedersAtCheck=null,double? SizeGB=null,string? SearchUrl=null,
     int DurationSeconds=0,int GradeMask=0,int UpgradeFrom=0)
 {
+    internal static bool ValidImdb(string id) => id.Length is >= 9 and <= 12 &&
+        id.StartsWith("tt", StringComparison.Ordinal) && !id.AsSpan(2).ContainsAnyExceptInRange('0', '9');
+
     public int Grades=>GradeMask!=0?GradeMask:Bit(Quality);
     public static int Bit(string grade)=>grade switch {"2160p"=>8,"1440p"=>4,"1080p"=>2,"720p"=>1,_=>0};
     public static string Label(string grade)=>grade switch {"2160p"=>"4K","1440p"=>"2K",_=>grade};
@@ -26,18 +29,44 @@ public sealed record BtTitle(string Title,string OriginalTitle,int Year,BtListin
     public int UpgradeFrom {get;}=Listings.Max(l=>l.UpgradeFrom);
     public int DurationSeconds {get;}=Listings.Max(l=>l.DurationSeconds);
     public int Minutes=>DurationSeconds/60;
+    internal string? UniqueImdb()
+    {
+        string? id = null;
+        foreach (var listing in Listings)
+        {
+            if (string.IsNullOrEmpty(listing.Imdb)) continue;
+            if (id != null && id != listing.Imdb) return null;
+            id = listing.Imdb;
+        }
+        return id != null && BtListing.ValidImdb(id) ? id : null;
+    }
+
+    private IEnumerable<string> Names()
+    {
+        yield return Title;
+        if (OriginalTitle != Title) yield return OriginalTitle;
+        foreach (var listing in Listings)
+        {
+            if (listing.Title != Title) yield return listing.Title;
+            if (listing.OriginalTitle != OriginalTitle) yield return listing.OriginalTitle;
+        }
+    }
+
+    internal IEnumerable<string> AliasKeys() =>
+        Names().Select(Display.Key).Where(key => key.Length > 0).Distinct(StringComparer.Ordinal);
+
     private readonly string search=string.Join('|',Listings.SelectMany(l=>new[]{Display.Key(l.Title),
         Display.Key(l.OriginalTitle),l.Imdb}).Distinct());
-    public static Func<BtTitle,bool> Matcher(string input)
+    internal static Func<BtTitle,bool> Matcher(string input)
     {
         if(string.IsNullOrWhiteSpace(input))return _=>true;
         var (text,year)=FilmSearch.SplitTitle(input);
         var key=Display.Key(text);
+        int? release = int.TryParse(key, out int value) && value.ToString() == key ? value : null;
         return t=>(year==0 || year==t.Year) && key.Length>0 &&
-            (t.search.Contains(key,StringComparison.Ordinal) || key==t.Year.ToString() ||
+            (t.search.Contains(key,StringComparison.Ordinal) || release==t.Year ||
              (key,t.Year) is ("阿凡达2",2022) or ("阿凡达3",2025) && t.Title.StartsWith("阿凡达"));
     }
-    public bool Matches(string input)=>Matcher(input)(this);
     public bool Upgrade(string? tier,bool russian)
     {
         if(UpgradeFrom==0 || !Includes(tier,russian))return false;
@@ -133,7 +162,7 @@ public sealed class BtDirectory(HttpClient client)
                         (name=="bt-upgrades" && row.DurationSeconds<3600) || row.GradeMask!=0 ||
                         Host(row.Url)!=row.Provider || !ValidSearch(row.Provider,row.SearchUrl) || !FilmSearch.IsSearchTerm(row.Title) ||
                         !FilmSearch.IsSearchTerm(row.OriginalTitle))continue;
-                    if(row.Provider=="YTS" && (!Regex.IsMatch(row.Imdb,@"^tt[0-9]{7,10}$") ||
+                    if(row.Provider=="YTS" && (!BtListing.ValidImdb(row.Imdb) ||
                         Get(row.Url,@"query_term=(tt\d+)")!=row.Imdb))continue;
                     items.Add(row);
                 }
@@ -184,7 +213,7 @@ public sealed class BtDirectory(HttpClient client)
                     !f[6].TryGetInt32(out int prior) || prior is not (0 or 720 or 1080))continue;
                 string id=f[0].GetString()!,original=f[1].GetString()!,title=f[2].GetString()!;
                 if(title.Length==0)title=original;
-                if(!Regex.IsMatch(id,@"\Att[0-9]{7,10}\z") || !FilmSearch.IsSearchTerm(title) ||
+                if(!BtListing.ValidImdb(id) || !FilmSearch.IsSearchTerm(title) ||
                     !FilmSearch.IsSearchTerm(original))continue;
                 list.Add(new(title,original,year,id,Yts+"?query_term="+id+"&limit=5",
                     BtListing.Tiers.First(t=>(mask&BtListing.Bit(t))!=0),"YTS",DurationSeconds:minutes*60,

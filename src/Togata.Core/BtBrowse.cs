@@ -19,27 +19,16 @@ public sealed record BtBrowseFilter(string Query="",string? Quality=null,bool Ru
         (Region is "不限地区" or "全部" || !string.IsNullOrWhiteSpace(title.Region) && CinemaIndex.InRegion(title.Region,Region)) &&
         CinemaIndex.InPeriod(title.Year,Period);
 
-    public bool Matches(BtTitle title) => MatchesMetadata(title) && title.Matches(Query) &&
-        (Upgrades?title.Upgrade(Quality,Russian):title.Includes(Quality,Russian));
-
-    // Each tier count ignores just the selected tier, so switching takes one click.
-    public BtBrowseResults Search(IEnumerable<BtTitle> titles,CancellationToken token=default)
+    public BtBrowseItem[] Search(IEnumerable<BtTitle> titles, CancellationToken token = default)
     {
-        var match=BtTitle.Matcher(Query);
-        var counts=BtListing.Tiers.Prepend("").ToDictionary(g=>g,_=>0);
-        var results=new List<BtBrowseItem>();
-        int upgrades=0;
-        foreach(var film in titles)
+        var match = BtTitle.Matcher(Query);
+        var results = new List<BtBrowseItem>();
+        foreach (var film in titles)
         {
             token.ThrowIfCancellationRequested();
-            if(!MatchesMetadata(film) || !match(film))continue;
-            if(film.Upgrade(Quality,Russian))upgrades++;
-            bool Has(string? tier)=>Upgrades?film.Upgrade(tier,Russian):film.Includes(tier,Russian);
-            if(!Has(null))continue;
-            counts[""]++;
-            foreach(string grade in BtListing.Tiers)
-                if(Has(grade))counts[grade]++;
-            if(Has(Quality))results.Add(new(film,this));
+            if (!MatchesMetadata(film) || !match(film)) continue;
+            if (Upgrades ? film.Upgrade(Quality, Russian) : film.Includes(Quality, Russian))
+                results.Add(new(film, this));
         }
         IEnumerable<BtBrowseItem> ordered=Order switch
         {
@@ -50,11 +39,9 @@ public sealed record BtBrowseFilter(string Query="",string? Quality=null,bool Ru
             BtOrder.Longest=>results.OrderByDescending(i=>i.Film.DurationSeconds),
             _=>results
         };
-        return new(ordered.ToArray(),counts,upgrades);
+        return ordered.ToArray();
     }
 }
-
-public sealed record BtBrowseResults(BtBrowseItem[] Items,IReadOnlyDictionary<string,int> Counts,int Upgrades);
 
 // WPF evaluates these properties only on visible rows.
 public sealed record BtBrowseItem(BtTitle Film,BtBrowseFilter Filter)
@@ -64,8 +51,6 @@ public sealed record BtBrowseItem(BtTitle Film,BtBrowseFilter Filter)
     public string Duration=>Film.Minutes>0?$"{Film.Minutes} 分":"—";
     public string Providers=>string.Join(" / ",Film.Listings.Where(l=>Filter.Includes(Film,l))
         .Select(l=>l.Provider).Distinct());
-    public bool HighResolution=>Filter.Allows(Film,"2160p") && Film.Includes("2160p",Filter.Russian) ||
-        Filter.Allows(Film,"1440p") && Film.Includes("1440p",Filter.Russian);
     private IEnumerable<string> Labels=>BtListing.Tiers.Where(g=>Filter.Allows(Film,g)
         && Film.Includes(g,Filter.Russian)).Select(BtListing.Label);
     public string Grades=>string.Join("   ",Labels);

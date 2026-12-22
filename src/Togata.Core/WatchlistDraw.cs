@@ -6,26 +6,32 @@ public sealed class WatchlistDraw
     private readonly HashSet<string> _seen = [];
     private string? _last;
 
-    public (Film? Film,int Count) Next(Profile profile,int minutes,Func<Film,bool> eligible,Random random)
+    public (Film? Film, int Count) Next(Profile profile, int minutes, Func<Film, bool> eligible, Random random)
     {
-        bool Fits(Film f)
+        bool Fits(Film film)
         {
-            if(minutes<=0)return true;
-            var left=Showtime.Left(f,profile);
-            return left>0 && left<=minutes*60L;
+            if (minutes <= 0) return true;
+            int left = Showtime.Left(film, profile);
+            return left > 0 && left <= minutes * 60L;
         }
-        var pool=profile.Watchlist.DistinctBy(f=>f.Identity).Where(Fits).Where(eligible).ToArray();
-        if(pool.Length==0)return (null,0);
 
-        var fresh=pool.Where(f=>!_seen.Contains(f.Identity)).ToArray();
-        if(fresh.Length==0)
+        var pool = profile.Watchlist.DistinctBy(f => f.Identity).Where(Fits).Where(eligible).ToList();
+        int count = pool.Count;
+        if (count == 0) return (null, 0);
+
+        if (pool.TrueForAll(f => _seen.Contains(f.Identity)))
         {
             _seen.Clear();
-            fresh=pool.Length==1?pool:pool.Where(f=>f.Identity!=_last).ToArray();
+            if (count > 1) pool.RemoveAll(f => f.Identity == _last);
         }
-        var next=fresh[random.Next(fresh.Length)];
+        else
+        {
+            pool.RemoveAll(f => _seen.Contains(f.Identity));
+        }
+
+        var next = pool[random.Next(pool.Count)];
         _seen.Add(next.Identity);
-        _last=next.Identity;
-        return (next,pool.Length);
+        _last = next.Identity;
+        return (next, count);
     }
 }

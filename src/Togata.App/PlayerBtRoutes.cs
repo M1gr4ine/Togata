@@ -127,8 +127,8 @@ public partial class PlayerPane
         var card=movie with {DurationSeconds=seconds};
         try
         {
-            var titles=await _desk.BtTitlesAsync.WaitAsync(ct);
-            var title=await Task.Run(()=>BtRouteMatch.DirectoryTitle(card,titles),ct);
+            var index = await _desk.BtIndexAsync.WaitAsync(ct);
+            var title = await Task.Run(() => index.DirectoryTitle(card), ct);
             if(ct.IsCancellationRequested || version!=_version || !Sheet.IsOpen || _menuAnchor!=LineButton)return;
             var verified=_desk.Bt.For(card,DateTimeOffset.UtcNow).ToArray();
             BtChoiceButton(title,verified,()=>
