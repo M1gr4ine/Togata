@@ -19,8 +19,7 @@ final class Sheet {
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         content=a.pad(a.col(),0,5,0,14);
-        if(a.material)content.setBackground(a.shape(a.SURFACE,25));
-        else content.setBackgroundColor(a.SURFACE);
+        content.setBackgroundColor(a.SURFACE);
         LinearLayout top=a.add(content,a.pad(a.row(),20,4,6,0),F,W);
         TextView name=a.add(top,a.heading(title,20),0,W,1);
         name.setMinHeight(a.dp(56));
@@ -34,6 +33,13 @@ final class Sheet {
         a.gap(row,8);a.add(row,a.icon("next",a.DIM,15,""),18,21);
         return detail;
     }
+    LinearLayout stayingRow(String label,String value,Runnable action){
+        LinearLayout row=a.add(content,a.tap(a.pad(a.row(),20,8,16,8),action),F,W);
+        row.setMinimumHeight(a.dp(56));a.add(row,a.text(label,16,a.PAPER,false),0,W,1);a.gap(row,8);
+        a.add(row,a.single(value,14,a.DIM,false),W,W);
+        a.gap(row,8);a.add(row,a.icon("next",a.DIM,15,""),18,21);
+        return row;
+    }
     void body(String text){TextView t=a.add(content,a.pad(a.text(text,15,a.PAPER,false),20,8,20,16),F,W);t.setLineSpacing(a.dp(6),1);}
     void dismiss(){dialog.dismiss();}
     void show(){
@@ -43,13 +49,13 @@ final class Sheet {
     // A scrolling body with a persistent action area for long forms.
     void showFixed(View footer){
         LinearLayout container=a.col();
-        container.setBackground(a.material?a.shape(a.SURFACE,25):a.shape(a.SURFACE,0));
+        container.setBackground(a.shape(a.SURFACE,0));
         ScrollView scroll=new ScrollView(a);scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content,new ScrollView.LayoutParams(F,W));
         container.addView(scroll,new LinearLayout.LayoutParams(F,0,1));
         container.addView(footer,new LinearLayout.LayoutParams(F,W));
         dialog.setContentView(container);dialog.show();
-        int inset=a.material?12:0;
+        int inset=0;
         dialog.getWindow().setLayout(a.dp(Math.min(554,a.width()-2*inset)),
             a.dp(Math.max(220,Math.min(700,a.height()-2*inset-16))));
         WindowManager.LayoutParams p=dialog.getWindow().getAttributes();p.y=a.dp(inset);
@@ -57,7 +63,7 @@ final class Sheet {
     }
     void present(View root){
         dialog.setContentView(root);dialog.show();
-        int inset=a.material?12:0;
+        int inset=0;
         dialog.getWindow().setLayout(a.dp(Math.min(554,a.width()-2*inset)),W);
         WindowManager.LayoutParams p=dialog.getWindow().getAttributes();p.y=a.dp(inset);
         dialog.getWindow().setAttributes(p);

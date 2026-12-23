@@ -39,8 +39,7 @@ final class Discovery {
     boolean loadingTitles=true;
     final Page curated=new Page();
     Page locked;
-    Comments.Shelves shelves;
-    JSONArray feedData=new JSONArray();
+    FilmShelves shelves;
     static class Page {
         Map<String,Film> map=new LinkedHashMap<>();
         int total,done,failed,max,limit=30;
@@ -59,9 +58,6 @@ final class Discovery {
                     if(f.longEnough())selected.putIfAbsent(f.key(),f);
                 }
             }catch(JSONException ignored){}
-            JSONArray feeds;
-            try{feeds=new JSONArray(a.asset("comments.json"));}catch(JSONException invalid){feeds=new JSONArray();}
-            JSONArray loadedFeeds=feeds;
             JSONArray records=a.optionalArray("stations/quality.json");
             JSONArray verified=a.optionalArray("stations/bt-verified.json");
             List<BtCatalog.Entry> btListings=verified.length()==0?Collections.emptyList():
@@ -74,7 +70,7 @@ final class Discovery {
                 a.btVerified=btData;
                 List<Film> known=new ArrayList<>(a.catalog);known.addAll(selected.values());
                 a.catalog.addAll(a.btVerified.addCards(known));
-                feedData=loadedFeeds;loadingTitles=false;curated.map=selected;featured.addAll(selected.values());
+                loadingTitles=false;curated.map=selected;featured.addAll(selected.values());
                 snapshots=records;measurements.load(records,a.selectedBuiltins,curated.map);updateGrades();
                 rebuildShelves();
                 if(a.tab==0&&a.page==null&&curtain==null&&a.body.getScrollY()==0&&enabled())a.show(0);
@@ -155,11 +151,9 @@ final class Discovery {
         return false;
     }
     void rebuildShelves(){
-        List<Film> usable=new ArrayList<>();
-        for(Film f:curated.map.values())if(supported(f))usable.add(f);
         List<Film> local=new ArrayList<>();
         for(Film f:a.catalog)if(f.longEnough())local.add(f);
-        shelves=new Comments.Shelves(local,usable,feedData);
+        shelves=new FilmShelves(local);
     }
     String queryTitle(MovieQuery terms,String original){
         return enabled()?terms.lookup(original,a.catalog,featured):original;
@@ -352,11 +346,10 @@ final class Discovery {
     private void step(int n){number=n;a.show(4);}
     private enum Shelf {
         CC("随片字幕","标有“在线”的字幕在出画后读取。外语字幕可在播放器的字幕菜单中选择中文翻译。"),
-        INDEX("弹幕索引","仅收录对应版本的索引。实际弹幕取决于来源，可能为空。"),
         SOUND("海外有声轨","仅收录海外片单中标有音频编码的版本。部分默片只有配乐。");
         final String title,note;
         Shelf(String title,String note){this.title=title;this.note=note;}
-        List<Film> films(Comments.Shelves all){return this==CC?all.captions:this==SOUND?all.sound:all.indexed;}
+        List<Film> films(FilmShelves all){return this==CC?all.captions:all.sound;}
     }
     private void shelf(Shelf shelf){
         if(shelves==null){a.notice("正在整理本地片单，请稍后再试");return;}
@@ -365,11 +358,11 @@ final class Discovery {
         String[] titles=new String[films.size()];
         for(int i=0;i<titles.length;i++){
             Film f=films.get(i);
-            String status=!enabled()&&f.pending()?"需社区搜索":"";
+            String status;
             if(shelf==Shelf.SOUND){
                 status=f.sources.stream().filter(s->!s.community()).map(s->s.data.optString("audioCodec").trim())
                     .filter(v->!v.isEmpty()).findFirst().orElse("");
-            }else if(shelf==Shelf.CC){
+            }else{
                 Source sub=f.subtitles.get(Captions.preferred(f.subtitles));
                 status=Film.join(sub.label,sub.url.startsWith("subtitles/")?"随包":"在线");
             }
@@ -430,7 +423,7 @@ final class Discovery {
             }
             if(a instanceof MainActivity){
                 List<BtVerified.Record> bt=((MainActivity)a).btVerified.forFilm(f,grade);
-                if(!bt.isEmpty())details=Film.join(details,bt.get(0).width+"×"+bt.get(0).height+" · BT 外部客户端");
+                if(!bt.isEmpty())details=Film.join(details,bt.get(0).width+"×"+bt.get(0).height+" · BT 边下边播");
             }
             ((TextView)row.getChildAt(0)).setText(title);
             ((TextView)row.getChildAt(1)).setText(details);

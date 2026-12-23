@@ -20,17 +20,12 @@ abstract class Style extends Activity {
     static final int WHITE=0xfff5f2ec, BLACK=0xff111110;
     int BG,PAPER,RED,DIM,SURFACE,RULE;
     Design design;
-    boolean material,cinema;
     void appearance(Design d){
-        design=d;material=d==Design.MATERIAL;
+        design=d;
         BG=d.bg;PAPER=d.ink;RED=d.accent;DIM=d.dim;SURFACE=d.surface;RULE=d.rule;
-        if(cinema&&material){
-            BG=CinemaPlan.COCOA;PAPER=CinemaPlan.CREAM;RED=CinemaPlan.PEACH;DIM=CinemaPlan.QUIET;
-            SURFACE=CinemaPlan.PLATE;RULE=CinemaPlan.SEAM;
-        }
-        boolean light=d.light()&&!cinema;
+        boolean light=d.light();
         Window win=getWindow();
-        win.setStatusBarColor(BG);win.setNavigationBarColor(material?SURFACE:BG);
+        win.setStatusBarColor(BG);win.setNavigationBarColor(BG);
         win.setBackgroundDrawable(new ColorDrawable(BG));
         if(Build.VERSION.SDK_INT>=30){
             int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
@@ -149,7 +144,6 @@ abstract class Style extends Activity {
         return displayFamily;
     }
     TextView display(TextView v){
-        if(material)return v;
         v.setTypeface(displayFace());
         v.setLetterSpacing(.014f);
         // The oblique face goes beyond the last glyph's advance, especially for Latin capitals.
@@ -158,13 +152,11 @@ abstract class Style extends Activity {
         return v;
     }
     TextView original(TextView v,int size){
-        if(material)return v;
         v.setTypeface(Typeface.SANS_SERIF);v.setTextSize(size);v.setLetterSpacing(.055f);return v;
     }
     TextView heading(String s,int size){
         TextView t=text(s,size,PAPER,false);
-        if(material){t.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));t.setLetterSpacing(-.018f);}
-        else display(t);
+        display(t);
         if(Build.VERSION.SDK_INT>=28)t.setAccessibilityHeading(true);return t;
     }
     TextView serif(TextView t,boolean bold){
@@ -175,9 +167,8 @@ abstract class Style extends Activity {
     }
     LinearLayout libraryFilterBar(LinearLayout target,String label,boolean selected,Runnable chooseType,Runnable chooseFilter){
         int edge=margin();
-        LinearLayout bar=add(target,pad(row(),material?edge:edge-4,0,material?edge:4,0),F,W);
+        LinearLayout bar=add(target,pad(row(),edge-4,0,4,0),F,W);
         LinearLayout filters=add(bar,row(),F,W);
-        if(material){filters.setBackground(panel(28));pad(filters,8,0,2,0);}
         TextView type=add(filters,iconText("down",label,PAPER,17,true,chooseType),W,52);
         type.setContentDescription("类型，"+label);
         gap(filters,10);
@@ -207,7 +198,7 @@ abstract class Style extends Activity {
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;
     }
     <T extends View>T tap(T v,Runnable action){
-        v.setForeground(new RippleDrawable(ColorStateList.valueOf(design.light()&&!cinema?0x22121519:0x26f5f2ec),null,shape(-1,design.radius)));
+        v.setForeground(new RippleDrawable(ColorStateList.valueOf(design.light()?0x22121519:0x26f5f2ec),null,shape(-1,design.radius)));
         v.setFocusable(true);v.setOnClickListener(e->action.run());return v;
     }
     ImageView icon(String kind,int color,int size,String label){
@@ -225,7 +216,7 @@ abstract class Style extends Activity {
     }
     TextView button(String kind,String title,int color,int bg,Runnable onClick){
         TextView t=single(title,15,color,true);t.setGravity(MID);
-        t.setBackground(shape(bg,material?28:3));
+        t.setBackground(shape(bg,3));
         if(!kind.isEmpty()){
             t.setCompoundDrawablesWithIntrinsicBounds(new Glyph(kind,color,dp(17)),null,null,null);
             t.setCompoundDrawablePadding(dp(7));
@@ -376,11 +367,6 @@ abstract class Style extends Activity {
                     path.rewind();path.moveTo(21,7);path.quadTo(22,7,22,9);path.lineTo(22,17);
                     path.quadTo(22,19.5f,19.5f,19.5f);path.lineTo(4.5f,19.5f);path.quadTo(2,19.5f,2,17);
                     path.lineTo(2,9);path.quadTo(2,7,3,7);c.drawPath(path,p);c.drawCircle(12,13,3.75f,p);break;
-                case "comments":
-                    path.rewind();path.moveTo(5,4);path.lineTo(19,4);path.quadTo(22,4,22,7);path.lineTo(22,15);
-                    path.quadTo(22,18,19,18);path.lineTo(12,18);path.lineTo(7,21);path.lineTo(7,18);path.lineTo(5,18);
-                    path.quadTo(2,18,2,15);path.lineTo(2,7);path.quadTo(2,4,5,4);c.drawPath(path,p);
-                    line(c,6,9,15,9);line(c,10,13,18,13);break;
                 case "speed":
                     c.drawArc(2,3,22,23,154,232,false,p);line(c,12,13,17,8);
                     p.setStyle(Paint.Style.FILL);c.drawCircle(12,13,1.65f,p);break;

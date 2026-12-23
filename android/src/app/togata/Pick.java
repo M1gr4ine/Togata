@@ -29,7 +29,7 @@ final class Pick {
         scene=a.add(content,a.col(),F,W);
         LinearLayout act=a.add(content,a.pad(a.row(),20,0,20,8),F,W);
         a.add(act,a.iconText("shuffle","换一部",a.PAPER,15,false,()->next(false)),W,48);a.gap(act,18);
-        a.add(act,a.button("play","播放",a.material?WHITE:a.BG,a.material?a.RED:a.PAPER,()->{
+        a.add(act,a.button("play","播放",a.BG,a.PAPER,()->{
             if(selected!=null){sheet.dismiss();a.open(selected);}
         }),0,48,1);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -61,7 +61,7 @@ final class Pick {
             queue.clear();queue.addAll(pool);
         }
         Film f=selected=queue.removeFirst();scene.removeAllViews();
-        int side=a.material?20:0;
+        int side=0;
         LinearLayout canvas=a.add(scene,a.pad(a.row(),side,0,side,0),F,W);
         FrameLayout photo=a.add(canvas,a.frame(),F,Math.min(225,Math.min(a.height()/4,a.width()*9/16)));
         photo.setBackground(a.shape(a.BG,a.design.radius));photo.setClipToOutline(true);

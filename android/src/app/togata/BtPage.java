@@ -14,13 +14,14 @@ final class BtPage {
     static void forFilm(MainActivity a,Film film){show(a,"",film);}
     private static void show(MainActivity a,String initial,Film film){
         Sheet sheet=new Sheet(a,"BT 大片");
-        build(a,sheet.content,initial,film,false);
+        build(a,sheet.content,initial,film,sheet);
         sheet.present(sheet.content);
     }
     static LinearLayout library(MainActivity a){
-        LinearLayout content=a.col();build(a,content,"",null,true);return content;
+        LinearLayout content=a.col();build(a,content,"",null,null);return content;
     }
-    private static void build(MainActivity a,LinearLayout content,String initial,Film film,boolean embedded){
+    private static void build(MainActivity a,LinearLayout content,String initial,Film film,Sheet parent){
+        boolean embedded=parent==null;
         List<BtCatalog.Entry> all=new ArrayList<>(),chronological=new ArrayList<>(),suggested=new ArrayList<>();
         Map<BtCatalog.Entry,Film> artwork=new IdentityHashMap<>();
         Map<BtCatalog.Entry,BtCatalog.Tags> tags=new IdentityHashMap<>();
@@ -54,7 +55,7 @@ final class BtPage {
         FrameLayout results=a.add(content,a.frame(),F,resultHeight);
         ListView list=a.put(results,new ListView(a),F,F,MID);
         GridView grid=a.put(results,new GridView(a),F,F,MID);
-        int usableWidth=embedded?a.width():Math.min(554,a.width()-(a.material?24:0));
+        int usableWidth=embedded?a.width():Math.min(554,a.width());
         int columns=Math.max(2,Math.min(4,(usableWidth-24)/115));
         grid.setNumColumns(columns);grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setVerticalSpacing(a.dp(4));grid.setClipToPadding(false);
@@ -259,6 +260,7 @@ final class BtPage {
             if(typed.equals("2k"))typed="1440p";
             String grade=selected[0].isEmpty()?typed:selected[0];
             List<String> available=BtCatalog.allowedGrades(e,upgrade[0]||typed.equals("升级"));
+            if(!available.isEmpty()&&parent!=null)parent.dismiss();
             if(available.contains(grade)){resolve(a,e,grade);return;}
             if(available.size()==1){resolve(a,e,available.get(0));return;}
             if(available.isEmpty()){a.notice("暂无符合条件的升级版本");return;}
@@ -293,6 +295,7 @@ final class BtPage {
         resolve(a,record.source,record.grade,record);
     }
     private static void resolve(MainActivity a,BtCatalog.Entry e,String grade,BtVerified.Record record){
+        PlayerPage origin=a.page;
         a.notice("正在读取 "+e.provider+" 的公开资源信息");
         a.searches.submit(()->{
             try{
@@ -310,13 +313,15 @@ final class BtPage {
                     if(!record.valid(System.currentTimeMillis()))throw new java.io.IOException("验证记录已过期");
                     record.verify(link);
                 }
-                a.ui.post(()->{if(!a.isDestroyed()&&a.foreground)confirm(a,e,link);});
+                a.ui.post(()->{if(!a.isDestroyed()&&a.foreground&&origin==a.page)confirm(a,e,link);});
             }catch(Exception error){a.ui.post(()->{if(!a.isDestroyed()&&a.foreground)a.notice("解析失败，请稍后重试或换来源");});}
         });
     }
     private static void confirm(MainActivity a,BtCatalog.Entry film,String link){
         Sheet confirm=new Sheet(a,film.title);
-        confirm.body("BT 客户端可能向其他节点公开 IP、上传分片并占用流量。请仅使用有权分享的资源。Android 端只传递磁力链接，无法扫描外部客户端接收的文件。请先检查文件清单，勿打开可执行附件。");
+        confirm.body((a.engine.metered()?"当前网络可能按流量计费。":"")+
+            "BT 会向其他节点公开 IP，可能上传分片并消耗大量流量。仅使用有权分享的资源。内置播放会临时缓存视频，离开播放器或切到后台时停止并清理。");
+        confirm.row("在 Togata 播放","边下边播",()->a.openBt(film,link));
         confirm.row("交给 BT 客户端","",()->{
             try{a.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(link)));}
             catch(ActivityNotFoundException e){a.notice("未找到 BT 客户端，可复制磁力链接");confirm(a,film,link);}
