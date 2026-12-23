@@ -1,47 +1,23 @@
-using System.Threading.Channels;
 using Togata.Playback;
 using Togata.Translation;
 
 namespace Togata.Translation
 {
-    // No native model, network, GUI or process. Tests release preview and final
-    // results independently, including callbacks already queued when cancelled.
     static class Worker { public static bool Supported { get; set; }=true; }
-    static class LocalTranslation
-    {
-        internal sealed record Call(byte[] Input, CancellationToken Token, Func<byte[],Task> Preview)
-        {
-            public readonly TaskCompletionSource<byte[]> Reply=new(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
-        internal static readonly Channel<Call> Calls=Channel.CreateUnbounded<Call>();
-        public static Task<byte[]> TranslateAsync(byte[] data,double position,CancellationToken token,Func<byte[],Task>? preview)
-        {
-            var call=new Call(data,token,preview??(_=>Task.CompletedTask));
-            Calls.Writer.TryWrite(call);
-            return call.Reply.Task;
-        }
-    }
 }
 
 namespace Togata.App
 {
     public partial class PlayerPane
     {
-        private sealed class Queue
-        {
-            public bool Delay;
-            public Action? Next;
-            public Task InvokeAsync(Action action)
-            {
-                if (Delay) Next=action; else action();
-                return Task.CompletedTask;
-            }
-        }
-        private readonly Queue Dispatcher=new();
-        private PlayerState _state=>_engine.State;
         private readonly List<string> _messages=[];
         private readonly Dictionary<string,Action> _options=[];
-        private void Option(string name,Action click,bool active=false,string? detail=null)=>_options.Add(name,click);
+        private readonly List<string> _active=[];
+        private void Option(string name,Action click,bool active=false,string? detail=null)
+        {
+            _options.Add(name,click);
+            if(active)_active.Add(name);
+        }
         private void Caption(string value)=>_messages.Add(value);
         private void InfoMessage(string value)=>_messages.Add(value);
         private Dictionary<string,Action> Menu()
@@ -49,174 +25,187 @@ namespace Togata.App
             _options.Clear(); TranslationMenu();
             return _options;
         }
-
-        private sealed record Run(Hold Context,LocalTranslation.Call Call)
+        private void Loaded(Subtitle file,int id,byte[] bytes)=>CaptionLoaded(file,id,file.Url,bytes,_version,_attempt.Token);
+        private static async Task<FilmTranslation.Call> Next() =>
+            await FilmTranslation.Calls.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        private static async Task Until(Func<bool> ready)
         {
-            public async Task Finish(bool fail=false)
-            {
-                if (fail) Call.Reply.SetException(new InvalidDataException());
-                else Call.Reply.SetResult([42]);
-                var dispatch=await Context.Posted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                dispatch();
-            }
+            for(int i=0;i<500 && !ready();i++)await Task.Delay(10);
+            if(!ready())throw new TimeoutException("translation did not settle");
         }
-
-        private static async Task<Run> Launch(Action select)
+        private static async Task Settled(PlayerPane p)=>await Until(()=>!p._translatingBatch);
+        private static async Task NoCall()
         {
-            var hold=new Hold();
-            var prior=SynchronizationContext.Current;
-            SynchronizationContext.SetSynchronizationContext(hold);
-            try { select(); }
-            finally { SynchronizationContext.SetSynchronizationContext(prior); }
-            var call=await LocalTranslation.Calls.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-            return new(hold,call);
+            await Task.Delay(40);
+            Check(!FilmTranslation.Calls.Reader.TryPeek(out _),"unexpected rolling batch");
         }
-        private void Loaded(Subtitle file,int id,byte marker) =>
-            CaptionLoaded(file,id,file.Url,[marker],_version,_attempt.Token);
 
         private static async Task TranslationChecks()
         {
-            var p=new PlayerPane();
-            p.P.TranslateCaptions=false;
+            byte[] aBytes=[11], bBytes=[22];
             Subtitle a=new("English A",@"C:\captions\a.en.vtt","en");
             Subtitle b=new("English B",@"C:\captions\b.en.vtt","en");
-            p.ChooseCaptionFile(a);p.Loaded(a,1,11);
-            p.ChooseCaptionFile(b);p.Loaded(b,2,22);
-            p.ChooseCaptionFile(a);
-            Check(p.TranslationSource()==a && p._engine.Selections.Last()==1,"return from B to cached A");
-            var first=await Launch(p.Menu()["翻成简体中文"]);
-            Check(first.Call.Input.SequenceEqual(new byte[]{11}),"uses original A bytes");
-            await first.Call.Preview([55]);
-            var oldPreview=p._requests.Last();
-            p.Loaded(oldPreview,3,55);
-            Check(p.Menu().ContainsKey("停止翻译，保留英文"),"cancel available in preview");
-            p.Menu()["停止翻译，保留英文"]();
-            Check(first.Call.Token.IsCancellationRequested && p._preview==null && p._engine.Selections.Last()==1 &&
-                p.Menu().Keys.SequenceEqual(["翻成简体中文"]),"cancel restores English and removes stale preview");
-            int requests=p._requests.Count;
-            await first.Finish();
-            Check(p._requests.Count==requests && p._chosenSub==a,"no delayed completion over stop");
+            var p=new PlayerPane();
+            p.P.TranslateCaptions=false;
+            p._engine.State=new(){IsPlaying=true,Position=11.5};
+            p._captionOffset=1.5;
+            p.ChooseCaptionFile(a);p.Loaded(a,1,aBytes);
+            Check(p.TranslationSource()==a && p.Menu().ContainsKey("提前预译"),"English translation offered");
+            p.Menu()["提前预译"]();
+            var first=await Next();
+            Check(first.Input.SequenceEqual(aBytes) && first.Position==10 && first.Playing && first.Refresh,"first batch uses adjusted position");
+            Check(p.Menu().ContainsKey("提前预译"),"active translation can stop");
+            first.Reply.SetResult([55]);
+            await Settled(p);
+            Check(p._engine.Translations.Count==1 && p._engine.Translations[0].Original==1 &&
+                p._engine.Translations[0].Data.SequenceEqual(new byte[]{55}) && p._chosenSub==a,"replace translation against original track");
+            p.UpdateTranslation();
+            await NoCall();
+            p._engine.State=p._engine.State with {Position=13,IsPaused=true};p.UpdateTranslation();
+            p._engine.State=p._engine.State with {IsPaused=false,IsBuffering=true};p.UpdateTranslation();
+            p._engine.State=p._engine.State with {IsBuffering=false,IsPlaying=false};p.UpdateTranslation();
+            p._engine.State=p._engine.State with {IsPlaying=true};
+            p._pauseRequested=true;p.UpdateTranslation();p._pauseRequested=false;
+            p._scrub.HoldsPosition=true;p.UpdateTranslation();p._scrub.HoldsPosition=false;
+            await NoCall();
+            p.UpdateTranslation();
+            var second=await Next();
+            Check(second.Position==11.5 && !second.Refresh,"progress starts next bounded batch");
+            second.Reply.SetResult(null);
+            await Settled(p);
+            Check(p._engine.Translations.Count==1,"unchanged result avoided refresh");
+            p._engine.State=p._engine.State with {Position=14};p.UpdateTranslation();
+            var seek=await Next();
+            p._engine.State=p._engine.State with {Position=41.5};
+            seek.Reply.SetResult([56]);
+            await Settled(p);
+            Check(p._engine.Translations.Count==1,"in-flight old-position result not displayed");
+            p.UpdateTranslation();
+            var moved=await Next();
+            Check(moved.Position==40 && moved.Refresh,"seek requests current position with cache refresh");
+            moved.Reply.SetResult([57]);
+            await Settled(p);
+            Check(p._engine.Translations.Count==2 && p._engine.Translations.Last().Data[0]==57,"seek result displayed");
+            p._engine.State=p._engine.State with {Position=43};p.UpdateTranslation();
+            var stopping=await Next();
+            int clearBefore=p._engine.Clears, displays=p._engine.Translations.Count;
+            p.Menu()["提前预译"]();
+            Check(stopping.Token.IsCancellationRequested && p._engine.Clears>clearBefore && p._chosenSub==a &&
+                p._engine.Selections.Last()==1 && p.Menu().ContainsKey("提前预译"),"stop restores English");
+            stopping.Reply.SetResult([58]);
+            await Task.Delay(50);
+            Check(p._engine.Translations.Count==displays,"late stopped job did not display");
 
-            var retry=await Launch(p.Menu()["翻成简体中文"]);
-            await retry.Call.Preview([56]);
-            Check(p._requests.Last().Url!=oldPreview.Url,"retry never selects previous partial preview");
-            await retry.Finish();
-            var fullA=p._requests.Last();
-            p.Loaded(fullA,4,42);
-            Check(p.Menu().ContainsKey("简体中文 · 本机翻译"),"complete track for A");
-            p.ChooseCaptionFile(b);
-            Check(p.Menu().Keys.SequenceEqual(["翻成简体中文"]),"A translation not offered for B");
-            var second=await Launch(p.Menu()["翻成简体中文"]);
-            Check(second.Call.Input.SequenceEqual(new byte[]{22}),"uses original B bytes");
-            await second.Finish();
-            var fullB=p._requests.Last();
-            p.Loaded(fullB,5,42);
-            p.ChooseCaptionFile(a);p.Menu()["简体中文 · 本机翻译"]();
-            Check(p._engine.Selections.Last()==4 && p._chosenSub==fullA && p._manualTranslation,"cached A selected after B");
-            p.ChooseCaptionFile(b);p.Menu()["简体中文 · 本机翻译"]();
-            Check(p._engine.Selections.Last()==5 && p._chosenSub==fullB,"B keeps its own translated track");
+            p.Menu()["提前预译"]();
+            var old=await Next();
+            p.ChooseCaptionFile(b);p.Loaded(b,2,bBytes);
+            Check(old.Token.IsCancellationRequested && p._chosenSub==b,"changing caption cancels old translation");
+            p.Menu()["提前预译"]();
+            var newCaption=await Next();
+            Check(newCaption.Input.SequenceEqual(bBytes),"new subtitle input");
+            old.Reply.SetResult([60]);
+            newCaption.Reply.SetResult([61]);
+            await Settled(p);
+            Check(p._chosenSub==b && p._engine.Translations.Last().Original==2 && p._engine.Translations.Last().Data[0]==61,
+                "old subtitle result cannot override new selection");
 
+            var session=newCaption.Session;
             p.StopTranslating(true);p._version++;p._loadedSubs.Clear();
             await p.StartCaptionsAsync();
-            Check(p._requests.Last()==b && p._manualTranslation,"same movie quality change reloads B");
-            var hold=new Hold();
-            var prior=SynchronizationContext.Current;
-            SynchronizationContext.SetSynchronizationContext(hold);
-            try { p.Loaded(b,8,22); }
-            finally { SynchronizationContext.SetSynchronizationContext(prior); }
-            if (p._translation!=null)
-            {
-                var dispatch=await hold.Posted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                dispatch();
-            }
-            var replay=p._requests.Last();
-            Check(!LocalTranslation.Calls.Reader.TryPeek(out _) && replay.Label=="简体中文 · 本机翻译" &&
-                replay.Url!=fullB.Url && p._machineCues[replay.Url].SequenceEqual(new byte[]{42}),
-                "same bytes on a new rendition reuse the finished translation with a fresh native track");
-            p.Loaded(replay,10,42);
-            p.StopTranslating(true);p._version++;p._loadedSubs.Clear();
-            await p.StartCaptionsAsync();
-            var switched=await Launch(()=>p.Loaded(b,9,99));
-            Check(switched.Call.Input.SequenceEqual(new byte[]{99}),"translation requested again using new lease");
-            p.Dispatcher.Delay=true;
-            await switched.Call.Preview([25]);
-            p.ChooseCaptionTrack(null);
-            requests=p._requests.Count;
-            p.Dispatcher.Next!();
-            await switched.Finish();
-            Check(p._subsOff && p._requests.Count==requests && p._engine.Selections.Last()==0 &&
-                p._preview==null && !p._manualTranslation,"queued preview and completion cannot override off");
-            await p.StartCaptionsAsync();
-            Check(p._engine.Selections.Last()==0 && p._requests.Count==requests,"off survives another switch");
+            Check(p._requests.Last()==b && p._manualTranslation,"quality change reloads selected English subtitle");
+            p.Loaded(b,8,bBytes.ToArray());
+            var quality=await Next();
+            Check(quality.Session==session && quality.Refresh && quality.Input.SequenceEqual(bBytes),"quality change reuses film session");
+            quality.Reply.SetResult([62]);
+            await Settled(p);
+            Check(p._engine.Translations.Last().Original==8,"quality change uses new track id");
+            p._engine.State=p._engine.State with {Position=45};p.UpdateTranslation();
+            var oldFilm=await Next();
+            p._version++;p.ResetCaptions();p._loadedSubs.Clear();p._chosenSub=null;
+            Check(oldFilm.Token.IsCancellationRequested && session.Disposed && p._filmTranslation==null,"new film releases old translation");
+            p.CaptionLoaded(a,7,a.Url,[123],p._version-1,p._attempt.Token);
+            Check(p._translationTracks.Count==0 && p._loadedSubs.Count==0,"late caption load from old film ignored");
+            displays=p._engine.Translations.Count;
+            oldFilm.Reply.SetResult([63]);
+            await Task.Delay(50);
+            Check(p._chosenSub==null && p._engine.Translations.Count==displays,"old movie cannot set captions");
 
-            p.Dispatcher.Delay=false;
-            p.ChooseCaptionFile(b);
-            var mixed=await Launch(p.Menu()["翻成简体中文"]);
-            await mixed.Call.Preview([32]);
-            var pending=p._requests.Last();
-            p.ChooseCaptionFile(a);p.Loaded(a,10,17);
-            p.Loaded(pending,11,32);
-            await mixed.Finish();
-            Check(p._chosenSub==a && p._engine.Selections.Last()==10 &&
-                p.Menu().Keys.SequenceEqual(["翻成简体中文"]),"late native and worker completion restore A");
-            var failing=await Launch(p.Menu()["翻成简体中文"]);
-            await failing.Call.Preview([16]);
-            await failing.Finish(true);
-            Check(p._chosenSub==a && p._engine.Selections.Last()==10 && p._preview==null &&
-                p.Menu().Keys.SequenceEqual(["翻成简体中文"]),"worker failure selects original and offers retry");
-            var oldVideo=await Launch(p.Menu()["翻成简体中文"]);
-            int version=p._version++;
-            p.ResetCaptions();p._loadedSubs.Clear();
-            p._movie=new Film {Id="new-film"};
-            p._chosenSub=null;
-            p.CaptionLoaded(a,7,a.Url,[123],version,p._attempt.Token);
-            await oldVideo.Finish();
-            Check(p._chosenSub==null && p._filmTranslation==null && p._englishTracks.Count==0 && p._loadedSubs.Count==0 &&
-                !p._manualTranslation && p.Menu().Count==0,"old video cannot set captions on the next");
+            var f=new PlayerPane();f.P.TranslateCaptions=false;f._engine.State=new(){IsPlaying=true};
+            f.ChooseCaptionFile(a);f.Loaded(a,4,aBytes);f.Menu()["提前预译"]();
+            var fail=await Next();
+            fail.Reply.SetException(new InvalidDataException());
+            await Until(()=>f._translation==null);
+            Check(f._chosenSub==a && f._engine.Selections.Last()==4 && f.Menu().ContainsKey("提前预译"),"failure restores original and offers retry");
+            f.Menu()["提前预译"]();
+            var retry=await Next();
+            f.ChooseCaptionTrack(null);
+            Check(retry.Token.IsCancellationRequested && f._subsOff && f._engine.Selections.Last()==0,"turning captions off cancels translation");
+            retry.Reply.SetResult([64]);
+            await Task.Delay(50);
+            Check(f._engine.Translations.Count==0 && f._subsOff,"late result cannot restore subtitles");
 
-            var h=new PlayerPane();h.P.TranslateCaptions=false;
+            var h=new PlayerPane();h.P.TranslateCaptions=false;h._engine.State=new(){IsPlaying=true};
             h.PreparePlaylistCaptions([(1,"en","Original",true,false,true)]);
             var original=h._playlistTracks.Single().File;
-            h.ChooseCaptionFile(original);h.Loaded(original,1,8);
-            var current=await Launch(h.Menu()["翻成简体中文"]);
+            h.ChooseCaptionFile(original);h.Loaded(original,1,[8]);h.Menu()["提前预译"]();
+            var prior=await Next();
             h.StopTranslating(true);h._version++;h._loadedSubs.Clear();
             h.PreparePlaylistCaptions([(1,"es","Otro",true,false,true),(3,"en","Original",true,false,true)]);
             await h.StartCaptionsAsync();
             var replacement=h._playlistTracks.Single(t=>t.Id==3).File;
-            Check(h._manualCaption==replacement && h._manualTranslation,"HLS translates matching label, not reused ID");
-            var fresh=await Launch(()=>h.Loaded(replacement,2,9));
-            await current.Finish();
-            Check(h._translation!=null && h._chosenSub==replacement && fresh.Call.Input[0]==9,"old lease cannot end new translation");
-            await fresh.Finish();
-            Check(h._chosenSub?.Label=="简体中文 · 本机翻译","correct HLS translation after switch");
-            Check(h.RestoreAfterTranslationError(h._chosenSub!) && h._engine.Selections.Last()==2 &&
-                h.Menu().Keys.SequenceEqual(["翻成简体中文"]),"failed full subtitle add restores exact original and allows retry");
-            var recovering=await Launch(h.Menu()["翻成简体中文"]);
-            await recovering.Call.Preview([85]);
-            Check(h.RestoreAfterTranslationError(h._chosenSub!) && h._chosenSub==replacement &&
-                h._translation!=null,"failed preview retains English until the full translation is ready");
-            var stop=h.Menu()["停止翻译，保留英文"];
-            await recovering.Finish();
-            Check(h._chosenSub?.Label=="简体中文 · 本机翻译","preview failure does not discard the complete result");
-            var final=h._chosenSub!;
-            stop();
-            h.Loaded(final,22,80);
-            Check(h._engine.Selections.Last()==2 && !h._manualTranslation && h._chosenSub==replacement,
-                "stop from an open menu wins over late final add");
-            h.ChooseCaptionFile(replacement);
-            Check(h._chosenSub==replacement && !h._manualTranslation && h._engine.Selections.Last()==2,
-                "selecting the original clears manual translation intent");
-            var automatic=new PlayerPane();
+            Check(h._manualCaption==replacement && h._manualTranslation,"HLS follows label rather than reused id");
+            h.Loaded(replacement,2,[9]);
+            var current=await Next();
+            Check(current.Input.SequenceEqual(new byte[]{9}) && prior.Token.IsCancellationRequested,"HLS new lease uses new bytes");
+            prior.Reply.SetResult([65]);current.Reply.SetResult([66]);
+            await Settled(h);
+            Check(h._chosenSub==replacement && h._engine.Translations.Single().Original==2 &&
+                h._engine.Translations.Single().Data[0]==66,"old HLS result cannot override new lease");
+            h.ChooseCaptionTrack(new MediaTrack(5,"sub","简体","zh-Hans",false,false));
+            Check(h._translation==null && h._engine.Selections.Last()==5,"manual embedded Chinese wins");
+            var startupPaused=new PlayerPane();startupPaused.P.TranslateCaptions=false;
+            startupPaused._engine.State=new(){IsPlaying=true,IsPaused=true,Position=20};
+            startupPaused.ChooseCaptionFile(a);startupPaused.Loaded(a,7,aBytes);
+            startupPaused.Menu()["提前预译"]();
+            await NoCall();
+            startupPaused._engine.State=startupPaused._engine.State with {IsPaused=false};
+            startupPaused.UpdateTranslation();
+            var resumed=await Next();
+            Check(resumed.Position==20 && resumed.Refresh,"paused start begins only after resuming");
+            resumed.Reply.SetResult([69]);
+            await Settled(startupPaused);
+            startupPaused.ChooseCaptionTrack(null);
+            var delayed=new PlayerPane();delayed.P.TranslateCaptions=false;delayed._engine.State=new(){IsPlaying=true};
+            delayed.ChooseCaptionFile(a);delayed.Loaded(a,3,aBytes);delayed.Menu()["提前预译"]();
+            var pending=await Next();
+            var replace=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            delayed._engine.DelayedTranslation=replace;
+            pending.Reply.SetResult([70]);
+            await Until(()=>delayed._engine.Translations.Count==1);
+            delayed.ChooseCaptionTrack(null);
+            replace.SetResult(false);
+            await Task.Delay(50);
+            Check(delayed._subsOff && delayed._translation==null && delayed._engine.Selections.Last()==0 &&
+                !delayed._messages.Any(m=>m.Contains("翻译暂时不可用")),"late native replacement after off does not restore or report failure");
+
+            var automatic=new PlayerPane();automatic.P.TranslateCaptions=true;automatic._engine.State=new(){IsPlaying=true};
             automatic.PreparePlaylistCaptions([(4,"en","English",true,false,true)]);
             await automatic.StartCaptionsAsync();
             var autoSource=automatic._requests.Single();
-            var auto=await Launch(()=>automatic.Loaded(autoSource,1,71));
-            await auto.Call.Preview([33]);
+            automatic.Loaded(autoSource,1,[71]);
+            var auto=await Next();
             automatic.ChooseCaptionTrack(new MediaTrack(5,"sub","简体","zh-Hans",false,false));
-            await auto.Finish();
-            Check(automatic._engine.Selections.Last()==5 && automatic._preview==null && automatic.Menu().Count==0,
-                "manual embedded Chinese wins over pending automatic translation");
-            Check(!LocalTranslation.Calls.Reader.TryPeek(out _),"no unintended translation job");
+            auto.Reply.SetResult([72]);
+            await Task.Delay(50);
+            Check(auto.Token.IsCancellationRequested && automatic._engine.Selections.Last()==5 &&
+                automatic._engine.Translations.Count==0 && automatic.Menu().Count==0,"manual Chinese overrides pending automatic translation");
+
+            Worker.Supported=false;
+            var unsupported=new PlayerPane();unsupported.P.TranslateCaptions=false;unsupported._engine.State=new(){IsPlaying=true};
+            unsupported.ChooseCaptionFile(a);unsupported.Loaded(a,1,aBytes);
+            Check(!unsupported.Menu().ContainsKey("提前预译") && unsupported._messages.Any(m=>m.Contains("AVX2")),"unavailable local model is explained");
+            Worker.Supported=true;
+            await NoCall();
         }
     }
 }

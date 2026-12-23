@@ -58,12 +58,16 @@ public partial class PlayerPane
 
 
     partial void CancelSpeechChoice();
+    partial void RefreshSubtitleOptions();
     private void ResetCaptions()
     {
         CancelSpeechChoice();
         StopTranslating(true);
-        _filmTranslation=null;
+        ReleaseTranslation();
+        _backendChosen=false;
+        _selectedApi=null;
         _manualTranslation=false;
+        _manualEmbedded=false;
         ++_captionRequest;
         CancelCaptionRead();
         _playlistTracks=[];
@@ -81,6 +85,64 @@ public partial class PlayerPane
         var local=_sidecarSource==_source?.Url ? _sidecars : [];
         return (_movie?.Subtitles ?? []).Concat(local).Concat(_playlistTracks.Select(x=>x.File)).Concat(_pickedCaptions)
             .DistinctBy(s=>s.Url,StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string SubtitleTrackName(MediaTrack track)
+    {
+        string language=track.Language.Trim().Replace('_','-').ToLowerInvariant() switch
+        {
+            "zh-cn" or "zh-sg" or "zh-hans" or "chs" or "zhs"=>"简体中文",
+            "zh-tw" or "zh-hk" or "zh-hant" or "cht" or "zht"=>"繁体中文",
+            "zh" or "chi" or "zho" or "cmn"=>"中文",
+            "yue"=>"粤语",
+            "en" or "eng"=>"英语",
+            "ja" or "jpn"=>"日语",
+            "ko" or "kor"=>"韩语",
+            "fr" or "fra" or "fre"=>"法语",
+            "de" or "deu" or "ger"=>"德语",
+            "es" or "spa"=>"西班牙语",
+            "ru" or "rus"=>"俄语",
+            "" or "und"=>"",
+            _=>track.Language
+        };
+        string title=track.Title.Trim();
+        if(language.Length==0 && title.Length==0)language="未标注语言";
+        return Display.Join($"#{track.Id}",language,title==language?"":title);
+    }
+
+    private void CaptionTrackOptions(IReadOnlyList<MediaTrack> media,bool listening)
+    {
+        var tracks=media.Where(t=>t.Type=="sub").ToArray();
+        var files=AvailableCaptions().ToArray();
+        bool original=!listening && _translation==null;
+        Option("关闭字幕",()=>ChooseCaptionTrack(null),original && !tracks.Any(t=>t.IsSelected));
+
+        // An added file already has a row under its original name. Only
+        // external IDs can be aliases. Never collapse same-language tracks.
+        void Tracks(string heading,IEnumerable<MediaTrack> items)
+        {
+            bool first=true;
+            foreach(var track in items)
+            {
+                if(first){Caption(heading);first=false;}
+                string? detail=track.IsExternal?null:_embeddedSource?.Id==track.Id?"正在预译此轨":
+                    track.Codec is "hdmv_pgs_subtitle" or "dvd_subtitle" or "dvb_subtitle" or "xsub"?"图片字幕 · 仅显示原文":null;
+                Option(SubtitleTrackName(track),()=>ChooseCaptionTrack(track),original && track.IsSelected,detail);
+            }
+        }
+        Tracks("内置字幕",tracks.Where(t=>!t.IsExternal));
+        foreach(var group in files.GroupBy(file=>CaptionChoice.IsDrivePath(file.Url)).OrderBy(group=>group.Key))
+        {
+            Caption(group.Key?"外挂字幕":"随片字幕");
+            foreach(var file in group)
+            {
+                bool selected=original && _loadedSubs.TryGetValue(file.Url,out int id) &&
+                    tracks.Any(t=>t.IsExternal && t.IsSelected && t.Id==id);
+                Option(file.Label,()=>ChooseCaptionFile(file),selected,
+                    _translatingSource==file?"正在预译此轨":null);
+            }
+        }
+        Tracks("其他外挂字幕",tracks.Where(t=>t.IsExternal && !_loadedSubs.ContainsValue(t.Id)));
     }
 
     private void ChooseCaptionTrack(MediaTrack? track)
@@ -123,16 +185,13 @@ public partial class PlayerPane
     {
         if (token.IsCancellationRequested || version!=_version || !_playing || _engine==null) return;
         _loadedSubs[sub.Url]=id;
-        RememberEnglish(sub,path,text);
+        RememberSubtitleInput(sub,path,text);
         if (_subsOff) _engine.SelectSubtitle(0);
         else if (_manualTrack!=null) _engine.SelectSubtitle(_manualTrack.Id);
         else if (_chosenSub!=sub)
             _engine.SelectSubtitle(_chosenSub==null?0:_loadedSubs.GetValueOrDefault(_chosenSub.Url));
-        else if (_englishTracks.Values.Any(input=>input.Completed==sub))
-            InfoMessage("简体中文  ·  本机翻译");
         else BeginTranslation(sub);
-        // The native player now owns this rendered track. Further selections use its ID.
-        _machineCues.Remove(sub.Url);
+        RefreshSubtitleOptions();
     }
 
     private async Task LoadCaptionAsync(Subtitle file)
@@ -160,7 +219,12 @@ public partial class PlayerPane
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private void StartCaptions() => _=StartCaptionsAsync();
+    private async void StartCaptions()
+    {
+        int version=_version;
+        await StartCaptionsAsync();
+        if(version==_version)RefreshSubtitleOptions();
+    }
 
     private async Task StartCaptionsAsync()
     {
@@ -187,6 +251,12 @@ public partial class PlayerPane
                 && (t.Title.Length>0 || t.Language.Length>0 || (_manualTrackSource==source.Url && t.Id==previous.Id)))
                 .OrderByDescending(t=>t.Id==previous.Id).FirstOrDefault();
             _engine.SelectSubtitle(match?.Id ?? 0);
+            if(match!=null)
+            {
+                _manualTrack=match;
+                _manualTrackSource=source.Url;
+                if(_manualEmbedded)BeginEmbeddedTranslation(match);
+            }
         }
 
         // Discover files even if automatic selection is off so they remain
@@ -194,7 +264,8 @@ public partial class PlayerPane
         if (_movie.Origin==Core.Origin.Personal && source.Local)
         {
             IReadOnlyList<Subtitle> found=[];
-            try { found=await Task.Run(()=>CaptionChoice.FindSidecars(source.Url,token),token); }
+            bool foreign=CaptionViaApi || ApiSettings.ApiKey.Length>0 || AvailableApiProfiles().Length>0;
+            try { found=await Task.Run(()=>CaptionChoice.FindSidecars(source.Url,token,foreign),token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
             { App.Log("caption discovery "+e.GetType().Name); }
@@ -225,7 +296,8 @@ public partial class PlayerPane
             if (_badCatalogCaptions.Contains(file.Url) || hls==null && !CaptionChoice.IsDrivePath(file.Url)
                 && !CaptionChoice.Trusted(_movie,file,_desk.Films)) continue;
             int rank=hls?.Rank??CaptionChoice.FileRank(file)*2;
-            if (P.TranslateCaptions && CaptionChoice.English(file) && (hls!=null || file.Url.EndsWith(".srt",StringComparison.OrdinalIgnoreCase)
+            if (P.TranslateCaptions && (CaptionViaApi?CaptionChoice.ApiLanguage(file):CaptionChoice.English(file)) &&
+                (hls!=null || file.Url.EndsWith(".srt",StringComparison.OrdinalIgnoreCase)
                 || file.Url.EndsWith(".vtt",StringComparison.OrdinalIgnoreCase) || file.Language=="en"))
                 rank=Math.Max(rank,450);
             if (rank<=best) continue;

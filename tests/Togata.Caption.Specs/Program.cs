@@ -13,6 +13,22 @@ public partial class PlayerPane
         public PlayerState State=new();
         public readonly List<int> Selections=[];
         public void SelectSubtitle(int id) => Selections.Add(id);
+        public int EmbeddedTrack;
+        public EmbeddedCaption[] Lines=[];
+        public readonly List<(int Id,IReadOnlyList<EmbeddedCaption> Lines)> Overlays=[];
+        public void SetEmbeddedTranslation(int id)=>EmbeddedTrack=id;
+        public Task<EmbeddedCaption[]> ReadEmbeddedAsync(int id,CancellationToken token)=>
+            Task.FromResult(id==EmbeddedTrack?Lines:[]);
+        public void ShowEmbeddedTranslations(int id,IReadOnlyList<EmbeddedCaption> lines)=>Overlays.Add((id,lines));
+        public readonly List<(int Original,byte[] Data,CancellationToken Token)> Translations=[];
+        public TaskCompletionSource<bool>? DelayedTranslation;
+        public int Clears;
+        public Task<bool> ReplaceTranslationAsync(int original,ReadOnlyMemory<byte> data,CancellationToken token)
+        {
+            Translations.Add((original,data.ToArray(),token));
+            return DelayedTranslation?.Task??Task.FromResult(true);
+        }
+        public void ClearTranslation()=>Clears++;
     }
 
     private sealed class Desk { public List<Film> Films=Catalog.Load("content"); }
@@ -23,6 +39,10 @@ public partial class PlayerPane
     private readonly CancellationTokenSource _attempt=new();
     private readonly Dictionary<string,int> _loadedSubs=new();
     private bool _subsOff;
+    private bool _pauseRequested;
+    private double _captionOffset;
+    private sealed class ScrubState { public bool HoldsPosition; }
+    private readonly ScrubState _scrub=new();
     private readonly bool _playing=true, Busy=true;
     private string? _addingSub;
     private Subtitle? _chosenSub;
@@ -40,6 +60,7 @@ public partial class PlayerPane
 
     public static async Task Main()
     {
+        ApiLanguageChecks.Run();
         int simplified=CaptionChoice.Rank("zh-CN","");
         int chinese=CaptionChoice.Rank("chi","中文字幕");
         int traditional=CaptionChoice.Rank("zh-TW","");
@@ -219,6 +240,8 @@ public partial class PlayerPane
         await catalog.StartCaptionsAsync();
         Check(catalog._requests.Last().Language=="zh","prefer published Chinese to machine translation");
         await TranslationChecks();
+        await ApiPlayerChecks();
+        await EmbeddedPlayerChecks();
         Console.WriteLine($"PASS {_checks} caption checks");
     }
 

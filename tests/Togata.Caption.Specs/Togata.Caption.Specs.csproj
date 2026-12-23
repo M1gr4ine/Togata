@@ -11,7 +11,7 @@
     <Compile Include="../../src/Togata.Playback/PlayerState.cs" Link="PlayerState.cs" />
     <Compile Include="../../src/Togata.App/PlayerCaptions.cs" Link="PlayerCaptions.cs" />
     <Compile Include="../../src/Togata.App/PlayerTranslation.cs" Link="PlayerTranslation.cs" />
+    <Compile Include="../../src/Togata.App/PlayerEmbeddedTranslation.cs" Link="PlayerEmbeddedTranslation.cs" />
     <Compile Include="../../src/Togata.Translation/TimedCaptions.cs" Link="TimedCaptions.cs" />
-    <Compile Include="../../src/Togata.Translation/FilmTranslation.cs" Link="FilmTranslation.cs" />
   </ItemGroup>
 </Project>

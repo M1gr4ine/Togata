@@ -1,58 +1,125 @@
-using System.Diagnostics;
 using Togata.Translation;
 
 namespace Togata.App;
 
 public partial class PlayerPane
 {
-    // Track IDs and HLS payloads belong to one playback lease. Only completed
-    // translations of byte-identical captions may follow a quality switch.
+    // Native track IDs expire on every load. Only the film-scoped translation
+    // cache can follow a quality switch, keyed by identical subtitle bytes.
     private FilmTranslation? _filmTranslation;
-    private sealed record EnglishInput(Subtitle Source,string Path,byte[]? Data)
-    {
-        public Subtitle? Completed { get; set; }
-    }
-    private readonly Dictionary<string,EnglishInput> _englishTracks=new(StringComparer.Ordinal);
-    private readonly Dictionary<string,byte[]> _machineCues=new(StringComparer.Ordinal);
-    private CancellationTokenSource? _translation;
-    private Subtitle? _translatingSource, _preview;
-    private bool _manualTranslation;
-    private int _translationNumber;
+    private TranslationApiSettings? _filmApi;
+    private TranslationApiSettings? _selectedApi;
+    private bool _backendChosen;
+    private TranslationApiSettings ApiSettings=>_selectedApi??TranslationApiStore.Current;
+    private bool CaptionViaApi=>_backendChosen?_selectedApi!=null:ApiSettings.Enabled;
+    private bool SpeechViaApi=>_backendChosen?_selectedApi!=null:ApiSettings.Speech;
+    private bool _apiFailureShown;
+    private sealed record SubtitleInput(string Path,byte[]? Data);
+    private readonly Dictionary<string,SubtitleInput> _translationTracks=new(StringComparer.Ordinal);
+    private CancellationTokenSource? _translation,_batch;
+    private Subtitle? _translatingSource;
+    private bool _manualTranslation,_translatingBatch,_refreshTranslation;
+    private double _translationPosition;
 
-    private void ClearPreview()
+    private static TranslationApiSettings[] AvailableApiProfiles()=>TranslationApiStore.Profiles
+        .Where(p=>p.ApiKey.Length>0 && !p.Revoked.IsCancellationRequested).ToArray();
+
+    // A playback override lasts for this film only. Switching the slider
+    // cannot silently change the user's defaults or authorize a later film.
+    private void SetTranslationBackend(TranslationApiSettings? profile)
     {
-        if (_preview!=null) _machineCues.Remove(_preview.Url);
-        _preview=null;
+        if(profile!=null && (profile.ApiKey.Length==0 || profile.Revoked.IsCancellationRequested))return;
+        if(_backendChosen && _selectedApi==profile && _filmTranslation?.ApiFailure==null)return;
+        var active=_translatingSource??(_manualTranslation?_manualCaption:null);
+        var embedded=_embeddedSource;
+        StopTranslating(false);
+        ReleaseTranslation();
+        _backendChosen=true;
+        _selectedApi=profile;
+        if(embedded!=null){BeginEmbeddedTranslation(embedded);return;}
+        if(active==null)return;
+        if(CanTranslate(active))ChooseTranslation(active);
+        else ChooseCaptionFile(active);
+    }
+
+    private FilmTranslation TranslationForFilm()
+    {
+        var api=ApiSettings;
+        if(_filmTranslation!=null && _filmApi==api)return _filmTranslation;
+        ReleaseTranslation();
+        _filmApi=api;
+        return _filmTranslation=CaptionViaApi || SpeechViaApi
+            ?new FilmTranslation(new CaptionApi(api.Endpoint,api.Model,api.ApiKey),CaptionViaApi,SpeechViaApi,api.Revoked)
+            :new FilmTranslation();
+    }
+
+    private void ReleaseTranslation()
+    {
+        _filmTranslation?.Dispose();
+        _filmTranslation=null;
+        _filmApi=null;
+        _apiFailureShown=false;
+    }
+
+    private void TranslationSeek()
+    {
+        // A new position should not have to wait for the old HTTP response.
+        if(_batch!=null && (CaptionViaApi || _embeddedSource!=null))
+        {
+            _refreshTranslation=true;
+            _=_batch.CancelAsync();
+        }
+    }
+
+    private void ShowApiFallback(FilmTranslation session)
+    {
+        if(session!=_filmTranslation || _apiFailureShown || session.ApiFailure is not {} error)return;
+        _apiFailureShown=true;
+        InfoMessage(error+" 本片改用本机翻译。");
     }
 
     private void StopTranslating(bool reset)
     {
         var job=_translation;
         _translation=null;
+        _batch=null;
         _translatingSource=null;
-        ClearPreview();
-        job?.Cancel();
-        if (reset)
+        _translatingBatch=false;
+        if(job!=null)
         {
-            _englishTracks.Clear();
-            _machineCues.Clear();
+            job.Cancel();
+            job.Dispose();
+            if(_embeddedSource!=null)_engine?.SetEmbeddedTranslation(0);
+            else _engine?.ClearTranslation();
         }
+        _embeddedSource=null;
+        if(!reset)_manualEmbedded=false;
+        if(reset)_translationTracks.Clear();
         else _manualTranslation=false;
     }
 
-    private bool CanTranslate(Subtitle file) => CaptionChoice.English(file) &&
-        (_englishTracks.ContainsKey(file.Url) || _playlistTracks.Any(t=>t.File==file)
+    // An unlabelled active track may be explicitly translated from the
+    // menu. BeginTranslation still requires language metadata for auto use.
+    private bool SelectedNonChinese(Subtitle file)=>(_manualCaption??_chosenSub)==file &&
+        CaptionChoice.Rank(file.Language,file.Label)<300;
+
+    private bool EnglishOrUnmarked(Subtitle file)=>CaptionChoice.English(file) ||
+        SelectedNonChinese(file) &&
+        (string.IsNullOrWhiteSpace(file.Language) || file.Language=="und") && !CaptionChoice.ApiLanguage(file);
+
+    private bool CanTranslate(Subtitle file) => (CaptionViaApi
+            ? CaptionChoice.ApiLanguage(file) || SelectedNonChinese(file)
+            : EnglishOrUnmarked(file)) &&
+        (_translationTracks.ContainsKey(file.Url) || _playlistTracks.Any(t=>t.File==file)
          || CaptionChoice.Trusted(_movie,file,_desk.Films)
          || CaptionChoice.IsDrivePath(file.Url) && Path.GetExtension(file.Url).ToLowerInvariant() is ".srt" or ".vtt");
 
     private Subtitle? TranslationSource()
     {
-        if (!_playing || _manualTrack!=null || _subsOff) return null;
-        if (_manualCaption!=null) return CanTranslate(_manualCaption)?_manualCaption:null;
-        if (_chosenSub is not { } selected) return AvailableCaptions().FirstOrDefault(CanTranslate);
-        if (CanTranslate(selected)) return selected;
-        if (selected==_preview) return _translatingSource;
-        return _englishTracks.Values.FirstOrDefault(t=>t.Completed==selected)?.Source;
+        if (!_playing || _manualTrack!=null) return null;
+        var source=_manualCaption??_chosenSub;
+        if(source==null)return AvailableCaptions().Where(CanTranslate).OrderByDescending(CaptionChoice.English).FirstOrDefault();
+        return CanTranslate(source)?source:null;
     }
 
     private void ChooseTranslation(Subtitle source)
@@ -60,137 +127,130 @@ public partial class PlayerPane
         if (!_playing || !CanTranslate(source)) return;
         CancelSpeechChoice();
         StopTranslating(false);
+        if(_filmTranslation?.ApiFailure!=null)ReleaseTranslation();
         _manualTrack=null; _manualTrackSource=null;
         _manualCaption=source;
         _manualTranslation=true;
         _subsOff=false;
-        if (_englishTracks.TryGetValue(source.Url,out var input) && input.Completed!=null)
-            _=LoadCaptionAsync(input.Completed);
-        else _=LoadCaptionAsync(source);
+        _=LoadCaptionAsync(source);
     }
 
-    private void TranslationMenu()
+    private bool TranslationMenu()
     {
-        if (TranslationSource() is not {} source) return;
+        if (TranslationSource() is not {} source) return false;
         int version=_version;
-        if (_translation!=null && _translatingSource==source)
+        var api=ApiSettings;
+        if (_translation is {} job && _translatingSource==source)
         {
-            int number=_translationNumber;
-            Option("停止翻译，保留英文",()=>
+            Option("提前预译",()=>
             {
-                // A completion may arrive while the user still has this menu open.
-                if (number==_translationNumber && _version==version && TranslationSource()==source)
+                if (job==_translation && _version==version && TranslationSource()==source)
                     ChooseCaptionFile(source);
-            },false,"正在翻译   ·   "+source.Label);
-            return;
+            },true);
+            return true;
         }
-        void Choose()
+        if (!CaptionViaApi && !Worker.Supported)
         {
-            if (version==_version && TranslationSource()==source) ChooseTranslation(source);
+            Caption("本机翻译需要 AVX2 和完整的英中模型，当前保留原文。");
+            return false;
         }
-        if (_englishTracks.TryGetValue(source.Url,out var input) && input.Completed is {} track)
+        Option("提前预译",()=>
         {
-            bool selected=_loadedSubs.TryGetValue(track.Url,out int id) &&
-                _state.Tracks.Any(t=>t.Type=="sub" && t.IsSelected && t.Id==id);
-            Option(track.Label,Choose,selected,source.Label);
-        }
-        else if (!Worker.Supported) Caption("本机翻译需要 AVX2 和完整的英中模型，当前保留英文字幕。");
-        else Option("翻成简体中文",Choose,false,"本机英译中   ·   "+source.Label);
-    }
-
-    private void RememberEnglish(Subtitle sub,string path,byte[]? data)
-    {
-        if (CaptionChoice.English(sub) && (data!=null || Path.GetExtension(path).ToLowerInvariant() is ".srt" or ".vtt"))
-            _englishTracks.TryAdd(sub.Url,new(sub,path,data));
-    }
-
-    private bool RestoreAfterTranslationError(Subtitle failed)
-    {
-        if (_chosenSub!=failed || _subsOff || !_machineCues.Remove(failed.Url)) return false;
-        bool preview=failed==_preview;
-        var source=preview?_translatingSource:_englishTracks.Values.FirstOrDefault(t=>t.Completed==failed)?.Source;
-        if (source==null) return false;
-        if (preview) ClearPreview();
-        else
-        {
-            _englishTracks[source.Url].Completed=null;
-            _filmTranslation=null;
-        }
-        _chosenSub=source;
-        if (_loadedSubs.TryGetValue(source.Url,out int original)) _engine?.SelectSubtitle(original);
-        InfoMessage(preview?"预览暂时不可用，翻译完成前保留英文":"译文加载失败，已恢复英文字幕");
+            if (version==_version && TranslationSource()==source && api==ApiSettings) ChooseTranslation(source);
+        });
         return true;
+    }
+
+    private void RememberSubtitleInput(Subtitle sub,string path,byte[]? data)
+    {
+        if (data!=null || Path.GetExtension(path).ToLowerInvariant() is ".srt" or ".vtt")
+            _translationTracks.TryAdd(sub.Url,new(path,data));
     }
 
     private void BeginTranslation(Subtitle sub)
     {
         if (_engine==null || _attempt==null || _subsOff || _manualTrack!=null || _translation!=null ||
-            _chosenSub!=sub || !_englishTracks.TryGetValue(sub.Url,out var input)) return;
+            _chosenSub!=sub || !_translationTracks.ContainsKey(sub.Url)) return;
         if (_manualCaption!=null ? !_manualTranslation || _manualCaption!=sub : !P.TranslateCaptions) return;
-        if (input.Completed!=null) { _=LoadCaptionAsync(input.Completed); return; }
-        if (!Worker.Supported) { InfoMessage("本机翻译不可用，继续显示英文字幕"); return; }
-        _=TranslateEnglishAsync(input,_engine.State.Position,_attempt.Token);
+        if(CaptionViaApi)
+        {
+            if(!CaptionChoice.ApiLanguage(sub) && !(_manualTranslation && _manualCaption==sub && CanTranslate(sub)))return;
+        }
+        else
+        {
+            if(!CaptionChoice.English(sub) && !(_manualTranslation && EnglishOrUnmarked(sub)))return;
+            if(!Worker.Supported){InfoMessage("本机翻译不可用，继续显示英文字幕");return;}
+        }
+        _translation=CancellationTokenSource.CreateLinkedTokenSource(_attempt.Token);
+        _translatingSource=sub;
+        _refreshTranslation=true;
+        UpdateTranslation();
     }
 
-    private async Task TranslateEnglishAsync(EnglishInput input,double position,CancellationToken attempt)
+    // No background sweep. Only a moving playback clock can request more lines.
+    private async void UpdateTranslation()
     {
-        var source=input.Source;
-        var translations=_filmTranslation??=new();
-        var path=input.Path;
+        if(_embeddedSource!=null){UpdateEmbeddedTranslation();return;}
+        if(_translation is not {} job || _translatingBatch || job.IsCancellationRequested ||
+            _translatingSource is not {} source || _chosenSub!=source || _engine is not {} engine ||
+            _pauseRequested || _scrub.HoldsPosition || !_playing || _subsOff || _manualTrack!=null ||
+            !_loadedSubs.TryGetValue(source.Url,out int original))return;
+        var state=engine.State;
+        if(!state.IsPlaying || state.IsPaused || state.IsBuffering)return;
+        double position=Math.Max(0,state.Position-_captionOffset);
+        bool refresh=_refreshTranslation;
+        if(!refresh && Math.Abs(_translationPosition-position)<.75)return;
+        _translationPosition=position;
+        _translatingBatch=true;
+        var input=_translationTracks[source.Url];
         var data=input.Data;
-        var clock=Stopwatch.StartNew();
-        using var job=CancellationTokenSource.CreateLinkedTokenSource(attempt);
-        _translation=job;
-        _translatingSource=source;
-        int version=_version;
-        string id="togata:cc/"+version+"/"+(++_translationNumber)+"/"+Links.Hash(source.Url);
-        bool Current()=>_translation==job && !job.IsCancellationRequested && version==_version && _playing &&
-            !_subsOff && _manualTrack==null && (_manualCaption==null || _manualTranslation && _manualCaption==source) &&
-            (_chosenSub==source || _preview!=null && _chosenSub==_preview);
-        void Apply(byte[] cues,bool final)
-        {
-            if (!Current()) return;
-            ClearPreview();
-            string key=id+(final?"/full":"/start");
-            _machineCues[key]=cues;
-            var caption=new Subtitle(final?"简体中文 · 本机翻译":"简体中文 · 翻译中",key,"zh-Hans");
-            if (final) input.Completed=caption;
-            else _preview=caption;
-            _=LoadCaptionAsync(caption);
-            App.Log($"cc translated final={final} elapsed={clock.ElapsedMilliseconds}ms");
-        }
+        using var batch=_batch=CancellationTokenSource.CreateLinkedTokenSource(job.Token);
+        var token=batch.Token;
+        bool Current()=>_translation==job && !job.IsCancellationRequested && _playing &&
+            !_subsOff && _manualTrack==null && _chosenSub==source;
         try
         {
+            var translations=TranslationForFilm();
+            bool english=CaptionViaApi?CaptionChoice.English(source):EnglishOrUnmarked(source);
             var result=await Task.Run(async ()=>
             {
-                if (data==null)
+                if(data==null)
                 {
-                    if (!CaptionChoice.IsDrivePath(path)) throw new InvalidDataException();
-                    using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                    if(!CaptionChoice.IsDrivePath(input.Path))throw new InvalidDataException();
+                    using var stream=new FileStream(input.Path,FileMode.Open,FileAccess.Read,FileShare.Read);
                     if(stream.Length is <1 or >TimedCaptions.ByteLimit)throw new InvalidDataException();
                     data=new byte[(int)stream.Length];
-                    await stream.ReadExactlyAsync(data,job.Token);
+                    await stream.ReadExactlyAsync(data,token);
                 }
-                return await translations.TranslateAsync(data,position,job.Token,async preview=>
-                {
-                    if(!job.IsCancellationRequested)await Dispatcher.InvokeAsync(()=>Apply(preview,false));
-                });
-            },job.Token);
+                return await translations.TranslateWindowAsync(data,position,true,token,refresh,english);
+            },token);
+            if(!Current() || token.IsCancellationRequested)return;
+            if(input.Data==null)_translationTracks[source.Url]=input with {Data=data};
+            // A seek can complete while the worker is translating. Keep its
+            // cache, then render the new position on the next tick.
+            double elapsed=Math.Max(0,engine.State.Position-_captionOffset)-position;
+            // Real API seeks cancel the request. A slower response can still
+            // contain several upcoming cues in the 20-second window.
+            _refreshTranslation=_scrub.HoldsPosition || elapsed < -5 || elapsed>(CaptionViaApi?20:5);
+            if(translations.ApiFailure!=null)ShowApiFallback(translations);
+            if(result==null || _refreshTranslation)return;
+            if(!await engine.ReplaceTranslationAsync(original,result,token))throw new InvalidDataException();
             if(!Current())return;
-            Apply(result,true);
+            if(refresh && translations.ApiFailure==null)
+                InfoMessage(CaptionViaApi?"简体中文 · API 按进度预译":"简体中文 · 按播放进度预译");
         }
         catch(Exception e)
         {
-            if(!Current())return;
+            if(!Current() || token.IsCancellationRequested)return;
             App.Log("cc fallback "+e.GetType().Name);
-            ClearPreview();
-            _chosenSub=source;
-            if(_loadedSubs.TryGetValue(source.Url,out var original))_engine?.SelectSubtitle(original);
-            InfoMessage("翻译暂时不可用，保留英文字幕");
+            StopTranslating(false);
+            engine.SelectSubtitle(original);
+            InfoMessage((_filmTranslation?.ApiFailure??"翻译暂时不可用。")+" 已保留原文字幕。");
         }
         finally
         {
-            if (_translation==job) { _translation=null; _translatingSource=null; }
+            if(_batch==batch)_batch=null;
+            if(_translation==job)_translatingBatch=false;
         }
     }
 }
