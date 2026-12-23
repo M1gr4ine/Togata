@@ -31,7 +31,9 @@ public partial class MainWindow
         int cancelled=0;
         BtTitle? picked=null;
         int loaded=0;
-        var browser=new BtBrowser((filter,token)=>Task.FromResult(filter.Search(films,token)),
+        var firstLoad=new TaskCompletionSource<BtBrowseItem[]>();
+        var browser=new BtBrowser((filter,token)=>firstLoad.Task.IsCompleted
+            ?Task.FromResult(filter.Search(films,token)):firstLoad.Task,
             Search,new(),BuildBtFilters,(title,_)=>picked=title,()=>cancelled++,(title,width)=>
             {
                 loaded++;
@@ -43,15 +45,17 @@ public partial class MainWindow
         Shade.Visibility=Visibility.Collapsed;
         Grid.SetRow(CanvasScroll,2);
         Grid.SetRowSpan(CanvasScroll,1);
+        ShowLibraryLayer(true,false);
+        Layout(1318,848);
         ShowLibraryLayer(true,true);
         BtWorkspace.Content=browser;
         BuildNavigation();
         void Layout(int width,int height)
         {
             var size=new Size(width,height);
-            for(int pass=0;pass<3;pass++){Measure(size);Arrange(new Rect(size));UpdateLayout();ResizeFormaNavigation();}
+            for(int pass=0;pass<3;pass++){Measure(size);Arrange(new Rect(size));UpdateLayout();}
         }
-        void Save(string name)
+        RenderTargetBitmap Save(string name)
         {
             var image=new RenderTargetBitmap((int)ActualWidth,(int)ActualHeight,96,96,PixelFormats.Pbgra32);
             image.Render(this);
@@ -59,13 +63,88 @@ public partial class MainWindow
             png.Frames.Add(BitmapFrame.Create(image));
             using var file=File.Create(Path.Combine(output,look+"-bt-"+name+".png"));
             png.Save(file);
+            return image;
         }
         void Click(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Layout(1318,848);
+        // Hold the first catalogue read open to catch a flash before any rows exist.
+        var loading=Save("loading");
+        bool LoadingPixel(int x,int y,string resource)
+        {
+            var point=browser.Gallery.TranslatePoint(new Point(x,y),this);
+            var pixel=new byte[4];
+            loading.CopyPixels(new Int32Rect((int)point.X,(int)point.Y,1,1),pixel,4,0);
+            return Color.FromArgb(pixel[3],pixel[2],pixel[1],pixel[0])==((SolidColorBrush)Browse.FindResource(resource)).Color;
+        }
+        checks["btLoadingBackground"]=LoadingPixel((int)browser.Gallery.ActualWidth-4,4,"Base");
+        checks["btLoadingPosters"]=LoadingPixel(40,40,"Raised") && !browser.Gallery.IsEnabled && loaded==0;
+        var placeholders=browser.LoadingPosters;
+        int wideCount=placeholders.Items.Count;
+        Layout(905,590);
+        checks["btLoadingResize"]=placeholders.ActualWidth<=browser.Gallery.ActualWidth &&
+            placeholders.Items.Count>0 && placeholders.Items.Count<wideCount;
+        Layout(1318,848);
+        firstLoad.SetResult(browser.Filter.Search(films));
+        Layout(1318,848);
+        checks["btLoadingFinished"]=placeholders.Visibility==Visibility.Collapsed &&
+            placeholders.Items.Count==0 && browser.Gallery.IsEnabled;
         browser.LoadVisiblePosters();
         Layout(1318,848);
         Save("wall");
         var gallery=browser.Gallery;
+        // Compare both real poster templates at the same viewport and scroll position.
+        CinemaFilters.Visibility=Visibility.Visible;
+        BuildLibraryFilters(new[]{"精选","在线","片源目录","外网","典藏","已核实","本机"});
+        ListPage.Visibility=Visibility.Visible;
+        HeroFrame.Visibility=Shelves.Visibility=SettingsPage.Visibility=Visibility.Collapsed;
+        _filter="全部";
+        ListSubtitle.Text="1,563 部电影";
+        TopPager.Child=new Border {Width=90,Height=32};
+        RenderMovies(classics.Take(12).Select(f=>f with {Origin=Origin.Community}).ToList(),false);
+        var geometry=new List<object>();
+        foreach(var (width,height) in new[]{(1318,848),(905,590)})
+        {
+            ShowLibraryLayer(true,false);
+            Layout(width,height);ListPage.Margin=new Thickness(Gutter,0,Gutter,0);LayoutMovies();Layout(width,height);
+            var regular=(FilmTile)LibraryMovies.Children[0];
+            var regularArt=FindVisuals<Grid>(regular).Single(x=>x.Name=="ImageArea");
+            var regularName=FindVisuals<TextBlock>(regular).Single(x=>x.Name=="NameLabel");
+            var regularMeta=FindVisuals<TextBlock>(regular).Single(x=>x.Name=="Metadata");
+            Rect RootBounds(FrameworkElement item)=>item.TransformToAncestor(this).TransformBounds(new Rect(item.RenderSize));
+            var ordinaryArt=RootBounds(regularArt);
+            var ordinaryName=RootBounds(regularName);
+            var ordinaryMeta=RootBounds(regularMeta);
+            var ordinaryCount=RootBounds(ListSubtitle);
+            double ordinaryCard=regular.Width;
+            int ordinaryColumns=Columns(false);
+            ShowLibraryLayer(true,true);
+            Layout(width,height);
+            var firstRow=gallery.ItemContainerGenerator.ContainerFromIndex(0);
+            var card=FindVisuals<Button>(firstRow).First();
+            var art=FindVisuals<Border>(card).First(x=>x.Name=="Art");
+            var labels=FindVisuals<TextBlock>(card).Where(x=>x.DataContext is BtBrowseItem).ToArray();
+            var title=labels.First(x=>x.FontSize==15 && x.FontWeight==FontWeights.SemiBold);
+            var meta=labels.First(x=>x.FontSize==12.5);
+            var btArt=RootBounds(art);
+            var btName=RootBounds(title);
+            var btMeta=RootBounds(meta);
+            var btCount=RootBounds(browser.Count);
+            bool near(double a,double b)=>Math.Abs(a-b)<=1.1;
+            checks["btWallAlignment"+width]=near(ordinaryArt.X,btArt.X) && near(ordinaryArt.Y,btArt.Y) &&
+                near(ordinaryArt.Width,btArt.Width) && near(ordinaryArt.Height,btArt.Height) &&
+                near(ordinaryCard,card.Width) && ordinaryColumns==gallery.Items.Cast<BtBrowseItem[]>().First().Length &&
+                near(ordinaryName.Y,btName.Y) && near(ordinaryMeta.Y,btMeta.Y) && near(ordinaryCount.Y,btCount.Y);
+            checks["btCountStyle"+width]=browser.Count.Text=="32,647 部电影" &&
+                browser.Count.FontSize==ListSubtitle.FontSize && browser.Count.FontWeight==ListSubtitle.FontWeight &&
+                Equals(browser.Count.Foreground,ListSubtitle.Foreground) && browser.Count.FontFamily.Equals(ListSubtitle.FontFamily);
+            geometry.Add(new {width,height,ordinaryArt=ordinaryArt.ToString(),btArt=btArt.ToString(),
+                ordinaryCount=ordinaryCount.ToString(),btCount=btCount.ToString(),ordinaryName=ordinaryName.ToString(),
+                btName=btName.ToString(),ordinaryMeta=ordinaryMeta.ToString(),btMeta=btMeta.ToString(),
+                ordinaryCard,btCard=card.Width,ordinaryColumns});
+        }
+        System.IO.File.WriteAllText(Path.Combine(output,look+"-bt-alignment.json"),
+            System.Text.Json.JsonSerializer.Serialize(geometry,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
+        Layout(1318,848);
         IEnumerable<BtBrowseItem> Items()=>gallery.Items.Cast<BtBrowseItem[]>().SelectMany(group=>group);
         bool GalleryVisible() => Shown(gallery) && gallery.ActualWidth > 0 && gallery.ActualHeight > 0;
         checks["btPosterWallLoads"]=loaded is >3 and <32;

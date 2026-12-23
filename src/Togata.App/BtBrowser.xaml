@@ -4,15 +4,14 @@
     xmlns:sys="clr-namespace:System;assembly=mscorlib"
     Foreground="{DynamicResource Bright}" FontFamily="{DynamicResource Sans}"
     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-  <Grid Margin="27,0,25,20">
+  <Grid x:Name="Shell" Margin="28,0,12,20">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition/>
     </Grid.RowDefinitions>
-    <DockPanel Margin="0,5,0,10" MinHeight="30">
+    <DockPanel Margin="1,13,0,16" MinHeight="32">
       <Button x:Name="Lookup" Content="查找版本" Style="{StaticResource Link}" DockPanel.Dock="Right" Click="Submit"
               ToolTip="用搜索框内的片名联网查询版本，或解析磁力和站点链接"/>
-      <TextBlock x:Name="Count" FontWeight="SemiBold" Margin="6,0,16,0" Text="正在读取片单…"/>
-      <TextBlock Style="{StaticResource Small}" Text="画质为站点标称，开播后实测。"/>
+      <TextBlock x:Name="Count" Style="{StaticResource Small}" Text="正在读取片单…"/>
     </DockPanel>
     <Grid Grid.Row="1">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -25,6 +24,18 @@
         <ListBox.Resources>
           <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">60</sys:Double>
         </ListBox.Resources>
+        <!-- The system ListBox template paints the disabled gallery white while the catalogue loads. -->
+        <ListBox.Template>
+          <ControlTemplate TargetType="ListBox">
+            <ScrollViewer Focusable="False" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                          CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
+                          HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                          VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+                          Template="{StaticResource OverlayScrollViewer}">
+              <ItemsPresenter/>
+            </ScrollViewer>
+          </ControlTemplate>
+        </ListBox.Template>
         <ListBox.ItemContainerStyle>
           <Style TargetType="ListBoxItem">
             <Setter Property="Focusable" Value="False"/>
@@ -44,7 +55,7 @@
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
                   <Button x:Name="Hit" Style="{StaticResource Flat}" Click="PickPoster" AutomationProperties.Name="{Binding Description}"
-                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" Padding="7,0,7,0"
+                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" Padding="0,0,16,0"
                           ToolTip="{Binding Description}" ToolTipService.InitialShowDelay="650"
                           Width="{Binding DataContext.CardWidth, RelativeSource={RelativeSource AncestorType=ListBox}}">
                     <StackPanel>
@@ -59,8 +70,8 @@
                         </Border>
                         <Border x:Name="Ring" CornerRadius="{DynamicResource ArtRadius}" BorderBrush="{DynamicResource Accent}" BorderThickness="2" Opacity="0"/>
                       </Grid>
-                      <TextBlock Text="{Binding Film.Title}" Margin="0,7,0,0" Height="23" FontWeight="SemiBold" FontSize="15"/>
-                      <TextBlock Text="{Binding Metadata}" Style="{StaticResource Small}" Height="20" Margin="0,0,0,16" FontSize="12.5"/>
+                      <TextBlock Text="{Binding Film.Title}" Margin="0,8,0,0" Height="24" FontWeight="SemiBold" FontSize="15"/>
+                      <TextBlock Text="{Binding Metadata}" Style="{StaticResource Small}" Height="21" Margin="0,1,0,19" FontSize="12.5"/>
                     </StackPanel>
                   </Button>
                   <DataTemplate.Triggers>
@@ -73,6 +84,21 @@
           </DataTemplate>
         </ListBox.ItemTemplate>
       </ListBox>
+      <ItemsControl x:Name="LoadingPosters" IsHitTestVisible="False" Focusable="False"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" ClipToBounds="True">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate><UniformGrid Columns="{Binding Columns}"/></ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <StackPanel>
+              <Border Height="{Binding CoverHeight}" Margin="0,0,16,0" CornerRadius="{DynamicResource ArtRadius}" Background="{DynamicResource Raised}"/>
+              <Border Height="11" Margin="0,13,42,0" CornerRadius="3" Background="{DynamicResource Raised}"/>
+              <Border Height="8" Margin="0,10,78,0" CornerRadius="3" Background="{DynamicResource Raised}"/>
+            </StackPanel>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
       <TextBlock x:Name="Empty" HorizontalAlignment="Center" Style="{StaticResource Small}"
                  TextWrapping="Wrap" Margin="20,0" TextAlignment="Center"/>
       <Border Grid.Column="1" x:Name="Side" Visibility="Collapsed" Width="350" Padding="17,0,0,0"

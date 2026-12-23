@@ -14,8 +14,9 @@ public partial class MainWindow
         return _btStartup.TryGetValue(key,out var start) && start.Fresh?start:null;
     }
     private bool _expiringStarts;
-    private void KeepStartup(string key,BtStartup start)
+    internal void KeepStartup(string key,BtStartup start)
     {
+        _btStartup.Remove(key);
         if(_btStartup.Count>=8)_btStartup.Remove(_btStartup.First().Key);
         _btStartup[key]=start;
         if(!_expiringStarts)_=ExpireStarts();

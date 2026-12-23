@@ -128,6 +128,15 @@ internal sealed class PlayerScrub
         return false;
     }
 
+    // Measure from dispatch, excluding any time spent waiting for the first frame.
+    // A missing piece can also be prefetch, so do not attribute it to the target.
+    public string? BtWait(double nowMs,int? peers,double pieceWaitSeconds)
+    {
+        if (AtEnd || Dragging || Pending is not {SentMs:double sent} || nowMs-sent<350) return null;
+        string phase=pieceWaitSeconds<=0 ? "等待画面" : peers==0 ? "等待节点" : "等待分片";
+        return $"定位 · {phase} {(int)((nowMs-sent)/1000)} 秒";
+    }
+
     // Do not silently revert the scrubber while waiting for remote pieces.
     // Once this deadline elapses the caller displays a retryable failure.
     public Request? BtTimeout(double nowMs) =>

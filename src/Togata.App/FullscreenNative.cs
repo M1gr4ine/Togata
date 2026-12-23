@@ -9,6 +9,8 @@ public partial class MainWindow
     [DllImport("user32.dll")] private static extern bool GetWindowPlacement(nint hwnd,ref Placement placement);
     [DllImport("user32.dll")] private static extern bool SetWindowPlacement(nint hwnd,in Placement placement);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd,uint flags);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd,out PixelRect rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd,ref PixelPoint point);
     [DllImport("user32.dll",EntryPoint="GetMonitorInfoW")] private static extern bool GetMonitorInfo(nint monitor,ref MonitorInfo info);
 
     [ComImport,Guid("56FDF344-FD6D-11D0-958A-006097C9A090")]

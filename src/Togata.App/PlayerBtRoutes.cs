@@ -1,21 +1,5 @@
 namespace Togata.App;
 
-// Keep directory suggestions in the temporary playback session only. They
-// must not enter MovieSource ranking, automatic retries or saved history.
-internal sealed class BtRouteContext(BtTitle? title, Film? card=null)
-{
-    internal BtTitle? Title {get;}=title;
-    internal Film? Card {get;set;}=card;
-    internal List<(BtOption Option,BtListing? Listing)> Rows {get;}=[];
-    internal (MovieSource Source,double Position,double Duration)? PreviousDirect {get;set;}
-
-    internal void Remember(BtOption[] options,BtListing? listing)
-    {
-        if(listing!=null)Rows.RemoveAll(x=>x.Listing==listing);
-        Rows.AddRange(options.Select(option=>(option,listing)));
-    }
-}
-
 public partial class MainWindow
 {
     internal void OtherBtInput()
@@ -38,7 +22,7 @@ public partial class MainWindow
         Play(session,session.Sources[0],startAt:position,markDuration:duration,btRoutes:context);
     }
 
-    internal void SwitchToDirect(Film film,MovieSource route,double position,double duration)
+    internal void SwitchToDirect(BtRouteContext context,Film film,MovieSource route,double position,double duration)
     {
         if(_leaving || !InPlayer || App.BackgroundCheck || route.TorrentInput!=null || route.BtEdition!=null)return;
         film=_desk.Grades.Current(film);
@@ -48,7 +32,7 @@ public partial class MainWindow
             return;
         }
         _btViewing=null;
-        Play(film,route,startAt:position,markDuration:duration);
+        Play(film,route,startAt:position,markDuration:duration,btRoutes:context);
     }
 }
 
@@ -83,7 +67,7 @@ public partial class PlayerPane
         _confirmingBt=false;
         if(_btRouteMenu is not {} saved){RenderBtLines();return;}
         _btRouteMenu=null;
-        SheetHeading.Text=_source?.TorrentInput==null?"BT 片源":"画质与线路";
+        SheetHeading.Text=_showingBt && _source?.TorrentInput==null?"BT 片源":"画质与线路";
         RestoreRouteMenu(saved);
     }
 
@@ -127,14 +111,22 @@ public partial class PlayerPane
         var card=movie with {DurationSeconds=seconds};
         try
         {
-            var index = await _desk.BtIndexAsync.WaitAsync(ct);
-            var title = await Task.Run(() => index.DirectoryTitle(card), ct);
-            if(ct.IsCancellationRequested || version!=_version || !Sheet.IsOpen || _menuAnchor!=LineButton)return;
+            var context=_btRoutes??=new(null,card);
+            context.Card=card;
             var verified=_desk.Bt.For(card,DateTimeOffset.UtcNow).ToArray();
-            BtChoiceButton(title,verified,()=>
+            // Previously seen releases must be selectable immediately without
+            // a second network lookup or even waiting for the local index.
+            AddBtRows(context,source,verified,slot,[]);
+            if(context.Title==null)
+            {
+                var index=await _desk.BtIndexAsync.WaitAsync(ct);
+                var title=await Task.Run(()=>index.DirectoryTitle(card),ct);
+                if(ct.IsCancellationRequested || version!=_version || !Sheet.IsOpen || _menuAnchor!=LineButton)return;
+                context.Title=title;
+            }
+            if(context.Title!=null)BtChoiceButton(context.Title,verified,()=>
             {
                 _directRouteMenu=CaptureRouteMenu();
-                _btRoutes=new(title,card);
                 RenderBtLines();
             },slot);
         }
@@ -164,7 +156,7 @@ public partial class PlayerPane
         Caption(MainWindow.BtNotice);
         Caption(timeline+" 只取正片并检查分片，退出时清理临时文件。");
         Option("确认切换",start);
-        Option(_source?.TorrentInput==null?"返回 BT 片源":"返回画质与线路",BackFromBtConfirmation,keepOpen:true);
+        Option(_showingBt && _source?.TorrentInput==null?"返回 BT 片源":"返回画质与线路",BackFromBtConfirmation,keepOpen:true);
         FocusMenuOption();
     }
 
@@ -173,13 +165,41 @@ public partial class PlayerPane
         void Switch()
         {
             RememberDirect(context);
-            if(context.PreviousDirect is {} prior)
-                _owner.SwitchToVerified(context,edition,prior.Position,prior.Duration);
+            double position=_finished || !SameEdition(edition.Route)?0:_scrub.Pending?.Target??_resume;
+            _owner.SwitchToVerified(context,edition,position,_state.Duration);
         }
         if(P.DirectVerifiedBt){Sheet.IsOpen=false;Switch();return;}
         var route=edition.Route;
         ConfirmBtRoute(context.Card!.Title,Display.Join("已核验 BT",route.Quality,edition.Listing.Provider),
             SameEdition(route)?"同版可继续当前进度。":"片长不同，将从头播放。",Switch);
+    }
+
+    private int AddBtRows(BtRouteContext context,MovieSource source,IEnumerable<MovieSource> verified,
+        Panel panel,HashSet<string> shown)
+    {
+        int added=0;
+        foreach(var row in context.Choices(source,verified))
+        {
+            if(!shown.Add(row.Key))continue;
+            if(panel.Children.Count==0)Caption(context.Title==null && context.Card==null
+                ?"同次查询结果，请核对片名和年份":"BT 片源",panel);
+            ++added;
+            if(row.Edition is {} edition)
+            {
+                var route=edition.Route;
+                Option(Display.Join(route.Quality,row.Provider,"已核验"),
+                    ()=>PickVerified(context,edition),detail:Display.Join($"{route.Width} × {route.Height}",
+                        Display.Runtime(route.DurationSeconds),SameEdition(route)?"可继续播放":"从头播放"),
+                    keepOpen:true,parent:panel);
+            }
+            else if(row.Option is {} option)
+                BtOptionButton(option,()=>ConfirmBtRoute(option.Name,option.Description,"新版本将从头播放。",()=>
+                {
+                    RememberDirect(context);
+                    _owner.StartBt(option,context,row.Listing,replace:true);
+                }),panel);
+        }
+        return added;
     }
 
     private async void RenderBtLines(bool refresh=false)
@@ -206,48 +226,28 @@ public partial class PlayerPane
         else Caption(Display.Join(_failed?"未能播放":"当前线路",source.KnownSize?source.Quality:null,source.Label));
         var direct=new StackPanel();
         var peers=new StackPanel();
-        SheetList.Children.Add(direct);
         SheetList.Children.Add(peers);
+        SheetList.Children.Add(direct);
         HashSet<string> shown=[];
         int count=0,failed=0;
-        if(fromDirect && context.Card is {} card)
+        void AppendOptions()
         {
-            foreach(var route in _desk.Bt.For(card,DateTimeOffset.UtcNow).OrderByDescending(s=>s.Rank))
-            {
-                if(route.BtEdition is not {} edition || !shown.Add(edition.Measurement.Fingerprint))continue;
-                ++count;
-                Option(Display.Join("已核验 BT",route.Quality,edition.Listing.Provider),
-                    ()=>PickVerified(context,edition),detail:Display.Join($"{route.Width} × {route.Height}",
-                        Display.Runtime(route.DurationSeconds),SameEdition(route)?"可继续播放":"从头播放"),
-                    keepOpen:true,parent:direct);
-            }
+            var verified=context.Card is {} card?_desk.Bt.For(card,DateTimeOffset.UtcNow):[];
+            count+=AddBtRows(context,source,verified,peers,shown);
         }
         if(!fromDirect && !_playing && context.Card is {} original && context.PreviousDirect is {} previous)
         {
             shown.Add(previous.Source.Url);
             ++count;
-            Option("返回原直连",()=>_owner.SwitchToDirect(original,previous.Source,previous.Position,previous.Duration),
+            Option("返回原直连",()=>_owner.SwitchToDirect(context,original,previous.Source,previous.Position,previous.Duration),
                 detail:Display.Join(previous.Source.Label,Display.Time(previous.Position)),parent:direct);
         }
 
-        void AppendOptions()
-        {
-            foreach(var (option,listing) in BtRouteMatch.Alternatives(source,context.Rows))
-            {
-                if(BtRouteMatch.Fingerprint(option.Magnet) is not {} key || !shown.Add(key))continue;
-                ++count;
-                if(peers.Children.Count==0)Caption(title==null?"同次查询结果，请核对片名和年份":"其他 BT 版本，画质由站点标注",peers);
-                BtOptionButton(option,()=>ConfirmBtRoute(option.Name,option.Description,"新版本将从头播放。",()=>
-                {
-                    RememberDirect(context);
-                    _owner.StartBt(option,context,listing,replace:true);
-                }),peers);
-            }
-        }
         void AppendDirect(Film film)
         {
-            foreach(var route in _desk.Sources(film).Where(s=>s.TorrentInput==null && s.BtEdition==null &&
-                Catalog.SameCut(film.DurationSeconds,s.DurationSeconds)))
+            if(!film.Indexed && context.Card is {} current && current.Identity==film.Identity)
+                context.Card=QualityPolicy.MergeDuringPlayback(film,_desk.Grades.Current(current));
+            foreach(var route in _desk.Sources(film).Where(s=>s.TorrentInput==null && s.BtEdition==null))
             {
                 if(!shown.Add(route.Url))continue;
                 if(direct.Children.Count==0)Caption("片库直连",direct);
@@ -256,7 +256,8 @@ public partial class PlayerPane
                 Option(Display.Join(size,route.Label),()=>
                 {
                     double pos=_finished || !SameEdition(route)?0:_scrub.Pending?.Target??_resume;
-                    _owner.SwitchToDirect(film,route,pos,_state.Duration);
+                    var available=context.Card is {} all && all.Identity==film.Identity?all:film;
+                    _owner.SwitchToDirect(context,available,route,pos,_state.Duration);
                 },detail:Display.Join(route.Format,Display.Runtime(route.DurationSeconds),
                     !SameEdition(route)?"从头播放":null),parent:direct);
             }
@@ -269,17 +270,18 @@ public partial class PlayerPane
         if(!fromDirect)Option("打开其他磁力、种子或视频链接",_owner.OtherBtInput,parent:actions);
         try
         {
-            if(refresh)context.Rows.RemoveAll(row=>row.Listing!=null);
+            if(refresh)context.BeginRefresh();
             AppendOptions();
             if(title!=null || !fromDirect && context.Card!=null)
             {
-                var listings=title?.Listings.Where(l=>refresh || !context.Rows.Any(r=>r.Listing==l)).ToArray()??[];
+                var listings=title?.Listings.Where(l=>refresh || !context.HasResults(l)).ToArray()??[];
                 var directory=new BtDirectory(_desk.Http);
                 async Task LoadDirectory(BtListing listing)
                 {
                     try
                     {
-                        var options=await directory.ResolveAsync(listing.Url,listing,ct);
+                        var options=refresh?await directory.ResolveAsync(listing.Url,listing,ct):
+                            await directory.BrowseVersionsAsync(listing,ct);
                         if(!Current())return;
                         context.Remember(options,listing);
                         AppendOptions();
@@ -296,10 +298,11 @@ public partial class PlayerPane
                             var match=await Task.Run(()=>BtRouteMatch.LibraryCard(title,films),ct);
                             if(!Current())return;
                             context.Card=match;
+                            AppendOptions();
                         }
                         if(context.Card is not {} card)return;
                         AppendDirect(_desk.Grades.Resolve(card));
-                        if(_desk.ActiveRules.Length==0 || (!refresh && direct.Children.Count>0))return;
+                        if(_desk.ActiveRules.Length==0)return;
                         await foreach(var film in _desk.Finder.ResolveAsync(card with {Indexed=true},_desk.ActiveRules,ct))
                         {
                             if(!Current())return;

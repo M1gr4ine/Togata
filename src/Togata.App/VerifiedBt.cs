@@ -138,7 +138,7 @@ public partial class MainWindow
 
     internal const string BtNotice="连接公开 P2P 网络和公共 Tracker 后，节点可见你的 IP，也可能上传已收到的分片。请只使用有权分享的内容。";
 
-    private bool TryVerifiedBt(Film movie,MovieSource? selected,QualityMode? once)
+    private bool TryVerifiedBt(Film movie,MovieSource? selected,QualityMode? once,bool fromStart,double? startAt,double? markDuration)
     {
         if(selected!=null && selected.BtEdition==null || _desk.Bt.Records.Count==0)return false;
         var grade=once??P.Quality;
@@ -161,7 +161,7 @@ public partial class MainWindow
             var session=edition.PlaybackSession(movie);
             _btViewing=null;
             var title=BtTitles.FirstOrDefault(t=>t.Listings.Contains(edition.Listing));
-            Play(session,session.Sources[0],btRoutes:new(title,movie));
+            Play(session,session.Sources[0],fromStart,startAt:startAt,markDuration:markDuration,btRoutes:new(title,movie));
         }
         if(P.DirectVerifiedBt){Start(false);return true;}
         AbortMatch();
@@ -170,10 +170,10 @@ public partial class MainWindow
         DrawerBody.Children.Add(Paragraph(Display.Join(edition.Listing.Provider,
             $"{chosen.Width} × {chosen.Height}",Display.Runtime(chosen.DurationSeconds))));
         DrawerBody.Children.Add(Paragraph(BtNotice));
-        DrawerBody.Children.Add(Paragraph("退出时清理临时视频，不写播放历史。允许直接播放后，点击已核验的 BT 版本就会联网。可在「片库 → 核验 BT 片源」关闭。"));
+        DrawerBody.Children.Add(Paragraph("退出时清理临时视频。开启「记住观看进度」后可续播。允许直接播放后，点击已核验的 BT 版本就会联网。可在「片库 → 核验 BT 片源」关闭。"));
         DrawerBody.Children.Add(ActionButton("仅这一次",()=>Start(false),"Strong"));
         DrawerBody.Children.Add(ActionButton("允许已核验的 BT 版本直接播放",()=>Start(true),"Secondary"));
-        DrawerBody.Children.Add(ActionButton("返回影片详情",()=>Details(movie,noMatch:true),"Link"));
+        DrawerBody.Children.Add(ActionButton("返回影片详情",()=>ReturnToDrawer(()=>Details(movie,noMatch:true)),"Link"));
         return true;
     }
 }

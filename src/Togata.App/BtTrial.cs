@@ -38,7 +38,7 @@ public partial class MainWindow
         ShowDrawer("BT 试播  ·  "+BtListing.Label(target.Quality));
         var status=Paragraph("正在查找《"+film.Title+"》的同版片源…");
         DrawerBody.Children.Add(status);
-        DrawerBody.Children.Add(ActionButton("返回详情",()=>Details(film,noMatch:true),"Link"));
+        DrawerBody.Children.Add(ActionButton("返回详情",()=>ReturnToDrawer(()=>Details(film,noMatch:true)),"Link"));
         using var work=_btRead=new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct=work.Token;
         try
@@ -48,6 +48,7 @@ public partial class MainWindow
             {
                 BtOption[] options;
                 try {options=await directory.ResolveAsync(listing.Url,listing,ct);}
+                catch(OperationCanceledException) when(!ct.IsCancellationRequested){continue;}
                 catch(Exception e) when(e is InvalidDataException or HttpRequestException){continue;}
                 ct.ThrowIfCancellationRequested();
                 var option=options.Where(o=>o.Quality==target.Quality).OrderByDescending(o=>o.Seeds??0).FirstOrDefault();

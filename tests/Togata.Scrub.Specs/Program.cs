@@ -149,3 +149,21 @@ Check(!bt.ReconcileBt(91.2,false,true,200300) && bt.Pending is {Target:91},
     "a later BT seek cannot reuse an earlier seek sample");
 bt.Reset();
 Check(bt.BtTimeout(400000)==null && bt.Pending==null,"BT close clears pending timeout and sample");
+
+bt.Queue(72,200,0);
+Check(bt.BtWait(95000,0,8)==null && bt.BtTimeout(95000)==null,
+    "waiting for the first frame does not spend the BT seek deadline");
+bt.Take(200,95000);
+Check(bt.BtWait(95349,0,2)==null && bt.BtWait(97000,0,1)=="定位 · 等待节点 2 秒" &&
+    bt.BtWait(98500,3,1)=="定位 · 等待分片 3 秒" && bt.BtWait(99000,3,0)=="定位 · 等待画面 4 秒" &&
+    bt.BtWait(100000,0,0)=="定位 · 等待画面 5 秒",
+    "seek clock uses the dispatch time and does not imply a peer problem without a pending read");
+Check(bt.BtWait(184999,null,0)=="定位 · 等待画面 89 秒" && bt.BtTimeout(185000) is {Target:72},
+    "BT progress and retry target survive without any additional decoder samples");
+bt.Begin();
+Check(bt.BtWait(185010,0,6)==null && bt.BtTimeout(185010)==null,"new drag suppresses stale wait and timeout");
+bt.Release(90,200,185100);
+bt.Take(200,185110);
+Check(bt.BtWait(186110,1,7)=="定位 · 等待分片 1 秒" && bt.BtTimeout(186110)==null &&
+    bt.Complete(90,1010,186130) && bt.BtWait(186140,1,7)==null,
+    "last release restarts the clock and a matching restart clears the wait even when paused");

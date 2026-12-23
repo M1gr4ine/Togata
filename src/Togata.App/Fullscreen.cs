@@ -4,6 +4,12 @@ using System.Windows.Shell;
 
 namespace Togata.App;
 
+// Device pixels relative to the top-level client, shared by both viewing modes.
+internal readonly record struct VideoFrame(int X,int Y,int Width,int Height)
+{
+    internal VideoFrame Inside(int left,int top)=>this with { X=X-left,Y=Y-top };
+}
+
 public partial class MainWindow
 {
     // Native placement uses workspace coordinates. Round-trip it unchanged, including
@@ -19,11 +25,59 @@ public partial class MainWindow
         public PixelRect Normal;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PixelPoint { public int X,Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MinMaxInfo { public PixelPoint Reserved,MaxSize,MaxPosition,MinTrack,MaxTrack; }
+
     private Placement _beforeFull;
     private Thickness _normalBorder;
     private Size _normalMinimum;
     private ResizeMode _normalResize;
     private bool _fitPending;
+
+    private void LimitMaximize(nint hwnd,nint address)
+    {
+        var info=new MonitorInfo { Size=Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(MonitorFromWindow(hwnd,2),ref info)) return;
+        var limits=Marshal.PtrToStructure<MinMaxInfo>(address);
+        var work=info.Work;
+        // Windows expects the offset within this monitor, not desktop coordinates.
+        limits.MaxPosition=new() { X=work.Left-info.Screen.Left,Y=work.Top-info.Screen.Top };
+        limits.MaxSize=new() { X=work.Right-work.Left,Y=work.Bottom-work.Top };
+        Marshal.StructureToPtr(limits,address,false);
+    }
+
+    private void SyncWorkArea(nint hwnd)
+    {
+        if (WindowState==WindowState.Minimized) return;
+        var origin=new PixelPoint();
+        var info=new MonitorInfo { Size=Marshal.SizeOf<MonitorInfo>() };
+        if ((!_full && WindowState!=WindowState.Maximized) ||
+            !GetMonitorInfo(MonitorFromWindow(hwnd,2),ref info) ||
+            !GetClientRect(hwnd,out var client) || !ClientToScreen(hwnd,ref origin))
+        {
+            Root.Margin=new(0);
+            Player.SetVideoFrame(null);
+            return;
+        }
+
+        // WindowChrome can extend the client past the work area. Only inset
+        // actual overflow, so an already-correct maximize pays no second border.
+        var work=info.Work;
+        int x=work.Left-origin.X, y=work.Top-origin.Y;
+        int width=work.Right-work.Left, height=work.Bottom-work.Top;
+        var dpi=VisualTreeHelper.GetDpi(this);
+        Root.Margin=_full ? new(0) : new Thickness(
+            Math.Max(0,x)/dpi.DpiScaleX,Math.Max(0,y)/dpi.DpiScaleY,
+            Math.Max(0,client.Right-x-width)/dpi.DpiScaleX,Math.Max(0,client.Bottom-y-height)/dpi.DpiScaleY);
+        // Only the controls fit the work area. Give mpv the same full monitor
+        // in both modes, including pixels clipped by the taskbar or controls.
+        // A left/top taskbar puts the canvas origin outside the maximized client.
+        var screen=info.Screen;
+        Player.SetVideoFrame(new VideoFrame(screen.Left-origin.X,screen.Top-origin.Y,
+            screen.Right-screen.Left,screen.Bottom-screen.Top));
+    }
 
     private bool FitMonitor(nint hwnd,nint monitor)
     {
@@ -34,6 +88,14 @@ public partial class MainWindow
         App.Log($"fullscreen screen={area.Left},{area.Top}..{area.Right},{area.Bottom}");
         return SetWindowPos(hwnd,0,area.Left,area.Top,area.Right-area.Left,area.Bottom-area.Top,
             keepZOrder|noActivate|frameChanged);
+    }
+
+    // Both the player and the menu Popup can receive the first keydown.
+    internal void EscapePlayer(bool repeat)
+    {
+        if (repeat) return;
+        if (Player.MenuOpen) Player.DismissPlayerMenu(_full);
+        if (_full) Fullscreen(false);
     }
 
     internal void Fullscreen(bool full)
@@ -49,12 +111,12 @@ public partial class MainWindow
             _normalMinimum=new Size(MinWidth,MinHeight);
             _normalResize=ResizeMode;
             _normalBorder=chrome.ResizeBorderThickness;
+            _full=true;
             WindowState=WindowState.Normal;
             MinWidth=MinHeight=0;
             ResizeMode=ResizeMode.NoResize;
             chrome.ResizeBorderThickness=new(0);
             Root.Margin=new(0);
-            _full=true;
             if (!FitMonitor(hwnd,monitor))
             {
                 Fullscreen(false);
@@ -62,6 +124,7 @@ public partial class MainWindow
                 return;
             }
             MarkFullscreen(hwnd,true);
+            SyncWorkArea(hwnd);
         }
         else
         {
@@ -79,8 +142,13 @@ public partial class MainWindow
 
     private nint FullscreenDisplayChanged(nint hwnd,int message,nint w,nint l,ref bool handled)
     {
-        const int displayChanged=0x007E, dpiChanged=0x02E0;
-        if (_full && message is displayChanged or dpiChanged) QueueFullscreenFit();
+        const int getMinMaxInfo=0x0024, positionChanged=0x0047, settingsChanged=0x001A,
+            displayChanged=0x007E, dpiChanged=0x02E0;
+        if (!_full && message==getMinMaxInfo && l!=0)
+            LimitMaximize(hwnd,l); // leave WPF's min/max tracking constraints intact
+        if ((_full || WindowState==WindowState.Maximized) &&
+            (message is displayChanged or dpiChanged or settingsChanged || (!_full && message==positionChanged)))
+            QueueFullscreenFit();
         return 0;
     }
 
@@ -91,14 +159,19 @@ public partial class MainWindow
         // Apply after WPF has consumed the suggested DPI/restore rectangle.
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>
         {
-            if (_full && !_leaving && WindowState!=WindowState.Minimized)
+            try
             {
+                if (_leaving || WindowState==WindowState.Minimized) return;
                 var hwnd=new WindowInteropHelper(this).Handle;
-                WindowState=WindowState.Normal;
-                if (FitMonitor(hwnd,MonitorFromWindow(hwnd,2))) MarkFullscreen(hwnd,true);
-                else Fullscreen(false);
+                if (_full)
+                {
+                    WindowState=WindowState.Normal;
+                    if (!FitMonitor(hwnd,MonitorFromWindow(hwnd,2))) { Fullscreen(false); return; }
+                    MarkFullscreen(hwnd,true);
+                }
+                SyncWorkArea(hwnd);
             }
-            _fitPending=false;
+            finally { _fitPending=false; }
         }));
     }
 }

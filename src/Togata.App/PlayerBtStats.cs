@@ -61,6 +61,9 @@ public partial class PlayerPane
         return _torrent.Length/state.Duration*state.Speed/1000000d;
     }
 
+    private string? BtSeekStatus() => _scrub.Pending==null ? null :
+        _scrub.BtWait(SeekNow,_torrent?.ConnectedPeers,_torrent?.PieceWaitSeconds??0);
+
     private void ShowBtStats(PlayerState state)
     {
         if(_torrent==null)return;
@@ -72,7 +75,16 @@ public partial class PlayerPane
         Stat("中途缓冲",$"{_btInterruptions} 次 · 共 {total/1000d:0.0} 秒");
         bool waiting=state.IsBuffering && !state.IsPaused && !_pauseRequested && !_scrub.HoldsPosition;
         double pieceWait=_torrent.PieceWaitSeconds;
-        string note=!waiting ? "缓存充足时可能暂时停止接收" :
+        if(_scrub.Pending is { } request && !_scrub.Dragging)
+        {
+            // The decoder's last reserve can belong to the previous position.
+            Stat("缓冲","目标位置尚未确认");
+            Stat("缓冲说明",$"{BtSeekStatus()??"定位中"} · 目标 {Display.Time(request.Target)}");
+            return;
+        }
+        string note=_scrub.Dragging ? "正在选择播放位置" :
+            state.IsPaused || _pauseRequested ? "已暂停" :
+            !waiting ? "当前未在缓冲" :
             _torrent.ConnectedPeers==0 ? "等待节点连接，可在「画质」换源" :
             pieceWait>=1 ? $"等待 {_torrent.PieceBytes/1048576d:0.##} MiB 分片，已等 {pieceWait:0} 秒" :
             _btReceiveRate is double current && needed is double target && current<target*.8

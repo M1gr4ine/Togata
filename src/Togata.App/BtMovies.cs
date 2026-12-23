@@ -88,7 +88,6 @@ public partial class MainWindow
             BtWorkspace.Content=active;
         }
         else if(selectedGrade!=null)active.SetFilters(active.Filter with {Quality=selectedGrade});
-        else BuildBtFilters(active);
         SetQuery(active.Filter.Query);
         UpdateSearchScope();
     }
@@ -107,7 +106,7 @@ public partial class MainWindow
         BtVersions(null,filter,feature?.OriginalTitle??title,feature?.Year??year);
     }
 
-    private async void BtVersions(BtTitle? film,BtBrowseFilter filter,string? term=null,int year=0,string? page=null)
+    private async void BtVersions(BtTitle? film,BtBrowseFilter filter,string? term=null,int year=0,string? page=null,bool fromStart=false,BtRouteContext? original=null)
     {
         if(_leaving || BtWorkspace.Content is not BtBrowser browser)return;
         var body=browser.ShowVersions(film?.Title??term??"BT 版本");
@@ -136,8 +135,9 @@ public partial class MainWindow
                 {
                     var label=Display.Join(option.Quality==""?null:"标称 "+BtListing.Label(option.Quality),
                         option.Provider,option.Size,option.Seeds is {} n?$"做种 {n}":null);
-                    result.Children.Add(BtRow(label,option.Name,()=>BtConfirm(option,context,
-                        ()=>browser.Back(),listing,browser)));
+                    var known=original?.KnownListing(option);
+                    result.Children.Add(BtRow(label,option.Name,()=>BtConfirm(option,known!=null?original!:context,
+                        ()=>browser.Back(),known??listing,browser,fromStart)));
                 }
                 if(result.Children.Count==0)result.Children.Add(Paragraph(name+" 暂无其他匹配的高清版本。"));
             }
@@ -161,14 +161,25 @@ public partial class MainWindow
         else if(film!=null)
         {
             foreach(var item in film.Listings.Where(l=>filter.Includes(film,l)))
-                lookups.Add(Lookup(item.Provider,()=>directory.ResolveAsync(item.Url,item,token),item));
-            body.Children.Add(ActionButton("搜索更多版本",()=>BtVersions(film,filter,film.OriginalTitle,film.Year),"Secondary"));
+                lookups.Add(Lookup(item.Provider,()=>directory.BrowseVersionsAsync(item,token),item));
+            body.Children.Add(ActionButton("搜索更多版本",()=>BtVersions(film,filter,film.OriginalTitle,film.Year,fromStart:fromStart,original:context),"Secondary"));
         }
         await Task.WhenAll(lookups);
         if(_btRead==reading)_btRead=null;
     }
 
-    private void OpenBt(string input)
+    private void OpenSavedBt(Film movie,bool fromStart)
+    {
+        if(BtWatchlist.IsLocalFile(movie)){PickTorrent(fromStart);return;}
+        if(BtWatchlist.Magnet(movie) is {} magnet){OpenBt(magnet,fromStart);return;}
+        string query=movie.Title+" "+movie.Year;
+        BtLibrary(query);
+        var title=BtTitles.FirstOrDefault(t=>t.Year==movie.Year &&
+            t.Listings.Any(l=>"bt-film:"+Links.Hash(l.Url)==movie.Id));
+        if(title!=null)BtVersions(title,new(),fromStart:fromStart);
+    }
+
+    private void OpenBt(string input,bool fromStart=false)
     {
         if(InPlayer)LeaveMovie();
         AbortMatch();
@@ -176,29 +187,29 @@ public partial class MainWindow
         {
             if(BtWorkspace.Visibility!=Visibility.Visible || BtWorkspace.Content==null)BtLibrary();
             else if(Shade.Visibility==Visibility.Visible)HideDrawer();
-            BtVersions(null,new(),page:input);
+            BtVersions(null,new(),page:input,fromStart:fromStart);
             return;
         }
         if(input.StartsWith("magnet:",StringComparison.OrdinalIgnoreCase))
         {
             if(BtDirectory.HashMagnet(input) is not {} magnet)
             {Toast("磁力链接缺少有效的 BTIH 标识。请换一个版本或打开 .torrent 文件。");return;}
-            BtConfirm(new BtOption("磁力链接  ·  "+magnet[^8..],"BT","",input),new(null),OpenPanel);
+            BtConfirm(new BtOption("磁力链接  ·  "+magnet[^8..],"BT","",input),new(null),OpenPanel,fromStart:fromStart);
             return;
         }
         if(!Path.IsPathFullyQualified(input) || input.Length<4 || !char.IsAsciiLetter(input[0]) ||
             input[1]!=':' || input.AsSpan(2).Contains(':') || !input.EndsWith(".torrent",StringComparison.OrdinalIgnoreCase) ||
             !File.Exists(input)){Toast("请选择本机磁盘上的 .torrent 文件");return;}
-        BtConfirm(new BtOption(Path.GetFileNameWithoutExtension(input),"本机种子","",input),new(null),OpenPanel);
+        BtConfirm(new BtOption(Path.GetFileNameWithoutExtension(input),"本机种子","",input),new(null),OpenPanel,fromStart:fromStart);
     }
 
-    private void PickTorrent()
+    private void PickTorrent(bool fromStart=false)
     {
         var picker=new OpenFileDialog{Title="打开 BT 种子",Filter="BT 种子|*.torrent",Multiselect=false};
-        if(picker.ShowDialog(this)==true)OpenBt(picker.FileName);
+        if(picker.ShowDialog(this)==true)OpenBt(picker.FileName,fromStart);
     }
 
-    private void BtConfirm(BtOption option,BtRouteContext context,Action back,BtListing? listing=null,BtBrowser? browser=null)
+    private void BtConfirm(BtOption option,BtRouteContext context,Action back,BtListing? listing=null,BtBrowser? browser=null,bool fromStart=false)
     {
         if(browser==null)ShowDrawer("BT 播放");
         var body=browser?.ShowConfirmation()??DrawerBody;
@@ -207,14 +218,14 @@ public partial class MainWindow
         if(film!=null)body.Children.Add(Paragraph(option.Name));
         body.Children.Add(Paragraph(option.Description));
         body.Children.Add(Paragraph("点「开始 BT 播放」后会连接公开 P2P 网络，目录资源还会使用公共 Tracker。其他节点可见你的 IP，播放时可能上传已收到的分片。只播放有权分享的内容。"));
-        body.Children.Add(Paragraph("只选正片，跳过样片和附件。安全检查通过后才会缓存和播放视频分片。临时文件可能占用整片大小的磁盘空间，退出播放时清理。本次不会写入想看或播放历史。"));
+        body.Children.Add(Paragraph("只选正片，跳过样片和附件。安全检查通过后才会缓存和播放视频分片。临时文件可能占用整片大小的磁盘空间，退出播放时清理。开启「记住观看进度」后可续播。点右上角的「想看」才会收藏。"));
         var actions=new WrapPanel();
-        actions.Children.Add(ActionButton("开始 BT 播放",()=>StartBt(option,context,listing),"Strong"));
-        if(browser==null)actions.Children.Add(ActionButton("返回",back,"Link"));
+        actions.Children.Add(ActionButton("开始 BT 播放",()=>StartBt(option,context,listing,fromStart:fromStart),"Strong"));
+        if(browser==null)actions.Children.Add(ActionButton("返回",()=>ReturnToDrawer(back),"Link"));
         body.Children.Add(actions);
     }
 
-    internal void StartBt(BtOption option,BtRouteContext context,BtListing? listing,bool replace=false)
+    internal void StartBt(BtOption option,BtRouteContext context,BtListing? listing,bool replace=false,bool fromStart=false)
     {
         if(_leaving || InPlayer!=replace || App.BackgroundCheck)return;
         var film=context.Title;
@@ -224,7 +235,8 @@ public partial class MainWindow
         var source=new MovieSource {Url=id,Label=option.Description,TorrentInput=input,TorrentOption=option.Provider is "Rutor" or "NNM-Club" or "YTS"?option:null};
         var movie=new Film {Title=film?.Title??Display.Limit(option.Name,120),Id=id,OriginalTitle=film?.OriginalTitle??"",
             Year=film?.Year??0,Origin=Origin.Personal,Sources=[source]};
+        if(source.TorrentOption!=null)context.Retain(option,listing);
         _btViewing=listing==null?null:(id,listing,option);
-        Play(movie,source,btRoutes:context);
+        Play(movie,source,fromStart:fromStart || replace,btRoutes:context);
     }
 }

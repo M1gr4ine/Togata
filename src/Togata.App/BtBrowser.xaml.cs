@@ -27,6 +27,7 @@ public partial class BtBrowser : UserControl
         Action cancelRead,Func<BtTitle,int,Task<BitmapSource?>> poster)
     {
         InitializeComponent();
+        SizeChanged+=(_,_)=>AlignWall();
         _poster=poster;
         _browse=browse;
         _select=select;
@@ -37,7 +38,7 @@ public partial class BtBrowser : UserControl
         SetFilters(initial);
     }
 
-    internal void SetFilters(BtBrowseFilter filter)=>Refresh(filter);
+    internal void SetFilters(BtBrowseFilter filter,Vector step=default)=>Refresh(filter,step:step);
     internal void SearchTerm(string term)
     {
         if(term.Trim()==_filter.Query)return;
@@ -53,7 +54,7 @@ public partial class BtBrowser : UserControl
         return true;
     }
 
-    private async void Refresh(BtBrowseFilter filter,bool typing=false)
+    private async void Refresh(BtBrowseFilter filter,bool typing=false,Vector step=default)
     {
         _search?.Cancel();
         using var work=_search=new CancellationTokenSource();
@@ -70,7 +71,7 @@ public partial class BtBrowser : UserControl
             if(typing)await Task.Delay(200,token);
             var found=await _browse(filter,token);
             if(token.IsCancellationRequested)return;
-            Count.Text=$"{found.Length:N0} 部";
+            Count.Text=$"{found.Length:N0} 部电影";
             Empty.Text=found.Length>0?"":
                 BtDirectory.LooksLikeInput(filter.Query)?"按回车解析链接":
                 filter!=new BtBrowseFilter(filter.Query)?"没有符合筛选条件的电影，可清除筛选或更换范围。":
@@ -80,7 +81,7 @@ public partial class BtBrowser : UserControl
             _selectedIndex=-1;
             Gallery.ItemsSource=null;
             ArrangePosters(0);
-            if(animateResults)BrowseMotion.Reveal(Gallery,dy:8,milliseconds:190);
+            if(animateResults)BrowseMotion.FollowTab(Gallery,step);
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){}
         catch(Exception error)
@@ -100,6 +101,8 @@ public partial class BtBrowser : UserControl
                 Gallery.IsEnabled=true;
                 if(!token.IsCancellationRequested)
                 {
+                    LoadingPosters.Visibility=Visibility.Collapsed;
+                    LoadingPosters.ItemsSource=null;
                     QueuePosters();
                     if(_submitPending)SubmitCurrent();
                 }
@@ -107,9 +110,20 @@ public partial class BtBrowser : UserControl
         }
     }
 
+    private void AlignWall()
+    {
+        // Match the ordinary library's responsive page gutter. The extra
+        // 16 DIP on the right is the last card's trailing spacing.
+        double bodyWidth=ActualWidth;
+        double gutter=bodyWidth>=1210?36:28;
+        var margin=new Thickness(gutter,0,gutter-16,20);
+        if(Shell.Margin!=margin)Shell.Margin=margin;
+    }
+
     private void ResizePosters(object sender,SizeChangedEventArgs e)
     {
-        if(e.WidthChanged)ArrangePosters(Anchor(e.PreviousSize.Height));
+        if(e.WidthChanged || LoadingPosters.Visibility==Visibility.Visible)
+            ArrangePosters(Anchor(e.PreviousSize.Height));
     }
 
     private static IEnumerable<T> Parts<T>(DependencyObject root) where T:DependencyObject
@@ -142,11 +156,23 @@ public partial class BtBrowser : UserControl
 
     private void ArrangePosters(int anchor)
     {
-        double width=Gallery.ActualWidth-SystemParameters.VerticalScrollBarWidth;
-        if(width<1 || _items.Length==0)return;
-        int columns=Math.Clamp((int)(width/174),2,10);
-        double card=Math.Floor(width/columns);
-        double cover=Math.Round((card-14)*1.44);
+        double width=Gallery.ActualWidth;
+        if(width<1 || _items.Length==0 && LoadingPosters.Visibility!=Visibility.Visible)return;
+        int columns=Math.Clamp((int)(width/190),Side.Visibility==Visibility.Visible?2:4,10);
+        double scale=VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double card=Math.Floor((width*scale-1)/columns)/scale;
+        double cover=FilmTile.ArtHeight(card,false);
+        if(_items.Length==0)
+        {
+            // Match the cover and caption space of just the first viewport.
+            var tile=new {Columns=columns,CoverHeight=cover,RowHeight=cover+73};
+            int rows=(int)Math.Ceiling(Gallery.ActualHeight/tile.RowHeight);
+            LoadingPosters.Width=card*columns;
+            LoadingPosters.Height=tile.RowHeight*rows;
+            LoadingPosters.DataContext=tile;
+            LoadingPosters.ItemsSource=Enumerable.Repeat(tile,columns*rows);
+            return;
+        }
         if(_posterWidth!=card)
         {
             _posterWidth=card;
