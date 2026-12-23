@@ -1,6 +1,14 @@
 namespace Togata.Playback;
 
-public sealed record MediaTrack(int Id, string Type, string Title, string Language, bool IsSelected, bool IsExternal);
+public sealed record MediaTrack(int Id, string Type, string Title, string Language, bool IsSelected, bool IsExternal)
+{
+    public string Codec { get; init; }="";
+    public bool EmbeddedText=>Type=="sub" && !IsExternal && Codec is
+        "subrip" or "srt" or "ass" or "ssa" or "webvtt" or "mov_text" or "text" or "ttml" or
+        "eia_608" or "eia_708" or "microdvd" or "mpl2" or "sami" or "subviewer" or "subviewer1";
+}
+
+public sealed record EmbeddedCaption(int Start,int End,string Text);
 
 /// <summary>Elapsed times from entering loadfile to receiving mpv events, not a presentation timestamp.</summary>
 public sealed record PlaybackStart(string Source, double FileLoadedMs, double RestartMs);
@@ -24,7 +32,6 @@ public sealed record PlayerState
     public double Fps { get; init; }
     public bool IsPaused { get; init; }
     public bool IsMuted { get; init; }
-    public bool HasComments { get; init; }
     public bool IsLoading { get; init; }
     public bool IsBuffering { get; init; }
     public bool IsPlaying { get; init; }

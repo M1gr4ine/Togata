@@ -5,6 +5,7 @@ using Togata.Streaming;
 using static Togata.Playback.MpvNative;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Togata.Online")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Togata.Speech.Specs")]
 
 namespace Togata.Playback;
 
@@ -13,7 +14,7 @@ namespace Togata.Playback;
 /// on a background thread. Post callbacks to the UI without blocking this thread.
 /// Keep the parent HWND alive through disposal.
 /// </summary>
-public sealed class MpvPlayer : IDisposable, IAsyncDisposable
+public sealed partial class MpvPlayer : IDisposable, IAsyncDisposable
 {
     private readonly nint _handle;
     private readonly Thread _thread;
@@ -38,7 +39,6 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     private Action? _interruptOnSeek;
     private bool _networkFile;
     private long _lastSeekRestart;
-    private int _commentTrack;
 
     public PlayerState State => _state;
     public string Version { get; }
@@ -123,8 +123,9 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
         Queue(() =>
         {
             Set("pause", paused?"yes":"no");
-            if (_commentTrack!=0) Set("secondary-sid","no");
-            _commentTrack=0;
+            ClearEmbeddedTranslation();
+            ClearScheduledSpeech();
+            _translatedTrack=0;
             Set("sid","auto");
             if(input!=null)_torrentInput??=new MpvTorrentInput(_handle);
             _torrentInput?.Select(input);
@@ -156,102 +157,47 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
     public void SetMuted(bool muted) => Queue(() => Set("mute", muted ? "yes" : "no"));
     public void SetSpeed(double speed) => SetNumber("speed", Math.Clamp(speed, 0.25, 4));
     public void SelectAudio(int id) => SetNumber("aid", id);
-    // This overlay is independent of primary subtitles and the secondary comment track.
+    // This overlay is independent of primary subtitles.
     internal volatile int SpeechOverlayCount;
-    public void ShowSpeech(string? text)
+    public void ShowSpeech(string? text)=>Queue(()=>DrawSpeech(text),key:"speech-osd");
+
+    private void DrawSpeech(string? text)
     {
-        string safe=string.IsNullOrWhiteSpace(text)?"":new string(text.Take(160)
+        if(DrawCaptionOverlay("73",text,160))SpeechOverlayCount++;
+    }
+
+    private bool DrawCaptionOverlay(string id,string? text,int limit)
+    {
+        string safe=string.IsNullOrWhiteSpace(text)?"":new string(text.Take(limit)
             .Select(c=>c switch {'\\'=>'＼','{'=>'｛','}'=>'｝',_=>char.IsControl(c)?' ':c}).ToArray()).Trim();
         var data=safe.Length==0?"":@"{\an2\pos(640,639)\q0\fnMicrosoft YaHei\fs34\b1\bord2\shad1\1c&HFFFFFF&\3c&H000000&}"+safe;
-        Queue(()=>
-        {
-            try {Command(_handle,"osd-overlay","73",data.Length==0?"none":"ass-events",data,"1280","720","10"); SpeechOverlayCount++;}
-            catch(InvalidOperationException){ /* unavailable OSD must not stop playback */ }
-        },key:"speech-osd");
+        try {Command(_handle,"osd-overlay",id,data.Length==0?"none":"ass-events",data,"1280","720","10");return true;}
+        catch(InvalidOperationException){return false;}
     }
 
-    public void SelectSubtitle(int id) => Queue(() => Set("sid", id == 0 ? "no" : Number(id)));
-
-    // mpv/libass renders timed events in the video texture. Seeking, changing speed,
-    // resizing and pausing therefore require no UI timer or per-frame copies.
-    public void SetTimedComments(string? script, double delaySeconds=0) =>
-        _=InstallTimedCommentsAsync(script,delaySeconds);
-
-    // Acknowledgement belongs to this specific command, so a previous active
-    // track cannot be mistaken for a newly requested version or density.
-    public Task<bool> InstallTimedCommentsAsync(string? script,double delaySeconds=0,CancellationToken token=default)
+    public void SelectSubtitle(int id) => Queue(() =>
     {
-        if(script!=null && (!script.StartsWith("[Script Info]",StringComparison.Ordinal)
-            || script.Length>3_001_024 || script.Contains('\0')))
-            throw new ArgumentException("无效的弹幕轨道。",nameof(script));
-        if (token.IsCancellationRequested) return Task.FromCanceled<bool>(token);
-        var installed=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int generation=Volatile.Read(ref _generation);
-        Queue(()=>
-        {
-            if (token.IsCancellationRequested || generation!=Volatile.Read(ref _generation) || !Current || !_loadedMs.HasValue)
-            {
-                installed.TrySetResult(false);
-                return;
-            }
-            try
-            {
-                ApplyTimedComments(script,delaySeconds);
-                installed.TrySetResult(script==null ? _commentTrack==0 :
-                    _commentTrack>0 && Text("secondary-sid")==Number(_commentTrack));
-            }
-            catch (Exception)
-            {
-                // Optional, untrusted text must never fail the video route.
-                installed.TrySetResult(false);
-            }
-        });
-        return installed.Task.WaitAsync(token);
-    }
+        if(id!=_embeddedTrack)ClearEmbeddedTranslation();
+        Set("sid",id==0?"no":Number(id));
+    });
 
-    private void ApplyTimedComments(string? script,double delaySeconds)
-    {
-        _metadataDirty=true;
-        if (_commentTrack!=0)
-        {
-            Set("secondary-sid","no");
-            Command(_handle,"sub-remove",Number(_commentTrack));
-            _commentTrack=0;
-        }
-        if (script==null) return;
-        Set("secondary-sub-ass-override","no");
-        Set("secondary-sub-delay",Number(Math.Clamp(delaySeconds,-600,600)));
-        var subs=ReadTracks().Where(t=>t.Type=="sub").ToList();
-        int primary=subs.FirstOrDefault(t=>t.IsSelected)?.Id??0;
-        Command(_handle,"sub-add","memory://"+script,"auto","Togata · 弹幕","und");
-        int id=ReadTracks().FirstOrDefault(t=>t.Type=="sub" && t.IsExternal && !subs.Any(prior=>prior.Id==t.Id))?.Id??0;
-        if(id==0) throw new InvalidOperationException("未能加载弹幕轨道。");
-        _commentTrack=id;
-        try
-        {
-            if(Text("sid")!= (primary==0?"no":Number(primary))) Set("sid",primary==0?"no":Number(primary));
-            Set("secondary-sid",Number(id));
-        }
-        catch
-        {
-            Command(_handle,"sub-remove",Number(id));
-            _commentTrack=0;
-            throw;
-        }
-    }
-
-    public void SetCommentDelay(double seconds) => SetNumber("secondary-sub-delay",Math.Clamp(seconds,-600,600));
     public void SetCaptionDelay(double seconds) => SetNumber("sub-delay",Math.Clamp(seconds,-600,600));
 
     // Rewritten playlist captions and locally translated WebVTT stay in memory.
     // Do not expose a playlist's locations or the cue text as a track title.
     public void AddWebVtt(ReadOnlyMemory<byte> data)
     {
+        string text=WebVttText(data);
+        Queue(()=>Command(_handle,"sub-add","memory://"+text,"select","Togata · 随片字幕","und"));
+    }
+
+    private static string WebVttText(ReadOnlyMemory<byte> data)
+    {
         if (data.Length is <8 or >2*1024*1024 || !data.Span.StartsWith("WEBVTT"u8) || data.Span.Contains((byte)0))
             throw new InvalidDataException("无效的 WebVTT 字幕。");
         string text=new System.Text.UTF8Encoding(false,true).GetString(data.Span);
         if(!text.Contains("-->",StringComparison.Ordinal)) throw new InvalidDataException("空白的字幕轨。");
-        Queue(()=>Command(_handle,"sub-add","memory://"+text,"select","Togata · 随片字幕","und"));
+        return text;
     }
 
     public void AddSubtitle(string path)
@@ -284,6 +230,9 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
 
     public void Stop() => Queue(() =>
     {
+        ClearEmbeddedTranslation();
+        ClearScheduledSpeech();
+        _translatedTrack=0;
         _torrentInput?.Select(null);
         _interruptOnSeek=null;
         _btBuffer=null;
@@ -424,7 +373,7 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
         }
     }
 
-    private bool PollTimeline => _state.IsPlaying || (_btBuffer!=null && _started &&
+    private bool PollTimeline => _state.IsPlaying || ((_speechLookup!=null || _embeddedTrack>0) && _started && _state.IsPaused) || (_btBuffer!=null && _started &&
         (_state.IsBuffering || _state.IsPaused));
 
     private double TimeoutSeconds()
@@ -469,6 +418,9 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
             case EventId.EndFile:
                 var end = Marshal.PtrToStructure<EndFile>(ev.Data);
                 if (_entry == 0 || _entry != end.PlaylistEntryId) break;
+                ClearEmbeddedTranslation();
+                ClearScheduledSpeech();
+                _translatedTrack=0;
                 bool readFailed=_torrentInput?.Failed==true;
                 _torrentInput?.Select(null);
                 _interruptOnSeek=null;
@@ -557,7 +509,7 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
                 IsLoading = _entry != 0 && !_started
             };
         }
-        _nextRefresh = Stopwatch.GetTimestamp() + Stopwatch.Frequency / (state.IsPaused ? 2 : 10);
+        _nextRefresh = Stopwatch.GetTimestamp() + Stopwatch.Frequency / (state.IsPaused ? 2 : _speechLookup!=null || _embeddedTrack>0 ? 30 : 10);
         if (Current && _loadedMs.HasValue)
         {
             state = state with
@@ -583,7 +535,6 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
                     Width = (int)Value("width"),
                     Height = (int)Value("height"),
                     Fps = Value("container-fps"),
-                    HasComments = _commentTrack>0 && Text("secondary-sid")==Number(_commentTrack),
                     Tracks = ReadTracks()
                 };
             }
@@ -595,10 +546,12 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
             if(bt.ResumeSeconds!=prior)SetBtRecovery(Number(bt.ResumeSeconds));
             state=state with {BtResumeSeconds=bt.ResumeSeconds};
         }
+        UpdateScheduledSpeech(state);
+        UpdateEmbeddedTranslation(state);
         Publish(state);
     }
 
-    private IReadOnlyList<MediaTrack> ReadTracks()
+    private IReadOnlyList<MediaTrack> ReadTracks(bool includeTranslation=false)
     {
         int count = Math.Clamp((int)Value("track-list/count"), 0, 512);
         var tracks = new List<MediaTrack>(count);
@@ -607,18 +560,19 @@ public sealed class MpvPlayer : IDisposable, IAsyncDisposable
             string key = $"track-list/{i}/";
             var type=Text(key+"type");
             var id=(int)Value(key+"id");
-            if (_commentTrack>0 && type=="sub" && id==_commentTrack) continue;
+            if (!includeTranslation && _translatedTrack>0 && type=="sub" && id==_translatedTrack) continue;
             var title=Text(key+"title");
+            string codec=type=="sub"?Text(key+"codec"):"";
             if (type=="sub")
             {
-                if ((Flag(key+"hearing-impaired") || Text(key+"codec") is "eia_608" or "eia_708")
+                if ((Flag(key+"hearing-impaired") || codec is "eia_608" or "eia_708")
                     && !System.Text.RegularExpressions.Regex.IsMatch(title,@"(?i)\b(CC|SDH)\b|听障|聽障"))
                     title=(title+" CC").Trim();
                 if (Flag(key+"forced") && !title.Contains("forced",StringComparison.OrdinalIgnoreCase))
                     title=(title+" Forced").Trim();
             }
             tracks.Add(new MediaTrack(id,type,title,
-                Text(key + "lang"), Flag(key + "selected"), Flag(key + "external")));
+                Text(key + "lang"), Flag(key + "selected"), Flag(key + "external")){Codec=codec});
         }
         return tracks.AsReadOnly();
     }

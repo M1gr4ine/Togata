@@ -194,6 +194,11 @@ static async Task Run(string[] args)
     await Until(() => player.State.Tracks.Any(t => t.Type == "sub" && t.IsExternal && t.IsSelected), "subtitles");
     player.SelectSubtitle(0);
     await Until(() => !player.State.Tracks.Any(t => t.Type == "sub" && t.IsSelected), "subtitle off");
+    player.AddWebVtt("WEBVTT\n\n00:00:00.000 --> 00:00:06.900\n测试字幕\n\n"u8.ToArray());
+    await Until(() => player.State.Tracks.Any(t => t.Type == "sub" && t.IsSelected && t.Title.Contains("随片字幕")), "in-memory WebVTT");
+    Require(player.State.Tracks.All(t => !t.Title.Contains("WEBVTT")), "private cue text");
+    try { player.AddWebVtt("<html>"u8.ToArray()); throw new Exception("invalid WebVTT accepted"); }
+    catch (InvalidDataException) { }
     player.TogglePause();
     await Until(() => player.State.IsPlaying, "toggle");
     player.SetSpeed(1);

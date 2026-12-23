@@ -133,6 +133,38 @@ internal static class MpvNative
         finally { mpv_free_node_contents(ref state); }
     }
 
+    // sub-lines contains decoded cues, possibly including the entire history
+    // of a long film. Copy only the text that overlaps the playback window.
+    internal static EmbeddedCaption[] ReadEmbeddedLines(nint handle,double position)
+    {
+        if(mpv_get_property(handle,"sub-lines",6,out Node data)<0)return [];
+        try
+        {
+            if(data.Format!=7 || data.Value==0)return [];
+            var list=PtrToStructure<NodeList>((nint)data.Value);
+            if(list.Count is <=0 or >32768)return [];
+            var result=new List<EmbeddedCaption>();
+            int size=SizeOf<Node>();
+            for(int i=0;i<list.Count && result.Count<64;i++)
+            {
+                var item=PtrToStructure<Node>(list.Values+i*size);
+                var from=Field(item,"start");
+                var to=Field(item,"end");
+                if(from.Format!=5 || to.Format!=5)continue;
+                double start=BitConverter.Int64BitsToDouble(from.Value),end=BitConverter.Int64BitsToDouble(to.Value);
+                if(!double.IsFinite(start) || !double.IsFinite(end) || start<0 || end>86400 ||
+                    end<=start || end<=position || start>position+20)continue;
+                var text=Field(item,"text");
+                if(text.Format!=1 || text.Value==0)continue;
+                string? line=PtrToStringUTF8((nint)text.Value)?.Trim();
+                if(line is {Length:>0 and <=640})
+                    result.Add(new((int)Math.Round(start*1000),(int)Math.Round(end*1000),line));
+            }
+            return result.ToArray();
+        }
+        finally {mpv_free_node_contents(ref data);}
+    }
+
     private static Node Field(Node node, string name)
     {
         if (node.Format != 8) return default; // MPV_FORMAT_NODE_MAP
