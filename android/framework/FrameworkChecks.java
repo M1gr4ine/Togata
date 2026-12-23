@@ -39,7 +39,7 @@ public class FrameworkChecks {
         assertEquals("app.togata",app.getPackageName());
         PackageManager pm=app.getPackageManager();
         PackageInfo pkg=pm.getPackageInfo("app.togata",PackageManager.GET_PERMISSIONS);
-        assertEquals("1.11.1",pkg.versionName);assertEquals(23,pkg.versionCode);
+        assertEquals("2.0.0",pkg.versionName);assertEquals(24,pkg.versionCode);
         assertEquals(26,pkg.applicationInfo.minSdkVersion);assertEquals(35,pkg.applicationInfo.targetSdkVersion);
         assertEquals(new HashSet<>(Arrays.asList("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE")),
                      new HashSet<>(Arrays.asList(pkg.requestedPermissions)));
@@ -143,13 +143,13 @@ public class FrameworkChecks {
         Sheet sheet=new Sheet(a,"放映设置");
         a.updates.bind(sheet);sheet.show();
         TextView label=named(sheet.content,"检查更新");
-        assertNotNull(label);assertNotNull(named(sheet.content,"1.11.1"));
+        assertNotNull(label);assertNotNull(named(sheet.content,"2.0.0"));
         JSONObject asset=new JSONObject().put("name","Togata-Android.apk").put("state","uploaded");
-        UpdateRelease release=UpdateRelease.parse(new JSONObject().put("tag_name","v1.12.0")
+        UpdateRelease release=UpdateRelease.parse(new JSONObject().put("tag_name","v2.1.0")
             .put("body","离线更新说明").put("assets",new JSONArray().put(asset)).toString());
         a.updates.receive(release,true);
         label=named(sheet.content,"更新");assertNotNull(label);
-        assertNotNull(named(sheet.content,"v1.12.0"));assertNotNull(named(sheet.content,"离线更新说明"));
+        assertNotNull(named(sheet.content,"v2.1.0"));assertNotNull(named(sheet.content,"离线更新说明"));
         a.updates.receive(null,false);
         assertNotNull(named(sheet.content,"检查更新"));assertNull(named(sheet.content,"更新"));
         a.updates.receive(release,false);
@@ -159,7 +159,7 @@ public class FrameworkChecks {
         assertTrue(((View)label.getParent()).performClick());
         Intent opened=org.robolectric.Shadows.shadowOf(a).getNextStartedActivity();
         assertNotNull(opened);assertEquals(Intent.ACTION_VIEW,opened.getAction());
-        assertEquals("https://github.com/M1gr4ine/Togata/releases/download/v1.12.0/Togata-Android.apk",opened.getDataString());
+        assertEquals("https://github.com/M1gr4ine/Togata/releases/download/v2.1.0/Togata-Android.apk",opened.getDataString());
         a.updates.receive(null,false);
     }
     private void btLibrarySwitch(MainActivity a){
