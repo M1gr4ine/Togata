@@ -41,6 +41,18 @@ maven(central, 'com.squareup.okio', 'okio-jvm', '3.6.0', 'jar')
 maven(central, 'org.jetbrains.kotlin', 'kotlin-stdlib', '1.9.22', 'jar')
 maven(central, 'org.json', 'json', '20240303', 'jar')
 
+torrent_version = '2.1.0-39'
+torrent_abis = {'arm':'armeabi-v7a','arm64':'arm64-v8a','x86':'x86','x86_64':'x86_64'}
+maven(central, 'org.libtorrent4j', 'libtorrent4j', torrent_version, 'jar')
+maven(central, 'org.libtorrent4j', ' '.join('libtorrent4j-android-'+arch for arch in torrent_abis), torrent_version, 'jar')
+
+def native_libraries():
+    for arch, abi in torrent_abis.items():
+        name = 'libtorrent4j-android-'+arch+'-'+torrent_version+'.jar'
+        member = 'lib/'+abi+'/libtorrent4j.so'
+        with ZipFile(cache/name) as archive:
+            yield member, archive.read(member)
+
 def _lock():
     def unique(pairs):
         values = dict(pairs)
@@ -181,7 +193,7 @@ def prepare(*, offline=False):
             jars.append(dest)
         elif name.endswith('.zip'):
             sdk_files.update(_sdk(path))
-        elif not name.startswith('json-'):
+        elif not name.startswith(('json-', 'libtorrent4j-android-')):
             jars.append(path)
     platform = cache/'platform-35_r02/android-35/android.jar'
     tools = cache/'build-tools_r35_windows/android-15'

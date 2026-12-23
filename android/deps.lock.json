@@ -26,5 +26,10 @@
   "okhttp-4.12.0.jar": "b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0",
   "okio-jvm-3.6.0.jar": "67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412",
   "kotlin-stdlib-1.9.22.jar": "6abe146c27864138b874ccccfe5f534e3eb923c99a1b7b5d45494ee5694f3e0a",
-  "json-20240303.jar": "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed"
+  "json-20240303.jar": "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed",
+  "libtorrent4j-2.1.0-39.jar": "f3cc58c318c7bcb680c9e20fd69695dd149602f33ccd953f932790dc771a4e35",
+  "libtorrent4j-android-arm-2.1.0-39.jar": "914157778f514661aabe4d3e72451c1d3004401ce6659407ab7ce94a3f273fbc",
+  "libtorrent4j-android-arm64-2.1.0-39.jar": "59aa4c32c0dc62c95e24c2e3fdf805624625a1f8214e2442fae492e381ecbbdc",
+  "libtorrent4j-android-x86-2.1.0-39.jar": "f25b3b60f3ad59c20e45adad0d161d3fc36d34dc32df33518b6330b79ac570bb",
+  "libtorrent4j-android-x86_64-2.1.0-39.jar": "07ed97a0cbffbd8573a838e42549aa139b04d00ae2769eeef1a6a5402aba0cf3"
 }

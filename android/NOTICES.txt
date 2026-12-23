@@ -1,6 +1,7 @@
 Togata 安卓版
 
-随包开源组件使用 Apache License 2.0。版本、校验值见 assets/deps.lock.json。
+BT 原生组件 libtorrent4j、libtorrent 及相关许可见 BT-LICENSES.txt。
+以下组件使用 Apache License 2.0。版本、校验值见 assets/deps.lock.json。
 AndroidX 和 Media3 来自 Android Open Source Project，https://github.com/androidx/media
 Guava 和 FailureAccess 来自 Google，https://github.com/google/guava
 OkHttp 和 Okio 来自 Square，https://github.com/square/okhttp 和 https://github.com/square/okio
