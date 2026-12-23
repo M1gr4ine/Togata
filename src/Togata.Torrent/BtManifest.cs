@@ -307,21 +307,26 @@ internal static class BtManifest
     private static void ValidateInfo(BEncodedDictionary info)
     {
         CheckNames(info);
-        if(!info.TryGetValue("piece length",out var rawPiece) || rawPiece is not BEncodedNumber piece ||
-            piece.Number<=0 || piece.Number>64L*1024*1024 || (piece.Number&(piece.Number-1))!=0)
-            throw new BtSafetyException("分片长度异常。");
+        if(!info.TryGetValue("piece length",out var rawPiece) || rawPiece is not BEncodedNumber piece || piece.Number<=0)
+            throw new BtSafetyException("缺少有效的分片长度。");
+        if(piece.Number>64L*1024*1024)throw new BtSafetyException("单个分片超过 64 MiB 上限。");
         bool multi=info.TryGetValue("files",out var fileData);
         bool v2=info.TryGetValue("file tree",out var tree);
+        // BEP 3 permits uneven block tails in every piece. BEP 52 requires a
+        // power of two for the Merkle tree, including in hybrid torrents.
+        if((v2 || info.ContainsKey("meta version")) &&
+            (piece.Number<16*1024 || (piece.Number&(piece.Number-1))!=0))
+            throw new BtSafetyException("BT v2 分片长度须为至少 16 KiB 的 2 的幂。");
+        long v1Bytes=0;
         if(multi)
         {
             if(fileData is not BEncodedList files || files.Count is <=0 or >MaxFiles)
                 throw new BtSafetyException("文件数量超出限制。");
-            long total=0;
             foreach(var raw in files)
             {
                 if(raw is not BEncodedDictionary file || !file.TryGetValue("path",out var path))
                     throw new BtSafetyException("清单路径格式异常。");
-                CheckSize(file,ref total);
+                CheckSize(file,ref v1Bytes);
                 CheckFilePath(path);
                 if(file.TryGetValue("path.utf-8",out var alternative))CheckFilePath(alternative);
             }
@@ -333,11 +338,18 @@ internal static class BtManifest
             Walk(root,new List<string>(),ref nodes,ref files,ref total);
             if(files is <=0 or >MaxFiles)throw new BtSafetyException("文件数量超出限制。");
         }
-        if(!multi && !v2)
+        if(!multi && (!v2 || info.ContainsKey("length")))
         {
-            long total=0;CheckSize(info,ref total);
+            CheckSize(info,ref v1Bytes);
             if(info.TryGetValue("name",out var name))ValidatePath(Text(name));
             if(info.TryGetValue("name.utf-8",out var alt))ValidatePath(Text(alt));
+        }
+        if(!v2 || multi || info.ContainsKey("pieces"))
+        {
+            long expected=(v1Bytes+piece.Number-1)/piece.Number;
+            if(expected==0 || !info.TryGetValue("pieces",out var hashes) ||
+                hashes is not BEncodedString list || list.Span.Length!=expected*20)
+                throw new BtSafetyException("分片校验表与文件总长度不匹配。");
         }
     }
 

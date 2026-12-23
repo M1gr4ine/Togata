@@ -8,15 +8,15 @@ internal static class StreamRequesterChecks
     private const int BlockBytes=16*1024;
     private const int TotalPieces=112;
 
-    private sealed class File(int start,int end,Priority priority):ITorrentManagerFile
+    private sealed class File(int start,int end,Priority priority,int pieceBytes):ITorrentManagerFile
     {
         public string Path=>priority==Priority.DoNotDownload?"attachment.txt":"feature.mp4";
         public int StartPieceIndex=>start;
         public int EndPieceIndex=>end;
         public int PieceCount=>end-start+1;
-        public long Length=>(long)PieceCount*PieceBytes;
+        public long Length=>(long)PieceCount*pieceBytes;
         public long Padding=>0;
-        public long OffsetInTorrent=>(long)start*PieceBytes;
+        public long OffsetInTorrent=>(long)start*pieceBytes;
         public MerkleRoot PiecesRoot=>default;
         public ReadOnlyBitField BitField {get;}=new(end-start+1);
         public string FullPath=>Path;
@@ -25,29 +25,29 @@ internal static class StreamRequesterChecks
         public Priority Priority=>priority;
     }
 
-    private sealed class Data:IPieceRequesterData
+    private sealed class Data(int pieceBytes=PieceBytes):IPieceRequesterData
     {
-        public IList<ITorrentManagerFile> Files {get;}=[new File(0,1,Priority.DoNotDownload),
-            new File(2,101,Priority.Highest),new File(102,111,Priority.DoNotDownload)];
+        public IList<ITorrentManagerFile> Files {get;}=[new File(0,1,Priority.DoNotDownload,pieceBytes),
+            new File(2,101,Priority.Highest,pieceBytes),new File(102,111,Priority.DoNotDownload,pieceBytes)];
         public int PieceCount=>TotalPieces;
-        public int PieceLength=>PieceBytes;
-        public int SegmentsPerPiece(int index)=>PieceBytes/BlockBytes;
-        public int ByteOffsetToPieceIndex(long offset)=>(int)(offset/PieceBytes);
-        public int BytesPerPiece(int index)=>PieceBytes;
+        public int PieceLength=>pieceBytes;
+        public int SegmentsPerPiece(int index)=>(pieceBytes+BlockBytes-1)/BlockBytes;
+        public int ByteOffsetToPieceIndex(long offset)=>(int)(offset/pieceBytes);
+        public int BytesPerPiece(int index)=>pieceBytes;
     }
 
     private sealed class Peer(int limit=12):IRequester
     {
         public int AmRequestingPiecesCount {get;set;}
         public bool CanRequestMorePieces=>AmRequestingPiecesCount<MaxPendingRequests;
-        public long DownloadSpeed=>1024*1024;
+        public long DownloadSpeed {get;set;}=1024*1024;
         public List<int> IsAllowedFastPieces {get;}=[];
         public bool IsChoking=>false;
         public int MaxPendingRequests=>limit;
         public int RepeatedHashFails=>0;
         public List<int> SuggestedPieces {get;}=[];
         public bool SupportsFastPeer=>true;
-        public bool CanCancelRequests=>true;
+        public bool CanCancelRequests {get;set;}=true;
         public int PreferredRequestAmount(int pieceLength)=>16;
     }
 
@@ -78,14 +78,15 @@ internal static class StreamRequesterChecks
 
     private sealed class Fixture
     {
-        public readonly Data Data=new();
+        public readonly Data Data;
         public readonly Messages Messages=new();
         public readonly BitField Downloaded=new(TotalPieces);
         public readonly TestTime Time=new();
         public readonly IStreamingPieceRequester Requester;
         public ITorrentManagerFile Feature=>Data.Files[1];
-        public Fixture()
+        public Fixture(int pieceBytes=PieceBytes)
         {
+            Data=new Data(pieceBytes);
             Requester=new BtStreamRequester(Time);
             Requester.Initialise(Data,Messages,[Downloaded]);
             Requester.SeekToPosition(Feature,0);
@@ -107,6 +108,45 @@ internal static class StreamRequesterChecks
             "BT requester pipelines more than four blocks without exceeding the peer limit");
         check(f.Pending(peer).All(s=>s.PieceIndex is >=2 and <=101),
             "BT requester excludes files marked DoNotDownload");
+
+        const int largePiece=4*1024*1024;
+        var fast=new Fixture(largePiece);
+        var fastPeer=new Peer(128){DownloadSpeed=1536L*1024};
+        fast.Add(fastPeer,have);
+        check(fast.Pending(fastPeer).Count==128 && fastPeer.AmRequestingPiecesCount==128,
+            "established fast peer fills the larger bounded request window");
+        var fastOriginal=fast.Pending(fastPeer).ToArray();
+        fastPeer.DownloadSpeed=0;
+        fast.Add(fastPeer,have);
+        check(fastOriginal.SequenceEqual(fast.Pending(fastPeer)) && fast.Messages.Cancels.Count==0,
+            "rate changes do not discard already requested blocks");
+        fastPeer.DownloadSpeed=4L*1024*1024;
+        fast.Requester.SeekToPosition(fast.Feature,50L*largePiece);
+        fast.Add(fastPeer,have);
+        check(fast.Messages.Cancels.Count==fastOriginal.Length &&
+            fast.Pending(fastPeer).Count==128 && fast.Pending(fastPeer).All(s=>s.PieceIndex>=52),
+            "large pipeline still cancels stale blocks on a distant seek");
+        var capped=new Fixture(largePiece);
+        var highLimit=new Peer(256){DownloadSpeed=16L*1024*1024};
+        capped.Add(highLimit,have);
+        check(capped.Pending(highLimit).Count==128,
+            "fast peer is capped even when the negotiated limit is larger");
+        var limited=new Fixture(largePiece);
+        var smallLimit=new Peer(20){DownloadSpeed=16L*1024*1024};
+        limited.Add(smallLimit,have);
+        check(limited.Pending(smallLimit).Count==20 && smallLimit.AmRequestingPiecesCount<=smallLimit.MaxPendingRequests,
+            "fast peer never exceeds its advertised request limit");
+        var cold=new Fixture(largePiece);
+        var unproven=new Peer(128){DownloadSpeed=1536L*1024-1};
+        cold.Add(unproven,have);
+        check(cold.Pending(unproven).Count==64,
+            "slow or newly connected peer keeps the original bounded pipeline");
+
+        var small=new Fixture(2471936);
+        var smallPeer=new Peer(128){DownloadSpeed=16L*1024*1024};
+        small.Add(smallPeer,have);
+        check(small.Pending(smallPeer).Count==64,
+            "smaller unaligned pieces keep the original window even for a fast peer");
 
         var x=new Fixture();
         var a=new Peer();var b=new Peer();
@@ -141,6 +181,124 @@ internal static class StreamRequesterChecks
             "BT requester cancels stale requests and refills around a distant seek");
         check(f.Pending(peer).All(s=>s.PieceIndex is >=2 and <=101),
             "BT requester never schedules attachments after a seek");
+
+        // A single-peer callback must clean a saturated old queue before
+        // checking whether the peer is able to accept new requests.
+        var single=new Fixture();
+        var lone=new Peer(8);
+        single.Add(lone,have);
+        var oldBlocks=single.Pending(lone).ToArray();
+        check(oldBlocks.Length==lone.MaxPendingRequests && !lone.CanRequestMorePieces,
+            "single-peer fixture begins with a full old queue");
+        single.Requester.SeekToPosition(single.Feature,50L*PieceBytes);
+        single.Add(lone,have);
+        check(single.Messages.Cancels.Count==oldBlocks.Length &&
+            single.Pending(lone).Count==lone.MaxPendingRequests &&
+            single.Pending(lone).All(s=>s.PieceIndex>=52),
+            "single full peer cancels old blocks and immediately requests the new window");
+        int singleCancels=single.Messages.Cancels.Count;
+        single.Add(lone,have);single.Refresh((lone,have));
+        check(single.Messages.Cancels.Count==singleCancels,
+            "repeated single and batch callbacks do not cancel the same generation twice");
+
+        var nearby=new Fixture();
+        var nearPeer=new Peer(8);
+        nearby.Add(nearPeer,have);
+        var nearBlocks=nearby.Pending(nearPeer).ToArray();
+        nearby.Requester.SeekToPosition(nearby.Feature,PieceBytes/2);
+        nearby.Add(nearPeer,have);
+        nearby.Requester.ReadToPosition(nearby.Feature,PieceBytes);
+        nearby.Refresh((nearPeer,have));
+        check(nearby.Messages.Cancels.Count==0 && nearBlocks.SequenceEqual(nearby.Pending(nearPeer)),
+            "same-piece seek and sequential read retain in-flight blocks");
+
+        var probe=new Fixture();
+        var probingPeer=new Peer(8);
+        probe.Add(probingPeer,have);
+        var probeBlocks=probe.Pending(probingPeer).ToArray();
+        probe.Downloaded[4]=true;
+        probe.Requester.SeekToPosition(probe.Feature,2L*PieceBytes);
+        probe.Add(probingPeer,have);
+        probe.Requester.SeekToPosition(probe.Feature,0);
+        probe.Add(probingPeer,have);
+        check(probe.Messages.Cancels.Count==0 && probeBlocks.SequenceEqual(probe.Pending(probingPeer)),
+            "a demuxer probe of a nearby cached piece and return preserves the original requests");
+
+        var forward=new Fixture();
+        var forwardPeer=new Peer(64);
+        forward.Add(forwardPeer,have);
+        var earlier=forward.Pending(forwardPeer).Take(60).ToArray();
+        foreach(var segment in earlier)
+        {
+            forward.Pending(forwardPeer).Remove(segment);
+            if(!forward.Requester.ValidatePiece(forwardPeer,segment,out _,[]))throw new Exception("invalid fixture block");
+        }
+        forward.Add(forwardPeer,have);
+        var useful=forward.Pending(forwardPeer).Where(x=>x.PieceIndex==3).ToArray();
+        check(useful.Length>0 && forward.Pending(forwardPeer).Any(x=>x.PieceIndex==2),
+            "forward-seek fixture has both old and useful requests");
+        forward.Requester.SeekToPosition(forward.Feature,PieceBytes);
+        forward.Add(forwardPeer,have);
+        check(forward.Messages.Cancels.Count>0 && forward.Messages.Cancels.All(x=>x.Segment.PieceIndex==2) &&
+            useful.All(forward.Pending(forwardPeer).Contains) &&
+            forward.Pending(forwardPeer).Count==64 && forward.Pending(forwardPeer).All(x=>x.PieceIndex>=3),
+            "cross-piece forward seek cancels only obsolete blocks and preserves useful requests");
+        int forwardCancels=forward.Messages.Cancels.Count;
+        forward.Add(forwardPeer,have);
+        forward.Requester.ReadToPosition(forward.Feature,2L*PieceBytes);
+        forward.Refresh((forwardPeer,have));
+        check(forward.Messages.Cancels.Count==forwardCancels,
+            "repeat callbacks and sequential reads do not recancel after a forward seek");
+
+        var combined=new Fixture();
+        var combinedPeer=new Peer(8);
+        combined.Add(combinedPeer,have);
+        combined.Requester.SeekToPosition(combined.Feature,90L*PieceBytes);
+        combined.Add(combinedPeer,have);
+        combined.Requester.SeekToPosition(combined.Feature,0);
+        combined.Requester.SeekToPosition(combined.Feature,2L*PieceBytes);
+        combined.Add(combinedPeer,have);
+        check(combined.Pending(combinedPeer).Count>0 && combined.Pending(combinedPeer).All(x=>x.PieceIndex is >=4 and <=35) &&
+            combined.Messages.Cancels.Any(x=>x.Segment.PieceIndex>=92),
+            "a near seek cannot hide an earlier unprocessed distant seek");
+
+        var late=new Fixture();
+        var earlyPeer=new Peer(8);var latePeer=new Peer(8);
+        late.Add(earlyPeer,Fixture.Available(2));
+        late.Add(latePeer,Fixture.Available(3));
+        late.Requester.SeekToPosition(late.Feature,50L*PieceBytes);
+        late.Refresh((earlyPeer,have));
+        int earlyCancelled=late.Messages.Cancels.Count;
+        late.Add(latePeer,have);
+        check(earlyCancelled>0 && late.Messages.Cancels.Count>earlyCancelled &&
+            late.Pending(earlyPeer).Count>0 && late.Pending(latePeer).Count>0 &&
+            late.Pending(earlyPeer).All(s=>s.PieceIndex>=52) &&
+            late.Pending(latePeer).All(s=>s.PieceIndex>=52),
+            "a peer absent from the batch still applies the seek on its own later callback");
+
+        var rapid=new Fixture();
+        var rapidPeer=new Peer(8);
+        rapid.Add(rapidPeer,have);
+        rapid.Requester.SeekToPosition(rapid.Feature,50L*PieceBytes);
+        rapid.Requester.SeekToPosition(rapid.Feature,80L*PieceBytes);
+        rapid.Requester.SeekToPosition(rapid.Feature,0);
+        rapid.Add(rapidPeer,have);
+        check(rapid.Pending(rapidPeer).Count>0 &&
+            rapid.Pending(rapidPeer).All(s=>s.PieceIndex is >=2 and <=33),
+            "several seeks before the peer callback use the final target");
+
+        var cannot=new Fixture();
+        var hesitant=new Peer(8);
+        cannot.Add(hesitant,have);
+        hesitant.CanCancelRequests=false;
+        cannot.Requester.SeekToPosition(cannot.Feature,50L*PieceBytes);
+        cannot.Add(hesitant,have);
+        check(cannot.Messages.Cancels.Count==0 && cannot.Pending(hesitant).All(s=>s.PieceIndex<52),
+            "peers that cannot cancel keep their existing requests");
+        hesitant.CanCancelRequests=true;
+        cannot.Add(hesitant,have);
+        check(cannot.Messages.Cancels.Count>0 && cannot.Pending(hesitant).All(s=>s.PieceIndex>=52),
+            "seek cleanup remains pending until cancellation becomes available");
 
         var shared=new Fixture();
         var first=new Peer();var second=new Peer();

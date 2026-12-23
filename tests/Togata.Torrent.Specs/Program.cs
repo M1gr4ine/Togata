@@ -22,6 +22,7 @@ if(args is ["--native-buffer",var longFixture])
 }
 StreamRequesterChecks.Run(Check);
 if(args is ["--requester-only"])return;
+await DhtBootstrapChecks.Run(Check);
 const long GiB=1024L*1024*1024;
 Check(BtBufferPolicy.Budget(4*GiB)==256 && BtBufferPolicy.Budget(16*GiB)==640 &&
     BtBufferPolicy.Budget(32*GiB)==1024,"BT read-ahead ceiling scales with available memory and is bounded");
@@ -370,11 +371,35 @@ try
         await featurePlayback.DisposeAsync();
         startedAt.Restart();
         // No DHT, tracker, explicit metadata or peer injection on the second open.
+        var live=new BtProbeStatus();
         await using var repeat=await TorrentPlayback.OpenCoreAsync(option.Magnet,downloadDir,
-            clock.Token,null,null,_=>Task.CompletedTask,startup:recent);
+            clock.Token,null,null,manager=>
+            {
+                var config=manager.Engine!.Settings;
+                Check(config.MaximumHalfOpenConnections==48 && config.ConnectionTimeout==TimeSpan.FromSeconds(7)
+                    && config.MaximumUploadRate==128*1024 && config.ListenEndPoints.Count==0 && !manager.Settings.AllowDht,
+                    "ordinary play rotates blocked candidates with bounded concurrency and isolated test discovery");
+                return Task.CompletedTask;
+            },startup:recent,status:live);
         var replay=await Togata.App.BtDecoder.SampleAsync(repeat,clock.Token);
         Check(replay.Width==state.Width && replay.Position>.3,
             $"warm metadata and peer handoff after cleanup ({startedAt.ElapsedMilliseconds} ms)");
+        var played=await repeat.CaptureStartupAsync();
+        Check(played is {Fresh:true} && played.Peers.Length>0 && played.Peers.Length<=6 &&
+            played.Matches(TorrentPlayback.SanitizeMagnet(option.Magnet)) &&
+            !played.Matches(TorrentPlayback.SanitizeMagnet(hashOnly)),
+            "ordinary playback retains only the matching manifest and proven outgoing peers");
+        Check(live.LiveBytes>0 && live.Connected>0 && !live.StorageFailed,
+            "normal playback reports received bytes and successful handshakes without a probe budget");
+        await repeat.DisposeAsync();
+        Check(live.ActivePeers==0 && live.LiveBytes==live.PayloadBytes && live.LiveBytes>0,
+            "diagnostics release a closed session while retaining final counters");
+        startedAt.Restart();
+        await using var third=await TorrentPlayback.OpenCoreAsync(option.Magnet,downloadDir,
+            clock.Token,null,null,_=>Task.CompletedTask,startup:played);
+        var advanced=await Togata.App.BtDecoder.SampleAsync(third,clock.Token);
+        Check(advanced.Width==state.Width && advanced.Position>.3,
+            $"ordinary playback reopens without manifest lookup or rediscovery ({startedAt.ElapsedMilliseconds} ms)");
         return;
     }
     const long maximum=1024*1024;
@@ -387,7 +412,8 @@ try
         await using var session=await TorrentPlayback.OpenCoreAsync(magnet,downloadDir,clock.Token,null,maximum,
             async manager=>
             {
-                bounded=manager.Settings.UploadSlots==1 && manager.Engine?.Settings.MaximumUploadRate==1024;
+                bounded=manager.Settings.UploadSlots==1 && manager.Engine?.Settings.MaximumUploadRate==1024 &&
+                    manager.Engine.Settings.MaximumHalfOpenConnections==16 && manager.Engine.Settings.ConnectionTimeout==TimeSpan.FromSeconds(7);
                 if(!await manager.AddPeerAsync(new MonoTorrent.PeerInfo(new Uri($"ipv4://127.0.0.1:{port}"))))
                     throw new Exception();
             },LocalMetadata,status);

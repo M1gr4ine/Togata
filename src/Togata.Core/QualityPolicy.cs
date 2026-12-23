@@ -96,6 +96,17 @@ public static class QualityPolicy
     public static bool SameRendition(int previous, int candidate) => previous<=0 ||
         (candidate>0 && Math.Abs((long)candidate-previous)<=Math.Clamp(previous/1000,3,12));
 
+    // Rewind only when opening a saved position. Explicit timestamps (frames,
+    // seeks and in-session switches) already describe the exact requested time.
+    public static double OpenPosition(Progress? history,int filmSeconds,int routeSeconds,
+        bool fromStart=false,double? startAt=null,double? markDuration=null)
+    {
+        if(fromStart)return 0;
+        double previous=(startAt.HasValue?markDuration:history?.Duration)??0;
+        double position=ResumeAt(startAt??history?.Resume??0,previous>0?previous:filmSeconds,routeSeconds);
+        return startAt.HasValue?position:Math.Max(0,position-5);
+    }
+
     public static double ResumeAt(double position,double seenDuration,int nextDuration)
     {
         if(!double.IsFinite(position) || position<=0) return 0;

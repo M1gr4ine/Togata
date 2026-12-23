@@ -83,6 +83,7 @@ public sealed class TorrentPlayback : IAsyncDisposable
     public long DownloadedBytes=>budget?.Received??manager.Monitor.DataBytesReceived+manager.Monitor.ProtocolBytesReceived;
     public long PayloadBytesReceived=>manager.Monitor.DataBytesReceived;
     public int ConnectedPeers=>manager.OpenConnections;
+    public bool StorageFailed=>manager.Error!=null;
     public int PieceBytes=>pieceLength;
     // This is the pending read at the demuxer's prefetch frontier. It
     // indicates a playback interruption only when mpv also runs out of data.
@@ -140,15 +141,20 @@ public sealed class TorrentPlayback : IAsyncDisposable
         var settings=new EngineSettingsBuilder {
             CacheDirectory=Path.Combine(work,"cache"), AllowPortForwarding=false, AllowLocalPeerDiscovery=false,
             MaximumUploadRate=128*1024,
-            // Rotate unreachable peers sooner. Keep time for slow but usable links.
-            MaximumHalfOpenConnections=16, ConnectionTimeout=TimeSpan.FromSeconds(7),
+            // A tracker response can contain dozens of unreachable endpoints.
+            // Avoid serial waves of timeouts while leaving batch probes alone.
+            MaximumHalfOpenConnections=budget==null?48:16,
+            ConnectionTimeout=TimeSpan.FromSeconds(7),
             StaleRequestTimeout=TimeSpan.FromSeconds(20),
             AutoSaveLoadDhtCache=false, AutoSaveLoadFastResume=false, AutoSaveLoadMagnetLinkMetadata=false
         };
-        if(offlineFixture!=null || onStarted!=null)settings.DhtEndPoint=null;
+        if(offlineFixture!=null || onStarted!=null)
+        {
+            settings.DhtEndPoint=null;
+            settings.ListenEndPoints=[];
+        }
         if(budget!=null)
         {
-            if(onStarted!=null || offlineFixture!=null)settings.ListenEndPoints=[];
             settings.MaximumConnections=32;
             settings.MaximumDownloadRate=6*1024*1024;
             settings.MaximumUploadRate=1024;
@@ -167,6 +173,8 @@ public sealed class TorrentPlayback : IAsyncDisposable
             if(budget==null)
                 factories=factories.WithStreamingPieceRequesterCreator(()=>
                     new BtStreamRequester{Feature=()=>Volatile.Read(ref selected)});
+            if(budget==null && settings.DhtEndPoint!=null)
+                factories=BtDhtBootstrap.Attach(factories);
             scanner=new BtSafety();
             factories=BtScannedWriter.Attach(factories,scanner,reject.Cancel,
                 file=>ReferenceEquals(file,Volatile.Read(ref selected)));
@@ -239,7 +247,10 @@ public sealed class TorrentPlayback : IAsyncDisposable
             // Small fixtures and fast seeders can finish and disconnect
             // before the decoder advances. Retain only proven providers.
             var recent=new Queue<Uri>();
-            if(budget!=null && safe!=null)manager.PeerDisconnected+=(_,e)=>
+            // Playback can supply the same short-lived handoff as a probe. The
+            // caller only keeps one after the decoder confirms a playable file.
+            bool canReuse=safe!=null && metadata.Length<=2*1024*1024;
+            if(canReuse)manager.PeerDisconnected+=(_,e)=>
             {
                 if(e.Peer.ConnectionDirection!=Direction.Outgoing || e.Peer.PiecesReceived<=0)return;
                 lock(recent)
@@ -274,9 +285,9 @@ public sealed class TorrentPlayback : IAsyncDisposable
             var playback=new TorrentPlayback(engine,manager,opened,file.Path,file.Length,work){budget=budget,safety=scanner,refused=reject,probeStatus=status};
             playback.fileOffset=file.OffsetInTorrent;
             playback.pieceLength=torrent.PieceLength;
-            if(safe!=null && budget!=null && metadata.Length<=2*1024*1024)
+            if(canReuse)
             {
-                playback.startupIdentity=safe.InfoHashes;
+                playback.startupIdentity=safe!.InfoHashes;
                 playback.recentPeers=recent;
                 playback.startupMetadata=metadata;
             }

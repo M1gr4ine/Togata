@@ -74,6 +74,16 @@ internal static class ScanChecks
             using var engine=new ClientEngine(settings);
             // The engine is never started. The only file writer targets our isolated directory.
             var manager=await engine.AddStreamingAsync(torrent,destination);
+            // Inject a storage fault into the stopped, isolated manager. The
+            // UI may first poll the status after startup cleanup has finished.
+            var diagnostic=new BtProbeStatus();
+            diagnostic.Observe(manager);
+            var errorProperty=typeof(TorrentManager).GetProperty(nameof(TorrentManager.Error))!;
+            errorProperty.SetValue(manager,new Error(Reason.WriteFailure,new IOException()));
+            check(diagnostic.StorageFailed,"live startup recognizes a temporary file failure");
+            diagnostic.Snapshot(engine,manager);
+            errorProperty.SetValue(manager,null);
+            check(diagnostic.StorageFailed,"startup preserves the storage error after manager cleanup");
             var file=manager.Files.Single();
             byte[] good=[1,2,3,4,5];
             await writer.WriteAsync(file,0,good);

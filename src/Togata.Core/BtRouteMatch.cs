@@ -47,7 +47,7 @@ public static class BtRouteMatch
     }
 
     public static IReadOnlyList<(BtOption Option,BtListing? Listing)> Alternatives(MovieSource current,
-        IEnumerable<(BtOption Option,BtListing? Listing)> rows)
+        IEnumerable<(BtOption Option,BtListing? Listing)> rows,bool separateProviders=false)
     {
         var excluded=new HashSet<string>(StringComparer.Ordinal);
         void Exclude(string? magnet)
@@ -68,7 +68,7 @@ public static class BtRouteMatch
             .OrderBy(x=>Group(x.grade))
             .ThenByDescending(x=>Group(x.grade)==1?x.grade:0)
             .ThenByDescending(x=>x.row.Option.Seeds??x.row.Listing?.SeedersAtCheck??0)
-            .DistinctBy(x=>x.hash,StringComparer.Ordinal)
+            .DistinctBy(x=>(x.hash,Provider:separateProviders?x.row.Option.Provider:""))
             .Select(x=>x.row).ToArray();
     }
 

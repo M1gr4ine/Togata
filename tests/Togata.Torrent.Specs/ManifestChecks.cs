@@ -78,6 +78,29 @@ internal static class ManifestChecks
             "reject oversized metadata file length");
         check(Rejected(Mutate(raw,info=>info["piece length"]=new BEncodedNumber(128L*1024*1024))),
             "reject excessive piece length");
+        foreach(int size in new[]{2471936,2236416,2469888})
+        {
+            var uneven=Mutate(Multi("movie.mkv","note.txt"),info=>
+            {
+                info["piece length"]=new BEncodedNumber(size);
+                ((BEncodedDictionary)((BEncodedList)info["files"])[0])["length"]=new BEncodedNumber(2L*size-7);
+                info["pieces"]=new BEncodedString(new byte[3*20]);
+            });
+            var torrent=BtManifest.Inspect(uneven,new MagnetLink(MonoTorrent.Torrent.Load(uneven).InfoHashes));
+            check(torrent.PieceLength==size && torrent.Size==2L*size+13 &&
+                BtManifest.SelectFeature(torrent)=="movie.mkv" &&
+                TorrentPlayback.ReadyPrefix(size-41,128,size,new ReadOnlyBitField(new[]{true,false,false}))==40,
+                $"v1 unaligned {size}-byte pieces across a file boundary");
+            check(Rejected(Mutate(uneven,info=>info["pieces"]=new BEncodedString(new byte[40]))) &&
+                Rejected(Mutate(uneven,info=>info["pieces"]=new BEncodedString(new byte[61]))),
+                "v1 requires one full hash per piece including the short tail");
+        }
+        check(Rejected(Mutate(raw,info=>info.Remove("piece length"))) &&
+            Rejected(Mutate(raw,info=>info["piece length"]=new BEncodedNumber(0))) &&
+            Rejected(Mutate(raw,info=>info["piece length"]=new BEncodedNumber(-1))) &&
+            Rejected(Mutate(raw,info=>info["piece length"]=new BEncodedString("16384"))) &&
+            Rejected(Mutate(raw,info=>info["piece length"]=new BEncodedNumber(1+64L*1024*1024))),
+            "reject missing, invalid or oversized piece lengths");
         check(Rejected(Mutate(raw,info=>info["symlink path"]=new BEncodedList())),
             "reject symlink metadata");
         check(Rejected(System.Text.Encoding.ASCII.GetBytes("d"+new string('l',100)+"e")),
@@ -130,6 +153,14 @@ internal static class ManifestChecks
             ["piece length"]=new BEncodedNumber(16384), ["file tree"]=tree };
         var v2data=new BEncodedDictionary { ["info"]=v2info }.Encode();
         check(BtManifest.Inspect(v2data,null).Files.Count==1,"allow a safe v2 file tree");
+        check(Rejected(Mutate(v2data,info=>info["piece length"]=new BEncodedNumber(2471936))) &&
+            Rejected(Mutate(v2data,info=>info["piece length"]=new BEncodedNumber(8192))) &&
+            Rejected(Mutate(v2data,info=>
+            {
+                info["length"]=new BEncodedNumber(20);
+                info["pieces"]=new BEncodedString(new byte[20]);
+                info["piece length"]=new BEncodedNumber(2236416);
+            })), "keep v2 and hybrid Merkle piece requirements");
         tree["hidden.exe"]=new BEncodedDictionary { [""]=leaf };
         var v2withAttachment=BtManifest.Inspect(new BEncodedDictionary { ["info"]=v2info }.Encode(),null);
         check(v2withAttachment.Files.Count==2 && BtManifest.SelectFeature(v2withAttachment)=="movie.mkv",

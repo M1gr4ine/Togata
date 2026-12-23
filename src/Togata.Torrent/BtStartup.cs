@@ -2,7 +2,7 @@ using MonoTorrent;
 
 namespace Togata.Torrent;
 
-// A short-lived handoff from a successful probe to playback. No media
+// A short-lived handoff after a successful probe or playback. No media
 // payloads, profile serialization, live connections or background downloads.
 public sealed class BtStartup
 {

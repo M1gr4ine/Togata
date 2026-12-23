@@ -22,6 +22,14 @@ public sealed class BtProbeStatus
         "decode"=>"片头已读取，播放器尚未出画，可能仍在等待分片或处理视频。",
         _=>"BT 启动准备尚未完成。"
     };
+    // The status may outlive a cancelled session. Do not keep a manager alive
+    // through its diagnostics, especially after a failed probe.
+    private volatile WeakReference<TorrentManager>? current;
+    private TorrentManager? Live=>current?.TryGetTarget(out var manager)==true?manager:null;
+    public int ActivePeers=>Live?.OpenConnections??0;
+    public long LiveBytes=>Live?.Monitor.DataBytesReceived??PayloadBytes;
+    private volatile bool storageFailed;
+    public bool StorageFailed=>Live?.Error!=null || storageFailed;
     private int found,connected,failed,unreachable,announces,pieces;
     public int Found=>Volatile.Read(ref found);
     public int Connected=>Volatile.Read(ref connected);
@@ -38,6 +46,7 @@ public sealed class BtProbeStatus
 
     internal void Observe(TorrentManager manager)
     {
+        current=new(manager);
         IgnoredFiles=manager.Files.Count-1;
         PieceLength=manager.Torrent!.PieceLength;
         manager.PeersFound+=(_,e)=>Interlocked.Add(ref found,e.NewPeers);
@@ -56,5 +65,7 @@ public sealed class BtProbeStatus
         DhtNodes=engine.Dht.NodeCount;
         PayloadBytes=manager?.Monitor.DataBytesReceived??0;
         PayloadSent=manager?.Monitor.DataBytesSent??0;
+        storageFailed=manager?.Error!=null;
+        current=null;
     }
 }

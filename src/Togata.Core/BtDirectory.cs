@@ -86,6 +86,17 @@ public sealed record BtOption(string Name,string Provider,string Quality,string 
 
 public sealed class BtDirectory(HttpClient client)
 {
+    private sealed class Shared
+    {
+        internal readonly SharedRequests<(string Source,string Text,int Year),BtOption[]> Searches=
+            new(TimeSpan.FromSeconds(20),result=>result.Length>0);
+        internal readonly SharedRequests<string,byte[]> Pages=
+            new(TimeSpan.Zero,_=>false);
+        internal readonly SharedRequests<string,byte[]> Manifests=
+            new(TimeSpan.Zero,_=>false);
+    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HttpClient,Shared> SharedByClient=new();
+    private Shared Scope=>SharedByClient.GetValue(client,static _=>new Shared());
     private const string Yts="https://movies-api.accel.li/api/v2/list_movies.json";
     private const string ManifestBase="https://yts.pw/torrent/download/";
     private static string? ManifestAddress(string magnet)
@@ -101,6 +112,12 @@ public sealed class BtDirectory(HttpClient client)
     {
         ct.ThrowIfCancellationRequested();
         if(!option.HasManifest || option.Provider!="YTS" || ManifestAddress(option.Magnet) is not {} address)return [];
+        var result=await Scope.Manifests.Get(address,token=>FetchManifest(address,token),ct).ConfigureAwait(false);
+        return result.ToArray();
+    }
+
+    private async Task<byte[]> FetchManifest(string address,CancellationToken ct)
+    {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
         try
@@ -258,11 +275,24 @@ public sealed class BtDirectory(HttpClient client)
         return await Network.ReadLimitedAsync(response.Content,2*1024*1024,limit.Token).ConfigureAwait(false);
     }
 
-    public async Task<BtOption[]> ResolveAsync(string url,BtListing? expected,CancellationToken ct)
+    // Only catalogue browsing joins in-flight reads. Verification, playback
+    // and pasted links always take the independent ResolveAsync path.
+    public Task<BtOption[]> BrowseVersionsAsync(BtListing listing,CancellationToken ct)=>
+        ResolveCore(listing.Url,listing,true,ct);
+
+    public Task<BtOption[]> ResolveAsync(string url,BtListing? expected,CancellationToken ct)=>
+        ResolveCore(url,expected,false,ct);
+
+    private async Task<BtOption[]> ResolveCore(string url,BtListing? expected,bool browse,CancellationToken ct)
     {
         string site=Host(url);
         if(site=="" || !ValidSearch(site,expected?.SearchUrl) || expected!=null && url!=expected.Url)throw new InvalidDataException("不支持该目录地址。");
-        byte[] bytes=await Fetch(expected?.SearchUrl??url,ct).ConfigureAwait(false);
+        string address=expected?.SearchUrl??url;
+        // Multiple NNM topics can share one search page. Validate each topic separately.
+        byte[] bytes=browse
+            ?await Scope.Pages.Get(address,token=>Fetch(address,token),ct).ConfigureAwait(false)
+            :await Fetch(address,ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         if(site=="YTS")return ParseYts(bytes,Get(url,@"query_term=(tt\d+)"),expected?.Year??0,expected?.DurationSeconds??0);
         string html;
         if(site=="NNM-Club")
@@ -286,7 +316,15 @@ public sealed class BtDirectory(HttpClient client)
 
     public async Task<BtOption[]> SearchAsync(string text,int year,bool russian,CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if(!FilmSearch.IsSearchTerm(text))return [];
+        var options=await Scope.Searches.Get((russian?"rutor":"yts",text,year),
+            token=>SearchCore(text,year,russian,token),ct).ConfigureAwait(false);
+        return options.ToArray();
+    }
+
+    private async Task<BtOption[]> SearchCore(string text,int year,bool russian,CancellationToken ct)
+    {
         if(!russian)
         {
             var json=await Fetch(Yts+"?query_term="+Uri.EscapeDataString(text)+"&limit=20",ct).ConfigureAwait(false);
@@ -306,7 +344,15 @@ public sealed class BtDirectory(HttpClient client)
 
     public async Task<BtOption[]> SearchNnmAsync(string text,int year,CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if(!FilmSearch.IsSearchTerm(text))return [];
+        var options=await Scope.Searches.Get(("nnm",text,year),
+            token=>SearchNnmCore(text,year,token),ct).ConfigureAwait(false);
+        return options.ToArray();
+    }
+
+    private async Task<BtOption[]> SearchNnmCore(string text,int year,CancellationToken ct)
+    {
         var query=WebUtility.UrlEncode(year>0?$"{text} {year}":text);
         var raw=await Fetch("https://nnmclub.to/?q="+query+"&w=title",ct).ConfigureAwait(false);
         return ParseNnm(DecodeNnm(raw),text,year);
