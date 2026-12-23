@@ -9,7 +9,7 @@ namespace Togata.Translation;
 // nor the filename is supplied to the worker. No online fall-back.
 public static class LocalTranslation
 {
-    private static ProcessStartInfo Command()
+    internal static ProcessStartInfo Command()
     {
         var host=Environment.ProcessPath??throw new InvalidOperationException();
         var psi=new ProcessStartInfo(host) {

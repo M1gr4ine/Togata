@@ -49,6 +49,32 @@ public static class CaptionChoice
         return Regex.IsMatch(hint,@"(?i)(?:^|[^a-z])(?:en|eng|english)(?:$|[^a-z])|英文|英语");
     }
 
+    // Only explicit language metadata or a label that is itself a language
+    // descriptor qualifies for automatic translation. A filename, movie title
+    // or an incidental two-letter word must not be treated as a language tag.
+    public static bool ApiLanguage(Subtitle file)
+    {
+        string language=Display.Limit(file.Language,64).Trim();
+        string label=Display.Limit(file.Label,512).Trim();
+        string hint=language+" "+label;
+        if (Rank(language,label)>=300 || Regex.IsMatch(hint,
+            @"(?i)\b(songs?|forced|signs?|commentary|lyrics?)\b|仅特效|僅特效|仅标识|僅標識|歌曲|歌词|歌詞|解说|解說|解説|中日|日中|中韩|韓中|韩中|中韓|中法|法中|中德|德中|中俄|俄中|中西|西中|(?:简|簡|繁)[日韩韓法德俄西英]|[日韩韓法德俄西英](?:简|簡|繁)"))
+            return false;
+        const string codes=@"(?:en|eng|ja|jp|jpn|ko|kor|fr|fra|fre|de|deu|ger|es|spa|ru|rus|it|ita|pt|por|ar|ara|hi|hin|th|tha|vi|vie|id|ind|nl|nld|dut|pl|pol|tr|tur|uk|ukr)";
+        if (Regex.IsMatch(language,@"(?i)^"+codes+@"(?:[-_][a-z0-9]{2,8})*$"))return true;
+        foreach(string part in label.Split('·',StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            // Optional track descriptors can surround an explicit language,
+            // but arbitrary film names cannot supply language-code matches.
+            string clean=Regex.Replace(part,@"(?i)\b(?:closed[ -]?captions?|subtitles?|captions?|subs?|cc|sdh|srt|vtt)\b|字幕|听障|聽障", " ").Trim();
+            clean=clean.Trim(' ','[',']','(',')','（','）','-', '_', '.', ':');
+            if (Regex.IsMatch(clean,@"(?i)^"+codes+@"(?:[-_][a-z0-9]{2,8})*$") ||
+                Regex.IsMatch(clean,@"(?i)^(?:english|japanese|korean|french|français|german|deutsch|spanish|español|russian|русский|italian|italiano|portuguese|português|arabic|hindi|thai|vietnamese|indonesian|dutch|polish|turkish|ukrainian|英文|英语|英語|日文|日语|日語|日本語|韩文|韩语|韓文|韓語|한국어|法文|法语|法語|德文|德语|德語|西班牙文|西班牙语|西班牙語|俄文|俄语|俄語|意大利文|意大利语|葡萄牙文|葡萄牙语|阿拉伯文|阿拉伯语|泰文|泰语|越南文|越南语)$"))
+                return true;
+        }
+        return false;
+    }
+
     // A URL in an import, user playlist or old watch entry is never itself a
     // reason to request it. Require a record from the shipped catalogue as well.
     public static bool Trusted(Film? film,Subtitle file,IEnumerable<Film> catalog)
@@ -97,7 +123,7 @@ public static class CaptionChoice
 
     // Called on a worker only for a movie explicitly opened from a local disk.
     // Check path components from the root to avoid following a link to a share.
-    public static IReadOnlyList<Subtitle> FindSidecars(string movie, CancellationToken token)
+    public static IReadOnlyList<Subtitle> FindSidecars(string movie, CancellationToken token,bool includeForeign=false)
     {
         token.ThrowIfCancellationRequested();
         if (!IsDrivePath(movie) || !Links.IsMovieFile(movie) || movie.IndexOfAny(['*','?'])>=0) return [];
@@ -132,7 +158,7 @@ public static class CaptionChoice
             {
                 if (!name.StartsWith(stem+".",StringComparison.OrdinalIgnoreCase)) continue;
                 string tag = name[(stem.Length+1)..].ToLowerInvariant().Replace('_','-');
-                if (!SidecarTag(tag)) continue;
+                if (!SidecarTag(tag,includeForeign)) continue;
                 var nameHint = Rank("",tag) switch
                 {
                     400 or 401 => "简体中文",
@@ -150,7 +176,7 @@ public static class CaptionChoice
     public static bool IsDrivePath(string path) => path.Length>=3 && char.IsAsciiLetter(path[0])
         && path[1]==':' && path[2] is '\\' or '/' && !path.AsSpan(2).Contains(':') && !path.Any(char.IsControl);
 
-    private static bool SidecarTag(string tag)
+    private static bool SidecarTag(string tag,bool includeForeign)
     {
         if (tag.Length is 0 or >32) return false;
         var parts=tag.Split('.');
@@ -161,7 +187,8 @@ public static class CaptionChoice
                 or "cn" or "chs" or "cht" or "zhs" or "zht" or "chi" or "zho" or "cmn" or "yue"
                 or "chinese" or "简中" or "簡中" or "繁中" or "简体" or "繁体" or "簡體" or "繁體"
                 or "中文" or "简体中文" or "繁体中文" or "簡體中文" or "繁體中文" or "中英" or "简英" or "繁英"
-                or "en" or "eng" or "en-us" or "en-gb" or "cc" or "sdh" or "forced")) return false;
+                or "en" or "eng" or "en-us" or "en-gb" or "cc" or "sdh" or "forced") &&
+                !(includeForeign && ApiLanguage(new Subtitle(part,"",part)))) return false;
         return true;
     }
 }

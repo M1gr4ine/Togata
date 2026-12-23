@@ -4,7 +4,7 @@ namespace Togata.Translation;
 
 // Scoped to one open film. Decoder track IDs change on every load, but the
 // English text and its cue times can be identical across renditions.
-public sealed class FilmTranslation
+public sealed partial class FilmTranslation
 {
     private sealed record Completed(byte[] Digest, byte[] Cues);
     private volatile Completed? _last;

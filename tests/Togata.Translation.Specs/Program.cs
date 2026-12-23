@@ -25,6 +25,13 @@ foreach (var bad in new byte[][] {[],[0],[0xff],Bytes("junk"),new byte[2097153],
     try { TimedCaptions.Parse(bad); throw new Exception("accepted invalid input"); }
     catch(Exception e) when(e is InvalidDataException or DecoderFallbackException){ n++; }
 }
+await RollingChecks.Run();
+await CaptionApiChecks.RunAsync();
+await ProviderChecks.RunAsync();
+await ModelListChecks.RunAsync();
+await FilmApiChecks.RunAsync();
+await EmbeddedChecks.RunAsync();
+ApiStoreChecks.Run();
 if(!Worker.Supported)
 {
     Console.WriteLine($"PASS {n} CC parser checks. Skipped local engine (model or AVX2 unavailable).");
@@ -34,6 +41,13 @@ bool Chinese(string text)=>text.Any(c=>c is >= '\u4e00' and <= '\u9fff');
 var finished=TimedCaptions.Parse(await LocalTranslation.TranslateAsync(fixture,0,default));
 Assert(finished.Cues.Count==2 && Chinese(finished.Cues[0].Text) && finished.Cues[1].Start==3000,"native model timing");
 var many=Bytes(string.Concat(Enumerable.Range(0,180).Select(j=>$"00:{j/60:00}:{j%60:00}.000 --> 00:{j/60:00}:{j%60:00}.900\nGood morning.\n\n")));
+using(var nativeRolling=new FilmTranslation())
+{
+    var firstWindow=TimedCaptions.Parse((await nativeRolling.TranslateWindowAsync(many,0,true,default))!);
+    var nextWindow=TimedCaptions.Parse((await nativeRolling.TranslateWindowAsync(many,10,true,default))!);
+    Assert(Chinese(firstWindow.Cues[0].Text) && !Chinese(firstWindow.Cues[20].Text) &&
+        Chinese(nextWindow.Cues[10].Text) && !Chinese(nextWindow.Cues[40].Text),"native worker handles rolling batches and English fallback");
+}
 int previews=0;
 var session=new FilmTranslation();
 var result=TimedCaptions.Parse(await session.TranslateAsync(many,100,default,p=>

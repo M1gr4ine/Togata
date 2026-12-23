@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Togata.Translation/Togata.Translation.csproj" />
+    <Compile Include="../../src/Togata.App/TranslationApiStore.cs" Link="TranslationApiStore.cs" />
   </ItemGroup>
 </Project>
