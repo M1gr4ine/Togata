@@ -1,7 +1,34 @@
 using System.Diagnostics;
 using Togata.Speech;
 if(args is [SpeechWorker.Argument,var language])return SpeechWorker.Run(language);
+if(args is [Togata.Translation.Worker.Argument])return Togata.Translation.Worker.Run();
 Console.OutputEncoding=System.Text.Encoding.UTF8;
+WindowChecks.Run();
+TimedWindowChecks.Run();
+MatroskaChecks.Run();
+TranslationChecks.Run();
+await LiveChecks.RunAsync();
+await BufferedChecks.RunAsync();
+if(args is ["--ahead",var movie,var route])
+{
+    await BufferedChecks.PlayAsync(Path.GetFullPath(movie),route);
+    return 0;
+}
+if(args is ["--embedded",var embeddedMovie,var embeddedRoute])
+{
+    await EmbeddedChecks.PlayAsync(Path.GetFullPath(embeddedMovie),embeddedRoute);
+    return 0;
+}
+if(args is ["--translation"] || args is [] && SpeechWorker.Supported)
+{
+    TranslationChecks.RunModel();
+    if(args.Length>0)return 0;
+}
+if(args is ["--replay",var inputMode,.. var clips] && clips.Length>0)
+{
+    await LiveChecks.ReplayAsync(inputMode,clips);
+    return 0;
+}
 var window=new VoiceWindow();
 int blocks=0;
 void Count(float[] pcm)
@@ -63,8 +90,10 @@ if(args is ["--pipeline",var voice])
             session.Listen(true);
             session.Feed(input);
             session.Feed(new short[6400]);
-        },(output,epoch)=>
+        },(caption,epoch)=>
         {
+            if(caption.Preview)return;
+            var output=caption.Line;
             Console.WriteLine($"after seek, epoch {epoch} / {output.Original} / {output.Chinese}");
             passed=epoch==3 && output.Chinese.Any(c=>c>='一' && c<='龥');
             cancel.Cancel();
@@ -81,7 +110,7 @@ if(args is [var mode,var file])
     using var timer=new CancellationTokenSource(TimeSpan.FromSeconds(60));
     var clock=Stopwatch.StartNew();
     using var decoder=await SpeechDecoder.StartAsync(mode,timer.Token);
-    Console.WriteLine($"ready {mode} {clock.ElapsedMilliseconds}ms");
+    Console.WriteLine($"ready {mode} {clock.ElapsedMilliseconds}ms ({(decoder.UsingVulkan?"Vulkan":"CPU")})");
     for(int i=0;i<2;i++)
     {
         clock.Restart();

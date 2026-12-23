@@ -9,12 +9,17 @@
     <ProjectReference Include="../Togata.Translation/Togata.Translation.csproj" />
     <PackageReference Include="NAudio.Wasapi" Version="[3.4.0]" />
     <PackageReference Include="Whisper.net" Version="[1.9.6]" />
-    <!-- The cross-platform meta-package also restores Metal. Use only the upstream CPU files for win-x64. -->
+    <!-- Keep both backends isolated and copy only the upstream win-x64 binaries. -->
     <PackageDownload Include="Whisper.net.Runtime" Version="[1.9.6]" />
+    <PackageDownload Include="Whisper.net.Runtime.Vulkan" Version="[1.9.6]" />
     <Content Include="$(NuGetPackageRoot)/whisper.net.runtime/1.9.6/build/win-x64/*.dll"
              Link="runtimes/win-x64/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(NuGetPackageRoot)/whisper.net.runtime.vulkan/1.9.6/build/win-x64/*.dll"
+             Link="runtimes/vulkan/win-x64/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../.tools/whisper/ggml-small-q5_1.bin"
              Link="speech/ggml-small-q5_1.bin" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../tools/speech-translation-config.txt"
+             Link="translation/enzh/speech.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../native/win-x64/licenses/speech/*.txt"
              Link="licenses/speech/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

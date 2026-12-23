@@ -3,7 +3,7 @@ Togata Windows speech components
 Each component below is distributed under the MIT license. The corresponding
 upstream copyright and permission notices accompany this file.
 
-Whisper.net 1.9.6 and Whisper.net.Runtime 1.9.6 (win-x64)
+Whisper.net, Whisper.net.Runtime and Whisper.net.Runtime.Vulkan 1.9.6 (win-x64)
 whisper.net-MIT.txt
 https://github.com/sandrohanea/whisper.net/blob/eb7fdccbe5cfd3ad2102f7360aed8621c0ea4902/LICENSE
 Upstream license blob e04c158810e2f9ba197799f417611a8f6a6943bf
@@ -18,7 +18,7 @@ NAudio-MIT.txt
 https://github.com/naudio/NAudio/blob/012a90bab78724d0ba0c02c65f7cec107218fdde/LICENSE
 Upstream license blob 034ae805fbf6887e4b415771dd8548e4ac4f179a
 
-ggml (ggml-base-whisper.dll, ggml-cpu-whisper.dll and ggml-whisper.dll bundled with whisper.cpp)
+ggml (ggml-base-whisper.dll, ggml-cpu-whisper.dll, ggml-vulkan-whisper.dll and ggml-whisper.dll bundled with whisper.cpp)
 ggml-MIT.txt
 https://github.com/ggml-org/ggml/blob/master/LICENSE
 Upstream license blob e7dca554bcb802f98408383a864404e3aa4eacca

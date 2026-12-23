@@ -1,0 +1,18 @@
+relative-paths: true
+models:
+- model.enzh.intgemm.alphas.bin
+vocabs:
+- srcvocab.enzh.spm
+- trgvocab.enzh.spm
+beam-size: 2
+normalize: 1.0
+word-penalty: 0
+max-length-break: 128
+mini-batch-words: 1024
+workspace: 128
+max-length-factor: 2.0
+skip-cost: true
+cpu-threads: 1
+quiet: true
+quiet-translation: true
+gemm-precision: int8shiftAlphaAll

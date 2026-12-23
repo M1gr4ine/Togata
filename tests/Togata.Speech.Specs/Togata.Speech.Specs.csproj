@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Togata.Speech/Togata.Speech.csproj" />
+    <ProjectReference Include="../../src/Togata.Playback/Togata.Playback.csproj" />
   </ItemGroup>
 </Project>
