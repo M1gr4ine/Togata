@@ -7,6 +7,7 @@ import android.content.res.AssetFileDescriptor;
 import android.os.*;
 import android.graphics.Rect;
 import android.view.SurfaceView;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -96,6 +97,70 @@ public class FrameworkChecks {
             }
         }
         return null;
+    }
+    private static void heroTouch(View hero,View.OnTouchListener listener,int action,float x,float y){
+        MotionEvent event=MotionEvent.obtain(0,10,action,x,y,0);
+        try{assertTrue(listener.onTouch(hero,event));}finally{event.recycle();}
+    }
+    private void heroGestures(MainActivity a){
+        ViewGroup hero=a.hero;
+        assertTrue(a.spotlights.size()>1);
+        int original=a.focus;
+        View.OnTouchListener listener=org.robolectric.Shadows.shadowOf(hero).getOnTouchListener();
+        View image=findView(hero,Still.class);assertNotNull(image);
+        image.setAlpha(.5f);image.setTranslationX(a.dp(12));
+        heroTouch(hero,listener,MotionEvent.ACTION_DOWN,a.dp(200),a.dp(100));
+        assertEquals(1f,image.getAlpha(),0f);assertEquals(0f,image.getTranslationX(),0f);
+        heroTouch(hero,listener,MotionEvent.ACTION_MOVE,a.dp(100),a.dp(100));
+        assertTrue(image.getTranslationX()<0);
+        heroTouch(hero,listener,MotionEvent.ACTION_UP,a.dp(100),a.dp(100));
+        assertEquals((original+1)%a.spotlights.size(),a.focus);
+        image=findView(hero,Still.class);assertNotNull(image);
+        assertTrue(image.getTranslationX()>0);
+
+        listener=org.robolectric.Shadows.shadowOf(hero).getOnTouchListener();
+        image.setAlpha(.5f);
+        heroTouch(hero,listener,MotionEvent.ACTION_DOWN,a.dp(100),a.dp(100));
+        assertEquals(1f,image.getAlpha(),0f);assertEquals(0f,image.getTranslationX(),0f);
+        heroTouch(hero,listener,MotionEvent.ACTION_MOVE,a.dp(200),a.dp(100));
+        assertTrue(image.getTranslationX()>0);
+        heroTouch(hero,listener,MotionEvent.ACTION_UP,a.dp(200),a.dp(100));
+        assertEquals(original,a.focus);assertTrue(findView(hero,Still.class).getTranslationX()<0);
+
+        listener=org.robolectric.Shadows.shadowOf(hero).getOnTouchListener();
+        heroTouch(hero,listener,MotionEvent.ACTION_DOWN,a.dp(100),a.dp(100));
+        heroTouch(hero,listener,MotionEvent.ACTION_MOVE,a.dp(105),a.dp(180));
+        heroTouch(hero,listener,MotionEvent.ACTION_UP,a.dp(105),a.dp(180));
+        assertEquals(original,a.focus);
+
+        hero.setOnClickListener(v->((ViewGroup)v.getParent()).removeView(v));
+        heroTouch(hero,listener,MotionEvent.ACTION_DOWN,a.dp(100),a.dp(100));
+        heroTouch(hero,listener,MotionEvent.ACTION_UP,a.dp(100),a.dp(100));
+        assertNull(hero.getParent());
+        a.show(0);
+    }
+    private void updateRow(MainActivity a)throws Exception{
+        Sheet sheet=new Sheet(a,"放映设置");
+        a.updates.bind(sheet);sheet.show();
+        TextView label=named(sheet.content,"检查更新");
+        assertNotNull(label);assertNotNull(named(sheet.content,"1.11.1"));
+        JSONObject asset=new JSONObject().put("name","Togata-Android.apk").put("state","uploaded");
+        UpdateRelease release=UpdateRelease.parse(new JSONObject().put("tag_name","v1.12.0")
+            .put("body","离线更新说明").put("assets",new JSONArray().put(asset)).toString());
+        a.updates.receive(release,true);
+        label=named(sheet.content,"更新");assertNotNull(label);
+        assertNotNull(named(sheet.content,"v1.12.0"));assertNotNull(named(sheet.content,"离线更新说明"));
+        a.updates.receive(null,false);
+        assertNotNull(named(sheet.content,"检查更新"));assertNull(named(sheet.content,"更新"));
+        a.updates.receive(release,false);
+        assertNotNull(named(sheet.content,"检查更新"));assertNull(named(sheet.content,"更新"));
+        a.updates.receive(release,true);
+        label=named(sheet.content,"更新");
+        assertTrue(((View)label.getParent()).performClick());
+        Intent opened=org.robolectric.Shadows.shadowOf(a).getNextStartedActivity();
+        assertNotNull(opened);assertEquals(Intent.ACTION_VIEW,opened.getAction());
+        assertEquals("https://github.com/M1gr4ine/Togata/releases/download/v1.12.0/Togata-Android.apk",opened.getDataString());
+        a.updates.receive(null,false);
     }
     private void btLibrarySwitch(MainActivity a){
         assertEquals(0,a.tab);
@@ -504,7 +569,7 @@ public class FrameworkChecks {
         for(int i=0;i<oldChecks.size();i++)assertEquals(i<7,oldChecks.get(i).isChecked());
         oldDialog.dismiss();oldInstall.destroy();
         prefs.edit().clear().putBoolean("online",false).putBoolean("warm",false).commit();
-        for(String old:new String[]{"glass","paper","material","editorial"}){
+        for(String old:new String[]{"glass","paper","material","editorial","editorial-light"}){
             prefs.edit().putString("appearance",old).commit();
             ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class);
             MainActivity a=controller.create().start().resume().get();
@@ -515,7 +580,7 @@ public class FrameworkChecks {
                 assertEquals("画质 1080p",quick.getText().toString());
                 assertTrue(quick.getContentDescription().toString().contains("优先"));
                 for(int width:new int[]{304,360,420}){
-                    int pixels=a.dp(width-(a.material?2*LayoutSpec.margin(width):0));
+                    int pixels=a.dp(width);
                     int h=a.dp(LayoutSpec.hero(width,640));
                     a.hero.measure(View.MeasureSpec.makeMeasureSpec(pixels,View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
@@ -523,7 +588,7 @@ public class FrameworkChecks {
                     assertTrue(quick.getWidth()>=a.dp(48)&&quick.getHeight()>=a.dp(48));
                     assertTrue(quick.getLeft()>=0&&quick.getRight()<=((View)quick.getParent()).getWidth());
                 }
-                if(!a.material)assertSame(a.displayFace(),a.displayFace());
+                assertSame(a.displayFace(),a.displayFace());
                 int expected=new JSONArray(a.asset("films.json")).length()+new JSONArray(a.asset("classics.json")).length();
                 for(String name:new String[]{"commons.json","modern.json"}){
                     String extra=a.asset(name);
@@ -552,8 +617,9 @@ public class FrameworkChecks {
                 assertTrue(new JSONArray(a.asset("discover.json")).length()>0);
                 assertTrue(a.availableProviders.length()>0);assertEquals(0,a.providers.length());
                 assertFalse(a.discovery.enabled());assertNull(a.engine.player);
-                String resolved=old.equals("material")?"material":"editorial";
+                String resolved=old.equals("editorial-light")?"editorial-light":"editorial";
                 assertEquals(resolved,a.design.id);assertEquals(resolved,prefs.getString("appearance",""));
+                if(old.equals("editorial")||old.equals("editorial-light")){heroGestures(a);updateRow(a);}
                 Bundle state=new Bundle();controller.pause().saveInstanceState(state);
                 assertFalse(a.foreground);assertEquals(a.focus,state.getInt("focus",-1));
                 controller.resume();assertTrue(a.foreground);
@@ -563,17 +629,14 @@ public class FrameworkChecks {
             assertTrue(a.isDestroyed());assertTrue(a.images.isShutdown());
             assertTrue(a.searches.isShutdown());assertTrue(a.discovery.lists.isShutdown());assertTrue(a.engine.fetch.isShutdown());
         }
-        pass("MainActivity lifecycle x4, saved state, API-specific setup, catalogues and providers, persisted theme migration, shutdown");
+        pass("MainActivity lifecycle x5, saved state, API-specific setup, catalogues and providers, persisted theme migration, shutdown");
     }
     @Test public void timedMedia()throws Exception{
         ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class);
         MainActivity a=c.create().start().resume().get();
         try{
-            JSONArray feeds=new JSONArray(a.asset("comments.json"));
-            int n=0,eligible=0;
+            int n=0;
             for(Film f:a.catalog){
-                List<Comments.Feed> list=Comments.index(feeds,f,f.seconds);
-                if(!list.isEmpty()&&list.get(0).matches(f.seconds))eligible++;
                 int best=Captions.preferred(f.subtitles);
                 for(Source s:f.subtitles)if(s.url.startsWith("subtitles/")){
                     try(java.io.InputStream in=a.getAssets().open(s.url)){
@@ -582,30 +645,13 @@ public class FrameworkChecks {
                     if(Captions.rank(s.label)==0)assertEquals(0,Captions.rank(f.subtitles.get(best).label));
                 }else assertTrue(SubtitlePolicy.allowed(SubtitlePolicy.origin(a.catalog,f,s.url),okhttp3.HttpUrl.get(s.url),false));
             }
-            assertTrue(eligible>0);assertEquals(a.catalog.stream().flatMap(f->f.subtitles.stream()).filter(s->s.url.startsWith("subtitles/")).count(),n);
-            Set<Long> matchedIds=new HashSet<>();
-            List<Film> all=new ArrayList<>(a.catalog);
-            JSONArray titles=new JSONArray(a.asset("discover.json"));
-            for(int i=0;i<titles.length();i++)all.add(new Film(titles.getJSONObject(i)));
-            for(Film film:all){
-                for(Comments.Feed entry:Comments.index(feeds,film,film.seconds))matchedIds.add(entry.cid);
-            }
-            assertEquals(feeds.length(),matchedIds.size());
-            Comments.Shelves shelves=new Comments.Shelves(a.catalog,all.subList(a.catalog.size(),all.size()),feeds);
+            assertTrue(n>0);assertEquals(a.catalog.stream().flatMap(f->f.subtitles.stream()).filter(s->s.url.startsWith("subtitles/")).count(),n);
+            FilmShelves shelves=new FilmShelves(a.catalog);
             assertEquals(a.catalog.stream().filter(f->!f.subtitles.isEmpty()).map(Film::key).distinct().count(),shelves.captions.size());
             assertEquals(a.catalog.stream().filter(f->f.id.startsWith("commons:")||f.modern)
                 .filter(Film::hasSound).map(Film::key).distinct().count(),shelves.sound.size());
             assertTrue(shelves.sound.stream().allMatch(f->f.soundHint().isEmpty()));
-            assertFalse(shelves.indexed.isEmpty());
-            assertEquals(shelves.indexed.size(),shelves.indexed.stream().map(Film::key).distinct().count());
-            List<Comments.Item> items=Comments.parse("<i><d p=\"1.125,1,25,16777215\">&amp;</d></i>".getBytes("UTF-8"));
-            assertEquals(1125L,items.get(0).ms);assertEquals("&",items.get(0).text);
-            assertEquals(1,Comments.parse("{\"comments\":[{\"p\":\"0,1,123\",\"m\":\"a\"}]}".getBytes("UTF-8")).size());
-            Film sample=a.catalog.get(0);
-            List<Comments.Feed> matched=Comments.index(feeds,sample,263);
-            assertFalse(matched.isEmpty());assertTrue(matched.get(0).matches(263));
-            assertFalse(matched.get(0).matches(310));
-            pass("APK timed media, "+matchedIds.size()+" linked IDs, "+eligible+" duration matches from the offline catalogue, "+n+" bundled tracks, XML and JSON parsing, Chinese preferred");
+            pass("APK subtitles, "+n+" bundled tracks, Chinese preferred");
         }finally{c.pause().stop().destroy();}
     }
     @Test public void sanitizedHlsCaptions()throws Exception{
@@ -654,7 +700,7 @@ public class FrameworkChecks {
         DetachedPlayer(MainActivity a,Design theme)throws Exception{
             this.a=a;this.e=a.engine;
             assertFalse(a.foreground);assertNull(a.page);
-            a.cinema=true;a.appearance(theme);
+            a.appearance(theme);
             e.film=new Film(new JSONObject().put("title","星际穿越 · 长片名与画面控制布局测试").put("year",2014));
             e.current=new Source(new JSONObject().put("label","fixture-provider").put("width",2880).put("height",2160));
             e.ready=e.active=true;e.started=e.failed=e.suspended=false;e.note="正在缓冲";e.intent.pause();
@@ -667,8 +713,9 @@ public class FrameworkChecks {
             p.verification=a.put(p.stage,new View(a),Style.F,Style.F,Style.MID);
             p.shield(true);assertEquals(View.VISIBLE,p.verification.getVisibility());
             p.shield(false);assertEquals(View.GONE,p.verification.getVisibility());
-            p.comments=a.put(p.stage,new CommentLayer(p),Style.F,Style.F,Style.MID);
-            p.shot=new FrameShot(p);t=p.hud=new Transport(p);p.comments.button();
+            p.subtitleMenu=new SubtitleMenu(p);
+            p.shot=new FrameShot(p);t=p.hud=new Transport(p);
+            assertEquals(Style.WHITE,t.ink);assertEquals(Design.EDITORIAL.accent,t.accent);
             p.caption=a.put(p.stage,a.text("",16,Style.WHITE,true),Style.F,Style.W,Style.BOTTOM);
             p.caption.setGravity(Style.MID);p.caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
             p.saveAt=p.hideAt=Long.MAX_VALUE;
@@ -730,16 +777,16 @@ public class FrameworkChecks {
             measure(w,h,full);
             int usable=full?w-32:w;
             assertEquals(usable>=288,t.cc.getVisibility()==View.VISIBLE);
-            assertEquals(usable>=(t.m?392:352),t.quality.getVisibility()==View.VISIBLE);
+            assertEquals(usable>=352,t.quality.getVisibility()==View.VISIBLE);
             assertEquals(usable>=580,t.extras.getVisibility()==View.VISIBLE);
-            assertSame(t.m?t.footer:t.header,t.extras.getParent());
-            assertEquals(t.m&&h-(full?8:0)>=235,t.rail.getOrientation()==LinearLayout.VERTICAL);
+            assertSame(t.header,t.extras.getParent());
+            assertEquals(LinearLayout.HORIZONTAL,t.rail.getOrientation());
             assertEquals(full?"退出全屏":"进入全屏",t.expand.getContentDescription());
             assertEquals(p.f.title,t.title.getText().toString());assertEquals("正在缓冲",t.notice.getText().toString());
-            assertEquals("2880×2160",t.quality.getText().toString());assertTrue(t.bubble.isLongClickable());
+            assertEquals("2880×2160",t.quality.getText().toString());
             Map<String,Rect> all=new LinkedHashMap<>();buttons(t.overlay,all);
-            assertEquals(8+(usable>=288?1:0)+(usable>=(t.m?392:352)?1:0)+(usable>=580?3:0),all.size());
-            for(String key:new String[]{"返回","更多播放选项","后退 10 秒","前进 10 秒","播放","播放进度"})assertTrue(key,all.containsKey(key));
+            assertEquals(7+(usable>=288?1:0)+(usable>=352?1:0)+(usable>=580?3:0),all.size());
+            for(String key:new String[]{"返回","更多播放选项","后退 10 秒","前进 10 秒","播放","播放进度",full?"退出全屏":"进入全屏"})assertTrue(key,all.containsKey(key));
             assertEquals(a.dp(w)/2,bounds(t.toggle).centerX(),1);
             all.put("片名",bounds(t.title));all.put("状态",bounds(t.notice));
             all.put("时间",bounds(t.clock));all.put("时长",bounds(t.end));
@@ -781,22 +828,21 @@ public class FrameworkChecks {
                 assertTrue(t.seek.isEnabled());assertTrue(t.forward.isEnabled());assertTrue(t.rewind.isEnabled());
                 assertEquals(5000,t.seek.getProgress());assertEquals(7500,t.seek.getSecondaryProgress());
                 assertEquals("1:20:00",t.clock.getText().toString());assertEquals("2:40:00",t.end.getText().toString());
-                assertFalse(t.bubble.isSelected());assertFalse(t.cc.isSelected());assertEquals("播放",t.toggle.getContentDescription());
-                t.comments(true);e.embeddedLabel="简体中文 CC";e.intent.start(true);p.rateIndex=4;p.speed=PlayerPage.SPEEDS[4];
+                assertFalse(t.cc.isSelected());assertEquals("播放",t.toggle.getContentDescription());
+                e.embeddedLabel="简体中文 CC";e.intent.start(true);p.rateIndex=4;p.speed=PlayerPage.SPEEDS[4];
                 p.update();assertEquals("暂停",t.toggle.getContentDescription());assertTrue(t.cc.isSelected());
-                assertTrue(t.bubble.isSelected());assertTrue(t.bubble.getContentDescription().toString().startsWith("关闭弹幕"));
                 assertTrue(t.cc.getContentDescription().toString().contains("简体中文 CC"));assertTrue(p.subtitle.isSelected());
                 assertTrue(t.rate.isSelected());assertEquals("1.5×",t.rate.getText().toString());
                 p.dragging=true;t.seek.setProgress(1234);p.update();assertEquals(1234,t.seek.getProgress());
-                p.dragging=false;t.comments(false);e.embeddedLabel="";test.state=androidx.media3.common.Player.STATE_ENDED;
+                p.dragging=false;e.embeddedLabel="";test.state=androidx.media3.common.Player.STATE_ENDED;
                 p.update();assertEquals("重新播放",t.toggle.getContentDescription());assertEquals(5000,t.seek.getProgress());
-                assertFalse(t.bubble.isSelected());assertFalse(t.cc.isSelected());
+                assertFalse(t.cc.isSelected());
                 e.failed=true;p.update();assertEquals("重试播放",t.toggle.getContentDescription());
                 assertFalse(t.seek.isEnabled());assertFalse(t.forward.isEnabled());assertFalse(t.rewind.isEnabled());
                 assertFalse(t.capture.isEnabled());assertNull(p.shot.pending);
             }
         }finally{a.engine.player=null;c.destroy();}
-        pass("detached player states in both themes, disabled capture, subtitle, bullet comments, speed, retry and stale progress");
+        pass("detached player states in both themes, disabled capture, subtitle, speed, retry and stale progress");
     }
     @Test public void qualitySelectionAndTranslation()throws Exception{
         ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class);
@@ -806,6 +852,13 @@ public class FrameworkChecks {
             prefs.edit().putBoolean("online",true).putBoolean("sourcesChosen",true)
                 .putStringSet("sourcesSelected",Collections.singleton(MainActivity.sourceKey(a.availableProviders.getJSONObject(0)))).commit();
             a.refreshProviders();
+            Film btFilm=new Film(new JSONObject().put("id","btplay:test").put("pending",true)
+                .put("title","BT 样片").put("sources",new JSONArray().put(new JSONObject().put("url","bt:///video"))));
+            e.prepareBt(btFilm,"magnet:test");
+            assertEquals(1,e.tracks.size());assertTrue(e.manual);assertFalse(e.strict);
+            assertEquals("bt:///video",e.tracks.get(0).url);
+            assertFalse(btFilm.bookmark().data.toString().contains("magnet:"));
+            e.release();assertNull(e.magnet);assertTrue(e.tracks.isEmpty());
             long[] landed={-1},duration={6600000L};boolean[] running={false};
             Class<?> type=androidx.media3.exoplayer.ExoPlayer.class;
             e.player=(androidx.media3.exoplayer.ExoPlayer)java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(),
@@ -932,6 +985,53 @@ public class FrameworkChecks {
             e.subtitle=-3;
             assertEquals("First",translator.display("First",rows,200));assertEquals(2,cancelled[0]);
             assertEquals("关",translator.label());assertEquals(1,calls.size());
+            // API uses only the explicitly selected track, including imported text.
+            Playback apiPlayer=new Playback(a,a.library);
+            apiPlayer.active=apiPlayer.started=true;apiPlayer.intent.start(true);
+            apiPlayer.subtitle=-3;apiPlayer.film=e.film;apiPlayer.checkpoint=200;
+            List<Captions.Line> apiRows=Arrays.asList(new Captions.Line(100,400,"First"),
+                new Captions.Line(700,850,"Second"),new Captions.Line(1100,1300,"中文字幕"),
+                new Captions.Line(9000,9200,"After silence"));
+            apiPlayer.imported=apiRows;
+            TranslationProfiles.Profile profile=new TranslationProfiles.Profile("","Test","https://example.com/v1","test-model","test-key");
+            List<List<String>> apiCalls=new java.util.concurrent.CopyOnWriteArrayList<>();
+            java.util.concurrent.CountDownLatch firstDone=new java.util.concurrent.CountDownLatch(1),
+                secondStarted=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+            int[] apiCancelled={0};
+            CaptionTranslator api=new CaptionTranslator(apiPlayer,url->null,p->new CaptionTranslator.Service(){
+                public List<String> apply(Context context,String lang,List<String> batch){
+                    apiCalls.add(new ArrayList<>(batch));
+                    if(apiCalls.size()==1){firstDone.countDown();return Arrays.asList("第一句","第二句");}
+                    secondStarted.countDown();
+                    try{release.await();}catch(InterruptedException ignored){}
+                    return Collections.singletonList("过期译文");
+                }
+                public void cancel(){apiCancelled[0]++;}
+            });
+            try{
+                assertEquals("First",api.display("First",apiRows,200));assertTrue(apiCalls.isEmpty());
+                api.startApi(profile,apiPlayer.translationKey());
+                assertTrue(api.label().contains("Test"));
+                assertEquals("First",api.display("First",apiRows,200));
+                assertTrue(firstDone.await(3,java.util.concurrent.TimeUnit.SECONDS));
+                // The worker posts its result to the paused main looper.
+                for(int wait=0;wait<100;wait++){
+                    Shadows.shadowOf(Looper.getMainLooper()).idle();
+                    if("第一句".equals(api.display("First",apiRows,200)))break;
+                    Thread.sleep(10);
+                }
+                assertEquals(Collections.singletonList(Arrays.asList("First","Second")),apiCalls);
+                assertEquals("第一句",api.display("First",apiRows,200));
+                assertEquals("第二句",api.display("Second",apiRows,750));
+                List<Captions.Line> late=Collections.singletonList(new Captions.Line(3000,5000,"Late"));
+                apiPlayer.checkpoint=3200;
+                assertEquals("Late",api.display("Late",late,3200));
+                assertTrue(secondStarted.await(3,java.util.concurrent.TimeUnit.SECONDS));
+                apiPlayer.intent.pause();api.pause();release.countDown();
+                apiPlayer.fetch.shutdown();assertTrue(apiPlayer.fetch.awaitTermination(3,java.util.concurrent.TimeUnit.SECONDS));
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(apiCancelled[0]>0);assertEquals("Late",api.display("Late",late,3200));
+            }finally{release.countDown();api.close();apiPlayer.fetch.shutdownNow();}
             pass("simulated timed CC translation, no requests before consent, no URL text, cache, seek and track cancellation");
         }finally{translator.close();a.foreground=e.active=false;controller.destroy();}
     }

@@ -1,8 +1,8 @@
-"""python -B android/build.py [--test] [--online] [--stage] [--framework] [--new-key]"""
+"""python -B android/build.py [--test] [--bt-candidate] [--online] [--stage] [--framework] [--new-key]"""
 import hashlib, os, secrets, shutil, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 from PIL import Image
-from deps import build, cache, here, prepare, root
+from deps import build, cache, here, native_libraries, prepare, root
 
 platform,tools,jars=prepare()
 classpath=os.pathsep.join(map(str,jars))
@@ -16,8 +16,9 @@ def tests():
     out=build/'tests'
     out.mkdir(exist_ok=True)
     run('javac','-encoding','UTF-8','--release','8','-Xlint:-options','-cp',cp+os.pathsep+str(platform),'-d',out,
-        *[here/'src/app/togata'/(n+'.java') for n in ('Quality','VideoHeader','SubtitlePolicy','Film','Routes','Design','Scrub','HlsText','Captions','Comments','Library','Net','Stream','Find','BtCatalog','BtVerified')],
-        here/'test/Checks.java')
+        *[here/'src/app/togata'/(n+'.java') for n in ('UpdateRelease','Quality','VideoHeader','SubtitlePolicy','Film','Routes','Design','Scrub','HlsText','Captions','FilmShelves','Library','Net','Stream','Find','BtCatalog','BtVerified')],
+        *[here/'src/app/togata'/(n+'.java') for n in ('ApiProvider','TranslationApi','TranslationProfiles')],
+        here/'test/Checks.java',here/'test/TranslationApiChecks.java',here/'test/TranslationProfileChecks.java')
     run('java','-Dfile.encoding=UTF-8','-Djava.net.useSystemProxies=true',
         '-cp',str(out)+os.pathsep+cp+os.pathsep+str(platform),'app.togata.Checks',root/'content',str('--online' in sys.argv).lower())
 
@@ -63,8 +64,11 @@ def verify(checked):
     print("PASS launcher, min SDK 26, target SDK 35, network-only permissions and APK alignment")
     with zipfile.ZipFile(checked) as f:
         assert not f.testzip()
+        for member, data in native_libraries():
+            assert data.startswith(b'\x7fELF') and f.read(member)==data
+        assert f.getinfo('assets/BT-LICENSES.txt').file_size>1000
         assert f.getinfo('assets/videos/dailydweebs.mp4').compress_type == zipfile.ZIP_STORED
-        for name in ('assets/fonts/SmileySans-Oblique.ttf','assets/fonts/OFL.txt','assets/films.json','assets/comments.json','assets/sources.json','assets/site-index.json','assets/stations/nasa.json','assets/classics.json','classes.dex'):
+        for name in ('assets/fonts/SmileySans-Oblique.ttf','assets/fonts/OFL.txt','assets/films.json','assets/sources.json','assets/site-index.json','assets/stations/nasa.json','assets/classics.json','classes.dex'):
             assert f.getinfo(name).file_size > 100
         assert hashlib.sha256(f.read('assets/fonts/SmileySans-Oblique.ttf')).hexdigest()=='b447d7e781f08bc95c4c9f23ba71ed2b8ebb639aa7184485c71c4ca5afcd25c4'
         print('PASS embedded Smiley Sans 2.0.1 and OFL')
@@ -76,12 +80,12 @@ def verify(checked):
         # Match complete entries so library identifiers sharing a suffix cannot collide.
         def dex_name(name):
             return bytes([len(name)])+name.encode('utf-8')+b'\0'
-        for name in ('电影刊物','Material 3'):
+        for name in ('电影刊物 · 深色','电影刊物 · 浅色'):
             assert dex_name(name) in dex,name
-        for name in ('液态玻璃','黑白漫画','diffuseBehind','screenTone','inkFrame'):
+        for name in ('Material 3','液态玻璃','黑白漫画','diffuseBehind','screenTone','inkFrame'):
             assert dex_name(name) not in dex,name
-        print("PASS 1.11.1 versionCode 23, editorial and Material 3 only")
-        for desc in (b'Lapp/togata/Quality;',b'Lapp/togata/CaptionTranslator;',b'Lapp/togata/DeviceTranslate;',b'Lapp/togata/VideoHeader;',b'Lapp/togata/FrameShot;',b'Lapp/togata/Transport;',b'Lapp/togata/CinemaSeekBar;',b'Lapp/togata/HlsText;',b'Lapp/togata/CommentLayer;',b'Lapp/togata/Captions;',b'Lapp/togata/MainActivity;',b'Landroidx/media3/exoplayer/ExoPlayer;',
+        print("PASS 1.11.1 versionCode 23, editorial dark and light only")
+        for desc in (b'Lapp/togata/BtDataSource;',b'Lorg/libtorrent4j/swig/libtorrent_jni;',b'Lapp/togata/Quality;',b'Lapp/togata/CaptionTranslator;',b'Lapp/togata/DeviceTranslate;',b'Lapp/togata/VideoHeader;',b'Lapp/togata/FrameShot;',b'Lapp/togata/Transport;',b'Lapp/togata/CinemaSeekBar;',b'Lapp/togata/HlsText;',b'Lapp/togata/SubtitleMenu;',b'Lapp/togata/Captions;',b'Lapp/togata/MainActivity;',b'Landroidx/media3/exoplayer/ExoPlayer;',
                 b'Landroidx/media3/exoplayer/hls/HlsMediaSource;',b'Lokhttp3/OkHttpClient;'):
             assert desc in dex, desc
         assert not any(name.endswith(('.p12','.pass','.keystore','.jks')) for name in f.namelist())
@@ -136,6 +140,8 @@ def assemble(work):
         with zipfile.ZipFile(cache/'okhttp-4.12.0.jar') as lib:
             name='okhttp3/internal/publicsuffix/publicsuffixes.gz'
             z.writestr(name,lib.read(name))
+        for member, data in native_libraries():
+            z.writestr(member,data,zipfile.ZIP_DEFLATED)
         z.write(here/'deps.lock.json','assets/deps.lock.json')
         for f in here.glob('*.txt'): z.write(f,'assets/'+f.name)
     aligned=work/'aligned.apk'
@@ -148,7 +154,7 @@ def assemble(work):
         aligned.replace(stage/'check-only.apk')
         print('PASS staged unsigned package for JVM tests')
         return
-    sign(aligned,root/'outputs/Togata-Android.apk')
+    sign(aligned,root/'outputs'/('Togata-BT-Android.apk' if '--bt-candidate' in sys.argv else 'Togata-Android.apk'))
 
 if __name__=='__main__':
     tests()

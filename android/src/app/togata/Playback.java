@@ -31,6 +31,11 @@ final class Playback implements Player.Listener {
     final Map<String,Boolean> capability=new HashMap<>();
     MediaCodecInfo[] codecs;
     ExoPlayer player;
+    String magnet;
+    BtStream bt;
+    private void stopBt(){
+        if(bt!=null){bt.close();bt=null;}
+    }
     Film film;
     Source current;
     int serial, subtitle=-2, subId,localTrack=-1;
@@ -191,12 +196,22 @@ final class Playback implements Player.Listener {
         if(film==f&&player!=null&&!failed&&current!=null&&quality==requestedGrade&&strict==fixed
                 &&(once==null||once.listed(f,current)))return true;
         release();
-        film=f;quality=requestedGrade;strict=fixed;tracks.clear();tried.clear();tracks.addAll(f.sources);
+        film=f;quality=requestedGrade;strict=fixed;tracks.addAll(f.sources);
         if(once!=null)tracks.removeIf(s->once.matches(s)&&!once.listed(f,s));
         sortTracks();return false;
     }
+    // A confirmed magnet is independent of the HTTP catalogue's fixed-grade filter.
+    void prepareBt(Film f,String link){
+        release();
+        film=f;magnet=link;manual=true;quality=Quality.AUTO;strict=false;
+        tracks.addAll(f.sources);
+    }
     void select(Film f,boolean show,SurfaceView screen,Quality once){
-        boolean reuse=reuseOrPrepare(f,once);
+        select(f,show,screen,once,null);
+    }
+    void select(Film f,boolean show,SurfaceView screen,Quality once,String link){
+        boolean reuse=link==null&&reuseOrPrepare(f,once);
+        if(link!=null)prepareBt(f,link);
         if(!reuse){
             player=new ExoPlayer.Builder(a)
                 .setLoadControl(new DefaultLoadControl.Builder().setBufferDurationsMs(5000,18000,450,1100)
@@ -215,6 +230,10 @@ final class Playback implements Player.Listener {
             loadSubtitle(lib.prefs.getInt("sub/"+f.key(),-2));
         }
         if(!reuse){
+            if(magnet!=null){
+                play(tracks.get(0),0);
+                return;
+            }
             int savedCut=lib.edition(f);
             long resume=lib.position(f);
             Source first=quality.best(tracks,strict,s->canTry(s)&&
@@ -251,8 +270,8 @@ final class Playback implements Player.Listener {
         return !tried.contains(s.key())&&canTry(s)&&compatible(s);
     }
     private void unavailable(String why){
-        if(active&&a.page!=null)a.page.comments.pause();
-        ++serial;checkpoint=position();cancelHls();resetTracks();clearSeek();
+        if(active&&a.page!=null)a.page.subtitleMenu.cancelImport();
+        ++serial;checkpoint=position();stopBt();cancelHls();resetTracks();clearSeek();
         failed=true;ready=started=checking=framePending=false;shield(true);player.stop();player.clearMediaItems();
         reason=why;note=why;
         matchUntil=SystemClock.elapsedRealtime()+8000;
@@ -270,7 +289,7 @@ final class Playback implements Player.Listener {
         return Source.aligned(length(current),length(other));
     }
     void addVerified(Film extra){
-        if(!active||paused||suspended||!a.discovery.enabled()||!film.key().equals(extra.key())
+        if(magnet!=null||!active||paused||suspended||!a.discovery.enabled()||!film.key().equals(extra.key())
                 ||!MovieQuery.validYear(extra.year))return;
         boolean added=false;
         for(Source s:extra.sources){
@@ -358,11 +377,10 @@ final class Playback implements Player.Listener {
         }
     }
     void play(Source s,long pos){
-        clearSeek();cancelHls();
+        stopBt();clearSeek();cancelHls();
         if(suspended){suspended=false;loadSubtitle(subtitle);}
         if(current!=null&&current!=s){
             player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build());
-            if(active&&a.page!=null)a.page.comments.switched(sameCut(s));
         }
         expectedCut=current!=null&&current!=s&&sameCut(s)?length(current):
             pos>0&&current==null?lib.edition(film):0;
@@ -372,7 +390,10 @@ final class Playback implements Player.Listener {
         resetTracks();
         preparing=SystemClock.elapsedRealtime();checkpoint=pos;started=ready=failed=false;
         note="正在缓冲";player.setPlayWhenReady(false);player.stop();player.clearMediaItems();
-        if(s.hls()){
+        if(magnet!=null){
+            bt=new BtStream(a.getCacheDir(),magnet);
+            prepare(s,pos,null);
+        }else if(s.hls()){
             note="正在检查线路";
             Net.Transfer request=manifestCall=new Net.Transfer();
             preparingHls=fetch.submit(()->{
@@ -392,7 +413,12 @@ final class Playback implements Player.Listener {
         MediaItem item=MediaItem.fromUri(s.offline()?"asset:///"+s.url:s.url);
         DefaultLoadErrorHandlingPolicy retry=new DefaultLoadErrorHandlingPolicy(1);
         MediaSource media;
-        if(checked!=null){
+        if(bt!=null){
+            BtStream session=bt;
+            media=new ProgressiveMediaSource.Factory(()->new BtDataSource(session))
+                .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(0))
+                .createMediaSource(item);
+        }else if(checked!=null){
             checkedStream=checked;
             HlsDataSourceFactory guard=type->{
                 if(type==C.DATA_TYPE_MANIFEST)
@@ -524,9 +550,12 @@ final class Playback implements Player.Listener {
         if(landing!=null)a.ui.removeCallbacks(landing);
         landing=null;scrub.clear();
     }
-    void beginSeek(){clearSeek();}
+    boolean seekable(){
+        return magnet==null||player!=null&&player.isCurrentMediaItemSeekable();
+    }
+    void beginSeek(){translation.seek();clearSeek();}
     void seek(long ms){
-        if(!active||player==null||paused)return;
+        if(!active||player==null||paused||!seekable())return;
         if(landing!=null)a.ui.removeCallbacks(landing);
         preparing=SystemClock.elapsedRealtime();
         translation.seek();checkpoint=Math.max(0,ms);
@@ -541,22 +570,23 @@ final class Playback implements Player.Listener {
         a.ui.postDelayed(landing,Scrub.SETTLE_MS);
     }
     void record(){
-        if(!active||player==null||!started)return;
+        if(!active||player==null||!started||suspended)return;
         long pos=position(),d=player.getDuration();
         lib.save(film,d>0&&d-pos<2500?0:pos,length(current));
     }
     void suspend(){
         if(player==null)return;
-        record();checkpoint=position();clearSeek();cancelHls();++serial;++subId;
+        stopBt();record();checkpoint=position();clearSeek();cancelHls();++serial;++subId;
         wanted=null;intent.pause();paused=suspended=true;ready=started=failed=false;resetTracks();
         player.pause();player.stop();player.clearMediaItems();
         note="点按播放继续";
     }
     void release(){
-        intent.pause();record();clearSeek();cancelHls();++serial;++subId;
+        stopBt();magnet=null;intent.pause();record();clearSeek();cancelHls();++serial;++subId;
         wanted=null;manual=checking=showOffer=verifiedSize=announced=rejected=framePending=false;upgradeAt=0;reason="";
         if(player!=null){player.removeListener(this);player.release();player=null;}
         film=null;active=started=ready=failed=paused=suspended=false;current=null;
+        tracks.clear();tried.clear();
         captions=imported=Collections.emptyList();resetTracks();embeddedChoice=hlsChoice="";
         subtitle=-2;localTrack=-1;waitingExternal=false;brokenCaptions.clear();
     }
@@ -584,10 +614,14 @@ final class Playback implements Player.Listener {
             if(checking&&verifiedSize&&expectedCut>0)measured(current.w,current.h);
             note=checking?"正在核对画质":"";
         }
-        if(state==Player.STATE_ENDED){record();note="已播完";}
+        if(state==Player.STATE_ENDED){
+            record();note="已播完";
+            if(bt!=null){stopBt();checkpoint=0;suspended=true;ready=started=false;}
+        }
         if(state==Player.STATE_BUFFERING){preparing=SystemClock.elapsedRealtime();note="正在缓冲";}
     }
     @Override public void onPlayWhenReadyChanged(boolean ready,int reason){
+        if(!ready)translation.pause();
         if(!ready&&(reason==Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS||
             reason==Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY||
             reason==Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE))intent.pause();
@@ -598,6 +632,7 @@ final class Playback implements Player.Listener {
         }
     }
     @Override public void onPlayerError(PlaybackException error){
+        if(bt!=null)reason=bt.error.isEmpty()?"BT 读取或解码失败，请重试或换源":bt.error;
         int id=serial;a.ui.post(()->{if(id==serial)fallback();});
     }
     @Override public void onTracksChanged(Tracks t){
@@ -643,6 +678,12 @@ final class Playback implements Player.Listener {
                 if(pending)reason+="，部分线路仍在检查";
                 a.page.sources();
             }
+            return;
+        }
+        if(bt!=null){
+            if(!bt.error.isEmpty()){unavailable(bt.error);return;}
+            if(player.getPlaybackState()==Player.STATE_BUFFERING)note=bt.stats;
+            else if(ready&&!seekable())note="此版本无可用定位索引，暂时只能顺序播放";
             return;
         }
         if(!wantsPlayback()||player.getPlaybackState()==Player.STATE_ENDED)return;
@@ -772,6 +813,37 @@ final class Playback implements Player.Listener {
         return "";
     }
     boolean translatable(){return subtitle!=-3&&subtitle!=-1&&!nativeChinese()&&!language().isEmpty();}
+    boolean apiTranslatable(){
+        if(subtitle==-1)return false;
+        if(subtitle==-3)return !imported.isEmpty();
+        if(hls!=null)return Captions.rank(hls.track.lang+" "+hls.track.name)>=2;
+        if(!embeddedLabel.isEmpty()){
+            for(Embedded t:embedded)if(t.label.equals(embeddedLabel))return t.rank>=2;
+            return false;
+        }
+        if(localTrack<0||localTrack>=film.subtitles.size())return false;
+        Source selected=film.subtitles.get(localTrack);
+        return Captions.rank(selected.label+" "+selected.data.optString("language"))>=2;
+    }
+    String apiLanguage(){
+        String language=language();
+        if(!language.isEmpty())return language;
+        String marker="";
+        if(hls!=null)marker=hls.track.lang+" "+hls.track.name;
+        else if(!embeddedLabel.isEmpty()){
+            for(Embedded t:embedded)if(t.label.equals(embeddedLabel)){
+                String code=t.group.getTrackFormat(t.index).language;
+                marker=(code==null?"":code)+" "+embeddedLabel;break;
+            }
+        }else if(subtitle!=-3&&localTrack>=0&&localTrack<film.subtitles.size()){
+            Source selected=film.subtitles.get(localTrack);
+            marker=selected.data.optString("language")+" "+selected.label;
+        }
+        marker=marker.toLowerCase(Locale.ROOT);
+        if(marker.matches(".*(?<![a-z])jpn(?![a-z]).*")||marker.contains("japanese")||marker.contains("日语")||marker.contains("日文")||marker.contains("日本語"))return "ja";
+        if(marker.matches(".*(?<![a-z])kor(?![a-z]).*")||marker.contains("korean")||marker.contains("韩语")||marker.contains("韩文")||marker.contains("한국어"))return "ko";
+        return "en";
+    }
     boolean onlineText(){
         if(subtitle==-3||subtitle==-1||current==null||current.offline())return false;
         return hls!=null||!embeddedLabel.isEmpty()||localTrack>=0&&film.subtitles.get(localTrack).url.startsWith("https://");

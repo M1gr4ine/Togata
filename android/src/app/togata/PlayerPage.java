@@ -21,7 +21,7 @@ final class PlayerPage {
     View verification;
     ScrollView details;
     TextView caption,info,source,subtitle,selectedRate,selectedAudio,save;
-    CommentLayer comments;
+    SubtitleMenu subtitleMenu;
     FrameShot shot;
     Transport hud;
     android.view.accessibility.AccessibilityManager accessibility;
@@ -33,7 +33,8 @@ final class PlayerPage {
     long hideAt,saveAt,startAt,preview;
     final Runnable tick=new Runnable(){public void run(){if(a.page==PlayerPage.this){update();a.ui.postDelayed(this,220);}}};
     PlayerPage(MainActivity a,Film f){this.a=a;this.f=f;e=a.engine;}
-    void mount(Quality once){
+    void mount(Quality once){mount(once,null);}
+    void mount(Quality once,String magnet){
         layout=a.put(a.root,a.col(),F,F,MID);layout.setBackgroundColor(a.BG);
         stage=a.add(layout,a.frame(),F,220);stage.setBackgroundColor(Color.BLACK);
         surface=a.put(stage,new SurfaceView(a),F,F,MID);
@@ -53,7 +54,7 @@ final class PlayerPage {
                 hud.feedback("2× 快进");
             }
             public boolean onScroll(MotionEvent first,MotionEvent last,float dx,float dy){
-                if(first==null||fast||!e.ready||e.failed||duration()<=0)return false;
+                if(first==null||fast||!e.ready||e.failed||!e.seekable()||duration()<=0)return false;
                 float distance=last.getX()-first.getX();
                 if(!scrubbing&&(Math.abs(distance)<a.dp(18)||Math.abs(distance)<Math.abs(last.getY()-first.getY())*1.4f))return false;
                 if(!scrubbing)e.beginSeek();scrubbing=dragging=true;
@@ -76,8 +77,8 @@ final class PlayerPage {
             }
             return true;
         });
-        comments=a.put(stage,new CommentLayer(this),F,F,MID);
-        shot=new FrameShot(this);hud=new Transport(this);comments.button();
+        subtitleMenu=new SubtitleMenu(this);
+        shot=new FrameShot(this);hud=new Transport(this);
         caption=a.put(stage,a.text("",16,PAPER,true),F,W,BOTTOM);
         caption.setGravity(MID);caption.setShadowLayer(6,1,2,Color.BLACK);
         caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -97,14 +98,12 @@ final class PlayerPage {
         a.gap(text,10);a.add(text,a.text(f.meta(),14,a.DIM,false),F,W);a.gap(text,22);
         LinearLayout actions=actions(text);
         source=action(actions,"tracks","选源","选择画质和片源",this::sources);
-        subtitle=action(actions,"subs","字幕","选择字幕",comments::subtitles);
-        action(actions,"comments","弹幕","弹幕来源和设置",comments::menu);
-        if(a.material)a.gap(text,6);
+        subtitle=action(actions,"subs","字幕","选择字幕",subtitleMenu::show);
         LinearLayout tools=actions(text);
         selectedAudio=action(tools,"sound","音轨","切换音轨",this::audio);
         selectedRate=action(tools,"speed","1×","播放速度",this::rates);
         save=action(tools,"camera","留影","保存画面",shot::take);
-        if(!a.material)a.rule(text,0);
+        a.rule(text,0);
         a.gap(text,23);
         if(!f.director.isEmpty()){
             a.add(text,a.text("导演    "+f.director,14,a.DIM,false),F,W);a.gap(text,14);
@@ -117,12 +116,11 @@ final class PlayerPage {
         info.setLineSpacing(a.dp(5),1);a.gap(text,14);
         TextView rights=a.add(text,a.text(f.credit,12,a.DIM,false),F,W);rights.setLineSpacing(a.dp(5),1);
         resize(a.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE);
-        e.select(f,true,surface,once);show(true);a.ui.post(tick);
+        e.select(f,true,surface,once,magnet);show(true);a.ui.post(tick);
     }
     private LinearLayout actions(LinearLayout text){
-        if(!a.material)a.rule(text,0);
+        a.rule(text,0);
         LinearLayout row=a.add(text,a.row(),F,56);
-        if(a.material)row.setBackground(a.panel(23));
         return row;
     }
     private TextView action(LinearLayout row,String kind,String label,String desc,Runnable callback){
@@ -162,8 +160,7 @@ final class PlayerPage {
         sheet.row("画质与片源",hud.quality.getText().toString(),this::sources);
         sheet.row("播放速度",rateLabel(),this::rates);
         sheet.row("音轨",e.manualAudio()?"手动":"自动",this::audio);
-        sheet.row("字幕",hud.subtitleOn?"开":"关",comments::subtitles);
-        sheet.row("弹幕来源和设置",hud.dmOn?"开":"关",comments::menu);
+        sheet.row("字幕",hud.subtitleOn?"开":"关",subtitleMenu::show);
         a.rule(sheet.content,20);
         sheet.row("保存画面","PNG",shot::take);
         sheet.show();
@@ -180,12 +177,12 @@ final class PlayerPage {
         hideAt=SystemClock.elapsedRealtime()+3500;
         if(visible!=now){
             stage.setContentDescription(now?"收起播放控件":"显示播放控件");
-            visible=now;hud.overlay.setVisibility(now?View.VISIBLE:View.INVISIBLE);hud.captionInsets();comments.invalidate();
+            visible=now;hud.overlay.setVisibility(now?View.VISIBLE:View.INVISIBLE);hud.captionInsets();
             if(now&&e.player!=null&&e.current!=null)hud.update(duration(),e.position());
         }
     }
     void skip(int delta){
-        if(!e.ready||e.failed||duration()<=0)return;
+        if(!e.ready||e.failed||!e.seekable()||duration()<=0)return;
         e.seek(Math.max(0,Math.min(e.position()+delta,Math.max(0,duration()-250))));show(true);
     }
     void pause(){
@@ -201,6 +198,15 @@ final class PlayerPage {
         String status=message.isEmpty()?current:message;
         if(e.failed||!message.isEmpty())status+="。可改选画质或手动选择线路。";
         sheet.body(status);
+        if(e.magnet!=null){
+            sheet.row("查找同片 BT 版本","切换画质或来源",()->BtPage.forFilm(a,f));
+            sheet.row("搜索 BT 片库","",()->BtPage.show(a,""));
+            sheet.row("交给外部客户端","",()->{
+                try{a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(e.magnet)));}
+                catch(android.content.ActivityNotFoundException missing){a.notice("未找到 BT 客户端");}
+            });
+            sheet.show();return;
+        }
         for(Quality q:Quality.values()){
             int count=0;
             for(Source s:e.tracks)if(q.matches(s)&&e.compatible(s)
@@ -219,12 +225,12 @@ final class PlayerPage {
             MovieQuery.safe(e.film.title);
         List<BtVerified.Record> bt=candidateFilm?a.btVerified.forFilm(e.film,null):Collections.emptyList();
         for(BtVerified.Record record:bt){
-            sheet.row("BT "+BtCatalog.pretty(record.grade),record.source.provider+" · 外部客户端",
+            sheet.row("BT "+BtCatalog.pretty(record.grade),record.source.provider+" · 边下边播",
                 ()->{if(a.page==this)BtPage.resolveVerified(a,record);});
         }
         if(candidateFilm)
-            sheet.row("查找同片 BT 版本","外部客户端",()->{if(a.page==this)BtPage.forFilm(a,e.film);});
-        else sheet.row("搜索 BT 片库","外部客户端",()->{if(a.page==this)BtPage.show(a,"");});
+            sheet.row("查找同片 BT 版本","边下边播",()->{if(a.page==this)BtPage.forFilm(a,e.film);});
+        else sheet.row("搜索 BT 片库","边下边播",()->{if(a.page==this)BtPage.show(a,"");});
         sheet.row("手动选择片源",e.tracks.size()+" 路",this::routes);
         if(a.discovery.enabled()&&MovieQuery.validYear(f.year)&&MovieQuery.safe(f.title)&&(f.seconds>=1200||f.online())){
             sheet.row("重新匹配社区片源","发送片名",()->{
@@ -277,7 +283,7 @@ final class PlayerPage {
         if(!visible&&((wasRunning&&!playing)||touchExplore||e.failed||e.suspended))show(true);
         wasRunning=playing;
         stage.setKeepScreenOn(pause&&a.foreground);
-        change(caption,e.started&&!dragging?e.caption(pos):"");comments.tick();
+        change(caption,e.started&&!dragging?e.caption(pos):"");
         if(visible)hud.update(d,pos);
         VideoSize video=e.player.getVideoSize();
         if(video.width>0 && video.height>0 && full && !visible && !dragging){
@@ -302,7 +308,7 @@ final class PlayerPage {
             save.setAlpha(available?1:.45f);hud.capture.setAlpha(available?1:.45f);
         }
         change(info,e.failed?e.reason+"，点选源查看备选。":Film.join(
-            e.current.provider(),video.width>0?video.width+"×"+video.height:"",
+            e.current.provider(),e.bt==null?"":e.bt.stats,video.width>0?video.width+"×"+video.height:"",
             e.firstFrame>0?String.format(Locale.ROOT,"首帧 %.2f 秒",e.firstFrame*.001):"",
             playing?"已缓冲 "+Math.max(0,(e.player.getBufferedPosition()-pos)/1000)+" 秒":e.note));
         if(!dragging&&now>saveAt){e.record();saveAt=now+4000;}
@@ -325,7 +331,7 @@ final class PlayerPage {
         full=landscape;
         details.setVisibility(full?View.GONE:View.VISIBLE);
         int w=a.width(),h=a.height();
-        int sh=full?h:new CinemaPlan(w,h,a.material).stageHeight(w,h);
+        int sh=full?h:new CinemaPlan(w,h).stageHeight(w,h);
         stage.setLayoutParams(new LinearLayout.LayoutParams(F,full?F:a.dp(sh)));
         caption.setTextSize(full&&h>=320?20:16);
         bars(full);hud.layout(a.dp(w),a.dp(sh));show(true);
@@ -335,7 +341,7 @@ final class PlayerPage {
         a.setRequestedOrientation(full?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
     }
     void unmount(){
-        a.ui.removeCallbacks(tick);comments.pause();shot.dispose();e.release();full=false;bars(false);a.root.removeView(layout);
+        a.ui.removeCallbacks(tick);subtitleMenu.cancelImport();shot.dispose();e.release();full=false;bars(false);a.root.removeView(layout);
         a.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
     }
 }

@@ -24,6 +24,7 @@ public final class MainActivity extends Style {
     final Set<String> bundledSites=new HashSet<>(),selectedBuiltins=new HashSet<>();
     final Map<String,Film> results=new LinkedHashMap<>();
     final ExecutorService searches=Executors.newFixedThreadPool(5);
+    final Updates updates=new Updates(this);
     final List<Future<?>> jobs=new ArrayList<>();
     JSONArray providers,availableProviders;
     int selectedCount;
@@ -317,7 +318,7 @@ public final class MainActivity extends Style {
         long captions=films.stream().filter(Film::longEnough).filter(f->!f.subtitles.isEmpty()).count();
         return " · "+count+" 部"+(captions>0?" · "+captions+" 部含 CC":"");
     }
-    private void external(String url){
+    void external(String url){
         try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url)));}
         catch(android.content.ActivityNotFoundException e){notice("未找到可用的浏览器");}
     }
@@ -412,8 +413,8 @@ public final class MainActivity extends Style {
         ScrollView target=body;target.post(()->target.scrollTo(0,y));
     }
     private void navigation(LinearLayout layout){
-        nav=add(layout,row(),F,material?76:64);
-        nav.setBackgroundColor(material?SURFACE:BG);
+        nav=add(layout,row(),F,64);
+        nav.setBackgroundColor(BG);
         String[] labels={"放映","片库","想看","历史"},icons={"home","grid","saved","clock"};
         int[] destinations={0,4,1,2};
         for(int i=0;i<destinations.length;i++){
@@ -424,10 +425,9 @@ public final class MainActivity extends Style {
             }),0,F,1);
             button.setGravity(MID);button.setSelected(current);
             button.setContentDescription(labels[i]+(current?"，当前页":""));
-            int w=material?62:39;
-            ImageView icon=add(button,icon(icons[i],color,22,""),w,material?32:28);
-            if(current&&material)icon.setBackground(shape(design.selected,18));
-            gap(button,material?4:2);
+            int w=39;
+            ImageView icon=add(button,icon(icons[i],color,22,""),w,28);
+            gap(button,2);
             TextView label=add(button,single(labels[i],12,color,current),F,W);label.setGravity(MID);
         }
     }
@@ -442,27 +442,20 @@ public final class MainActivity extends Style {
         show(3);ui.post(()->{if(tab==3)keyboard(true);});
     }
     private void header(LinearLayout layout){
-        LinearLayout top=add(layout,pad(row(),margin(),0,Math.max(3,margin()-13),0),F,material?68:62);
+        LinearLayout top=add(layout,pad(row(),margin(),0,Math.max(3,margin()-13),0),F,62);
         if(tab==0){
             ImageView face=add(top,new ImageView(this),29,29);face.setImageResource(R.drawable.avatar);
             face.setBackground(shape(WHITE,15));face.setClipToOutline(true);
             gap(top,9);
             TextView name=add(top,single("togata",26,PAPER,true),0,F,1);
-            if(design==Design.EDITORIAL)serif(name,true);
-            else name.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
+            serif(name,true);
             name.setLetterSpacing(-.05f);
             name.setAutoSizeTextTypeUniformWithConfiguration(14,26,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         }else{
             TextView name=add(top,heading(tab==4?"片库":tab==1?"想看":"历史",24),0,F,1);
             name.setSingleLine();
         }
-        if(material){
-            LinearLayout search=add(top,tap(pad(row(),10,0,8,0),this::enterSearch),width()<350?75:94,48);
-            search.setBackground(shape(SURFACE,24));search.setContentDescription("搜索电影");
-            add(search,icon("search",PAPER,19,""),21,F);gap(search,5);add(search,single("搜索",14,DIM,false),0,F,1);
-        }else{
-            add(top,tap(icon("search",PAPER,22,"搜索电影"),this::enterSearch),48,48);
-        }
+        add(top,tap(icon("search",PAPER,22,"搜索电影"),this::enterSearch),48,48);
         View theme;
         if(width()>=350&&getResources().getConfiguration().fontScale<=1.24f){
             theme=add(top,iconText("appearance","外观",PAPER,13,false,()->Looks.show(this)),68,48);
@@ -514,6 +507,8 @@ public final class MainActivity extends Style {
         Sheet sheet=new Sheet(this,"放映设置");
         sheet.row("外观",design.label,()->Looks.show(this));
         sheet.row("播放画质",qualityLabel(),this::pickQuality);
+        sheet.row("字幕翻译 API","管理配置",()->TranslationSettings.show(this));
+        updates.bind(sheet);
         sheet.row("非计费网络预加载和画质抽查",warm?"开":"关",()->{
             library.prefs.edit().putBoolean("warm",!warm).apply();
             if(warm)discovery.cancelSamples();else discovery.sampleSelected();
@@ -530,7 +525,7 @@ public final class MainActivity extends Style {
                 if(station!=null&&!station.isEmpty()&&catalog.contains(station.get(0)))names.add(rule.optString("name"));
             }
             Sheet about=new Sheet(this,"来源与授权");
-            about.body("开放短片和经典电影的署名见各片播放页。\n\n当前搜索来源为"+(names.length()==0?"无":names.toString())+"。实时站点会收到片名，已编目站点按本地目录请求影片编号。\n\n已过滤付费、登录、加密及无效播放地址。社区片源的授权状态未逐片核实，请仅观看有权使用的内容。历史与想看只保存在本机。\n\n弹幕默认关闭。启用或选择公开来源后才向 B 站或所选服务请求相关视频编号与弹幕。本地导入文件仅在当前播放页解析。");
+            about.body("开放短片和经典电影的署名见各片播放页。\n\n当前搜索来源为"+(names.length()==0?"无":names.toString())+"。实时站点会收到片名，已编目站点按本地目录请求影片编号。\n\n已过滤付费、登录、加密及无效播放地址。社区片源的授权状态未逐片核实，请仅观看有权使用的内容。历史与想看只保存在本机。");
             about.row("完整署名","",this::credits);about.show();
         });
         sheet.row("清空播放历史","",()->{
@@ -594,11 +589,10 @@ public final class MainActivity extends Style {
     }
     private void home(){
         selectHighlights();
-        int inset=material?margin():0;
-        if(material)gap(items,8);
+        int inset=0;
         FrameLayout outer=add(items,frame(),F,LayoutSpec.hero(width(),height()));
         hero=put(outer,frame(),F,F,MID,inset,0,inset,0);
-        hero.setBackground(shape(BLACK,material?28:0));hero.setClipToOutline(true);
+        hero.setBackground(shape(BLACK,0));hero.setClipToOutline(true);
         if(spotlights.isEmpty()){
             TextView empty=put(hero,pad(text("当前画质暂无影片，点此切换画质",16,WHITE,true),16,0,16,0),F,F,MID);
             empty.setGravity(MID);tap(empty,this::pickQuality);
@@ -633,6 +627,10 @@ public final class MainActivity extends Style {
     }
     private void step(int direction){
         focus=(focus+direction+spotlights.size())%spotlights.size();spotlight();
+        for(int i=0;i<hero.getChildCount();i++){
+            View child=hero.getChildAt(i);child.setTranslationX(direction*dp(32));
+            child.animate().translationX(0).setDuration(180).start();
+        }
     }
     private void spotlight(){
         hero.removeAllViews();Film f=spotlights.get(focus);
@@ -643,18 +641,44 @@ public final class MainActivity extends Style {
         View shadow=put(hero,new View(this),F,F,MID);
         shadow.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{
             0x00000000,0x04000000,0x25000000,0x9e0c0c0c,
-            material?0xe8090909:BG}));
-        final float[] origin={0};
+            BLACK}));
+        final float[] origin={0,0};
+        final boolean[] dragging={false};
         hero.setOnTouchListener((v,e)->{
-            if(e.getAction()==MotionEvent.ACTION_DOWN)origin[0]=e.getX();
-            if(e.getAction()==MotionEvent.ACTION_UP){
-                float dx=e.getX()-origin[0];
-                if(Math.abs(dx)>dp(34))step(dx>0?-1:1);
-                else open(f);
-            }return true;
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                origin[0]=e.getX();origin[1]=e.getY();dragging[0]=false;
+                for(int i=0;i<hero.getChildCount();i++){
+                    View child=hero.getChildAt(i);
+                    child.animate().cancel();child.setTranslationX(0);
+                }
+                bg.setAlpha(1f);
+            }else if(action==MotionEvent.ACTION_MOVE){
+                float dx=e.getX()-origin[0],dy=e.getY()-origin[1];
+                if(!dragging[0]&&NavigationMotion.swipe(dx,dy,ViewConfiguration.get(this).getScaledTouchSlop())!=0){
+                    dragging[0]=true;
+                    ViewParent parent=v.getParent();
+                    if(parent!=null)parent.requestDisallowInterceptTouchEvent(true);
+                }
+                if(dragging[0]){
+                    float offset=Math.max(-dp(64),Math.min(dp(64),dx*.5f));
+                    for(int i=0;i<hero.getChildCount();i++)hero.getChildAt(i).setTranslationX(offset);
+                }
+            }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+                float dx=e.getX()-origin[0],dy=e.getY()-origin[1];
+                int direction=action==MotionEvent.ACTION_UP?NavigationMotion.swipe(dx,dy,dp(34)):0;
+                ViewParent parent=v.getParent();
+                if(parent!=null)parent.requestDisallowInterceptTouchEvent(false);
+                if(direction!=0)step(direction);
+                else {
+                    for(int i=0;i<hero.getChildCount();i++)hero.getChildAt(i).animate().translationX(0).setDuration(160).start();
+                    if(action==MotionEvent.ACTION_UP&&!dragging[0]&&Math.abs(dy)<dp(34))v.performClick();
+                }
+            }
+            return true;
         });
-        int inset=material?16:margin();
-        LinearLayout info=put(hero,col(),F,W,BOTTOM,inset,0,inset,material?16:9);
+        int inset=margin();
+        LinearLayout info=put(hero,col(),F,W,BOTTOM,inset,0,inset,9);
         if(posterAllowed(f,f.backdrop))photo(bg,f.backdrop,1280);
         bg.setAlpha(.46f);bg.animate().alpha(1).setDuration(200).start();
         qualityBadges(hero,f);
@@ -677,7 +701,7 @@ public final class MainActivity extends Style {
         gap(info,4);
         LinearLayout actions=add(info,row(),F,48);
         TextView play=add(actions,button("play",library.position(f)>0?"继续":"播放",
-                material?0xff381b10:BLACK,material?design.selected:WHITE,()->open(f)),W,48);
+                BLACK,WHITE,()->open(f)),W,48);
         play.setMinWidth(dp(95));play.setMaxWidth(dp(width()<350?104:126));
         gap(actions,6);add(actions,favorite(f,true),48,48);
         add(actions,new Space(this),0,1,1);
@@ -715,7 +739,7 @@ public final class MainActivity extends Style {
             View mark=put(pic,new View(this),Math.max(1,(int)Math.min(w,pos*w/(f.seconds*1000L))),2,LEFT|BOTTOM);
             mark.setBackgroundColor(RED);
         }
-        gap(card,9);add(card,display(single(f.title,material?14:15,PAPER,true)),F,W);
+        gap(card,9);add(card,display(single(f.title,15,PAPER,true)),F,W);
         String badge=f.badge();
         String label=pos>0?time(pos):badge.equals("离线")?"离线":"";
         String meta=Film.join(""+f.year,label,f.soundHint());
@@ -773,7 +797,7 @@ public final class MainActivity extends Style {
         LinearLayout title=add(items,pad(row(),edge,0,edge,0),F,W);
         title.setMinimumHeight(dp(48));
         boolean hot=!wide&&movies.get(0).pending();
-        add(title,heading(name,material?21:19),W,W);
+        add(title,heading(name,19),W,W);
         add(title,new Space(this),0,1,1);
         if(filter!=null)add(title,filter,W,48);
         else if(hot){
@@ -841,7 +865,7 @@ public final class MainActivity extends Style {
             TextView badge=pad(single(label,10,WHITE,true),4,1,4,1);
             badge.setBackground(shape(active?RED:0xc9000000,5));badges.addView(badge);
         }
-        badges.setContentDescription("可用画质 "+String.join("、",labels)+"，BT 使用外部客户端");
+        badges.setContentDescription("可用画质 "+String.join("、",labels)+"，BT 支持边下边播");
     }
     private final class GradeBadges extends ViewGroup {
         GradeBadges(){super(MainActivity.this);}
@@ -882,16 +906,15 @@ public final class MainActivity extends Style {
     }
     private void resultRow(Film f){
         int inset=margin();
-        LinearLayout outer=add(items,pad(row(),inset,material?5:9,inset,material?5:9),F,W);
+        LinearLayout outer=add(items,pad(row(),inset,9,inset,9),F,W);
         LinearLayout cell=add(outer,tap(row(),()->open(f)),F,W);
-        if(material){cell.setBackground(panel(23));pad(cell,9,9,0,9);}
         int image=width()<350?64:75;
         FrameLayout cover=add(cell,poster(f),image,Math.round(image*1.4f));
         long pos=library.position(f);
         if(pos>0&&f.seconds>0)put(cover,new View(this),Math.max(1,(int)Math.min(image,pos*image/(1000L*f.seconds))),2,LEFT|BOTTOM).setBackgroundColor(RED);
         gap(cell,14);
         LinearLayout meta=add(cell,col(),0,W,1);
-        add(meta,display(single(f.title,material?17:18,PAPER,true)),F,W);gap(meta,6);
+        add(meta,display(single(f.title,18,PAPER,true)),F,W);gap(meta,6);
         add(meta,single(f.meta(),13,DIM,false),F,W);
         if(!f.director.isEmpty()){gap(meta,4);add(meta,single(f.director,12,DIM,false),F,W);}
         gap(meta,6);
@@ -904,8 +927,7 @@ public final class MainActivity extends Style {
     private void searchBar(LinearLayout layout){
         LinearLayout bar=add(layout,pad(row(),2,8,4,8),F,W);
         add(bar,tap(icon("back",PAPER,22,"返回"),()->show(from)),48,48);
-        LinearLayout pill=add(bar,pad(row(),material?13:4,0,2,0),0,touch(17),1);
-        if(material)pill.setBackground(panel(28));
+        LinearLayout pill=add(bar,pad(row(),4,0,2,0),0,touch(17),1);
         field=add(pill,new EditText(this),0,F,1);field.setSingleLine();field.setTextColor(PAPER);field.setTextSize(17);
         field.setHint("片名、导演或年份");field.setHintTextColor(DIM);field.setBackground(null);field.setPadding(0,0,0,0);
         field.setContentDescription("搜索电影");
@@ -921,7 +943,7 @@ public final class MainActivity extends Style {
         field.setOnEditorActionListener((v,id,e)->{if(e==null||e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0)search();return true;});
         add(pill,tap(icon("exit",DIM,17,"清空"),()->{field.setText("");query="";cancelSearch();drawResults();keyboard(true);}),48,F);
         TextView submit=add(bar,tap(single("搜索",16,RED,true),this::search),61,48);submit.setGravity(MID);
-        if(!material)rule(layout,margin());
+        rule(layout,margin());
     }
     void search(){
         String q=field.getText().toString().trim();
@@ -971,7 +993,7 @@ public final class MainActivity extends Style {
                 if(i%cols==0)strip=add(items,pad(row(),margin(),0,margin(),17),F,W);else gap(strip,gap);
                 Film f=picks.get(i);
                 LinearLayout choice=add(strip,tap(col(),()->{field.setText(f.title);field.setSelection(field.length());search();}),w,W);
-                add(choice,poster(f),F,Math.round(w*1.4f));gap(choice,7);add(choice,display(single(f.title,material?14:15,PAPER,false)),F,W);
+                add(choice,poster(f),F,Math.round(w*1.4f));gap(choice,7);add(choice,display(single(f.title,15,PAPER,false)),F,W);
                 choice.setContentDescription("搜索"+f.title);
             }
             add(items,pad(text(discovery.enabled()?"搜索会查询已选站点。":"目前搜索已启用的本地影片目录。",13,DIM,false),margin(),6,margin(),22),F,W);
@@ -993,17 +1015,33 @@ public final class MainActivity extends Style {
             if(library.fixedQuality())add(items,pad(iconText("down","切换画质",RED,15,true,this::pickQuality),17,0,17,0),W,48);
         }
     }
+    void openBt(BtCatalog.Entry entry,String magnet){
+        if(!foreground||isDestroyed())return;
+        try{
+            // Only the in-memory player gets the magnet. History reopens the catalogue.
+            JSONObject row=new JSONObject().put("id","btplay:"+entry.imdb+":"+entry.year)
+                .put("title",entry.title).put("originalTitle",entry.original).put("year",entry.year)
+                .put("pending",true).put("durationSeconds",entry.minutes*60)
+                .put("sources",new JSONArray().put(new JSONObject().put("url","bt:///video")
+                    .put("label","BT · "+entry.provider)));
+            if(page!=null){page.unmount();page=null;}
+            discovery.cancelSamples();discovery.cancel();keyboard(false);ui.removeCallbacks(preload);
+            content.setVisibility(View.INVISIBLE);appearance(design);root.setBackgroundColor(BG);
+            page=new PlayerPage(this,new Film(row));page.mount(Quality.AUTO,magnet);
+        }catch(org.json.JSONException error){notice("BT 影片信息无效");}
+    }
     void open(Film f){open(f,null);}
     void open(Film f,Quality once){
         if(page!=null||!foreground||f==null)return;
         Quality strict=once!=null?once:library.fixedQuality()?library.quality():null;
+        if(f.id.startsWith("btplay:")){BtPage.forFilm(this,f);return;}
         List<BtVerified.Record> bt=btVerified.forFilm(f,strict);
         if(!bt.isEmpty()){
             boolean ordinary=strict==null?!f.id.startsWith("btverified:"):
                 discovery.measurements.size(f,strict)!=null || f.sources.stream().anyMatch(s->strict.listed(f,s));
             if(!ordinary && bt.size()==1){BtPage.resolveVerified(this,bt.get(0));return;}
             Sheet sheet=new Sheet(this,f.title);
-            sheet.body("BT 版本已验证尺寸和片长。解析时重新核对资源，使用外部 BT 客户端。");
+            sheet.body("BT 版本已验证尺寸和片长。解析时重新核对资源，可在应用内边下边播。");
             if(ordinary)sheet.row("播放已有线路","",()->openOriginal(f,once));
             for(BtVerified.Record record:bt)
                 sheet.row("BT "+BtCatalog.pretty(record.grade),record.width+"×"+record.height+" · "+record.source.provider,
@@ -1031,13 +1069,13 @@ public final class MainActivity extends Style {
             return;
         }
         if(routes.playable.sources.isEmpty()){notice("未找到可用线路");return;}
-        content.setVisibility(View.INVISIBLE);cinema=true;appearance(design);root.setBackgroundColor(BG);
+        content.setVisibility(View.INVISIBLE);appearance(design);root.setBackgroundColor(BG);
         page=new PlayerPage(this,routes.playable);page.mount(once);
         if(routes.lookup!=null)discovery.supplement(routes.lookup);
     }
     void closePlayer(){
         if(page==null)return;
-        discovery.cancel();page.unmount();page=null;cinema=false;appearance(design);root.setBackgroundColor(BG);
+        discovery.cancel();page.unmount();page=null;appearance(design);root.setBackgroundColor(BG);
         content.setVisibility(View.VISIBLE);root.requestApplyInsets();
         if(tab==3){drawResults();return;}
         int y=body.getScrollY();show(tab);ScrollView target=body;target.post(()->target.scrollTo(0,y));
@@ -1062,8 +1100,8 @@ public final class MainActivity extends Style {
     @Override protected void onActivityResult(int code,int status,android.content.Intent data){
         super.onActivityResult(code,status,data);
         if(page!=null&&code==FrameShot.SAVE){page.shot.result(status==RESULT_OK&&data!=null?data.getData():null);return;}
-        if(status==RESULT_OK&&data!=null&&page!=null&&(code==CommentLayer.FILE_TRACK||code==CommentLayer.FILE_COMMENTS))
-            page.comments.imported(code,data.getData());
+        if(status==RESULT_OK&&data!=null&&page!=null&&code==SubtitleMenu.FILE_TRACK)
+            page.subtitleMenu.imported(data.getData());
     }
     @Override protected void onResume(){
         Net.resume();super.onResume();foreground=true;
@@ -1075,12 +1113,12 @@ public final class MainActivity extends Style {
         }else if(tab==0)scheduleWarm();
     }
     @Override protected void onPause(){
-        foreground=false;ui.removeCallbacks(preload);discovery.cancelSamples();
+        foreground=false;updates.stop();ui.removeCallbacks(preload);discovery.cancelSamples();
         if(tab==3&&!drafting&&done<online){searchPaused=true;done=online;}
         cancelSearch();discovery.cancel();discovery.leaveList();
-        if(page!=null){ui.removeCallbacks(page.tick);page.endGesture();page.comments.pause();engine.suspend();}else engine.release();
+        if(page!=null){ui.removeCallbacks(page.tick);page.endGesture();page.subtitleMenu.cancelImport();engine.suspend();}else engine.release();
         Net.pause();
         super.onPause();
     }
-    @Override protected void onDestroy(){if(page!=null)page.shot.dispose();cancelSearch();discovery.cancelSamples();discovery.cancel();discovery.lists.shutdownNow();searches.shutdownNow();engine.release();engine.fetch.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){updates.close();if(page!=null)page.shot.dispose();cancelSearch();discovery.cancelSamples();discovery.cancel();discovery.lists.shutdownNow();searches.shutdownNow();engine.release();engine.fetch.shutdownNow();super.onDestroy();}
 }

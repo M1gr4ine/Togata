@@ -107,6 +107,28 @@ public final class Checks {
     static double ratio(int x,int y){
         double a=luminance(x)+.05,b=luminance(y)+.05;return Math.max(a,b)/Math.min(a,b);
     }
+    static void updates()throws Exception{
+        JSONObject asset=new JSONObject().put("name","Togata-Android.apk").put("state","uploaded")
+            .put("browser_download_url","https://attacker.example/x.apk");
+        JSONObject info=new JSONObject().put("tag_name","v1.12.0").put("body","更新说明")
+            .put("assets",new JSONArray().put(asset));
+        UpdateRelease u=UpdateRelease.parse(info.toString());
+        ok(u.newerThan("1.11.99")&&!u.newerThan("1.12.0")&&!u.newerThan("2.0.0"));
+        ok(u.hasApk&&u.notes.equals("更新说明"));
+        ok(u.apkUrl().equals("https://github.com/M1gr4ine/Togata/releases/download/v1.12.0/Togata-Android.apk"));
+        ok(u.releaseUrl().equals("https://github.com/M1gr4ine/Togata/releases/tag/v1.12.0"));
+        asset.put("state","new");
+        ok(!UpdateRelease.parse(info.toString()).hasApk);
+        for(String tag:new String[]{"v1.2.3-rc1","v01.2.3","v1.2","v1.2.3/../../evil","v1000000.0.0"}){
+            info.put("tag_name",tag);
+            try{UpdateRelease.parse(info.toString());throw new AssertionError(tag);}catch(IOException expected){ok(true);}
+        }
+        info.put("tag_name","v1.2.3").put("prerelease",true);
+        try{UpdateRelease.parse(info.toString());throw new AssertionError();}catch(IOException expected){ok(true);}
+        info.put("prerelease",false).put("draft",true);
+        try{UpdateRelease.parse(info.toString());throw new AssertionError();}catch(IOException expected){ok(true);}
+        System.out.println("PASS manual update stable versions, fixed official links and asset checks");
+    }
     static void design(){
         Set<String> names=new HashSet<>();
         for(Design d:Design.values()){
@@ -117,8 +139,14 @@ public final class Checks {
                 ok(ratio(d.accent,base)>=4.5);
             }
         }
-        ok(names.equals(new HashSet<>(Arrays.asList("editorial","material"))));
-        for(String retired:new String[]{"glass","paper","old","",null})ok(Design.read(retired)==Design.EDITORIAL);
+        ok(names.equals(new HashSet<>(Arrays.asList("editorial","editorial-light"))));
+        ok(!Design.EDITORIAL.light()&&Design.EDITORIAL_LIGHT.light());
+        ok(NavigationMotion.swipe(-60,5,34)==1);
+        ok(NavigationMotion.swipe(60,5,34)==-1);
+        ok(NavigationMotion.swipe(20,5,34)==0);
+        ok(NavigationMotion.swipe(60,80,34)==0);
+        ok(ratio(0xfff5f2ec,Design.EDITORIAL_LIGHT.accent)>=4.5);
+        for(String retired:new String[]{"glass","paper","material","old","",null})ok(Design.read(retired)==Design.EDITORIAL);
         for(int width:new int[]{320,340,360,375,392,412,480,600,768,1024,1440}){
             int n=LayoutSpec.columns(width),poster=LayoutSpec.poster(width);
             ok(poster>=85&&n*poster+(n-1)*LayoutSpec.gutter(width)+2*LayoutSpec.margin(width)<=width);
@@ -126,22 +154,16 @@ public final class Checks {
             ok(LayoutSpec.shelfWidth(width,true)>LayoutSpec.shelfWidth(width,false));
         }
         int sizes=0;
-        for(boolean m:new boolean[]{false,true})for(int width:new int[]{244,260,280,288,296,320,352,360,391,392,420,540,579,580,640,780,980}){
+        for(int width:new int[]{244,260,280,288,296,320,352,360,391,392,420,540,579,580,640,780,980}){
             for(int height:new int[]{180,195,210,232,235,258,288,310,370,400,580,760}){
-                CinemaPlan c=new CinemaPlan(width,height,m);
+                CinemaPlan c=new CinemaPlan(width,height);
                 ok(c.main>=48&&c.side>=48&&c.foot>=48&&c.top>=48);
                 ok(c.titleSpace(width)>=70&&c.railSpace(width)>=64&&c.transportWidth()<=width);
                 ok(c.centerY-c.main/2>=c.top&&c.centerY+(c.main+1)/2<=height-c.foot);
-                ok(c.stacked==(m&&height>=235));
                 ok(c.captionLines==1||height-c.foot-c.centerY-(c.main+1)/2>=43);
                 sizes++;
             }
         }
-        for(int surface:new int[]{CinemaPlan.COCOA,CinemaPlan.PLATE}){
-            ok(ratio(CinemaPlan.PEACH,surface)>6);ok(ratio(CinemaPlan.CREAM,surface)>9);
-            ok(ratio(CinemaPlan.QUIET,surface)>5);
-        }
-        ok(ratio(CinemaPlan.PEACH,CinemaPlan.ON_PEACH)>6);
         for(int w:new int[]{144,1280,1920,3840,7680})for(int mb:new int[]{48,128,256,512}){
             int h=w*9/16;long memory=mb*1024L*1024;
             int[] dims=CinemaPlan.captureSize(w,h,memory);
@@ -168,51 +190,6 @@ public final class Checks {
         System.out.println("PASS 2 appearance keys, legacy fallback and text contrast, 11 grid widths, 300 rapid requests and stale seek responses");
     }
     static void timedMedia()throws Exception{
-        JSONArray index=json("comments");
-        Film f=new Film(new JSONObject().put("id","charge").put("title","充能").put("year",2022));
-        List<Comments.Feed> selected=Comments.index(index,f,263);
-        ok(!selected.isEmpty()&&selected.get(0).matches(263)&&!selected.get(0).matches(310));
-        ok(Comments.index(index,new Film(new JSONObject().put("title","充能").put("year",2022)),263).size()==selected.size());
-        ok(Comments.index(index,new Film(new JSONObject().put("title","充能").put("year",1980)),263).isEmpty());
-        ok(!selected.get(0).matches(0)&&selected.get(0).matches(268));
-        long big=5_000_000_000L;
-        JSONObject remote=new JSONObject().put("id","charge").put("year",2022).put("bvid","ep123").put("duration",270).put("cid",big);
-        List<Comments.Feed> sorted=Comments.index(new JSONArray().put(remote).put(index.get(0)),f,270);
-        ok(sorted.get(0).cid==big);
-        ok(Comments.parseBv("BV1QG4y1u7Qi")[1].equals("1"));
-        ok(Comments.parseBv("https://www.bilibili.com/bangumi/play/ep123")[0].equals("ep123"));
-        ok(Comments.parseBv("https://www.bilibili.com/video/av12/?p=2")[0].equals("av12"));
-        JSONObject episode=new JSONObject().put("id",123).put("duration",125000).put("cid",big);
-        JSONObject response=new JSONObject().put("code",0).put("result",new JSONObject().put("episodes",new JSONArray().put(episode)));
-        Comments.Feed ep=Comments.pagesFrom("ep123",response).get(0);
-        ok(ep.duration==125&&ep.cid==big);
-        ok(Comments.root("https://example.com/").equals("https://example.com/api/v2/"));
-        ok(Comments.root("https://example.com/series/api/v2/").equals("https://example.com/series/api/v2/"));
-        String doc="{\"animes\":[{\"animeTitle\":\"A\",\"episodes\":[{\"episodeId\":37565000123,\"episodeTitle\":\"B\"}]}]}";
-        ok(Comments.episodes(new JSONObject(doc)).get(0).number==37565000123L);
-        try{Comments.search("https://example.com","/tmp/file",new Net.Transfer());throw new AssertionError();}catch(IOException expected){ok(true);}
-        String nested=String.join("",Collections.nCopies(50,"["));
-        try{Comments.parse(nested.getBytes("UTF-8"));throw new AssertionError();}catch(IOException expected){ok(true);}
-        ok(Comments.parseBv("https://www.bilibili.com/video/BV1QG4y1u7Qi/?p=7&extra=1")[1].equals("7"));
-        for(String invalid:new String[]{"https://localhost/video/BV1QG4y1u7Qi","https://u@www.bilibili.com/video/BV1QG4y1u7Qi",
-                "https://www.bilibili.com/video/BV1QG4y1u7Qi?p=0","http://www.bilibili.com/video/BV1QG4y1u7Qi","/tmp/file"}){
-            try{Comments.parseBv(invalid);throw new AssertionError();}catch(IOException expected){ok(true);}
-        }
-        ok(Comments.service("https://example.com/api/v2/comment/123").endsWith("/123"));
-        for(String invalid:new String[]{"http://example.com/api/v2/comment/5","https://example.com/api/v2/comment/1?key=secret",
-                "https://127.0.0.1/api/v2/comment/3","https://example.com/api/v2/comment/0"}){
-            try{Comments.service(invalid);throw new AssertionError();}catch(IOException expected){ok(true);}
-        }
-        byte[] xml=("<i><d p=\"4,1,25,255\">1</d><d p=\"NaN,1,25,255\">1</d><d p=\"1.125,5,25,123\">&amp;</d></i>").getBytes("UTF-8");
-        for(boolean raw:new boolean[]{true,false}){
-            ByteArrayOutputStream buf=new ByteArrayOutputStream();
-            try(OutputStream out=new java.util.zip.DeflaterOutputStream(buf,new java.util.zip.Deflater(6,raw))){out.write(xml);}
-            List<Comments.Item> items=Comments.parse(buf.toByteArray());
-            ok(items.size()==2&&items.get(0).ms==1125&&items.get(0).mode==5&&items.get(0).text.equals("&"));
-            ok(Comments.lowerBound(items,1125)==0&&Comments.lowerBound(items,1126)==1&&Comments.lowerBound(items,4001)==2);
-        }
-        ok(Comments.parse("{\"comments\":[{\"p\":\"0,1,123\",\"m\":\"a\"}]}".getBytes("UTF-8")).size()==1);
-        try{Comments.parse("<!DOCTYPE a><a/>".getBytes("UTF-8"));throw new AssertionError();}catch(IOException expected){ok(true);}
         String srt="1\r\n00:00:00,500 --> 00:00:01,625\r\n<i>中文</i>";
         for(String encoding:new String[]{"UTF-8","UTF-16","GB18030"}){
             List<Captions.Line> lines=Captions.parse(Captions.decode(srt.getBytes(encoding)));
@@ -221,16 +198,13 @@ public final class Checks {
         ok(Captions.at(Captions.parse("WEBVTT\n\n00:00.900 --> 00:04.000 align:center\n测试"),1250).equals("测试"));
         ok(Captions.at(Captions.parse("Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}a\\Nb"),1250).equals("a\nb"));
         ok(Captions.rank("zh-Hans")<Captions.rank("zh-Hant")&&Captions.rank("繁體")<Captions.rank("CC")&&Captions.rank("CC")<Captions.rank("English"));
-        String json="{\"comments\":[{\"p\":\"1.123,1,16711680,UID\",\"m\":\"甲\"},{\"p\":\"1.4,5,16711680,UID\",\"m\":\"甲\"}]}";
-        List<Comments.Item> deduplicated=Comments.parse(json.getBytes("UTF-8"));
-        ok(deduplicated.size()==1&&deduplicated.get(0).ms==1123&&deduplicated.get(0).color==0xffff0000);
-        List<Film> local=new ArrayList<>(),featured=new ArrayList<>();
-        for(String section:new String[]{"films","classics","commons","modern","discover"}){
+        List<Film> local=new ArrayList<>();
+        for(String section:new String[]{"films","classics","commons","modern"}){
             if((section.equals("commons")||section.equals("modern"))&&!Files.exists(content.resolve(section+".json")))continue;
             JSONArray data=json(section);
             for(int i=0;i<data.length();i++){
                 Film movie=new Film(data.getJSONObject(i),section.equals("modern"));
-                if(section.equals("discover"))featured.add(movie.preview());else local.add(movie);
+                local.add(movie);
             }
         }
         StringBuilder badTail=new StringBuilder("WEBVTT\n\n");
@@ -243,23 +217,17 @@ public final class Checks {
         byte[] encoded="00:00:00,123 --> 00:00:01,300\n“Don’t!”".getBytes("windows-1252");
         ok(Captions.at(Captions.parse(Captions.decode(encoded,latin)),400).equals("“Don’t!”"));
         ok(!Captions.decode(encoded).equals(Captions.decode(encoded,latin)));
-        featured.add(f.preview());featured.add(f.preview());
-        Comments.Shelves shelves=new Comments.Shelves(local,featured,index);
+        FilmShelves shelves=new FilmShelves(local);
         ok(shelves.captions.size()==local.stream().filter(m->!m.subtitles.isEmpty()).map(Film::key).distinct().count());
-        ok(!shelves.indexed.isEmpty()&&shelves.indexed.size()==shelves.indexed.stream().map(Film::key).distinct().count());
-        ok(shelves.indexed.stream().filter(movie->movie.key().equals(f.key())).count()==1);
-        ok(shelves.indexed.stream().filter(movie->movie.key().equals(f.key())).noneMatch(Film::pending));
         ok(shelves.captions.stream().allMatch(movie->!movie.subtitles.isEmpty()));
         ok(shelves.sound.size()==local.stream().filter(m->m.id.startsWith("commons:")||m.modern)
             .filter(m->m.sources.stream().anyMatch(s->!s.data.optString("audioCodec").trim().isEmpty()))
             .map(Film::key).distinct().count());
         ok(shelves.sound.stream().allMatch(m->m.hasSound()&&m.soundHint().isEmpty()));
         ok(local.stream().filter(m->m.id.startsWith("commons:")&&!m.hasSound()).allMatch(m->m.soundHint().equals("未标音轨")));
-        Film wrong=new Film(new JSONObject(f.data.toString()).put("year",1980));
-        Comments.Shelves filtered=new Comments.Shelves(Collections.singletonList(wrong),Collections.emptyList(),index);
-        ok(filtered.indexed.isEmpty()&&filtered.captions.isEmpty());
-        System.out.println("PASS local shelves, "+shelves.sound.size()+" with sound, "+shelves.captions.size()+" subtitled films and "+shelves.indexed.size()+" linked films, year checks and duplicate editions");
-        System.out.println("PASS timed media, "+index.length()+" feed entries, long IDs, safe sources, compressed XML, JSON, subtitle syntax and encoding");
+        Film withSubs=shelves.captions.get(0);
+        ok(new FilmShelves(Arrays.asList(withSubs,withSubs)).captions.size()==1);
+        System.out.println("PASS local shelves, "+shelves.sound.size()+" with sound, "+shelves.captions.size()+" subtitled films, subtitle syntax and encoding");
     }
     static void hlsText()throws Exception{
         String root="https://video.example.org/title/master.m3u8";
@@ -887,7 +855,7 @@ public final class Checks {
         grades();translation();stations();
         hlsText();
         timedMedia();
-        design();
+        design();updates();
         JSONArray rules=json("sources");
         ok(rules.length()>=4);
         if(Files.isRegularFile(content.resolve("discover.json"))){
@@ -1247,5 +1215,9 @@ public final class Checks {
         ok(new BtVerified(new JSONArray().put(new JSONObject(ru.toString()).put("imdb","tt15239678")),now,russian).records.isEmpty());
         System.out.println("PASS verified BT dimensions, time, cut, source, fingerprint and shelves");
     }
-    public static void main(String[] args)throws Exception{content=Paths.get(args[0]);unit();bt();verifiedBt();if(Boolean.parseBoolean(args[1]))live();}
+    public static void main(String[] args)throws Exception{
+        content=Paths.get(args[0]);unit();bt();verifiedBt();
+        TranslationApiChecks.run();TranslationProfileChecks.run();
+        if(Boolean.parseBoolean(args[1]))live();
+    }
 }
