@@ -13,7 +13,6 @@
     <Project Path="tests/Togata.Artwork.Specs/Togata.Artwork.Specs.csproj" />
     <Project Path="tests/Togata.Catalog.Bench/Togata.Catalog.Bench.csproj" />
     <Project Path="tests/Togata.Caption.Specs/Togata.Caption.Specs.csproj" />
-    <Project Path="tests/Togata.Comments.Specs/Togata.Comments.Specs.csproj" />
     <Project Path="tests/Togata.Layout.Specs/Togata.Layout.Specs.csproj" />
     <Project Path="tests/Togata.Online/Togata.Online.csproj" />
     <Project Path="tests/Togata.PlayerLayout.Specs/Togata.PlayerLayout.Specs.csproj" />

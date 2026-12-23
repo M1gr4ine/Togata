@@ -30,12 +30,12 @@ public partial class MainWindow
 
     private void SelectLibraryTab(bool bt)
     {
-        LibraryTrack.Select(bt?BtTab:OrdinaryTab,BrushOf("Action"),new(_skin.Radius));
+        LibraryTrack.Select(bt?BtTab:OrdinaryTab,BrushOf("Action"),new(6),
+            outline:(SolidColorBrush)BrushOf("Accent"));
         foreach(var tab in new[]{OrdinaryTab,BtTab})
         {
             bool active=bt==(tab==BtTab);
-            tab.SetResourceReference(StyleProperty,"Link");
-            BrowseMotion.Ink(tab,Paint(active?_skin.OnAction:_skin.Quiet));
+            BrowseMotion.Ink(tab,(SolidColorBrush)BrushOf(active?"ActionText":"Subtle"));
             AutomationProperties.SetItemStatus(tab,active?"已选中":"");
         }
     }
@@ -51,7 +51,7 @@ public partial class MainWindow
         OrdinaryFilters.Visibility=bt || _resultsInLibrary?Visibility.Collapsed:Visibility.Visible;
         BtFilters.Visibility=bt?Visibility.Visible:Visibility.Collapsed;
         ListTitle.Visibility=library && !_resultsInLibrary?Visibility.Collapsed:Visibility.Visible;
-        ListPage.Margin=new Thickness(Gutter,library?0:Material?10:22,Gutter,0);
+        ListPage.Margin=new Thickness(Gutter,library?0:22,Gutter,0);
         if(!library){LibraryTrack.Reset();return;}
         SelectLibraryTab(bt);
         if(switching)
@@ -61,8 +61,9 @@ public partial class MainWindow
                 ScheduleViewport();
                 if(!_artworkTick.IsEnabled)_artworkTick.Start();
             }
-            BrowseMotion.Reveal(bt?BtFilters:OrdinaryFilters,dx:bt?12:-12);
-            BrowseMotion.Reveal(bt?BtWorkspace:CanvasScroll,dx:bt?23:-23,milliseconds:245);
+            int direction=LibraryTrack.DirectionToSelection(bt?1:-1,horizontal:true);
+            BrowseMotion.FollowTab(bt?BtFilters:OrdinaryFilters,direction,horizontal:true,distance:12);
+            BrowseMotion.FollowTab(bt?BtWorkspace:ListPage,direction,horizontal:true,distance:22);
         }
     }
 }

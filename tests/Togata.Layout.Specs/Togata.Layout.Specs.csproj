@@ -15,8 +15,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Togata.Core/Togata.Core.csproj" />
-    <Compile Include="LayoutSpecs.cs;NavigationChecks.cs;FormaSpecs.cs;OfflineDesk.cs;LibraryFilterChecks.cs;$(Inputs)HomeMethods.cs" />
-    <Compile Include="$(Studio)/BrowseMotion.cs;$(Studio)/BrowsePages.cs;$(Studio)/AppearanceCatalog.cs;$(Studio)/FeatureHome.cs;$(Studio)/WeekendHome.cs;$(Studio)/FormaNavigation.cs;$(Studio)/LineIcon.cs;$(Studio)/FilmTile.xaml.cs;$(Studio)/QualityBadges.cs;$(Studio)/GradeBrowse.cs;$(Studio)/LibraryFilters.cs" />
+    <Compile Include="UpdateViewChecks.cs;$(Studio)/UpdateSection.cs;LayoutSpecs.cs;NavigationChecks.cs;FormaSpecs.cs;OfflineDesk.cs;LibraryFilterChecks.cs;$(Inputs)HomeMethods.cs" />
+    <Compile Include="$(Studio)/BrowseMotion.cs;$(Studio)/BrowsePages.cs;$(Studio)/AppearanceCatalog.cs;$(Studio)/LineIcon.cs;$(Studio)/FilmTile.xaml.cs;$(Studio)/QualityBadges.cs;$(Studio)/GradeBrowse.cs;$(Studio)/LibraryFilters.cs" />
     <Compile Include="BtBrowserChecks.cs;$(Studio)/BtBrowser.xaml.cs;$(Studio)/LibraryMode.cs" />
     <Page Include="$(Studio)/BtBrowser.xaml" Link="BtBrowser.xaml"/>
     <Page Include="$(Studio)/FilmTile.xaml" Link="FilmTile.xaml" />

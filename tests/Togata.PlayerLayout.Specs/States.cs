@@ -21,7 +21,6 @@ public partial class PlayerPane
         static string Name(UIElement item) => AutomationProperties.GetName(item);
         static bool Shown(UIElement item) => item.Visibility == Visibility.Visible;
         static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
-        double[] presets = [.5, .75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
         double current = 1;
         int calls = 0, gradeCalls = 0;
         Button[] Options() => Displayed<Button>(SheetList).ToArray();
@@ -33,26 +32,24 @@ public partial class PlayerPane
             int before = calls;
             RateMenu(current = initial, value => { calls++; ShowRate(current = value); });
             var options = Options();
-            Check("menu", calls == before && Sheet.IsOpen && Sheet.Child == MenuSurface && options.Length == 11 &&
+            Check("menu", calls == before && Sheet.IsOpen && Sheet.Child == MenuSurface &&
                 options.All(b => !string.IsNullOrWhiteSpace(Name(b))) &&
-                options.Where(b => b.Tag is "active").Select(b => b.CommandParameter).SequenceEqual([initial]) &&
-                options.Select(b => b.CommandParameter).OfType<double>().Order().SequenceEqual(presets),
-                "named options, no duplicates");
+                options.Select(b => b.CommandParameter).SequenceEqual(["step-down", "step-up"]) &&
+                _rateFocus?.IsEnabled == true && Displayed<TextBlock>(SheetList).Any(t => t.Text == $"{initial:0.##}×"),
+                "only named step buttons and current speed");
         }
-        void Pick(object parameter, double expected, bool keepOpen)
+        void Pick(string parameter, double expected)
         {
             int before = calls;
-            var button = Options().FirstOrDefault(b => Equals(b.CommandParameter, parameter));
-            if (button?.IsEnabled == true) Click(button);
-            Check("selection", calls == before + 1 && current == expected && Sheet.IsOpen == keepOpen &&
-                Name(SpeedButton).Contains($"{expected:0.##}×"), $"{parameter} to {expected}");
-            if (!keepOpen) return;
+            var button = Options().Single(b => Equals(b.CommandParameter, parameter));
+            if (button.IsEnabled) Click(button);
+            Check("selection", calls == before + 1 && current == expected && Sheet.IsOpen &&
+                Name(SpeedButton).Contains($"{expected:0.##}×") &&
+                Displayed<TextBlock>(SheetList).Any(t => t.Text == $"{expected:0.##}×"), $"{parameter} to {expected}");
             var options = Options();
             Check("step", options.Any(b => b.CommandParameter is "step-down" && b.IsEnabled == (expected > .5)) &&
                 options.Any(b => b.CommandParameter is "step-up" && b.IsEnabled == (expected < 3)) &&
-                options.Where(b => b.CommandParameter is double).All(b => (b.Tag is "active") == Equals(b.CommandParameter, expected)
-                    && Name(b).Contains("已选中") == Equals(b.CommandParameter, expected)),
-                $"limits and highlight at {expected}");
+                _rateFocus?.IsEnabled == true, $"limits and focus at {expected}");
         }
         void Placement(Button anchor, bool below)
         {
@@ -71,28 +68,41 @@ public partial class PlayerPane
         }
 
         EndButton.Click += ClockClick;
-        foreach (var look in new[] { "editorial", "material", "dusk", "poster", "weekend", "editorial", "material" })
+        foreach (var look in new[] { "editorial", "editorial-light", "editorial", "editorial-light" })
         foreach (int width in new[] { 905, 1320, 1080, 1060, 1040, 1039 })
         {
             scene = look + "/" + width;
             var size = new Size(width, width == 905 ? 590 : 850);
+            var previousPosition=Position.Value;
+            var previousPlay=PlayMark.Visibility;
+            var previousCaption=SubButton.Tag;
             ApplyPlayerLook(look);
+            Check("appearanceState", Position.Value==previousPosition && PlayMark.Visibility==previousPlay &&
+                Equals(SubButton.Tag,previousCaption) &&
+                (previousCaption is not "lit" || Equals(SubMark.Fill, Resources["Accent"])),
+                "appearance keeps playback and active marks");
             ArrangePlayer(width);
             RenderPosition(2138, 10260, 2158);
             Measure(size);
             Arrange(new Rect(size));
             UpdateLayout();
-            bool material = look == "material";
-            Check("layout", ClockNow.Parent == (material ? (Panel)ClockInBar : Timeline) && ClockNow.Parent == EndButton.Parent &&
-                Shown(ClockInBar) == material && LanguageGroup.Parent == (material ? RightBank : LeftBank) &&
+            bool light = look == "editorial-light";
+            Check("palette", ((SolidColorBrush)Resources["Deck"]).Color == (Color)ColorConverter.ConvertFromString(light?"#F8F6F0":"#111210") &&
+                ((SolidColorBrush)Resources["Accent"]).Color == (Color)ColorConverter.ConvertFromString(light?"#C34429":"#FF8067"), "palette follows appearance");
+            Check("layout", ClockNow.Parent == Timeline && ClockNow.Parent == EndButton.Parent &&
+                !Shown(ClockInBar) && LanguageGroup.Parent == LeftBank &&
                 Displayed<Button>(this).All(b => !string.IsNullOrWhiteSpace(Name(b))) &&
                 Sheet.Child == MenuSurface && !Sheet.IsOpen, "reparent, menu and accessible names");
-            Check("lookDetails", (look=="dusk") == (VolumePercent.Visibility==Visibility.Visible) || width<1150,
-                "wide dusk volume percentage");
-            Check("lookDetails", (look=="poster" ? Transport.Children.IndexOf(Toggle)==0 : Transport.Children.IndexOf(Toggle)==1) &&
-                (look=="dusk" || look=="weekend" ? (CornerRadius)Resources["KeyShape"]==new CornerRadius(26) :
-                 look=="poster" ? (CornerRadius)Resources["KeyShape"]==new CornerRadius(6) : true),
-                "transport order and radius reset");
+            Check("lookDetails", VolumePercent.Visibility==Visibility.Collapsed &&
+                Transport.Children.IndexOf(Toggle)==1 && (CornerRadius)Resources["KeyShape"]==new CornerRadius(22),
+                "editorial layout");
+            foreach(bool saved in new[]{true,false})
+            {
+                ShowWatchState(saved);
+                Check("watchlist", WatchButton.IsEnabled && WatchIcon.Kind==(saved?"marked":"saved") &&
+                    WatchLabel.Text==(saved?"已想看":"想看") && Name(WatchButton)==(saved?"移出想看":"加入想看"),
+                    "watchlist action and bookmark use the same state");
+            }
             Placement(AudioButton, false);
             Placement(LiveBadge, true);
             Placement(SpeedButton, false);
@@ -103,22 +113,14 @@ public partial class PlayerPane
                 Check("transport", Shown(PlayMark) == on && Shown(PauseMark) != on &&
                     Name(Toggle) == (on ? "播放" : "暂停"), "pause/play");
                 UpdateTransport(on, false);
-                Check("transport", new[] { CommentButton, CommentsMore, SubButton, AudioButton, CaptureButton }.All(b => b.IsEnabled == on) &&
+                Check("transport", new[] { SubButton, AudioButton, CaptureButton }.All(b => b.IsEnabled == on) &&
                     !RewindButton.IsEnabled && !ForwardButton.IsEnabled && !Position.IsEnabled && !EndButton.IsEnabled, "seek disabled");
                 UpdateTransport(true, true);
                 Check("transport", RewindButton.IsEnabled && ForwardButton.IsEnabled && Position.IsEnabled && EndButton.IsEnabled, "seek enabled");
                 IndicateCaption(on);
                 Check("caption", (SubButton.Tag is "lit") == on && (SubMark.Fill != null) == on &&
                     Name(SubButton).Contains("字幕") && Name(SubButton).Contains("已开启") == on, "caption state");
-                IndicateComments(on, false);
-                Check("comments", (CommentButton.Tag is "lit") == on && (CommentMark.Fill != null) == on &&
-                    Name(CommentButton) == (on ? "关闭弹幕" : "开启弹幕") && CommentGlyph.Text == "弹幕", "comments state");
             }
-            IndicateComments(false, true);
-            Check("comments", CommentGlyph.Text == "读取中" && CommentButton.Tag is "active" &&
-                Name(CommentButton) == "取消读取", "loading");
-            // At the responsive breakpoint both the commentary label and
-            // the line count grow, even while a long film is paused.
             ShowRoutes(17);
             ShowRate(1.75);
             PlayState.Text = "已暂停";
@@ -131,15 +133,12 @@ public partial class PlayerPane
                 var misses = MissedTargets(target).ToArray();
                 Check("busyHits", misses.Length == 0, $"{target.Name} missed {string.Join(", ", misses)} capture={Bounds(CaptureButton)} expand={Bounds(Expand)} bank={Bounds(RightBank)}");
             }
-            Check("busyBank", look=="poster" ? Bounds(Transport).Right <= Bounds(LeftBank).Left + 1 && Bounds(LeftBank).Right + 8 <= Bounds(RightBank).Left : material ? Bounds(EndButton).Right + 8 <= Bounds(RightBank).Left :
-                Bounds(LeftBank).Right + 8 <= Bounds(Transport).Left,
-                $"loading and 17 routes, time={Bounds(EndButton)} right={Bounds(RightBank)} left={Bounds(LeftBank)} play={Bounds(Transport)}");
+            Check("busyBank", Bounds(LeftBank).Right + 8 <= Bounds(Transport).Left,
+                $"paused with 17 routes, time={Bounds(EndButton)} right={Bounds(RightBank)} left={Bounds(LeftBank)} play={Bounds(Transport)}");
             PlayState.Text = "";
             ShowRoutes(4);
             ShowRate(1);
             RenderPosition(2138, 10260, 2158);
-            IndicateComments(true, false);
-            Check("comments", Name(CommentButton) == "关闭弹幕" && CommentButton.Tag is "lit", "loaded");
             foreach (var (muted, level) in new[] { (true, 80), (false, 0), (false, 20), (false, 35), (false, 70) })
             {
                 Volume.Value = level;
@@ -166,7 +165,7 @@ public partial class PlayerPane
                 UpdateLayout();
                 var after=Bounds(SeekArea);
                 Check("hourBoundary", Math.Abs(after.X-rail.X)<.01 && Math.Abs(after.Width-rail.Width)<.01 &&
-                    ClockNow.ActualWidth>0 && ClockEnd.ActualWidth>0 && (!material || Bounds(EndButton).Right+8<=Bounds(RightBank).Left),
+                    ClockNow.ActualWidth>0 && ClockEnd.ActualWidth>0,
                     $"stable time rail at {at} initial={rail} after={after} time={Bounds(ClockNow)} / {Bounds(ClockEnd)} button={Bounds(EndButton)} group={Bounds(RightBank)} language={Bounds(LanguageGroup)} format={Bounds(FormatGroup)} frame={Bounds(CaptureButton)} area={RenderSize}");
             }
             RenderPosition(10.49, 60.5, 25);
@@ -230,20 +229,60 @@ public partial class PlayerPane
             var route=group.Children.OfType<Button>().Single();
             Check("btChoice",Name(route).Contains("标称 4K") && Name(route).Contains("Rutor") && confirmations==0,
                 "site quality is labelled and displaying it does not start a connection");
+            BtOptionButton(new BtOption("片源测试","YTS","2160p","fixture",8),()=>confirmations++,group);
+            var yts=group.Children.OfType<Button>().Last();
+            Check("btChoice",!Name(yts).Contains("切回") && Name(yts).Contains("YTS") &&
+                Name(yts).Contains("4K") && confirmations==0,"both 4K providers use plain labels without playback history");
             Click(route);
             Check("btChoice",confirmations==1 && Sheet.IsOpen,"BT selection keeps the confirmation sheet open");
             UpdateTransport(true,true);
 
-            foreach (double preset in presets) { Open(1); Pick(preset, preset, false); }
             Open(1);
-            for (double v = .75; v >= .5; v -= .25) Pick("step-down", v, true);
-            for (double v = .75; v <= 3; v += .25) Pick("step-up", v, true);
-            Pick("step-down", 2.75, true);
-            Pick(1d, 1, false);
+            Pick("step-up", 1.25);
+            Pick("step-down", 1);
+            Open(.5);
+            for (double v = .75; v <= 3; v += .25) Pick("step-up", v);
+            Open(3);
+            for (double v = 2.75; v >= .5; v -= .25) Pick("step-down", v);
+            _stepRate!(.25);
+            Check("rateKey", current == .75 && Displayed<TextBlock>(SheetList).Any(t => t.Text == "0.75×"),
+                "speed shortcut and buttons share the same value");
+            _stepRate=null;
+            SizeMenu(false);
+            Check("menuReset", MenuSurface.MinWidth==208 && SheetHeading.FontSize==19 && MenuClose.Height==34,
+                "compact speed menu does not shrink the other menus");
+            Sheet.IsOpen = false;
             SheetList.Children.Clear();
             _menuAnchor = null;
             Check("detached", !Sheet.IsOpen && Application.Current.Windows.Count == 0 && PresentationSource.FromVisual(this) == null,
                 "no native window or popup");
+        }
+        // The middle row is the native clip, not the mpv canvas. Test its
+        // boundaries separately from the pixel projection in FullscreenChecks.
+        foreach (var size in new[] { new Size(1920,1032), new Size(1920,1080),
+                                    new Size(1280,688), new Size(1280,720),
+                                    new Size(960,516), new Size(853,432), new Size(768,384) })
+        {
+            scene = "work-area/" + size;
+            ArrangePlayer(size.Width);
+            foreach (var bars in new[] { Visibility.Visible, Visibility.Collapsed, Visibility.Visible })
+            {
+                Top.Visibility = Bottom.Visibility = bars;
+                Measure(size);
+                Arrange(new Rect(size));
+                UpdateLayout();
+                var stage = Bounds(Stage);
+                if (bars == Visibility.Collapsed)
+                    Check("workArea", stage == new Rect(size), "hidden bars release the native clip");
+                else
+                {
+                    Check("workArea", Bounds(Top).Bottom == stage.Top && stage.Bottom == Bounds(Bottom).Top &&
+                        Bounds(Bottom).Bottom == size.Height && Bounds(Top).Top == 0, "native clip clear of both bars");
+                    foreach (var target in Displayed<Button>(this).Cast<FrameworkElement>().Append(Position).Append(Volume))
+                        Check("workArea", new Rect(size).Contains(Bounds(target)) && !MissedTargets(target).Any(),
+                            target.Name + " inside work area and hittable");
+                }
+            }
         }
         File.WriteAllText(Path.Combine(output, "states.json"), JsonSerializer.Serialize(new
         {

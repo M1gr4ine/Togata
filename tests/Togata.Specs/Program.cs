@@ -12,6 +12,11 @@ void Check(bool condition, string label)
     passed++;
 }
 
+if(args is ["--network-routes"])
+{
+    await NetworkRouteChecks.Run(Check);
+    return;
+}
 if(args is ["--bt-scan"])
 {
     await BtChecks.Scan(Path.GetFullPath("content"));
@@ -30,7 +35,11 @@ if(args is ["--bt-verification"])
 await Mp4Checks.Run(Check);
 await QualityChecks.Run(Check);
 GradeFilterChecks.Run(Check);
+await ReleaseChecks.Run(Check);
+WindowsUpdateChecks.Run(Check);
 await SiteChecks.Run(Check);
+await OrdinaryRequestChecks.Run(Check);
+await NetworkRouteChecks.Run(Check);
 await Togata.App.PlayerPane.RunQualityChecks(Check);
 Togata.App.MainWindow.CheckFullscreen(Check);
 var folder = Path.GetFullPath("content");
@@ -196,19 +205,16 @@ Check(restored.Custom.Single().Id==library.Custom.Single().Id && restored.Histor
     "custom provider and metadata-only profile round trip");
 store.Save(profile);
 Check(store.Load().History.Single().Movie.Title==m.Title, "profile round trip");
-foreach(var look in new[]{"editorial","dusk","poster","weekend"})
+foreach(var look in new[]{"editorial","editorial-light"})
 {
     profile.Appearance=look;
     store.Save(profile);
     Check(store.Load().Appearance==look,"saved desktop theme "+look);
 }
-profile.Appearance="material";
-store.Save(profile);
-Check(store.Load().Appearance=="material","material preference survives restart");
-foreach(var old in new[]{"glass","paper","unknown"})
+foreach(var old in new[]{"material","dusk","poster","weekend","glass","paper","unknown"})
 {
     var path=Path.Combine(store.Folder,"library.json");
-    File.WriteAllText(path,File.ReadAllText(path).Replace("\"material\"",$"\"{old}\""));
+    File.WriteAllText(path,File.ReadAllText(path).Replace("\"editorial-light\"",$"\"{old}\""));
     var migrated=store.Load();
     Check(migrated.Appearance=="editorial" && migrated.History.Single().Movie.Title==m.Title,
         "older theme falls back without discarding history "+old);

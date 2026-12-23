@@ -78,6 +78,55 @@ public partial class MainWindow
             }
         }
         checks["sameCards"]=retained==36;
+        // Returning via a third tab used to discard the previous list stamp.
+        // Use distinct IDs to detect stale bindings on any of the four tabs.
+        var circuit=new List<double>();
+        var circuitBytes=new List<long>();
+        var libraryFilms=_fixturePage;
+        var savedFilms=libraryFilms.Select(f=>f with {Id="saved-"+f.Id}).ToArray();
+        var historyFilms=libraryFilms.Select(f=>f with {Id="history-"+f.Id}).ToArray();
+        for(int i=0;i<10;i++)
+        {
+            foreach(var page in new[]{Page.Saved,Page.History,Page.Discover,Page.Library})
+            {
+                _fixturePage=page switch { Page.Saved=>savedFilms,Page.History=>historyFilms,_=>libraryFilms };
+                long before=GC.GetAllocatedBytesForCurrentThread();
+                long start=Stopwatch.GetTimestamp();
+                VisitFixturePage(page);
+                Layout();
+                if(i>=2)
+                {
+                    circuit.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                    circuitBytes.Add(GC.GetAllocatedBytesForCurrentThread()-before);
+                }
+                if(page!=Page.Discover)
+                    checks[page+"Circuit"+i]=ListedMovies.SequenceEqual(_fixturePage) &&
+                        (CinemaFilters.Visibility==Visibility.Visible)==(page==Page.Library);
+            }
+        }
+        var originalCard=(FilmTile)Movies.Children[0];
+        var originalWidth=originalCard.Width;
+        VisitFixturePage(Page.Discover);
+        size=new(1060,720);
+        Layout();
+        VisitFixturePage(Page.Library);Layout();
+        checks["resizeWhileHidden"]=originalCard==Movies.Children[0] && originalCard.Width!=originalWidth &&
+            originalCard.Width==TileWidth(Columns(false));
+        VisitFixturePage(Page.Discover);
+        size=new(1320,850);
+        Layout();
+        VisitFixturePage(Page.Library);Layout();
+        checks["restoreWhileHidden"]=originalCard.Width==originalWidth;
+
+        var originalColor=((SolidColorBrush)SideRail.Background).Color;
+        var originalMark=LibraryTrack.CurrentBounds;
+        UseLook(look=="editorial"?"editorial-light":"editorial",false);
+        BuildNavigation();SelectLibraryTab(false);Layout();
+        checks["paletteInPlace"]=SideRail.Background is SolidColorBrush rail && rail.Color!=originalColor &&
+            originalCard==Movies.Children[0] && originalMark==LibraryTrack.CurrentBounds;
+        UseLook(look,false);BuildNavigation();SelectLibraryTab(false);Layout();
+        checks["paletteRestored"]=SideRail.Background is SolidColorBrush restored && restored.Color==originalColor &&
+            ListedMovies.SequenceEqual(_fixturePage);
         // Bind a different page with the production deferred path. Count and
         // identity remain available before the offscreen templates exist.
         Movies.Children.Clear();
@@ -144,7 +193,8 @@ public partial class MainWindow
         CheckHeaderScroll(look,output,checks);
         static double Median(List<double> samples)=>Math.Round(samples.Order().ElementAt(samples.Count/2),3);
         var report=new{look,checks,retained,homeMs=Median(home),libraryMs=Median(library),
-            allocatedKiB=Math.Round(bytes.Average()/1024,1),home,library};
+            allocatedKiB=Math.Round(bytes.Average()/1024,1),home,library,circuitMs=Median(circuit),
+            circuitKiB=Math.Round(circuitBytes.Average()/1024,1),circuit};
         File.WriteAllText(Path.Combine(output,look+"-navigation.json"),JsonSerializer.Serialize(report));
         return checks.Values.All(c=>c);
     }
@@ -161,7 +211,7 @@ public partial class MainWindow
             DurationSeconds=173*60,Genres=["科幻","冒险"],
             Description="为了让地球离开太阳系，有人要在月球引爆核弹，有人要重启全球互联网。"};
         UpdateHero();
-        var title=look switch {"weekend"=>_weekendTitle!, "poster" or "dusk"=>_featureTitle!, _=>HeroTitle};
+        var title=HeroTitle;
         Rect Box(FrameworkElement element)=>element.TransformToAncestor(this).TransformBounds(new Rect(element.RenderSize));
         bool Whole(FrameworkElement line)
         {
@@ -196,17 +246,11 @@ public partial class MainWindow
                 checks[key+"Offset"]=Math.Abs(CanvasScroll.VerticalOffset-offset)<1;
                 checks[key+"Bar"]=Masthead.Background is SolidColorBrush {Color.A:0} &&
                     SearchBox.TranslatePoint(new Point(),this)==searchOrigin;
-                if(look is "editorial" or "dusk")
-                {
-                    double edge=Masthead.ActualHeight+offset;
-                    checks[key+"Cover"]=Grid.GetRow(CanvasScroll)==0 && Hero.Clip==null &&
-                        HeroImage.Source is BitmapSource {PixelWidth:>0} &&
-                        (look=="dusk"?_featureRoot!:Hero).Clip==null;
-                    checks[key+"Shelf"]=edge<=section?Shelves.Clip==null:
-                        Shelves.Clip is RectangleGeometry crop && Math.Abs(crop.Rect.Top+section-edge)<1;
-                }
-                else checks[key+"Content"]=Grid.GetRow(CanvasScroll)==2 && Shelves.Clip==null &&
-                    CanvasScroll.TranslatePoint(new Point(),this).Y>=Masthead.ActualHeight;
+                double edge=Masthead.ActualHeight+offset;
+                checks[key+"Cover"]=Grid.GetRow(CanvasScroll)==0 && Hero.Clip==null &&
+                    HeroImage.Source is BitmapSource {PixelWidth:>0} && Math.Abs(Box(Hero).Right-width)<.5;
+                checks[key+"Shelf"]=edge<=section?Shelves.Clip==null:
+                    Shelves.Clip is RectangleGeometry crop && Math.Abs(crop.Rect.Top+section-edge)<1;
                 checks[key+"Whole"]=Whole(title) && title.Text=="流浪地球2";
                 if(offset==0 || width==1320 && offset==146)
                     checks[key+"Readable"]=Shown(title) && title.Opacity==1 && (offset!=0 || Box(title)==start);

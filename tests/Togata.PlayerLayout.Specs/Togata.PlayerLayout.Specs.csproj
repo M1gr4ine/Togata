@@ -20,7 +20,7 @@
     <Page Include="$(Inputs)Styles.xaml" Link="Styles.xaml" />
     <Content Include="../../content/fonts/SmileySans-Oblique.ttf;../../content/fonts/OFL.txt"
              Link="content/fonts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../docs/images/danmaku.png" Link="content/frame.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../content/images/dailydweebs.jpg" Link="content/frame.jpg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="PreparePlayerFixture" BeforeTargets="PrepareForBuild">
     <Exec Command="python -I -X utf8 &quot;$(MSBuildProjectDirectory)/prepare.py&quot; &quot;$(Inputs).&quot;" />

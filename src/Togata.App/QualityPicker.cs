@@ -93,13 +93,25 @@ public partial class MainWindow
     {
         var row=new UniformGrid { Rows=1,Columns=QualityPolicy.Choices.Count,Height=40,
             MaxWidth=410,HorizontalAlignment=HorizontalAlignment.Stretch };
+        int current=-1;
         foreach (var mode in QualityPolicy.Choices)
         {
+            int index=row.Children.Count;
             var selected=(shelfGrade??P.Quality)==mode;
+            if(selected)current=index;
             var button=TextTab(mode.Title(),()=>
             {
-                if (film!=null) Details(film,true,shelfGrade:mode);
-                else SetQuality(mode);
+                var direction=BrowseMotion.Between(row,current,index);
+                if(film!=null)
+                {
+                    Details(film,true,shelfGrade:mode);
+                    BrowseMotion.FollowTab(DrawerBody,direction,distance:10);
+                }
+                else
+                {
+                    SetQuality(mode);
+                    BrowseMotion.FollowTab(_preferenceBody,direction,distance:10);
+                }
             },selected);
             if (film!=null)
                 button.IsEnabled=QualityPolicy.CheckedRoute(film,mode,_desk.LibrarySources(film,mode))!=null;

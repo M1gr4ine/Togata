@@ -41,12 +41,12 @@ internal static class PlayerLayoutSpecs
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.Resources = (ResourceDictionary)Application.LoadComponent(
                 new Uri("/Togata.PlayerLayout.Specs;component/Styles.xaml", UriKind.Relative));
-            using var file = File.OpenRead(Path.Combine(App.ContentPath, "frame.png"));
+            using var file = File.OpenRead(Path.Combine(App.ContentPath, "frame.jpg"));
             var frame = BitmapFrame.Create(file, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
-            if (frame.PixelWidth != 1920 || frame.PixelHeight != 1080) throw new InvalidDataException("Frame dimensions");
+            if (frame.PixelWidth != 1920 || frame.PixelHeight != 650) throw new InvalidDataException("Frame dimensions");
             bool passed = new PlayerPane().CheckStates(output);
-            foreach (var look in new[] { "editorial", "material", "dusk", "poster", "weekend" })
-                foreach (var scene in new[] { "", "-menu", "-quality", "-quality-narrow", "-narrow", "-1060", "-1080", "-1100" })
+            foreach (var look in new[] { "editorial", "editorial-light" })
+                foreach (var scene in new[] { "", "-menu", "-menu-narrow", "-quality", "-quality-narrow", "-narrow", "-1060", "-1080", "-1100" })
                     passed &= new PlayerPane().RenderScene(frame, look, scene, output);
             return passed ? 0 : 1;
         }
@@ -66,7 +66,7 @@ public partial class PlayerPane : UserControl
 
     internal bool RenderScene(BitmapSource frame, string look, string scene, string output)
     {
-        int width = scene switch { "" or "-menu" or "-quality" => 1320, "-narrow" or "-quality-narrow" => 905, _ => int.Parse(scene[1..]) };
+        int width = scene switch { "" or "-menu" or "-quality" => 1320, "-narrow" or "-menu-narrow" or "-quality-narrow" => 905, _ => int.Parse(scene[1..]) };
         int height = width switch { 1320 => 850, 905 => 590, _ => 700 };
         bool narrow = width < 1320;
         double seconds = narrow ? 35 * 60 + 38 : 10.875, total = narrow ? 171 * 60 : 60;
@@ -89,7 +89,6 @@ public partial class PlayerPane : UserControl
         ShowRoutes(3);
         Volume.Value = 55;
         IndicateVolume(false, Volume.Value);
-        IndicateComments(true, false);
         IndicateCaption(true);
         UpdateTransport(true, true);
         Layout();
@@ -99,7 +98,7 @@ public partial class PlayerPane : UserControl
         Layout();
 
         bool quality=scene.StartsWith("-quality",StringComparison.Ordinal);
-        if (scene == "-menu" || quality)
+        if (scene.StartsWith("-menu", StringComparison.Ordinal) || quality)
         {
             _menuAnchor = quality?LineButton:SpeedButton;
             _menuAnchor.Tag = "menu";

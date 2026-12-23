@@ -33,6 +33,36 @@ internal static class BrowseMotion
             FillBehavior=FillBehavior.Stop
         };
 
+    // The content travels in the same direction as the indicator. Start on
+    // the opposite side of its resting position and leave the scrollbar fixed.
+    internal static DoubleAnimationBase TabEntrance(int direction,double distance) =>
+        TabTrack.Travel(-Math.Sign(direction)*distance);
+
+    // A WrapPanel may put the next label to the left on a new line. Follow
+    // the row change first, then the horizontal order within a row.
+    internal static Vector Between(Panel strip,int from,int to)
+    {
+        if(from==to || from<0 || to<0 || from>=strip.Children.Count || to>=strip.Children.Count)return default;
+        var delta=VisualTreeHelper.GetOffset(strip.Children[to])-VisualTreeHelper.GetOffset(strip.Children[from]);
+        return Math.Abs(delta.Y)>1?new Vector(0,Math.Sign(delta.Y)):new Vector(Math.Sign(delta.X),0);
+    }
+
+    internal static void FollowTab(FrameworkElement target,Vector step,double distance=16) =>
+        FollowTab(target,(int)(step.X!=0?step.X:step.Y),step.X!=0,distance);
+
+    internal static void FollowTab(FrameworkElement target,int direction,bool horizontal=false,double distance=16)
+    {
+        if(!Enabled(target) || direction==0)return;
+        if(target.RenderTransform is not TranslateTransform shift || shift.IsFrozen)
+        {
+            if(!target.RenderTransform.Value.IsIdentity)return;
+            target.RenderTransform=shift=new TranslateTransform();
+        }
+        var travel=TabEntrance(direction,distance);
+        shift.BeginAnimation(TranslateTransform.XProperty,horizontal?travel:null);
+        shift.BeginAnimation(TranslateTransform.YProperty,horizontal?null:travel);
+    }
+
     internal static void Reveal(FrameworkElement target,double dx=0,double dy=0,int milliseconds=215)
     {
         if(!Enabled(target))return;
@@ -59,7 +89,7 @@ internal static class BrowseMotion
     }
 }
 
-// Keep the marker alive when a theme rebuilds its buttons. It never participates
+// The persistent marker tracks a button or an anchor inside it. It never participates
 // in measurement, tab traversal or hit testing. Only the marker moves.
 public sealed class TabTrack : Panel
 {
@@ -69,6 +99,8 @@ public sealed class TabTrack : Panel
     private FrameworkElement? _anchor;
     private Rect _destination=Rect.Empty;
     private bool _underline;
+    private const int TravelMs=295;
+    private SolidColorBrush? _outline;
 
     public TabTrack()
     {
@@ -76,10 +108,21 @@ public sealed class TabTrack : Panel
         Children.Add(_marker);
     }
 
-    internal void Select(FrameworkElement? anchor,Brush color,CornerRadius radius,bool underline=false)
+    internal void Select(FrameworkElement? anchor,Brush color,CornerRadius radius,bool underline=false,SolidColorBrush? outline=null)
     {
-        _anchor=anchor;
+        // A palette change during the slide must preserve the opacity clock.
+        if(_outline!=null && outline!=null)
+            _outline.Color=outline.Color;
+        else if(_outline!=null || outline!=null)
+        {
+            // Never animate the shared, frozen palette brush.
+            _outline=outline?.Clone();
+            _marker.BorderBrush=_outline;
+            _marker.BorderThickness=new Thickness(_outline==null?0:1);
+        }
         _marker.Background=color;
+        if(_anchor==anchor && _underline==underline && _marker.CornerRadius==radius)return;
+        _anchor=anchor;
         _marker.CornerRadius=radius;
         _underline=underline;
         InvalidateArrange();
@@ -97,15 +140,27 @@ public sealed class TabTrack : Panel
             _destination.Y+_offset.Y+_destination.Height*(1-_scale.ScaleY)/2,
             _destination.Width*_scale.ScaleX,_destination.Height*_scale.ScaleY);
 
+    // On a fast jump (first -> fourth -> third), the visible marker can
+    // still be above the third item even though the last selection was below it.
+    internal int DirectionToSelection(int fallback,bool horizontal=false)
+    {
+        if(fallback==0 || _destination.IsEmpty || _anchor==null || !IsAncestorOf(_anchor) ||
+            _anchor.ActualWidth<=0 || _anchor.ActualHeight<=0)return fallback;
+        var marker=CurrentBounds;
+        var goal=_anchor.TranslatePoint(new Point(_anchor.ActualWidth/2,_anchor.ActualHeight/2),this);
+        double delta=horizontal?goal.X-marker.X-marker.Width/2:goal.Y-marker.Y-marker.Height/2;
+        return Math.Abs(delta)<.5?fallback:Math.Sign(delta);
+    }
+
     private static KeyTime At(int ms)=>KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms));
 
     // Advance the leading edge before the tail catches up. Stretch along the
     // travel axis only, never deform the icon or text above the marker.
-    private static DoubleAnimationBase Travel(double distance)
+    internal static DoubleAnimationBase Travel(double distance)
     {
         var move=new DoubleAnimationUsingKeyFrames{FillBehavior=FillBehavior.Stop};
         move.KeyFrames.Add(new LinearDoubleKeyFrame(distance,At(0)));
-        move.KeyFrames.Add(new SplineDoubleKeyFrame(0,At(295),new KeySpline(.20,.74,.22,1)));
+        move.KeyFrames.Add(new SplineDoubleKeyFrame(0,At(TravelMs),new KeySpline(.20,.74,.22,1)));
         return move;
     }
 
@@ -116,17 +171,25 @@ public sealed class TabTrack : Panel
         var stretch=new DoubleAnimationUsingKeyFrames{FillBehavior=FillBehavior.Stop};
         stretch.KeyFrames.Add(new LinearDoubleKeyFrame(start/end,At(0)));
         stretch.KeyFrames.Add(new SplineDoubleKeyFrame(longest/end,At(78),new KeySpline(.24,.58,.35,1)));
-        stretch.KeyFrames.Add(new SplineDoubleKeyFrame(1,At(295),new KeySpline(.28,0,.25,1)));
+        stretch.KeyFrames.Add(new SplineDoubleKeyFrame(1,At(TravelMs),new KeySpline(.28,0,.25,1)));
         return stretch;
     }
 
-    internal static (DoubleAnimationBase X,DoubleAnimationBase Y,DoubleAnimationBase Width,DoubleAnimationBase Height)
+    internal static (DoubleAnimationBase? X,DoubleAnimationBase? Y,DoubleAnimationBase? Width,DoubleAnimationBase? Height)
         Slide(Rect from,Rect to)
     {
         double dx=from.X-to.X+(from.Width-to.Width)/2;
         double dy=from.Y-to.Y+(from.Height-to.Height)/2;
-        return (Travel(dx),Travel(dy),StretchAlong(from.Width,to.Width,dx),StretchAlong(from.Height,to.Height,dy));
+        // Don't allocate animation clocks for the stationary axis.
+        return (dx==0?null:Travel(dx),dy==0?null:Travel(dy),
+            dx==0 && from.Width==to.Width?null:StretchAlong(from.Width,to.Width,dx),
+            dy==0 && from.Height==to.Height?null:StretchAlong(from.Height,to.Height,dy));
     }
+
+    // Opacity reverts to its base value exactly when the slide ends. Replacing
+    // the clock on reversal also cancels the old reveal, with no timer race.
+    internal static DoubleAnimation HoldOutline() =>
+        new(0,0,TimeSpan.FromMilliseconds(TravelMs)){FillBehavior=FillBehavior.Stop};
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -153,8 +216,9 @@ public sealed class TabTrack : Panel
 
         // Sample the in-flight transform before replacing its clock. Rapid
         // reversals start at the visible location, even for unequal tab widths.
-        var motion=!_destination.IsEmpty && BrowseMotion.Enabled(this)
-            ?Slide(CurrentBounds,next):default;
+        bool animate=!_destination.IsEmpty && BrowseMotion.Enabled(this);
+        var motion=animate?Slide(CurrentBounds,next):default;
+        _outline?.BeginAnimation(Brush.OpacityProperty,animate?HoldOutline():null);
         _destination=next;
         _scale.CenterX=next.Width/2;
         _scale.CenterY=next.Height/2;

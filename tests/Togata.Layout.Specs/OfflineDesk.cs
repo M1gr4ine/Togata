@@ -208,8 +208,6 @@ public partial class MainWindow : UserControl
         Shade.Visibility=Visibility.Visible;
     }
     private void SetQuality(QualityMode mode,bool picked=true) => _preference=mode;
-    private static void ShowTools() { }
-    private static void ShowLooks() => throw new NotSupportedException();
     private int _drawClicks;
     private void ShowDraw() => _drawClicks++;
     private void ShowFrames() { }

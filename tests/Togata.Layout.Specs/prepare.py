@@ -142,7 +142,7 @@ def between(text, first, last):
 
 
 home = between(look, "using System.Windows.Controls.Primitives;", "        if(!redraw) return;") + "    }\n"
-home += between(look, "    private Button GlyphButton(", "    private void ShowLooks()")
+home += look[look.index("    private Button GlyphButton("):look.rindex("}")]
 search = (app / "FindAndPlay.cs").read_text(encoding="utf-8-sig")
 home += between(search, "    private bool _previewing;", "    private void Submit(string value)")
 bt = (app / "BtMovies.cs").read_text(encoding="utf-8-sig")
@@ -157,11 +157,11 @@ home += between(source, "    private void LayoutMovies()", "    private void Emp
 home += between(source, "    private void RefreshPicks()", "    private string? _loadedHero;")
 home += "    private void ResumeHome() => ArrangeCover();\n"
 home += "    private void UpdateHero()\n    {\n"
-home += between(source, "        HeroFrame.Visibility=Visible(_focus.Count>0 && !Forma);", "        var still=_desk.Pictures.Get")
+home += between(source, "        HeroFrame.Visibility=Visible(_focus.Count>0);", "        var still=_desk.Pictures.Get")
 home += between(source, "        for(int i=0;i<_focus.Count;i++) HeroDots.Children.Add", "        if(!InPlayer)\n        {\n            if (f.Indexed)")
 home += "        HeroImage.Source=_desk.Pictures.Read(f.Backdrop.Length>0?f.Backdrop:f.Poster,2240);\n    }\n"
 home += between(source, "    private void UpdateHeroActions()", "    private void PlayHero(")
-home += between(source, "    private void BuildShelves()", "        if(HasFeatures)\n        {\n            var primary=")
+home += between(source, "    private void StepCover(", "        if(HasFeatures)\n        {\n            var primary=")
 home += between(source, '        AddShelf("外网 · 电影与纪录片"', '        if (HasFeatures) AddShelf("动画长片"')
 home += between(source, '        AddShelf("华语经典"', "    private void BuildList()")
 home += between(drawer, "    private void Divider()", "    private TextBox Input(")

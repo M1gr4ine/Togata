@@ -24,9 +24,9 @@ PosterFrame<string>? Decode(byte[] bytes, int width)
     return new PosterFrame<string>(width.ToString(), 2000, 100);
 }
 PosterCache<string> Cache(long disk = 1000, long memory = 1000, string[]? approved = null,
-    Func<byte[], int, PosterFrame<string>?>? decode = null) =>
+    Func<byte[], int, PosterFrame<string>?>? decode = null, SiteIndex? bundled = null) =>
     new(client, root, approved ?? [A, B, C], decode ?? Decode,
-        (_, _) => Task.FromResult<byte[]?>(null), Console.WriteLine, disk, memory, clock);
+        (_, _) => Task.FromResult<byte[]?>(null), Console.WriteLine, disk, memory, clock, bundled);
 string[] Files() => Directory.Exists(Path.Combine(root, "posters-v1"))
     ? Directory.GetFiles(Path.Combine(root, "posters-v1")) : [];
 Task WaitFor(Task t) => t.WaitAsync(TimeSpan.FromSeconds(5));
@@ -57,6 +57,61 @@ await serviceCache.Get(service,168);
 Check(Files().Length==1 && await Cache().Get(service,168)=="168" && http.Count(service)==1,
     "canonical BT poster uses the existing disk cache");
 await serviceCache.ClearAsync();
+decoderWidths.Clear();
+
+
+var stationRules=new[]{
+    new SourceRule("索尼","https://suoniapi.com/api.php/provide/vod"){DirectoryOnly=true},
+    new SourceRule("闪电","https://caiji.shandianzy.vip/api.php/provide/vod"){DirectoryOnly=true},
+    new SourceRule("鸭鸭","https://cj.yayazy.net/api.php/provide/vod"){DirectoryOnly=true}
+};
+string stationPath(string host,string id)=>$"https://{host}/upload/vod/20250102-1/{id.PadLeft(32,'0')}.jpg";
+string[] stationUrls=[stationPath("snzypic.vip","1"),stationPath("shandianpic.vip","2"),stationPath("pic.yayazy.info","3")];
+string indexJson=System.Text.Json.JsonSerializer.Serialize(stationRules.Select((rule,i)=>new{
+    url=rule.Url,films=new[]{new{title="目录影片"+i,year=2001,ids=new[]{i+1},poster=stationUrls[i]}}
+}));
+var bundled=SiteIndex.Parse(indexJson,stationRules);
+PosterCache<string> StationCache()=>Cache(bundled:bundled);
+var stationCache=StationCache();
+foreach(string url in stationUrls)await stationCache.Get(url,394);
+Check(Files().Length==3 && stationUrls.All(url=>http.Count(url)==1),"bundled three station posters persist");
+var reopened=StationCache();
+foreach(string url in stationUrls)await reopened.Get(url,394);
+Check(stationUrls.All(url=>http.Count(url)==1),"bundled station posters reuse disk after cache recreation");
+int beforeDisabled=http.Count(stationUrls[0]);
+var disabled=SiteIndex.CoverAllowed(stationUrls[0],stationRules.Skip(1))
+    ?await StationCache().Get(stationUrls[0],394):null;
+Check(disabled==null && http.Count(stationUrls[0])==beforeDisabled,
+    "disabled station remains blocked before cached poster access");
+Check(SiteIndex.CoverAllowed(stationUrls[0],stationRules) &&
+    !SiteIndex.CoverAllowed(stationUrls[0]+"?token=private",stationRules),
+    "station selection and exact URL validation stay in force");
+string dynamicPoster=stationPath("snzypic.vip","99");
+await StationCache().Get(dynamicPoster,394);
+await StationCache().Get(stationUrls[0]+"?token=private",394);
+await StationCache().Get(stationUrls[0].Replace("snzypic.vip","snzypic.vip.example.org"),394);
+Check(Files().Length==3,"unlisted dynamic, query-bearing and impersonating URLs cannot enter disk cache");
+await stationCache.ClearAsync();
+
+string rejectedIndexJson=System.Text.Json.JsonSerializer.Serialize(new[]{new{
+    url=stationRules[0].Url,films=new[]{new{title="错站封面",year=2001,ids=new[]{999},poster=stationUrls[1]}}
+}});
+var rejectedIndex=SiteIndex.Parse(rejectedIndexJson,stationRules);
+Check(rejectedIndex.Browse([stationRules[0]],[]).Single().Poster=="","index rejects poster belonging to a different station");
+await Cache(bundled:rejectedIndex).Get(stationUrls[1],394);
+Check(Files().Length==0,"poster rejected by index validation is not whitelisted");
+
+http.NoStore=true;await StationCache().Get(stationUrls[0],394);http.NoStore=false;
+http.Private=true;await StationCache().Get(stationUrls[1],394);http.Private=false;
+http.RedirectAll=true;await StationCache().Get(stationUrls[2],394);http.RedirectAll=false;
+http.Expired=true;await StationCache().Get(stationUrls[0],394);http.Expired=false;
+Check(Files().Length==0,"station no-store, private, expired and redirected images stay off disk");
+await StationCache().Get(stationUrls[0],394);
+int priorStation=http.Count(stationUrls[0]);
+clock.Advance(TimeSpan.FromDays(8));
+await StationCache().Get(stationUrls[0],394);
+Check(http.Count(stationUrls[0])==priorStation+1,"station disk cache expires within seven days");
+await StationCache().ClearAsync();
 decoderWidths.Clear();
 
 var cache = Cache();
@@ -177,7 +232,7 @@ sealed class MockImages : HttpMessageHandler
     public TaskCompletionSource Priority = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _expected, _active;
     public int Peak;
-    public bool Redirect, NoStore;
+    public bool Redirect, RedirectAll, NoStore, Private, Expired;
     public int Count(string url) => _counts.GetValueOrDefault(url);
     public void Block(int n = 1)
     {
@@ -201,13 +256,13 @@ sealed class MockImages : HttpMessageHandler
                 if (path.EndsWith("Cloud.jpg", StringComparison.Ordinal)) Priority.TrySetResult();
                 await gate.Task.WaitAsync(token);
             }
-            if (Redirect && path.Contains("image.tmdb.org"))
+            if ((Redirect && path.Contains("image.tmdb.org")) || RedirectAll && !path.Contains("other.example.org"))
                 return new HttpResponseMessage(HttpStatusCode.Redirect)
                 { RequestMessage = request, Headers = { Location = new Uri("https://other.example.org/redirect.jpg") } };
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 RequestMessage = request, Content = new ByteArrayContent([42, 1, 2, 3]),
-                Headers = { CacheControl = new CacheControlHeaderValue { NoStore = NoStore } }
+                Headers = { CacheControl = new CacheControlHeaderValue { NoStore = NoStore, Private = Private, MaxAge = Expired ? TimeSpan.Zero : null } }
             };
         }
         finally { Interlocked.Decrement(ref _active); }

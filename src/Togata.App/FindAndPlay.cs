@@ -39,6 +39,7 @@ public partial class MainWindow
 
     private void SetQuery(string value)
     {
+        if(value.Length==0 && Search.Text.Length==0)return;
         _changing=true;
         Search.Text=value;
         Search.CaretIndex=value.Length;
@@ -275,7 +276,7 @@ public partial class MainWindow
         AddHeading("BT 电影");
         var torrents=new WrapPanel();
         torrents.Children.Add(ActionButton("BT 大片",()=>BtLibrary(),"Secondary"));
-        torrents.Children.Add(ActionButton("选择 .torrent 文件",PickTorrent,"Link"));
+        torrents.Children.Add(ActionButton("选择 .torrent 文件",()=>PickTorrent(),"Link"));
         DrawerBody.Children.Add(torrents);
         DrawerBody.Children.Add(Paragraph("支持磁力链接和本机种子。可拖入种子，按 Ctrl + B 浏览俄语和海外目录。"));
         AddHeading("网络直链或磁力链接");
@@ -306,8 +307,6 @@ public partial class MainWindow
     {
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] list || list.Length==0) return;
         var value=list[0];
-        if (InPlayer && Path.GetExtension(value).ToLowerInvariant() is ".xml" or ".json")
-        { Player.ReadCommentFile(value); return; }
         if (InPlayer && Path.GetExtension(value).ToLowerInvariant() is ".srt" or ".ass" or ".ssa" or ".vtt")
         { Player.AddSubtitle(value); return; }
         if (list.Length>1)
@@ -338,7 +337,8 @@ public partial class MainWindow
         if (_leaving) return;
         _delay.Stop();
         movie=_desk.Grades.Current(movie);
-        if(movie.Origin!=Origin.Personal && TryVerifiedBt(movie,selected,once))return;
+        if(movie.Origin!=Origin.Personal && TryVerifiedBt(movie,selected,once,fromStart,startAt,markDuration))return;
+        if(BtWatchlist.IsBookmark(movie)){OpenSavedBt(movie,fromStart);return;}
         if (movie.Indexed) { Resolve(movie,0,true,false,fromStart,startAt,markDuration,once); return; }
         var available=_desk.Sources(movie);
         if(selected!=null && !available.Contains(selected) && available.FirstOrDefault(r=>r.Url==selected.Url &&
@@ -414,7 +414,7 @@ public partial class MainWindow
         Title="Togata";
         FocusBrowse();
         // A shortcut may have changed the player while this page was hidden.
-        if(P.Appearance!=Look) { UseLook(P.Appearance,true);return; }
+        if(P.Appearance!=Look)UseLook(P.Appearance,true);
         switch(_page)
         {
             case Page.Discover:

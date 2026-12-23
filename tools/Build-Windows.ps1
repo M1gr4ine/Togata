@@ -4,6 +4,7 @@ param(
     [switch]$Test,
     [switch]$OnlyTest,
     [switch]$Offline,
+    [switch]$SkipDesktopShortcut,
     [switch]$ReadyToRun = $true,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]*$')][string]$Folder = 'Togata'
 )
@@ -51,7 +52,7 @@ try {
         & $sdk build Togata.slnx @flags --artifacts-path $testRoot
         if ($LASTEXITCODE -ne 0) { throw 'Solution failed to build.' }
         $env:FFMPEG=$ffmpeg
-        foreach ($name in 'Togata.Specs','Togata.Providers.Specs','Togata.Artwork.Specs','Togata.Scrub.Specs','Togata.Streaming.Specs','Togata.Comments.Specs','Togata.Caption.Specs','Togata.Translation.Specs','Togata.Speech.Specs','Togata.Torrent.Specs') {
+        foreach ($name in 'Togata.Specs','Togata.Providers.Specs','Togata.Artwork.Specs','Togata.Scrub.Specs','Togata.Streaming.Specs','Togata.Caption.Specs','Togata.Translation.Specs','Togata.Speech.Specs','Togata.Torrent.Specs') {
             $program=Join-Path $testRoot "bin/$name/release/$name.dll"
             if (!(Test-Path -LiteralPath $program)) { throw "Missing test $program" }
             & $sdk $program | Tee-Object -FilePath (Join-Path $testRoot "$name.log")
@@ -81,8 +82,6 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Invalid modern film manifest.' }
         & python -B tools/commons-check.py
         if ($LASTEXITCODE -ne 0) { throw 'Invalid international film manifest.' }
-        & python -B tools/comments-check.py
-        if ($LASTEXITCODE -ne 0) { throw 'Invalid comment index.' }
     }
     if (!$OnlyTest) {
         $dest=Join-Path $root "outputs/$Folder"
@@ -114,6 +113,14 @@ try {
         foreach ($file in 'Togata.exe','Togata.dll','Togata.Playback.dll','Togata.Streaming.dll','Togata.Translation.dll','Togata.Speech.dll','Togata.Torrent.dll','MonoTorrent.Client.dll','Whisper.net.dll','NAudio.Wasapi.dll','libmpv-2.dll','bergamot.dll') {
             $hash=(Get-FileHash -LiteralPath (Join-Path $dest $file)).Hash
             Write-Output "$hash  $file"
+        }
+        # This is deliberately last. Tests and incomplete publishes never redirect the desktop.
+        $preference=Join-Path $root 'Togata.Desktop.local.json'
+        if (!$SkipDesktopShortcut -and (Test-Path -LiteralPath $preference -PathType Leaf)) {
+            $options=Get-Content -LiteralPath $preference -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+            if ($options['followWindowsBuilds'] -is [bool] -and $options['followWindowsBuilds']) {
+                & (Join-Path $PSScriptRoot 'Sync-DesktopShortcut.ps1') -AppDirectory $dest
+            }
         }
     }
 }

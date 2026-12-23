@@ -60,16 +60,24 @@ public partial class MainWindow
         var choices=new WrapPanel{Margin=new Thickness(-7,11,0,1)};
         host.Children.Add(bar);
         host.Children.Add(choices);
+        Vector selection=default;
+        var labels=new List<string>();
         void Expand(string name)
         {
+            var direction=BrowseMotion.Between(bar,labels.IndexOf(panel),labels.IndexOf(name));
             if(browser!=null)browser.PanelName=name;
             else
             {
                 _filterPanel=name;
-                _listStamp=null;
+                _lists.Remove(Page.Library);
             }
             BuildLibraryFilters(channels,browser);
-            if(name!="") BrowseMotion.Reveal((FrameworkElement)host.Children[1],dy:-10,milliseconds:205);
+            if(name!="")
+            {
+                var next=(FrameworkElement)host.Children[1];
+                if(panel=="")BrowseMotion.Reveal(next,dy:-10,milliseconds:205);
+                else BrowseMotion.FollowTab(next,direction);
+            }
             if(!App.BackgroundCheck && host.IsVisible)
             {
                 var button=((WrapPanel)host.Children[0]).Children.OfType<Button>()
@@ -93,6 +101,7 @@ public partial class MainWindow
         }
         void Row(string name,IEnumerable<string> source,string selected,Action<string> select,bool active=false)
         {
+            labels.Add(name);
             var items=source.ToArray();
             bool open=name==panel;
             var control=ActionButton("",()=>Expand(open?"":name),"Flat");
@@ -112,27 +121,34 @@ public partial class MainWindow
                 spin.BeginAnimation(RotateTransform.AngleProperty,BrowseMotion.Ease(0,180,210));
             caption.Children.Add(chevron);
             control.Content=caption;
-            control.Padding=Material?new Thickness(15,8,13,8):new Thickness(6,7,8,7);
-            control.Margin=new Thickness(0,0,Material?10:16,4);
+            control.Padding=new Thickness(6,7,8,7);
+            control.Margin=new Thickness(0,0,16,4);
             control.Foreground=BrushOf(changed||open?"Accent":"Bright");
-            control.Background=Material?Paint(open||changed?"#FFD9C8":"#F4E7DF"):Brushes.Transparent;
+            control.Background=Brushes.Transparent;
             control.ToolTip=name;
             AutomationProperties.SetName(control,"筛选"+name+"，"+selected);
             bar.Children.Add(control);
             if(!open)return;
-            foreach(var item in items)choices.Children.Add(TextTab(item,()=>
+            int current=Array.IndexOf(items,selected);
+            foreach(var item in items)
             {
-                if(item==selected){Expand("");return;}
-                if(browser==null)_filterPanel="";
-                else browser.PanelName="";
-                select(item);
-            },item==selected));
+                int index=choices.Children.Count;
+                choices.Children.Add(TextTab(item,()=>
+                {
+                    if(item==selected){Expand("");return;}
+                    selection=BrowseMotion.Between(choices,current,index);
+                    if(browser==null)_filterPanel="";
+                    else browser.PanelName="";
+                    select(item);
+                    if(browser==null)BrowseMotion.FollowTab(ListPage,selection);
+                },item==selected));
+            }
         }
 
         if(browser!=null)
         {
             var f=browser.Filter;
-            void Apply(BtBrowseFilter next)=>browser.SetFilters(next with {Query=browser.Filter.Query});
+            void Apply(BtBrowseFilter next)=>browser.SetFilters(next with {Query=browser.Filter.Query},selection);
             string scope=(f.Russian,f.Upgrades) switch
             {
                 (true,true)=>"俄站升级",(true,_)=>"只看俄站",(_,true)=>"原片升级",_=>"全部"
@@ -153,7 +169,7 @@ public partial class MainWindow
 
         Row("范围",channels,_channel,value=>ChooseChannel(value),false);
         if(_channel=="典藏")
-            Row("分类",["全部","海外","有声轨","长片","华语经典","中篇","随片字幕","弹幕索引"],
+            Row("分类",["全部","海外","有声轨","长片","华语经典","中篇","随片字幕"],
                 QualityPolicy.ShelfGrade(_filter)!=null?"全部":_filter,value=>{_filter=value;Changed();});
         if(_channel=="外网")
         {

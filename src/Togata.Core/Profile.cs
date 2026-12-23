@@ -30,23 +30,20 @@ public sealed class Profile
     public bool QualityPicked { get; set; }
     [JsonIgnore] public bool QualityLocked => QualityPicked && Quality!=QualityMode.Highest;
     [JsonIgnore] public QualityMode? FilterGrade => QualityLocked ? Quality : null;
+    [System.Diagnostics.CodeAnalysis.AllowNull]
+    public Dictionary<string,NetworkMode> NetworkRules { get; set=>field=value??[]; } = [];
     public bool AutoSpeech { get; set; }
     public bool DirectVerifiedBt { get; set; }
     public bool TranslateCaptions { get; set; } = true;
     public bool Warmup { get; set; } = true;
     public bool ShowChineseSubtitles { get; set; } = true;
-    public bool ShowComments { get; set; }
-    public int CommentDensity { get; set; } = 1;
-    public int CommentOpacity { get; set; } = 82;
-    public string CommentFilter { get; set; } = "";
-    public string CommentService { get; set; } = "";
     public bool UseArchive { get; set; } = true;
     public bool Online { get; set; } = true;
     public bool Remember { get; set; } = true;
     public string Appearance
     {
         get;
-        set => field = value is "material" or "dusk" or "poster" or "weekend" ? value : "editorial";
+        set => field = value=="editorial-light" ? value : "editorial";
     } = "editorial";
     public double Volume { get; set; } = 50;
     public bool Muted { get; set; }
@@ -87,6 +84,7 @@ public sealed class Profile
         // Records and their media arrays are replaced, never edited in place.
         // Copy just the containers while still on their owning thread.
         var copy = (Profile)MemberwiseClone();
+        copy.NetworkRules = new(NetworkRules);
         copy.Custom = [.. Custom];
         copy.Disabled = new(Disabled, Disabled.Comparer);
         if (SelectedSites != null) copy.SelectedSites = new(SelectedSites, SelectedSites.Comparer);
@@ -146,14 +144,6 @@ public sealed class Profile
         Watchlist = [.. Watchlist.Select(Replace)];
         History = [.. History.Select(x => x with { Movie = Replace(x.Movie) })];
         Volume = Math.Clamp(Volume, 0, 100);
-        CommentDensity=Math.Clamp(CommentDensity,0,2);
-        CommentOpacity=Math.Clamp(CommentOpacity,20,100);
-        if (CommentFilter.Length>512) CommentFilter="";
-        if (CommentService.Length>0)
-        {
-            try { CommentService=CommentProvider.ApiRoot(CommentService).AbsoluteUri; }
-            catch (InvalidDataException) { CommentService=""; }
-        }
     }
 }
 

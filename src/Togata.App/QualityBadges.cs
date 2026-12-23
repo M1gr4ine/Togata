@@ -10,7 +10,6 @@ public sealed class QualityBadges : WrapPanel
     private static readonly Brush Back=ColorBrush(222,20,20,21);
     private static readonly Brush Ink=ColorBrush(255,29,23,18);
     private static readonly Brush Sand=ColorBrush(255,247,232,189);
-    private static readonly Brush Peach=ColorBrush(255,255,193,158);
     private static SolidColorBrush ColorBrush(byte a,byte r,byte g,byte b)
     {
         var brush=new SolidColorBrush(Color.FromArgb(a,r,g,b));
@@ -30,7 +29,7 @@ public sealed class QualityBadges : WrapPanel
 
     public string Text {get;private set;}="";
     public int Highlight {get;private set;}
-    private bool _material, _large;
+    private bool _large;
     private int[] _grades=[];
     private bool _compact;
     internal bool Compact
@@ -44,13 +43,13 @@ public sealed class QualityBadges : WrapPanel
             Draw();
         }
     }
-    public void Update(int[] grades, QualityMode? choice, bool material, bool large=false)
+    public void Update(int[] grades, QualityMode? choice, bool large=false)
     {
         var text=string.Join(" / ",grades.Select(QualityPolicy.Name));
         var selected=choice?.Target()??0;
-        if (Text==text && Highlight==selected && _material==material && _large==large) return;
+        if (Text==text && Highlight==selected && _large==large) return;
         Text=text; Highlight=selected;
-        _material=material; _large=large;
+        _large=large;
         _grades=grades;
         Visibility=grades.Length>0?Visibility.Visible:Visibility.Collapsed;
         AutomationProperties.SetName(this,text.Length>0?"可用画质 "+text:"");
@@ -72,7 +71,7 @@ public sealed class QualityBadges : WrapPanel
                 VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Center
             };
             Children.Add(new Border {
-                Background=active?(_material?Peach:Sand):Back, CornerRadius=new CornerRadius(_material?7:3),
+                Background=active?Sand:Back, CornerRadius=new CornerRadius(3),
                 Padding=new Thickness(pad,0,pad,1), Height=_large?25:Compact?17:20,
                 Margin=new Thickness(0,0,gap,gap), Child=label
             });

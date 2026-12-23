@@ -9,31 +9,8 @@ namespace Togata.App;
 
 public partial class MainWindow
 {
-    private void ShowTools()
-    {
-        AbortMatch();
-        ShowDrawer("更多");
-        foreach(var (glyph,name,hint,action) in new (string,string,string,Action)[]
-        {
-            ("appearance","外观","Ctrl + 1 – 5",ShowLooks),
-            ("open","打开影片","Ctrl + O",OpenPanel),
-            ("layers","选择片源","",ChooseSources),
-            ("settings","片源与设置","",()=>Navigate(Page.Options))
-        })
-        {
-            var row=new DockPanel();
-            row.Children.Add(new LineIcon(glyph,20){Margin=new Thickness(0,0,12,0)});
-            var key=Label(hint,"Small");DockPanel.SetDock(key,Dock.Right);row.Children.Add(key);
-            row.Children.Add(Label(name));
-            var button=ActionButton("",action,"Flat");
-            button.Content=row;button.Height=48;button.Padding=new Thickness(12,0,12,0);
-            button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-            AutomationProperties.SetName(button,name);
-            DrawerBody.Children.Add(button);
-        }
-    }
-
     private UIElement? _drawerOrigin;
+    private bool _returningToDrawer;
 
     private void ShowDrawer(string title)
     {
@@ -41,6 +18,7 @@ public partial class MainWindow
         if(BtWorkspace.Content is BtBrowser browser)browser.CloseSide();
         _detail=null;
         _delay.Stop();
+        bool replacing=DrawerTitle.Text!=title;
         DrawerTitle.Text=title;
         DrawerBody.Children.Clear();
         DrawerActions.Content=null;
@@ -48,29 +26,39 @@ public partial class MainWindow
         bool opening=Shade.Visibility!=Visibility.Visible;
         if(opening) _drawerOrigin=Keyboard.FocusedElement as UIElement;
         CancelDrawerExit();
-        bool top=title=="更多";
-        bool center=title is "外观" or "随机放映" or "跳到哪一页？" or "清空观看历史";
-        Drawer.HorizontalAlignment=top?HorizontalAlignment.Left:center?HorizontalAlignment.Center:HorizontalAlignment.Right;
-        Drawer.VerticalAlignment=top?VerticalAlignment.Top:center?VerticalAlignment.Center:VerticalAlignment.Stretch;
-        Drawer.Width=top?295:490;
-        Drawer.Margin=top?new Thickness(Math.Clamp(TopNavHost.TranslatePoint(new Point(TopNavHost.ActualWidth,0),Browse).X-295,
-            12,Math.Max(12,Browse.ActualWidth-310)),Math.Max(10,HeadHeight.ActualHeight-3),0,10):
-            center?new Thickness(16):Material||Forma && Look!="poster"?new Thickness(12):new Thickness(0);
-        Drawer.CornerRadius=new CornerRadius(top||center?Math.Clamp(_skin.Radius,6,22):Material?26:Forma&&Look!="poster"?18:0);
-        Drawer.BorderThickness=top||center||Drawer.Margin.Left>0?new Thickness(1):new Thickness(1,0,0,0);
+        bool manager=title=="翻译配置";
+        bool editor=title is "新建翻译配置" or "编辑翻译配置";
+        bool center=manager || editor || title is "外观" or "随机放映" or "跳到哪一页？" or "清空观看历史";
+        Drawer.Width=manager?794:editor?526:490;
+        Drawer.MaxHeight=manager?540:editor?718:double.PositiveInfinity;
+        Drawer.HorizontalAlignment=center?HorizontalAlignment.Center:HorizontalAlignment.Right;
+        Drawer.VerticalAlignment=center?VerticalAlignment.Center:VerticalAlignment.Stretch;
+        Drawer.Margin=new Thickness(center?16:0);
+        Drawer.CornerRadius=new CornerRadius(center?6:0);
+        Drawer.BorderThickness=center?new Thickness(1):new Thickness(1,0,0,0);
         Shade.Visibility=Visibility.Visible;
         Drawer.RenderTransform=Transform.Identity;
         Drawer.BeginAnimation(OpacityProperty,null);
         if(opening)
         {
-            BrowseMotion.Reveal(Drawer,dx:top||center?0:36,dy:top?-14:0,milliseconds:245);
+            BrowseMotion.Reveal(Drawer,dx:center?0:36,milliseconds:245);
             if(BrowseMotion.Enabled(Shade))
                 Shade.BeginAnimation(OpacityProperty,BrowseMotion.Ease(.25,1,160));
         }
-        else BrowseMotion.Reveal(DrawerScroll,dx:top||center?0:14,dy:top?-7:0,milliseconds:175);
+        // In-place data/quality updates have no drill-down direction.
+        else if(replacing)BrowseMotion.Reveal(DrawerScroll,dx:center?0:_returningToDrawer?-14:14,milliseconds:175);
         LibraryModes.IsEnabled=BtWorkspace.IsEnabled=CanvasScroll.IsEnabled=false;
         if (!App.BackgroundCheck && IsActive && !Drawer.IsKeyboardFocusWithin) CloseDrawerButton.Focus();
     }
+    private void ReturnToDrawer(Action show)
+    {
+        // Select the direction before the destination mounts. Starting two
+        // opposing reveals here would make quick reversals travel less.
+        _returningToDrawer=true;
+        try { show(); }
+        finally { _returningToDrawer=false; }
+    }
+
     private DoubleAnimation? _drawerExit;
     private void CancelDrawerExit()
     {
@@ -92,8 +80,6 @@ public partial class MainWindow
         {
             if(Drawer.HorizontalAlignment==HorizontalAlignment.Right)
                 shift.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(shift.X,18,exit.Duration));
-            else if(Drawer.VerticalAlignment==VerticalAlignment.Top)
-                shift.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(shift.Y,-9,exit.Duration));
         }
         Shade.BeginAnimation(OpacityProperty,exit);
     }
@@ -149,7 +135,8 @@ public partial class MainWindow
     {
         if (InPlayer || _leaving) return;
         film=_desk.Grades.Current(film);
-        bool pending=film.Indexed && !noMatch && HasOnline && !film.Id.StartsWith("bt-film:") &&
+        bool bookmark=BtWatchlist.IsBookmark(film);
+        bool pending=film.Indexed && !noMatch && HasOnline && !bookmark &&
             !(shelfGrade is {} requestedGrade && _desk.Bt.For(film,DateTimeOffset.UtcNow).Any(s=>requestedGrade.Matches(s)));
         if (pending && shelfGrade==_matchGrade && _verified?.Identity==film.Identity && _matching!=null && Environment.TickCount64-_matchStart<52000)
         { film=_verified;pending=false; }
@@ -162,15 +149,15 @@ public partial class MainWindow
         string pickedLabel=variant?shelfGrade!.Value.Title():oneTime?.Quality??"";
         string pickedSize=variant?pickedLabel:oneTime!=null?$"{oneTime.Width} × {oneTime.Height}":"";
         if(shelfGrade==null || oneTime!=null && !variant) _desk.Warm(film,0,oneTime);
-        var art=new Border { Height=205, Background=BrushOf("Raised"), CornerRadius=new(_skin.Art) };
+        var art=new Border { Height=205, Background=BrushOf("Raised"), CornerRadius=new(3) };
         art.Child=CoverGrades(film,shelfGrade);
         RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
         bool wide=film.Backdrop.Length>0 || film.Origin==Origin.Classics;
         var top=new Grid();
         var info=new StackPanel();
         var title=Label(film.Title,null,true);
-        title.FontFamily=DisplayFace(_skin);
-        title.FontSize=26; title.LineHeight=36; title.FontWeight=Material?FontWeights.SemiBold:FontWeights.Normal; title.Margin=new(0,0,0,5);
+        title.FontFamily=EditorialFace;
+        title.FontSize=26; title.LineHeight=36; title.FontWeight=FontWeights.Normal; title.Margin=new(0,0,0,5);
         info.Children.Add(title);
         if (film.OriginalTitle.Length!=0 && film.OriginalTitle!=film.Title)
         {
@@ -197,7 +184,7 @@ public partial class MainWindow
             top.Children.Add(info);
             DrawerBody.Children.Add(top);
         }
-        if(film.Origin!=Origin.Personal)
+        if(film.Origin!=Origin.Personal && (!bookmark || ordered.Count!=0))
         {
             var qualityBar=QualityBar(film,shelfGrade); qualityBar.Margin=new(0,16,0,6);
             DrawerBody.Children.Add(qualityBar);
@@ -212,18 +199,19 @@ public partial class MainWindow
         string actionText=oneTime!=null ? (resume>0?"继续 ":"播放 ")+pickedLabel :
             alternate!=null ? "改播 "+alternate.Quality :
             resume>0 ? "继续 "+Display.Time(resume) : "立即播放";
+        if(bookmark && ordered.Count==0)actionText=BtWatchlist.IsLocalFile(film)?"重新选择种子":"打开 BT 片源";
         var play=ActionButton(actionText,()=>Play(film,alternate,once:shelfGrade),"Strong");
         if (alternate!=null) play.ToolTip=$"仅本次播放 {(oneTime==null?alternate.Quality:pickedSize)}，保留首选画质 {P.Quality.Title()}";
-        play.IsEnabled=shelfGrade!=null ? oneTime!=null : ordered.Count!=0 || pending;
+        play.IsEnabled=bookmark || (shelfGrade!=null ? oneTime!=null : ordered.Count!=0 || pending);
         actions.Children.Add(play);
-        if(film.Year>=1888 && film.Origin!=Origin.Personal && film.DurationSeconds is <=0 or >=3600)
+        if(!bookmark && film.Year>=1888 && film.Origin!=Origin.Personal && film.DurationSeconds is <=0 or >=3600)
             actions.Children.Add(ActionButton(ordered.Any(s=>s.KnownSize) && ordered.All(s=>s.Rank<=1080)
                 ?"找更高清版":"查 BT",()=>BtLibrary(film.Title+" "+film.Year),"Link"));
         var save=ActionButton(P.IsSaved(film)?"移出想看":"加入想看",()=> { ToggleSaved(film); Details(film,true,noMatch,shelfGrade); },"Secondary");
         save.Margin=new(10,0,0,0); actions.Children.Add(save);
         if(resume>0 && play.IsEnabled) actions.Children.Add(ActionButton(alternate==null?"从头播放":"从头播 "+(oneTime==null?alternate.Quality:pickedLabel),()=>Play(film,alternate,true,once:shelfGrade),"Link"));
         DrawerBody.Children.Add(actions);
-        if(film.Origin!=Origin.Personal && film.DurationSeconds>=3600)
+        if(!bookmark && film.Origin!=Origin.Personal && film.DurationSeconds>=3600)
             BtTrialButtons(film,ordered);
         if (film.Description.Length>0)
         {
@@ -236,6 +224,12 @@ public partial class MainWindow
         {
             AddHeading("正在查找播放线路");
             DrawerBody.Children.Add(Paragraph("核对片名、年份、片长和视频规格。"));
+        }
+        else if (bookmark && ordered.Count==0)
+        {
+            DrawerBody.Children.Add(Paragraph(BtWatchlist.IsLocalFile(film)
+                ? "重新选择原来的 .torrent 文件即可播放。"
+                : BtWatchlist.Magnet(film)!=null ? "确认 BT 连接后即可播放。" : "打开 BT 片源后，选择版本并确认连接。"));
         }
         else if (noMatch && ordered.Count==0)
         {
@@ -282,8 +276,6 @@ public partial class MainWindow
             DrawerBody.Children.Add(btn);
         }
         if (film.Subtitles.Length>0) DrawerBody.Children.Add(Paragraph("字幕    "+string.Join(" / ",film.Subtitles.Select(s=>s.Label))));
-        var feed=CommentProvider.Find(_desk.CommentIndex,film,film.DurationSeconds).FirstOrDefault();
-        if (feed!=null) DrawerBody.Children.Add(Paragraph("弹幕    哔哩哔哩  ·  "+Display.Time(feed.Duration)+"  ·  开播后按 D 读取"));
         if (film.Credit.Length>0) { Divider(); DrawerBody.Children.Add(Paragraph(film.Credit)); }
         if (film.Website.Length>0 && Links.IsPublicWeb(film.Website))
         {
@@ -352,9 +344,9 @@ public partial class MainWindow
     {
         SettingsPage.Children.Clear();
         var heading=Label("偏好设置");
-        heading.FontFamily=DisplayFace(_skin);
+        heading.FontFamily=EditorialFace;
         heading.FontSize=31;
-        heading.FontWeight=Material?FontWeights.Medium:FontWeights.Normal;
+        heading.FontWeight=FontWeights.Normal;
         heading.Margin=new Thickness(0,0,0,22);
         SettingsPage.Children.Add(heading);
         var tabs=new WrapPanel{Margin=new Thickness(-6,0,0,22)};
@@ -365,18 +357,17 @@ public partial class MainWindow
             var tab=TextTab(sections[i],()=>
             {
                 if(index==_preference)return;
-                int direction=Math.Sign(index-_preference);
+                var direction=BrowseMotion.Between(tabs,_preference,index);
                 _preference=index;
                 BuildSettings();
                 CanvasScroll.ScrollToTop();
-                BrowseMotion.Reveal(_preferenceBody,dx:direction*22,milliseconds:240);
+                BrowseMotion.FollowTab(_preferenceBody,direction,distance:22);
                 if(_preferenceTrack.Children[1] is WrapPanel row)row.Children[index].Focus();
             },_preference==i);
             if(_preference==i)
             {
                 tab.Background=Brushes.Transparent;
-                _preferenceTrack.Select(tab,Material?Paint("#FFDACA"):BrushOf("Accent"),
-                    new CornerRadius(Material?19:1),!Material);
+                _preferenceTrack.Select(tab,BrushOf("Accent"),new CornerRadius(1),underline:true);
             }
             tab.Margin=new Thickness(0,0,8,0);tab.Padding=new Thickness(13,8,13,8);tab.FontSize=15;
             tabs.Children.Add(tab);
@@ -425,7 +416,7 @@ public partial class MainWindow
         {
             var choose=ActionButton(_skin.Title,ShowLooks,"Secondary");
             AutomationProperties.SetName(choose,"切换外观");
-            Entry("外观","按 Ctrl + 1 至 Ctrl + 5 切换。",choose);
+            Entry("外观","Ctrl + 1 深色，Ctrl + 2 浅色。",choose);
             var quality=QualityBar();
             quality.Width=316;
             Entry("首选画质","默认优先 1080p。选定一档只看有该画质的电影，选自动显示全部。",quality);
@@ -434,18 +425,27 @@ public partial class MainWindow
                 Toggle("提前准备片头",P.Warmup,v=>{P.Warmup=v;if(!v)_desk.CancelWarm();}));
             Entry("自动选择字幕","优先简体、其他中文，再选 CC。本机视频也会查找同名字幕。",
                 Toggle("自动选择字幕",P.ShowChineseSubtitles,v=>P.ShowChineseSubtitles=v));
-            Entry("英文 CC 自动翻译","没有中文时，在本机把英文 SRT 或 VTT 翻成简体中文。保留原字幕可供切换。",
-                Toggle("英文 CC 自动翻译",P.TranslateCaptions,v=>P.TranslateCaptions=v));
-            Entry("缺字幕时启用 Whisper","开启自动选择字幕后生效。只听取本播放器的声音，在本机生成中文字幕。静音时暂停，听译会有几秒延迟。",
+            var api=TranslationApiStore.Current;
+            Entry("文字字幕自动翻译",api.Enabled
+                    ?"没有中文时，通过已启用的 API 按进度翻译外语字幕，服务商可能收费。"
+                    :"没有中文时，在本机按进度翻译英文 SRT 或 VTT。暂停后不发起新批次。",
+                Toggle("文字字幕自动翻译",P.TranslateCaptions,v=>P.TranslateCaptions=v));
+            string uses=api.Enabled && api.Speech?"文字字幕和缓存听译":api.Enabled?"文字字幕":"缓存听译";
+            int profiles=TranslationApiStore.Profiles.Count;
+            Entry("字幕翻译 API",profiles==0?"可提前保存多套配置，分别选择模型供应商、模型和密钥。":
+                api.ApiKey.Length==0?$"已保存 {profiles} 套配置。当前使用本地翻译。":
+                $"{api.ProviderName} · {Display.Limit(api.Model,44)}  /  "+(api.Enabled || api.Speech?uses+"使用 API":"仅手动开启"),
+                ActionButton(profiles>0?"管理配置":"配置",ShowTranslationApi,"Secondary"));
+            Entry("缺字幕时启用 Whisper","开启自动选择字幕后生效。优先在本机预译缓存音频，按影片时间显示。无法预读时切换到实时听译。",
                 Toggle("缺字幕时启用 Whisper",P.AutoSpeech,v=>P.AutoSpeech=v));
-            Entry("自动显示弹幕","有匹配版本时读取哔哩哔哩的公开弹幕。播放中按 D 开关。",
-                Toggle("自动显示弹幕",P.ShowComments,v=>P.ShowComments=v));
-            Entry("弹幕来源与屏蔽词",P.CommentService.Length>0 ? "已配置兼容弹幕库。可在播放器中按片名搜索。" : "指定 B 站视频、导入文件，或接入自己的弹幕库。",ActionButton("管理",CommentSettings,"Link"));
             Entry("随机放映","按 Ctrl + R 从想看里抽一部，可按剩余时长筛选。",ActionButton("抽一部",ShowDraw,"Link"));
             return;
         }
         if(_preference==1)
         {
+            int routed=_desk.Routes.Sites.Count(site=>P.NetworkRules.GetValueOrDefault(site.Host) is NetworkMode.Auto or NetworkMode.Direct);
+            Entry("网络加速",routed==0?"全部跟随系统。可为普通片源、BT 目录和海报分别设置线路。":
+                $"已为 {routed} 个域名设置线路，其他域名跟随系统。",ActionButton("线路规则",ShowNetworkRules,"Secondary"));
             Entry("搜索片源",_desk.SiteCount==0 ? "只搜索随附片库和本机影片。" :
                 $"已选 {_desk.SiteCount} 个来源。输入片名预览本地结果，按回车搜索所选片源。",SourcesButton());
             Note("实时站点按片名查找，已编目站点只接收匹配的影片编号。精选海报按需联网加载。第三方片源的可用性和授权请以提供方为准。");
@@ -465,7 +465,7 @@ public partial class MainWindow
         }
         if(_preference==2)
         {
-            Entry("记住观看进度","同时记住最近搜索，以及按 S 留下的画面时刻。关闭后仍可手动保存截图。",
+            Entry("记住观看进度","普通片源和 BT 都会记住进度，下次提前 5 秒续播。同时记录最近搜索和留影时刻。",
                 Toggle("记住观看进度",P.Remember,on=>{P.Remember=on;if(!on){StopGradeCheck();_desk.ResetSamples();_desk.Grades.Clear();_desk.Finder.Reset();}}));
             Entry("观看与搜索记录","清空记录不会删除原始图片或电影文件。",ActionButton("清空记录",ConfirmClear,"Link"));
             Entry("我的留影","点一张图就能重看对应片段，最多保留 500 个时间标记。",ActionButton("查看留影",()=>ShowFrames(),"Link"));
@@ -482,43 +482,15 @@ public partial class MainWindow
         }
         var version=typeof(App).Assembly.GetName().Version?.ToString(3);
         Entry("Togata",$"Windows x64    /    {version}    /    libmpv 与 D3D11",
-            new Image{Source=TitleEmblem.Source,Width=38,Height=38});
+            new Image{Source=(ImageSource)Browse.Resources["TogataAvatar"],Width=38,Height=38});
+        content.Add(_updateSection??=new UpdateSection(UpdateCommandClicked));
         Entry("浏览","Ctrl + K 搜索，Ctrl + R 挑片，Ctrl + O 打开文件。右键海报查看影片详情和各条线路。",new LineIcon("search",21));
-        Entry("放映","空格暂停，上下调音量，左右跳 10 秒，F 全屏，S 留影，D 弹幕，I 播放信息，Esc 返回。",new LineIcon("camera",21));
+        Entry("放映","空格暂停，上下调音量，左右跳 10 秒，F 全屏，S 留影，I 播放信息，Esc 退出全屏。",new LineIcon("camera",21));
         var logo=System.IO.Path.Combine(App.ContentPath,"images","discover","tmdb.png");
         if(File.Exists(logo)) content.Add(new Image{Width=112,Margin=new Thickness(0,25,0,10),HorizontalAlignment=HorizontalAlignment.Left,
             Source=new System.Windows.Media.Imaging.BitmapImage(new Uri(logo))});
         Note("This product uses the TMDB API but is not endorsed or certified by TMDB.");
         Note("电影资料与图片来源见 content/CATALOG-CREDITS.md。影片授权与署名见影片详情和 content/CREDITS.md。应用图标是以《再见绘梨》中的绘梨为原型重新创作的同人图。");
-    }
-
-    private void CommentSettings()
-    {
-        ShowDrawer("弹幕来源与屏蔽词");
-        DrawerBody.Children.Add(Paragraph("开启后，匹配的影片会按视频编号读取哔哩哔哩公开弹幕。播放器内可指定 BV、av 或 ep 号，也能拖入 XML 和 JSON。"));
-        var filter=Input("屏蔽词","屏蔽词用逗号隔开，包含任一词的弹幕都会隐藏。");
-        filter.MaxLength=512;
-        filter.Text=P.CommentFilter;
-        Divider();
-        AddHeading("兼容弹弹play 的弹幕库");
-        DrawerBody.Children.Add(Paragraph("可选。填写有权使用的公开 HTTPS 服务地址。只有主动在弹幕库里搜索时才发送片名，选中后按剧集编号读取关联弹幕。"));
-        var url=Input("弹幕库地址","服务根地址或 /api/v2 地址。请勿填写账号或密钥。");
-        url.MaxLength=1024;
-        url.Text=P.CommentService;
-        var err=Paragraph("");err.Foreground=BrushOf("Accent");DrawerBody.Children.Add(err);
-        DrawerBody.Children.Add(ActionButton("保存",()=>
-        {
-            string address=url.Text.Trim();
-            if (address.Length!=0)
-            {
-                try { address=CommentProvider.ApiRoot(address).AbsoluteUri; }
-                catch (InvalidDataException e) { err.Text=e.Message;return; }
-            }
-            P.CommentFilter=filter.Text.Trim();
-            P.CommentService=address;
-            _desk.Save();HideDrawer();BuildSettings();Toast("已保存弹幕设置");
-        },"Strong"));
-        if (!App.BackgroundCheck) filter.Focus();
     }
 
     private void AddRuleForm()

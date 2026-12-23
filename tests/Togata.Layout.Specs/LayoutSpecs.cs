@@ -24,19 +24,15 @@ internal static class LayoutSpecs
             app.Resources = (ResourceDictionary)Application.LoadComponent(
                 new Uri("/Togata.Layout.Specs;component/Styles.xaml", UriKind.Relative));
             bool pass = true;
-            foreach (var look in new[] { "editorial", "material" })
+            foreach (var look in new[] { "editorial", "editorial-light" })
             {
                 var home = new MainWindow();
                 pass &= home.WriteLayout(look, output);
                 if (app.Windows.Count != 0 || PresentationSource.FromVisual(home) != null)
                     throw new InvalidOperationException("Visual is attached to a presentation source");
-            }
-            foreach (var look in new[] { "dusk", "poster", "weekend" })
-                pass &= new MainWindow().WriteFormaLayout(look, output);
-            foreach (var look in new[] { "editorial", "material", "dusk", "poster", "weekend" })
-            {
                 pass &= new MainWindow().WriteLibraryHeaderChecks(look, output);
                 pass &= new MainWindow().CheckPageChanges(look, output);
+                pass &= new MainWindow().CheckUpdateSection(look, output);
             }
             return pass ? 0 : 1;
         }
@@ -85,8 +81,8 @@ public partial class MainWindow
 
         InitializeComponent();
         UseLook(look, false);
-        Grid.SetRow(CanvasScroll, FullBleed ? 0 : 2);
-        Grid.SetRowSpan(CanvasScroll, FullBleed ? 3 : 1);
+        Grid.SetRow(CanvasScroll, 0);
+        Grid.SetRowSpan(CanvasScroll, 3);
         RefreshPicks();
         BuildNavigation();
         UpdateHero();
@@ -103,11 +99,7 @@ public partial class MainWindow
         foreach (var (panel, _, _) in _shelves)
             foreach (var tile in panel.Children.OfType<FilmTile>()) tile.BindOfflinePicture();
         Layout();
-        ClipCover(null, null);
-        Layout();
-        // The denser theme would expose only the first strokes of the next
-        // heading. End its static illustration at the gutter between shelves.
-        int exportHeight=look=="editorial"?826:height;
+        const int exportHeight=826;
         var bitmap = new RenderTargetBitmap(width, exportHeight, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(this);
         var png = new PngBitmapEncoder();
@@ -147,14 +139,28 @@ public partial class MainWindow
                 HeroImage.Source is BitmapSource { PixelWidth: > 0 } && HeroDots.Children.Count == 5,
             ["title"] = titleWidth > 0 && titleWidth <= HeroTitle.ActualWidth + 1 &&
                 new Rect(size).Contains(Bounds(HeroTitle)) && runs.All(r => !r.GlyphIndices.Contains((ushort)0)),
-            ["font"] = fonts.Length > 0 && (Material || fonts.Any(f => f.family.Any(n =>
+            ["font"] = fonts.Length > 0 && fonts.Any(f => f.family.Any(n =>
                 n.Contains("Smiley Sans", StringComparison.OrdinalIgnoreCase) || n.Contains("得意黑")) ||
-                f.file.Equals("SmileySans-Oblique.ttf", StringComparison.OrdinalIgnoreCase))),
+                f.file.Equals("SmileySans-Oblique.ttf", StringComparison.OrdinalIgnoreCase)),
             ["firstRow"] = first.Length == 4 && first.All(f => f.loaded && f.inside) &&
                 first.Zip(first.Skip(1)).All(pair => pair.First.X + pair.First.Width <= pair.Second.X + 1 &&
                     Math.Abs(pair.First.Y - pair.Second.Y) <= 1),
             ["allLocal"] = _shelves.All(s => s.Panel.Children.OfType<FilmTile>().All(t => t.Preview != null))
         };
+        var bar=FindVisuals<System.Windows.Controls.Primitives.ScrollBar>(CanvasScroll).Single();
+        checks["overlayScroll"]=Math.Abs(Body.ActualWidth-CanvasScroll.ActualWidth)<.5 &&
+            Math.Abs(Bounds(Hero).Right-width)<.5 && Bounds(Hero).Contains(Bounds(bar).TopLeft) &&
+            Bounds(bar).Right<=width && bar.Maximum>0 && bar.ViewportSize==CanvasScroll.ViewportHeight;
+        checks["inkContrast"]=HeroTitle.Foreground is SolidColorBrush titleBrush &&
+            (titleBrush.Color.R<100)==(look=="editorial-light") && HeroGo.Foreground is SolidColorBrush playBrush &&
+            (playBrush.Color.R>200)==(look=="editorial-light");
+        ShowLooks();
+        Layout();
+        var looks=DrawerBody.Children.OfType<Button>().Select(AutomationProperties.GetName).ToArray();
+        checks["onlyEditorial"]=looks.SequenceEqual(new[]{"电影刊物 · 深色","电影刊物 · 浅色"}) &&
+            AppearanceCatalog.KeyAt(0)=="editorial" && AppearanceCatalog.KeyAt(1)=="editorial-light";
+        Shade.Visibility=Visibility.Collapsed;
+        DrawerBody.Children.Clear();
         RunLibraryFilterChecks(checks);
         // URL-free fixture. Carry a single card across shelves, just like a
         // reused library tile, with all four resolutions available on it.
@@ -366,7 +372,7 @@ public partial class MainWindow
         RefreshPicks();BuildNavigation();UpdateHero();BuildShelves();
         foreach(var (panel,_,_) in _shelves)
             foreach(var tile in panel.Children.OfType<FilmTile>()) tile.BindOfflinePicture();
-        Layout();ArrangeCover();Layout();ClipCover(null,null);Layout();
+        Layout();ArrangeCover();Layout();
         var visibleTiles=_shelves.SelectMany(row=>row.Panel.Children.OfType<FilmTile>()).ToArray();
         checks["gradeHome"]=_focus.Count>0 && _focus.All(f=>f.Sources.Any(s=>s.Rank==2160)) &&
             HeroQuality.Highlight==2160 && HeroQuality.Text=="4K / 480p" &&

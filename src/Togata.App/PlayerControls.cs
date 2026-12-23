@@ -20,6 +20,7 @@ public partial class PlayerPane
     private const string StatsTitle="播放信息";
     private long _statsTime;
     private Subtitle? _chosenSub;
+    private double _captionOffset;
     private bool _subsOff;
     private readonly Dictionary<string,int> _loadedSubs=new();
     private string? _addingSub;
@@ -40,12 +41,19 @@ public partial class PlayerPane
         }
     }
 
+    internal void SetVideoFrame(VideoFrame? frame)
+    {
+        Surface.SetVideoFrame(frame);
+        if (frame==null && Top.Visibility!=Visibility.Visible) Reveal();
+    }
+
     private void CheckChrome()
     {
-        if (!_full || !_playing || _closing) return;
+        if (!_playing || _closing || (!_full && _owner.WindowState!=WindowState.Maximized)) return;
         var point=Mouse.GetPosition(this);
         if (point!=_pointer) { _pointer=point; if (_owner.IsActive) Reveal(); return; }
-        if (_paused || _scrub.HoldsPosition || Sheet.IsOpen || _state.IsBuffering || Now-_lastMove<2400 ||
+        // Paused frames can also carry subtitles behind the transport.
+        if (_scrub.HoldsPosition || Sheet.IsOpen || _state.IsBuffering || Now-_lastMove<(_paused?4200:2400) ||
             Bottom.IsMouseOver || Top.IsMouseOver || Now<_noticeUntil) return;
         if (Top.Visibility==Visibility.Visible)
         {
@@ -84,12 +92,17 @@ public partial class PlayerPane
         AutomationProperties.SetName(Maximize,action);
     }
 
+    internal void DismissPlayerMenu(bool exitFullscreen)
+    {
+        if (exitFullscreen || !BackRouteMenu()) Sheet.IsOpen=false;
+    }
+
     public void HandleKey(KeyEventArgs e)
     {
+        if (e.Key==Key.Escape) { e.Handled=true; _owner.EscapePlayer(e.IsRepeat); return; }
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) return;
-        if (Sheet.IsOpen && e.Key==Key.Escape) { if(!BackRouteMenu())Sheet.IsOpen=false; e.Handled=true; return; }
         if (Keyboard.FocusedElement is TextBox) return;
-        if (Keyboard.Modifiers==ModifierKeys.Control && e.Key is Key.D1 or Key.D2 or Key.D3 or Key.D4 or Key.D5)
+        if (Keyboard.Modifiers==ModifierKeys.Control && e.Key is Key.D1 or Key.D2)
         {
             if(!e.IsRepeat && !_scrub.Dragging && !Volume.IsMouseCaptured) ChangeLook(AppearanceCatalog.KeyAt((int)e.Key-(int)Key.D1));
             e.Handled=true;
@@ -101,7 +114,7 @@ public partial class PlayerPane
             e.Handled=true;
             return;
         }
-        if (e.IsRepeat && e.Key is Key.F or Key.M or Key.S or Key.I or Key.D or Key.C or Key.F11 or Key.Space or Key.K) { e.Handled=true; return; }
+        if (e.IsRepeat && e.Key is Key.F or Key.M or Key.S or Key.I or Key.C or Key.F11 or Key.Space or Key.K) { e.Handled=true; return; }
         switch (e.Key)
         {
             case Key.Space: case Key.K: PauseOrResume(); break;
@@ -111,7 +124,6 @@ public partial class PlayerPane
             case Key.Down: ChangeVolume(-5); break;
             case Key.F: case Key.F11: _owner.Fullscreen(!Full); break;
             case Key.M: FlipMute(); break;
-            case Key.D: ToggleComments(); break;
             case Key.I: StatsClick(LiveBadge,e); break;
             case Key.C when _playing: SubClick(SubButton,e); break;
             case Key.S: SaveFrame(this,e); break;
@@ -139,24 +151,13 @@ public partial class PlayerPane
     {
         if (_movie!=null) SearchAgain?.Invoke(_movie.Title);
     }
-    private void RefreshHeart()
+    private Film? _watchFilm;
+    private void WatchClick(object sender,RoutedEventArgs e)
     {
-        if (_movie==null) return;
-        Heart.IsEnabled=!_movie.Id.StartsWith("bt:",StringComparison.Ordinal);
-        bool saved=P.IsSaved(_movie);
-        HeartMark.Fill=saved ? (Brush)FindResource("Accent") : null;
-        Heart.Foreground=(Brush)FindResource(saved?"Accent":"Bright");
-        string action=!Heart.IsEnabled?"临时 BT 播放不加入想看":saved?"移出想看":"加入想看";
-        Heart.ToolTip=action;
-        AutomationProperties.SetName(Heart,action);
-    }
-    private void HeartClick(object sender,RoutedEventArgs e)
-    {
-        if (_movie==null) return;
-        if(_movie.Id.StartsWith("bt:",StringComparison.Ordinal))return;
-        bool added=P.Toggle(_movie);
+        if (_watchFilm==null) return;
+        bool added=P.Toggle(_watchFilm);
         _desk.Save();
-        RefreshHeart();
+        ShowWatchState(added);
         InfoMessage(added?"已加入想看":"已移出想看");
     }
     private void SurfaceClick(object sender,MouseButtonEventArgs e)
@@ -184,7 +185,7 @@ public partial class PlayerPane
         _pauseRequested=!_pauseRequested;
         if (_loadQueued)
         {
-            if (_pauseRequested) _engine?.Pause(); else _engine?.Play();
+            if (_pauseRequested) { PauseSpeech(); _engine?.Pause(); } else _engine?.Play();
         }
         if (!_playing || _scrub.AtEnd)
         {
@@ -213,7 +214,7 @@ public partial class PlayerPane
         if (!Busy || _scrub.Dragging) return;
         if (!Position.IsEnabled)
         {
-            if (_playing) _engine!.SeekRelative(delta);
+            if (_playing) { ResetSpeechPosition(); _engine!.SeekRelative(delta); }
             return;
         }
         SeekTo((_scrub.Pending?.Target ?? Position.Value)+delta);
@@ -226,7 +227,7 @@ public partial class PlayerPane
         ++_interaction;
         if (!Position.IsEnabled)
         {
-            if (_playing) _engine!.Seek(target,true);
+            if (_playing) { ResetSpeechPosition(); _engine!.Seek(target,true); }
             return;
         }
         if (_scrub.Queue(target,Position.Maximum,SeekNow)) SendSeek();
@@ -241,6 +242,7 @@ public partial class PlayerPane
         e.Handled=true;
         ++_interaction;
         _singleClick.Stop();
+        ResetSpeechPosition();
         _scrub.Begin();
         ShowSeekHint(e,TargetAt(e));
         ShowPosition(TargetAt(e),Position.Maximum);
@@ -299,11 +301,12 @@ public partial class PlayerPane
         if (!Busy || _scrub.Dragging) return;
         if (_scrub.AtEnd) { ResolveEnd(); return; }
         if (_scrub.Pending is not { } pending) return;
+        _replaying=null;
         double duration=_state.Duration>0?_state.Duration:Position.Maximum;
         if (_playing && _scrub.Take(duration,SeekNow) is { } request)
         {
             _stall=0;
-            PauseSpeech();
+            ResetSpeechPosition();
             _engine!.Seek(request.Target,exact:true);
             _resume=request.Target;
             pending=request;
@@ -353,6 +356,7 @@ public partial class PlayerPane
         else
         {
             P.Muted=!P.Muted;
+            if(P.Muted) PauseSpeech();
             _engine?.SetMuted(P.Muted);
         }
         VolumeIcon();
@@ -364,6 +368,7 @@ public partial class PlayerPane
         if (!_volumeReady) return;
         P.Volume=e.NewValue;
         P.Muted=e.NewValue==0;
+        if(P.Muted) PauseSpeech();
         _engine?.SetVolume(P.Volume);
         _engine?.SetMuted(P.Muted);
         VolumeIcon();
@@ -380,7 +385,11 @@ public partial class PlayerPane
         ChangeVolume(Math.Sign(e.Delta)*5);
         e.Handled=true;
     }
-    private void AdjustSpeed(double delta) => Speed(Math.Clamp(_speed+delta,0.5,3));
+    private void AdjustSpeed(double delta)
+    {
+        if(Sheet.IsOpen && _stepRate!=null)_stepRate(delta);
+        else Speed(Math.Clamp(_speed+delta,0.5,3));
+    }
     private void Speed(double value)
     {
         _speed=value;
@@ -437,7 +446,13 @@ public partial class PlayerPane
     }
     private void MenuKey(object sender,KeyEventArgs e)
     {
-        if(e.Key==Key.Escape) { if(!BackRouteMenu())Sheet.IsOpen=false;e.Handled=true;return; }
+        if(e.Key==Key.Escape) { e.Handled=true; _owner.EscapePlayer(e.IsRepeat); return; }
+        if(_stepRate!=null && e.Key is Key.OemComma or Key.OemPeriod)
+        {
+            _stepRate(e.Key==Key.OemComma?-.25:.25);
+            e.Handled=true;
+            return;
+        }
         if(e.OriginalSource is TextBox || e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right)) return;
         var direction=e.Key switch
         {
@@ -453,11 +468,13 @@ public partial class PlayerPane
     {
         if(_menuAnchor is not { } button) return;
         _menuAnchor=null;
+        if(_stepRate!=null)SizeMenu(false);
+        _stepRate=null;
         _rateFocus=null;
         button.Tag=null;
         if(button==SubButton) IndicateCaption(_playing && _captionOn);
         if(button==SpeedButton) ShowRate(_speed);
-        CommentArrow.RenderTransform=RouteArrow.RenderTransform=Transform.Identity;
+        RouteArrow.RenderTransform=Transform.Identity;
     }
 
     private bool Menu(string title,Button anchor)
@@ -478,6 +495,7 @@ public partial class PlayerPane
         _target=title;
         _stats.Clear();
         SheetHeading.Text=title;
+        SubtitleTracksButton.Visibility=anchor==SubButton?Visibility.Visible:Visibility.Collapsed;
         SheetList.Children.Clear();
         SheetScroll.ScrollToTop();
         bool hidden=Bottom.Visibility!=Visibility.Visible;
@@ -486,7 +504,6 @@ public partial class PlayerPane
         _menuAnchor=anchor;
         anchor.Tag="menu";
         if(anchor==LineButton) RouteArrow.RenderTransform=new RotateTransform(180);
-        if(anchor==CommentsMore) CommentArrow.RenderTransform=new RotateTransform(180);
         Sheet.PlacementTarget=anchor;
         bool keyboard=anchor.IsKeyboardFocused && KeyboardNavigation.GetIsTabStop(anchor) &&
                       InputManager.Current.MostRecentInputDevice is KeyboardDevice;
@@ -526,7 +543,6 @@ public partial class PlayerPane
         if(!_playing || !Menu("放映",SpeedButton)) return;
         Option(_state.IsPaused?"继续播放":"暂停",PauseOrResume);
         Option("切换线路",()=>SourcesClick(LineButton,e));
-        Option("弹幕与时间",CommentMenu);
         Option("载入字幕",PickSubtitle);
         Option("保存当前画面    S",()=>SaveFrame(this,e));
         Option("播放信息    I",()=>StatsClick(LiveBadge,e));
@@ -539,7 +555,7 @@ public partial class PlayerPane
     }
     private void RenderLines()
     {
-        if (_movie==null) return;
+        if (_movie==null || _confirmingBt) return;
         SheetList.Children.Clear();
         if(_source?.TorrentInput!=null){RenderBtLines();return;}
         _showingBt=false;
@@ -571,25 +587,59 @@ public partial class PlayerPane
     {
         if (!Menu("音轨",AudioButton)) return;
         foreach(var track in _state.Tracks.Where(t=>t.Type=="audio"))
-            Option(Display.Join(TrackTitle(track),track.IsSelected?_state.AudioCodec:null),()=>_engine?.SelectAudio(track.Id),track.IsSelected);
+            Option(Display.Join(TrackTitle(track),track.IsSelected?_state.AudioCodec:null),()=>
+            {
+                if(track.Id!=SelectedAudio)ResetSpeechPosition(seeking:false);
+                _engine?.SelectAudio(track.Id);
+            },track.IsSelected);
         if (SheetList.Children.Count==0) Caption("当前未找到音轨");
     }
     private void SubClick(object sender,RoutedEventArgs e)
     {
         if (_movie==null || !Menu("字幕",SubButton)) return;
-        var tracks=_state.Tracks.Where(t=>t.Type=="sub").ToArray();
-        Option("关闭字幕",()=>ChooseCaptionTrack(null),_speechMode==null && !tracks.Any(t=>t.IsSelected));
-        TranslationMenu();
-        SpeechMenu();
-        foreach(var sub in AvailableCaptions())
-            Option(sub.Label,()=>ChooseCaptionFile(sub),tracks.Any(t=>t.IsSelected && _loadedSubs.GetValueOrDefault(sub.Url)==t.Id));
-        foreach(var t in tracks.Where(t=>!_loadedSubs.ContainsValue(t.Id)))
-            Option(TrackTitle(t),()=>ChooseCaptionTrack(t),t.IsSelected);
-        Option("打开字幕文件…",PickSubtitle);
-        if (tracks.Length==0 && !AvailableCaptions().Any())
-            Caption("未找到独立字幕轨。压在画面里的文字无法关闭。");
-        if (tracks.Length>0 || AvailableCaptions().Any()) TimeAdjustment(false);
+        SubtitleOptions();
     }
+
+    private void SubtitleTracksClick(object sender,RoutedEventArgs e)
+    {
+        if(_menuAnchor!=SubButton)return;
+        if(SheetHeading.Text!="字幕"){SubtitleOptions();return;}
+        SheetHeading.Text="文件与时间";
+        SubtitleTracksButton.Content="返回";
+        AutomationProperties.SetName(SubtitleTracksButton,"返回字幕菜单");
+        SheetList.Children.Clear();
+        SheetScroll.ScrollToTop();
+        Option("打开字幕文件…",PickSubtitle);
+        if (_state.Tracks.Any(t=>t.Type=="sub") || AvailableCaptions().Any() || _bufferedSpeech!=null) CaptionTiming();
+        else
+            Caption("未找到独立字幕轨。压在画面里的文字无法关闭。");
+    }
+    private Button MiniButton(string title,string hint,Action action)
+    {
+        var button=new Button {Style=(Style)FindResource("Tool"),Content=title,Height=34,MinWidth=42,ToolTip=hint};
+        AutomationProperties.SetName(button,hint);
+        button.Click+=(_,_)=>action();
+        return button;
+    }
+    private void CaptionTiming()
+    {
+        const string label="字幕";
+        var header=new TextBlock{Margin=new(9,12,6,4),Foreground=(Brush)FindResource("Subtle"),FontSize=12};
+        void CaptionTime()=>header.Text=label+"时间    "+(Math.Abs(_captionOffset)<.01?"同步":(_captionOffset>0?"延后 ":"提前 ")+Math.Abs(_captionOffset).ToString("0.0")+" 秒");
+        CaptionTime(); SheetList.Children.Add(header);
+        var row=new UniformGrid{Columns=5,Margin=new(3,0,2,4),MinWidth=300};
+        foreach(double delta in new[]{-5,-.5,0,.5,5})
+            row.Children.Add(MiniButton(delta==0?"归零":delta.ToString("+0.#;-0.#")+" s",
+                delta==0?label+"时间归零":label+(delta>0?"延后":"提前")+Math.Abs(delta)+" 秒",()=>
+            {
+                var value=delta==0?0:Math.Clamp(_captionOffset+delta,-600,600);
+                _captionOffset=value;
+                _engine?.SetCaptionDelay(value);
+                CaptionTime();
+            }));
+        SheetList.Children.Add(row);
+    }
+
     private void PickSubtitle()
     {
         if (!_playing) { InfoMessage("影片开播后可添加字幕"); return; }
@@ -620,8 +670,7 @@ public partial class PlayerPane
         try
         {
             byte[]? text=null;
-            if(_machineCues.TryGetValue(sub.Url,out var machine)) text=machine;
-            else if(hls!=null)
+            if(hls!=null)
             {
                 var lease=_hls??throw new InvalidDataException();
                 text=await lease.ReadCaptionAsync(hls.Id,reading.Token);
@@ -679,7 +728,6 @@ public partial class PlayerPane
             if (request==_readingId && !token.IsCancellationRequested && _chosenSub==sub && !_subsOff && _manualTrack==null)
             {
                 App.Log("sub "+e.GetType().Name);
-                if (RestoreAfterTranslationError(sub)) return;
                 fallback=_manualCaption==null && (hls!=null ? _badCaptions.Add(hls.Id) :
                     _badCatalogCaptions.Count<3 && CaptionChoice.Trusted(_movie,sub,_desk.Films) && _badCatalogCaptions.Add(sub.Url));
                 if (!fallback) InfoMessage("字幕读取失败，影片将继续播放。");

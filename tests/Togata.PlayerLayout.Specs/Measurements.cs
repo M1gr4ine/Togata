@@ -137,11 +137,11 @@ public partial class PlayerPane
         double playOffset = play.X + play.Width / 2 - width / 2d;
         double gapDelta = play.Left - rewind.Right - (forward.Left - play.Right);
         bool quality=scene.StartsWith("-quality",StringComparison.Ordinal);
-        bool menu = scene == "-menu" || quality;
+        bool rateMenu = scene.StartsWith("-menu", StringComparison.Ordinal);
+        bool menu = rateMenu || quality;
         var gradeButtons=hits.Where(h=>h.button.CommandParameter is QualityMode).ToArray();
         var sheet = menu ? Bounds(MenuSurface) : new Rect();
-        var rateButtons = hits.Where(h => h.button.CommandParameter is double).ToArray();
-        var rows = rateButtons.GroupBy(h => Math.Round(h.r.Y)).ToArray();
+        var steps = hits.Where(h => h.button.CommandParameter is "step-up" or "step-down").OrderBy(h => h.r.X).ToArray();
         var audio = Bounds(AudioButton);
         var speed = Bounds(quality?LineButton:SpeedButton);
         var sample = new Size(360, 240);
@@ -159,16 +159,16 @@ public partial class PlayerPane
         var checks = new Dictionary<string, bool>
         {
             ["detached"] = Application.Current.Windows.Count == 0 && PresentationSource.FromVisual(this) == null && !Sheet.IsOpen,
-            ["frame"] = Surface.Source is BitmapSource { PixelWidth: 1920, PixelHeight: 1080 } && Surface.ActualHeight > 0,
-            ["buttonTargets"] = hits.Length >= 19 && buttons.All(b => !b.small && b.IsHitTestVisible),
+            ["frame"] = Surface.Source is BitmapSource { PixelWidth: 1920, PixelHeight: 650 } && Surface.ActualHeight > 0,
+            ["buttonTargets"] = hits.Length >= 17 && buttons.All(b => !b.small && b.IsHitTestVisible),
             ["visualHits"] = missed.Length == 0 && targets.All(t => t.IsEnabled),
-            ["selection"] = CommentButton.Tag is "lit" && SubButton.Tag is "lit" &&
+            ["selection"] = SubButton.Tag is "lit" &&
                 SpeedButton.Content as string == $"{rate:0.##}×",
             ["noOverlaps"] = overlaps.Count == 0,
             ["text"] = clipped.Count == 0,
             ["playing"] = Toggle.IsEnabled && PlayMark.Visibility != Visibility.Visible && PauseMark.Visibility == Visibility.Visible,
-            ["anchor"] = look is "material" or "poster" ? play.Right < width / 2d : Math.Abs(playOffset) <= 2,
-            ["playGroup"] = look == "poster" ? play.Right <= rewind.Left + 1 && rewind.Right <= forward.Left + 1 : rewind.Right <= play.Left + 1 && play.Right <= forward.Left + 1 && Math.Abs(gapDelta) <= 2,
+            ["anchor"] = Math.Abs(playOffset) <= 2,
+            ["playGroup"] = rewind.Right <= play.Left + 1 && play.Right <= forward.Left + 1 && Math.Abs(gapDelta) <= 2,
             ["clock"] = ClockNow.Text == Display.Time(seconds) && ClockEnd.Text == Display.Time(total),
             ["position"] = Position.IsEnabled && Position.Maximum > 0 && Math.Abs(Position.Value / Position.Maximum - seconds / total) < .002,
             ["rails"] = rails.All(r => r.Width >= 48 && r.Height >= 24 && r.IsEnabled),
@@ -181,9 +181,10 @@ public partial class PlayerPane
             ["gradeGrid"] = !quality || (gradeButtons.Length==5 && gradeButtons.All(h=>sheet.Contains(h.r) &&
                 (h.button.Tag is "active")==Equals(h.button.CommandParameter,QualityMode.Hd) &&
                 h.r.Width>=54 && h.r.Height>=38) && gradeButtons.Select(h=>h.button.CommandParameter).Distinct().Count()==5),
-            ["rateGrid"] = scene!="-menu" || (rateButtons.Length == 9 && rows.Length == 3 && rows.All(row => row.Count() == 3) &&
-                rateButtons.All(h => sheet.Contains(h.r) && (h.button.Tag is "active") == Equals(h.button.CommandParameter, rate)) &&
-                hits.Count(h => h.button.CommandParameter is "step-up" or "step-down" && sheet.Contains(h.r)) == 2)
+            ["rateStepper"] = !rateMenu || (steps.Length == 2 && steps[0].button.CommandParameter is "step-down" &&
+                steps[1].button.CommandParameter is "step-up" && Math.Abs(steps[0].r.Top - steps[1].r.Top) < 1 &&
+                steps.All(h => sheet.Contains(h.r)) && !hits.Any(h => h.button.CommandParameter is double) &&
+                sheet.Width <= 160 && sheet.Height <= 80 && steps.All(h => h.r.Width <= 34 && h.r.Height <= 32))
         };
         var report = new
         {

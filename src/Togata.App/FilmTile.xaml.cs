@@ -25,11 +25,6 @@ public partial class FilmTile : UserControl
         ShelfGrade = grade;
         Hit.GotKeyboardFocus += (_,_) => FocusRing.Visibility=Visibility.Visible;
         Hit.LostKeyboardFocus += (_,_) => FocusRing.Visibility=Visibility.Collapsed;
-        if(owner.Look=="material")
-        {
-            TextMat.Padding=new Thickness(7,9,5,0);
-            NameLabel.FontWeight=FontWeights.Medium;
-        }
         Info.GotKeyboardFocus+=(_,_)=>Fade(Info,1,120);
         Info.LostKeyboardFocus+=(_,_)=>{if(!IsMouseOver) Fade(Info,0,150);};
         Hit.PreviewMouseLeftButtonDown+=(_,_)=>Press(true);
@@ -79,7 +74,7 @@ public partial class FilmTile : UserControl
             Display.Join(year, Display.Runtime(Movie.DurationSeconds),
             Movie.SilentCopy ? "无声轨" : Movie.Origin == Origin.Community || sources.Count > 1 && _owner.Searching
                 ? $"{sources.Count} 条线路" : Movie.Genres.FirstOrDefault() ?? (best?.Local == true ? "本地" : "网络影片"));
-        if(sources.Any(s=>s.BtEdition!=null))Metadata.Text=Display.Join(Metadata.Text,"BT");
+        if(BtWatchlist.IsBookmark(Movie) || sources.Any(s=>s.BtEdition!=null))Metadata.Text=Display.Join(Metadata.Text,"BT");
         AutomationProperties.SetName(Info, Movie.Title + " 详情与线路");
         if (_image.Length>0) LoadPicture();
     }

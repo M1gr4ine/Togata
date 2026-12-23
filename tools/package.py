@@ -83,7 +83,8 @@ def snapshot(head):
         check(not name.lower().endswith((".dll", ".exe", ".apk", ".zip", ".aab")), "Unexpected binary in HEAD")
         if name.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg")):
             check(name.startswith("content/images/") or name == "src/Togata.App/Assets/Eri.png" or
-                  re.fullmatch(r"docs/images/(((player|quality|picker|sites|grade)-)?(editorial|material)\.png|danmaku\.png|masthead\.svg)", name),
+                  name in ("docs/images/editorial-light.png", "docs/images/player-editorial-light.png") or
+                  re.fullmatch(r"docs/images/(((player|quality|picker|sites|grade)-)?(editorial|material)\.png|masthead\.svg)", name),
                   "Unreviewed image in HEAD")
     batch = io.BytesIO(git("cat-file", "--batch", data=b"".join(oid + b"\n" for _, oid in rows.values())))
     source = {}
@@ -102,6 +103,23 @@ def same(data, blob, name):
     check(data == blob, f"Different from HEAD: {name}")
 
 
+# SHA-256 of the extracted libtorrent4j 2.1.0-39 payloads. Release checks
+# can run without the SDK cache or network access.
+ANDROID_NATIVE = {
+    "lib/armeabi-v7a/libtorrent4j.so": "f8fbe9f7ba3703092d05bbd8ea39b75227cbd3b84c43aeefa5798464e018863c",
+    "lib/arm64-v8a/libtorrent4j.so": "6428158f8e012f048f85eb790317e55cf8557ba4018d53e543e86dd9c25cef2f",
+    "lib/x86/libtorrent4j.so": "de5d10d1e43882e56b4795b4e49071ea62d435444410a37c517fa60247ad0276",
+    "lib/x86_64/libtorrent4j.so": "5c48c09033912792451ebe8d0c495b9655ce44c921bed8c78b2e08a7c1d6a399",
+}
+
+
+def verify_android_native(z):
+    check({n for n in z.namelist() if n.startswith("lib/")} == ANDROID_NATIVE.keys(),
+          "Android native library list mismatch")
+    for name, digest in ANDROID_NATIVE.items():
+        check(hashlib.sha256(z.read(name)).hexdigest() == digest, f"Wrong Android library: {name}")
+
+
 def verify_builds(out, source, *, versioned=False, head=None):
     assets = files(ROOT / "content")
     expected = {n[8:] for n in source if n.startswith("content/")}
@@ -117,11 +135,12 @@ def verify_builds(out, source, *, versioned=False, head=None):
     apk = out / ANDROID
     plain(apk)
     extras = {n[8:]: n for n in source if re.fullmatch(r"android/(?:deps\.lock\.json|[^/]+\.txt)", n)}
-    check({"LICENSE.txt", "NOTICES.txt", "deps.lock.json"} <= extras.keys(), "Android notices missing")
+    check({"LICENSE.txt", "NOTICES.txt", "BT-LICENSES.txt", "deps.lock.json"} <= extras.keys(), "Android notices missing")
     with ZipFile(apk) as z:
         names(z.namelist())
+        verify_android_native(z)
         for name in z.namelist():
-            check(name.startswith("assets/") or re.fullmatch(
+            check(name in ANDROID_NATIVE or name.startswith("assets/") or re.fullmatch(
                 r"AndroidManifest\.xml|resources\.arsc|classes\d*\.dex|okhttp3/internal/publicsuffix/publicsuffixes\.gz|"
                 r"META-INF/(MANIFEST\.MF|[\w-]+\.(SF|RSA|EC|DSA))|"
                 r"res/[\w-]+/([\w.]+\.xml|(avatar|face|notify_panel_notification_icon_bg|notification_[\w.]+)\.png)", name),
@@ -171,6 +190,11 @@ def verify_builds(out, source, *, versioned=False, head=None):
         "runtimes/win-x64/ggml-cpu-whisper.dll": "ED7D9DB2D2759BAF364E7727D29B0900786665F7EB2F290DFB4BC85FA2944616",
         "runtimes/win-x64/ggml-whisper.dll": "036C54A30F328AE56E8101D407E505616E4F4EDEB27B908601BD04F8A28D6A99",
         "runtimes/win-x64/whisper.dll": "0058BC8ADAEDFE007AB91BC9900AB62630B5C3B6ED278331EE80E02396A2B388",
+        "runtimes/vulkan/win-x64/ggml-base-whisper.dll": "C93203D665CC1DFF6D8A30887780F714DBAD488DFF35E77BB69D7580C6507BC3",
+        "runtimes/vulkan/win-x64/ggml-cpu-whisper.dll": "06FC010EA462F92024DC15E60D83566BE7B9349033009D26E0B5764934DF25B6",
+        "runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll": "C580E2310B6BD5B5E76B07830ABF2347014CDA6008F6D51EE74CA20119955239",
+        "runtimes/vulkan/win-x64/ggml-whisper.dll": "33BA7C112CC450DCC8A10678BC155F8ACC8988938522C43986EF27F20FDAD34E",
+        "runtimes/vulkan/win-x64/whisper.dll": "8292F1E4134E2983D341D3D4A5CC666807793BC8E1136EEE0756FFD23AC54006",
     }
     for name, expected_hash in audio.items():
         check(name in win and sha256(win[name]).lower() == expected_hash.lower(), f"Incorrect speech file {name}")
@@ -180,6 +204,7 @@ def verify_builds(out, source, *, versioned=False, head=None):
     terms.update(torrent)
     terms["licenses/translation/translation-assets.json"] = "tools/translation-assets.json"
     terms["translation/enzh/config.txt"] = "tools/translation-config.txt"
+    terms["translation/enzh/speech.txt"] = "tools/speech-translation-config.txt"
     models = json.loads(source["tools/translation-assets.json"])
     check(len(models) == 4 and "BergamotTranslatorSharp/0.7.0" in modules, "Unexpected translation package")
     check(sha256(win["bergamot.dll"]).upper() == "3AF596A8ACD9FA2A73CABC1FCECD552182C0B9E84FB79941DC7B8810FD36A40C",

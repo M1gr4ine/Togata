@@ -27,7 +27,6 @@ public partial class MainWindow
         b.FontWeight=selected?FontWeights.SemiBold:FontWeights.Normal;
         b.FontSize=13;
         b.Foreground=BrushOf(selected?"Accent":"Subtle");
-        if(selected && Material)b.Background=Paint("#FFDACA");
         return b;
     }
 

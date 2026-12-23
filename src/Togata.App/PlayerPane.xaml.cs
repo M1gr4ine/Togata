@@ -26,6 +26,7 @@ public partial class PlayerPane : UserControl
     private long _click, _attemptStart, _lastCommit, _stall, _noticeUntil;
     private double _resume, _clickMs, _loadMs, _speed=1;
     private double? _reopenedSeek;
+    private Progress? _replaying;
     private PlayerState _state = new();
     private static long Now => Environment.TickCount64;
     private bool Busy => _movie!=null && !_finished && !_failed && !_closing;
@@ -115,15 +116,16 @@ public partial class PlayerPane : UserControl
         _chosenSub=null;
         _subsOff=!P.ShowChineseSubtitles;
         ResetCaptions();
-        ResetComments();
-        var history=P.Find(film);
+        _captionOffset=0;
+        _watchFilm=BtWatchlist.Card(film,btRoutes?.Card,btRoutes?.Title,
+            _desk.PublicFilms.Concat(_desk.Features).Concat(_desk.DirectoryFilms));
+        var history=P.Remember?P.Find(_watchFilm):null;
         var initial=selected ?? _desk.Sources(film).First();
-        double previous=(startAt.HasValue ? markDuration : history?.Duration)??0;
-        _resume=fromStart ? 0 : QualityPolicy.ResumeAt(startAt ?? history?.Resume ?? 0,
-            previous>0?previous:film.DurationSeconds,initial.DurationSeconds);
+        _resume=QualityPolicy.OpenPosition(history,film.DurationSeconds,initial.DurationSeconds,fromStart,startAt,markDuration);
+        _replaying=_resume>0 && !startAt.HasValue?history:null;
         TitleLabel.Text=film.Title;
         TitleLabel.ToolTip=film.Year>0 ? $"{film.Title} ({film.Year})" : film.Title;
-        RefreshHeart();
+        ShowWatchState(P.IsSaved(_watchFilm));
         _tick.Start();
         Reveal();
         Standby.Source=null;
@@ -162,7 +164,7 @@ public partial class PlayerPane : UserControl
         _state=new();
         _clickMs=_loadMs=0;
         _transport=route.Local ? "本机文件" : "直连";
-        ShowStill(_resume>=3 ? "从 "+Display.Time(_resume)+" 继续" : "正在开场",Display.Join(route.Label,route.KnownSize?route.Quality:""),false);
+        ShowStill(_resume>0 ? "从 "+Display.Time(_resume)+" 继续" : "正在开场",Display.Join(route.Label,route.KnownSize?route.Quality:""),false);
         PlayState.Text=_pauseRequested?"就绪后暂停":"正在载入";
         LiveBadge.Content=!route.KnownSize?"播放信息":route.Quality;
         LiveBadge.ToolTip="实际画质和起播耗时 (I)";
@@ -178,7 +180,6 @@ public partial class PlayerPane : UserControl
         SourceLabel.ToolTip=route.Label;
         _captionOn=false;
         IndicateCaption(false);
-        UpdateCommentButton();
         UpdateTransport(false,knownDuration>0 || route.DurationSeconds>0 || _movie.DurationSeconds>0);
         RefreshLines();
         SetPlayButton(_pauseRequested);
@@ -191,7 +192,7 @@ public partial class PlayerPane : UserControl
             if(route.TorrentInput is {} input)
             {
                 _transport="BT";
-                ShowStill("正在连接 BT 节点","检查文件清单和视频分片，按 Esc 可退出",false);
+                ShowStill("正在获取 BT 版本信息","点左上角返回可停止",false);
                 var option=route.TorrentOption;
                 if(route.BtEdition is {} release)
                 {
@@ -199,6 +200,7 @@ public partial class PlayerPane : UserControl
                     input=Togata.Torrent.TorrentPlayback.DirectoryMagnet(option.Magnet);
                     if(token.IsCancellationRequested)return;
                 }
+                if(option!=null && route.BtEdition!=null)_btRoutes?.Retain(option,route.BtEdition.Listing);
                 var session=await BeginTorrent(input,option,token);
                 if(token.IsCancellationRequested || session==null)return;
 
@@ -265,6 +267,8 @@ public partial class PlayerPane : UserControl
             {
                 RejectBt(route,e.Message);
             }
+            else if(route.TorrentInput!=null && (_openingBt?.StorageFailed==true || _torrent?.StorageFailed==true))
+                ShowFailure(BtStorageFailure);
             else if(route.BtEdition is {} edition)
             {
                 if(e is BtReleaseChangedException)_owner.ForgetBt(edition.Measurement);
@@ -303,6 +307,15 @@ public partial class PlayerPane : UserControl
             ShowFailure("实播画质或片长与核验结果不符，已撤下对应版本。");
             return;
         }
+        // Unmeasured BT versions have no trustworthy runtime until mpv opens
+        // the stream. A different cut must not inherit a saved time.
+        if(_replaying is {Duration:>0} prior && _source?.TorrentInput!=null && s.Duration>0 &&
+            !QualityPolicy.SameRendition((int)Math.Round(prior.Duration),(int)Math.Round(s.Duration)))
+        {
+            _replaying=null;
+            if(!_scrub.HoldsPosition && _scrub.Queue(0,s.Duration,SeekNow))
+                InfoMessage("当前版本片长不同，已从头播放");
+        }
         if(!DecodedSize(s))return;
         if (_source?.TorrentInput==null && _movie.Origin is (Origin.Community or Origin.Personal) && s.Width>0 && s.Height>0)
             _desk.Grades.Remember(_movie);
@@ -317,9 +330,8 @@ public partial class PlayerPane : UserControl
         PreparePlaylistCaptions((_hls?.Captions??[]).Select(t=>(t.Id,t.Language,t.Name,t.IsCc,t.Forced,t.IsDefault)));
         StartSpeechForRoute();
         StartCaptions();
-        StartComments();
         if (_scrub.Pending!=null) SendSeek();
-        else if (_resume>=3 && !_scrub.Dragging) InfoMessage("已从 "+Display.Time(_resume)+" 继续");
+        else if (_resume>0 && !_scrub.Dragging) InfoMessage("已从 "+Display.Time(_resume)+" 继续");
         Reveal();
     }
 
@@ -330,6 +342,11 @@ public partial class PlayerPane : UserControl
         CheckChrome();
         if (!Busy || _scrub.AtEnd) return;
         if(_torrent?.SafetyRejected==true){RejectBt(_source,"系统防护未放行视频分片，已停止播放。");return;}
+        if(_openingBt?.StorageFailed==true || _torrent?.StorageFailed==true)
+        {
+            ShowFailure(BtStorageFailure);
+            return;
+        }
         if (!_playing)
         {
             if(_source?.TorrentInput!=null)
@@ -340,8 +357,29 @@ public partial class PlayerPane : UserControl
             else if (Now-_attemptStart>14500) Fail("这条线路连接超时");
             return;
         }
-        if (_engine?.State is not { } state || state.Source!=_address) return;
-        if(_source?.TorrentInput!=null && BtDecoder.Decoded(state))_owner.ObserveBt(_source.Url,state);
+        // The UI clock must keep running even when mpv stops publishing this source.
+        SampleBtStats();
+        if (_source?.TorrentInput!=null && _scrub.BtTimeout(SeekNow) is { } timedOut)
+        {
+            _resume=timedOut.Target;
+            App.Log($"BT seek timeout id={timedOut.Id} releaseMs={SeekNow-timedOut.ReleasedMs:F1} target={timedOut.Target:F3} peers={_torrent?.ConnectedPeers} pieceWait={_torrent?.PieceWaitSeconds:F1}");
+            ShowFailure($"定位到 {Display.Time(timedOut.Target)} 超时。可重试或切换线路。");
+            return;
+        }
+        if (_engine?.State is not { } state || state.Source!=_address)
+        {
+            if (_source?.TorrentInput!=null && BtSeekStatus() is { } wait)
+            {
+                if (PlayState.Text!=wait) PlayState.Text=wait;
+                if (Sheet.IsOpen && _target==StatsTitle && Now-_statsTime>=500) RefreshStats();
+            }
+            return;
+        }
+        if(_source?.TorrentInput!=null && BtDecoder.Decoded(state))
+        {
+            _owner.ObserveBt(_source.Url,state);
+            RememberBtStart(_source);
+        }
         if (_awaitingSize || state.Width!=_state.Width || state.Height!=_state.Height || _state.Duration<=0 && state.Duration>0)
         {
             if(!DecodedSize(state)) return;
@@ -364,11 +402,11 @@ public partial class PlayerPane : UserControl
             Start(route,false,Position.Maximum,verifySeek:true);
             return;
         }
-        SampleBtStats();
         ObserveBtWait(state);
         UpdateState(state);
         if (!Busy) return;
         UpdateSpeech(state);
+        UpdateTranslation();
         if (state.IsBuffering && !state.IsPaused && !_pauseRequested && !_scrub.Dragging)
         {
             if (_stall==0) _stall=Now;
@@ -390,13 +428,6 @@ public partial class PlayerPane : UserControl
             _resume=s.Position;
             App.Log($"seek reconciled id={missed.Id} releaseMs={SeekNow-missed.ReleasedMs:F1} target={missed.Target:F3} position={s.Position:F3} errorMs={(s.Position-missed.Target)*1000:F1}");
         }
-        if (_source?.TorrentInput!=null && _scrub.BtTimeout(SeekNow) is { } timedOut)
-        {
-            _resume=timedOut.Target;
-            App.Log($"BT seek timeout id={timedOut.Id} releaseMs={SeekNow-timedOut.ReleasedMs:F1} target={timedOut.Target:F3}");
-            ShowFailure("等待目标位置的数据超时。可重试或切换线路。");
-            return;
-        }
         if (_source?.TorrentInput==null && _scrub.Pending is { } request &&
             _scrub.Expire(SeekNow,_source is { Local:false,IsHls:false }))
         {
@@ -413,13 +444,17 @@ public partial class PlayerPane : UserControl
             App.Log($"pause={_paused} position={s.Position:F1} cache={s.CacheSeconds:F2} drop={s.DroppedFrames}");
         }
         HoldScreen(s.IsPlaying);
-        string status=_scrub.Pending is { } pending && SeekNow-pending.ReleasedMs>350 ? "定位中" :
+        string? seeking=_source?.TorrentInput!=null ? BtSeekStatus() :
+            _scrub.Pending is { } pending && SeekNow-pending.ReleasedMs>350 ? "定位中" : null;
+        string status=seeking ?? (
             s.IsBuffering && _torrent!=null && !s.IsPaused && !_pauseRequested && !_scrub.HoldsPosition
-                ? $"缓冲 {s.CacheSeconds:0.#} / {s.BtResumeSeconds:0.#} 秒" : s.IsBuffering ? "缓冲中" : s.IsPaused ? "已暂停" : "";
+                ? $"缓冲 {s.CacheSeconds:0.#} / {s.BtResumeSeconds:0.#} 秒" : s.IsBuffering ? "缓冲中" : s.IsPaused ? "已暂停" : "");
         if (PlayState.Text!=status) PlayState.Text=status;
         SetPlayButton(s.IsPaused);
-        bool selected=_speechMode!=null || s.Tracks.Any(t=>t.Type=="sub" && t.IsSelected);
+        bool selected=_speechMode!=null || _translation!=null || s.Tracks.Any(t=>t.Type=="sub" && t.IsSelected);
         if(selected!=_captionOn) IndicateCaption(_captionOn=selected);
+        if(Sheet.IsOpen && _menuAnchor==SubButton && !ReferenceEquals(old.Tracks,s.Tracks) &&
+            !old.Tracks.SequenceEqual(s.Tracks))RefreshSubtitleOptions();
         if (s.Width!=old.Width || s.Height!=old.Height || s.HardwareDecoder!=old.HardwareDecoder)
         {
             LiveBadge.Content=Display.Join(QualityPolicy.Name(VideoQuality.Tier(s.Width,s.Height)), Hardware(s) ? "硬解" : "软解");
@@ -433,12 +468,15 @@ public partial class PlayerPane : UserControl
     private bool _captionOn;
     private void Commit(bool finished=false)
     {
-        if (_movie==null || _source?.TorrentInput!=null || !_playing || !P.Remember || _finished || (!finished && _scrub.HoldsPosition)) return;
+        if (_movie==null || _watchFilm==null || !_playing || !P.Remember || _finished || (!finished && _scrub.HoldsPosition)) return;
         var s=_engine?.State;
         if (s==null || s.Source!=_address || !_playing) s=_state;
         double time=finished && s.Duration>0 ? s.Duration : s.Position;
         if (!finished && time<1) return;
-        P.Record(_movie,time,s.Duration,finished);
+        // Closing during the five-second recap must not walk the bookmark back.
+        if(!finished && _replaying is {} saved && time<saved.Position)return;
+        _replaying=null;
+        P.Record(_source?.TorrentInput!=null?_watchFilm:_movie,time,s.Duration,finished);
         _lastCommit=Now;
         _desk.Save();
     }
@@ -532,7 +570,6 @@ public partial class PlayerPane : UserControl
             PlayState.Text="";
             UpdateTransport(false,false);
             IndicateCaption(false);
-            IndicateComments(false,false);
             string primary=_finished?"再看一遍":"重试";
             Toggle.ToolTip=primary+"  ·  空格";
             System.Windows.Automation.AutomationProperties.SetName(Toggle,primary);
@@ -558,8 +595,6 @@ public partial class PlayerPane : UserControl
         StopSpeech();
         StopTranslating(true);
         CancelCaptionRead();
-        CancelCommentLoad();
-        _shownComments=0;
         _attempt?.Dispose();
         _attempt=null;
         if (_address.Length!=0 && _engine!=null) _engine.Stop();
@@ -588,9 +623,8 @@ public partial class PlayerPane : UserControl
         P.Appearance=look;
         ApplyPlayerLook(look);
         IndicateCaption(_playing && _captionOn);
-        UpdateCommentButton();
         VolumeIcon();
-        RefreshHeart();
+        if(_watchFilm!=null)ShowWatchState(P.IsSaved(_watchFilm));
         _desk.Save();
         Reveal();
     }
@@ -601,12 +635,14 @@ public partial class PlayerPane : UserControl
         Commit();
         App.Log($"exit playing={_playing} finished={_finished} pos={_resume:F2} drop={_state.DroppedFrames}");
         _movie=null;
+        _watchFilm=null;
+        _replaying=null;
         _btRoutes=null;
-        ClearComments();
+        _captionOffset=0;
         _playing=false;
         _tick.Stop();
         ReleaseRoute();
-        _filmTranslation=null;
+        ReleaseTranslation();
         _source=null;
         Standby.Source=null;
         Feedback.Visibility=Visibility.Collapsed;

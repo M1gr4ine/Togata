@@ -15,6 +15,8 @@
     <SolidColorBrush x:Key="Cluster" Color="Transparent"/>
     <SolidColorBrush x:Key="Lift" Color="#1EFFFFFF"/>
     <SolidColorBrush x:Key="Press" Color="#32FFFFFF"/>
+    <SolidColorBrush x:Key="IntermissionVeil" Color="#88111110"/>
+    <SolidColorBrush x:Key="IntermissionButton" Color="#18FFFFFF"/>
     <SolidColorBrush x:Key="KeyLight" Color="#F8F5EA"/>
     <SolidColorBrush x:Key="OnKey" Color="#151514"/>
     <CornerRadius x:Key="ToolShape">6</CornerRadius>
@@ -46,7 +48,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Control">
-            <Border CornerRadius="8" BorderThickness="1.5" BorderBrush="#FFFFC4A1" Margin="-1"/>
+            <Border CornerRadius="8" BorderThickness="1.5" BorderBrush="{DynamicResource Accent}" Margin="-1"/>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
@@ -129,7 +131,7 @@
     <Style x:Key="IntermissionAction" TargetType="Button" BasedOn="{StaticResource Tool}">
       <Setter Property="Padding" Value="18,0"/>
       <Setter Property="Foreground" Value="{DynamicResource Bright}"/>
-      <Setter Property="Background" Value="#18FFFFFF"/>
+      <Setter Property="Background" Value="{DynamicResource IntermissionButton}"/>
     </Style>
     <Style x:Key="SheetOption" TargetType="Button" BasedOn="{StaticResource Tool}">
       <Setter Property="Height" Value="Auto"/>
@@ -183,7 +185,7 @@
     <Border x:Name="Top" Height="54" Background="{DynamicResource Deck}" Padding="14,0,9,0" MouseLeftButtonDown="DragTop">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Button x:Name="BackButton" Click="BackClick" Style="{StaticResource Tool}" ToolTip="返回上一页  ·  Esc" AutomationProperties.Name="返回上一页">
+        <Button x:Name="BackButton" Click="BackClick" Style="{StaticResource Tool}" ToolTip="返回上一页" AutomationProperties.Name="返回上一页">
           <Path Style="{StaticResource Stroke}" Data="M20,12 H4.5 M11.4,5.1 L4.5,12 L11.4,18.9"/>
         </Button>
         <DockPanel Grid.Column="1" Margin="13,0,16,0" VerticalAlignment="Center">
@@ -213,8 +215,12 @@
               </DataTemplate>
             </Button.ContentTemplate>
           </Button>
-          <Button x:Name="Heart" Style="{StaticResource Tool}" Margin="5,0,0,0" Click="HeartClick" ToolTip="加入想看" AutomationProperties.Name="加入想看">
-            <Path x:Name="HeartMark" Style="{StaticResource Stroke}" Data="M12,20.4 C10.7,19.3 2.8,14.6 2.8,8.9 A5,5 0 0 1 12,6.3 A5,5 0 0 1 21.2,8.9 C21.2,14.6 13.3,19.3 12,20.4 Z"/>
+          <Button x:Name="WatchButton" Style="{StaticResource Tool}" Margin="5,0,0,0" Padding="8,0" MinWidth="82"
+                  Click="WatchClick" ToolTip="加入想看" AutomationProperties.Name="加入想看">
+            <StackPanel Orientation="Horizontal">
+              <local:LineIcon x:Name="WatchIcon" Kind="saved" Width="19" Height="19"/>
+              <TextBlock x:Name="WatchLabel" Text="想看" FontSize="13" Margin="5,0,0,0"/>
+            </StackPanel>
           </Button>
           <Border Width="1" Height="17" Background="{DynamicResource Line}" Margin="15,0,10,0"/>
           <Button x:Name="Minimize" Style="{StaticResource WindowTool}" Click="MinClick" ToolTip="最小化" AutomationProperties.Name="最小化">
@@ -236,7 +242,7 @@
       <local:VideoSurface x:Name="Surface" Focusable="False" IsHitTestVisible="False"/>
       <Grid x:Name="Intermission" Background="{DynamicResource Deck}" Visibility="Hidden">
         <Image x:Name="Standby" Opacity=".30" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
-        <Border Background="#88111110"/>
+        <Border Background="{DynamicResource IntermissionVeil}"/>
         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="560">
           <TextBlock x:Name="InterTitle" HorizontalAlignment="Center" FontSize="24" FontWeight="SemiBold"/>
           <TextBlock x:Name="InterText" TextWrapping="Wrap" TextAlignment="Center" Margin="0,13,0,24" FontSize="13" Foreground="{DynamicResource Subtle}"/>
@@ -309,19 +315,6 @@
                     <Path x:Name="SubLines" Style="{StaticResource Stroke}" Data="M10.5,10.2 A2.5,2.8 0 1 0 10.5,13.8 M17.7,10.2 A2.5,2.8 0 1 0 17.7,13.8"/>
                   </Grid>
                 </Button>
-                <Button Style="{StaticResource Tool}" x:Name="CommentButton" Click="ToggleCommentsClick" ToolTip="开启弹幕  ·  D" AutomationProperties.Name="开启弹幕">
-                  <StackPanel Orientation="Horizontal" Margin="4,0">
-                    <Grid>
-                      <Path x:Name="CommentMark" Style="{StaticResource Stroke}" Data="M5.5,4 H18.5 Q21.5,4 21.5,7 V15.5 Q21.5,18.5 18.5,18.5 H12 L7.8,21.2 Q7,21.6 7,20.7 V18.5 H5.5 Q2.5,18.5 2.5,15.5 V7 Q2.5,4 5.5,4 Z"/>
-                      <Path x:Name="CommentLines" Style="{StaticResource Stroke}" Data="M7,9.3 H10 M13.3,9.3 H17 M7,13.2 H14.2"/>
-                    </Grid>
-                    <TextBlock x:Name="CommentGlyph" Margin="6,0,2,0" Text="弹幕" FontSize="14"/>
-                  </StackPanel>
-                </Button>
-                <Button Style="{StaticResource Tool}" MinWidth="36" Width="36" x:Name="CommentsMore" Click="CommentMenuClick"
-                        ToolTip="弹幕来源、密度和时间" AutomationProperties.Name="弹幕设置">
-                  <Path x:Name="CommentArrow" Style="{StaticResource Stroke}" RenderTransformOrigin=".5,.5" Data="M7.7,14.3 L12,10 L16.3,14.3"/>
-                </Button>
               </StackPanel>
             </Border>
           </StackPanel>
@@ -362,8 +355,8 @@
                     <Path x:Name="RouteArrow" Style="{StaticResource Stroke}" Margin="2,0,0,0" Width="16" RenderTransformOrigin=".5,.5" Data="M4,14 L8,10 L12,14"/>
                   </StackPanel>
                 </Button>
-                <Button Style="{StaticResource Tool}" x:Name="SpeedButton" Width="56" Content="1×" Click="SpeedClick" ToolTip="倍速  ·  逗号或句号" AutomationProperties.Name="倍速"
-                        Typography.NumeralAlignment="Tabular" FontSize="15" FontWeight="SemiBold"/>
+                <Button Style="{StaticResource Tool}" x:Name="SpeedButton" Width="48" Height="34" Content="1×" Click="SpeedClick" ToolTip="倍速  ·  逗号或句号" AutomationProperties.Name="倍速"
+                        Typography.NumeralAlignment="Tabular" FontSize="13" FontWeight="SemiBold"/>
               </StackPanel>
             </Border>
             <Border x:Name="UtilityDivider" Width="1" Height="18" Margin="17,0" Background="{DynamicResource Line}"/>
@@ -389,11 +382,13 @@
               TextElement.Foreground="{DynamicResource Bright}" TextElement.FontSize="14" TextElement.FontFamily="{StaticResource Sans}"
               KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained" PreviewKeyDown="MenuKey">
         <StackPanel>
-          <DockPanel Margin="13,0,1,7">
+          <DockPanel x:Name="MenuHeader" Margin="13,0,1,7">
             <Button x:Name="MenuClose" Style="{StaticResource Tool}" MinWidth="34" Height="34" DockPanel.Dock="Right" Click="CloseMenu"
-                    ToolTip="关闭菜单  ·  Esc" AutomationProperties.Name="关闭菜单">
+                    ToolTip="关闭菜单" AutomationProperties.Name="关闭菜单">
               <Path Style="{StaticResource WindowStroke}" Data="M7,7 L17,17 M7,17 L17,7"/>
             </Button>
+            <Button x:Name="SubtitleTracksButton" Visibility="Collapsed" Style="{StaticResource Tool}" DockPanel.Dock="Right"
+                    Height="34" Padding="9,0" FontSize="12" Click="SubtitleTracksClick" Content="文件与时间" AutomationProperties.Name="打开字幕文件或调整时间"/>
             <TextBlock x:Name="SheetHeading" FontWeight="SemiBold" FontSize="16"/>
           </DockPanel>
           <ScrollViewer x:Name="SheetScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="350"

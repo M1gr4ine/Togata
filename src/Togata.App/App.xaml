@@ -105,6 +105,32 @@
       <Setter Property="Foreground" Value="{DynamicResource Subtle}"/><Setter Property="Padding" Value="10,5"/>
       <Setter Property="FontSize" Value="13"/>
     </Style>
+    <!-- Pointer selection is painted by TabTrack. Keyboard traversal has its
+         own underline, including when focus and selection are on different tabs. -->
+    <Style TargetType="Button" x:Key="LibraryTab" BasedOn="{StaticResource Link}">
+      <Setter Property="FocusVisualStyle">
+        <Setter.Value>
+          <Style TargetType="Control">
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate>
+                  <Border VerticalAlignment="Bottom" Margin="14,0,14,4" Height="2" Background="{DynamicResource Accent}"/>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="Transparent" Padding="{TemplateBinding Padding}" BorderThickness="1">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style TargetType="TextBox">
       <Setter Property="Background" Value="{DynamicResource Raised}"/><Setter Property="Foreground" Value="{DynamicResource Bright}"/>
       <Setter Property="FontFamily" Value="{DynamicResource Sans}"/><Setter Property="CaretBrush" Value="{DynamicResource Accent}"/>
@@ -149,10 +175,20 @@
       </Setter>
     </Style>
     <Style TargetType="ToolTip">
-      <Setter Property="Background" Value="#303238"/><Setter Property="Foreground" Value="{DynamicResource Bright}"/>
+      <Setter Property="Background" Value="#303238"/><Setter Property="Foreground" Value="#F5F2EC"/>
       <Setter Property="FontSize" Value="13"/><Setter Property="Padding" Value="10,7"/><Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip"><Border Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter>
     </Style>
+    <ControlTemplate x:Key="OverlayScrollViewer" TargetType="ScrollViewer">
+      <Grid>
+        <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Content="{TemplateBinding Content}"
+            ContentTemplate="{TemplateBinding ContentTemplate}" CanContentScroll="{TemplateBinding CanContentScroll}"/>
+        <ScrollBar x:Name="PART_VerticalScrollBar" Orientation="Vertical" HorizontalAlignment="Right"
+            Width="14" Margin="0,0,3,0" Minimum="0" Maximum="{TemplateBinding ScrollableHeight}"
+            ViewportSize="{TemplateBinding ViewportHeight}" Value="{TemplateBinding VerticalOffset}"
+            Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
+      </Grid>
+    </ControlTemplate>
     <Style TargetType="ScrollBar">
       <Style.Triggers>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0"/></Trigger>
@@ -163,7 +199,7 @@
           <Grid Background="Transparent">
             <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical" Focusable="False">
               <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False" Opacity="0"/></Track.DecreaseRepeatButton>
-              <Track.Thumb><Thumb MinHeight="30"><Thumb.Template><ControlTemplate TargetType="Thumb"><Grid Background="Transparent"><Border x:Name="bar" Width="4" CornerRadius="2" Background="#52555C" Opacity="0.72" Margin="0,2"/></Grid><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bar" Property="Background" Value="#858992"/><Setter TargetName="bar" Property="Opacity" Value="1"/><Setter TargetName="bar" Property="Width" Value="6"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+              <Track.Thumb><Thumb MinHeight="30"><Thumb.Template><ControlTemplate TargetType="Thumb"><Grid Background="Transparent"><Border x:Name="bar" Width="4" CornerRadius="2" Background="{DynamicResource Muted}" Opacity="0.68" Margin="0,2"/></Grid><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bar" Property="Background" Value="{DynamicResource Subtle}"/><Setter TargetName="bar" Property="Opacity" Value="1"/><Setter TargetName="bar" Property="Width" Value="6"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
               <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False" Opacity="0"/></Track.IncreaseRepeatButton>
             </Track>
           </Grid>

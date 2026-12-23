@@ -21,7 +21,7 @@ public partial class MainWindow
         var record=_desk.Grades.Resolve(film);
         panel.Update(QualityPolicy.VerifiedGrades(record,_desk.LibraryEligible(record)).Concat(_desk.Samples.For(film))
                 .Distinct().OrderDescending().ToArray(),
-            once??P.FilterGrade,Material,large);
+            once??P.FilterGrade,large);
     }
 
     private QualityBadges CoverGrades(Film movie,QualityMode? once=null)
@@ -36,8 +36,6 @@ public partial class MainWindow
         if(_page==Page.Discover && _focus.Count>0 && HeroMovie.Identity==movie.Identity)
         {
             SetBadges(HeroQuality,HeroMovie,large:true);
-            if(Look is "dusk" or "poster" && _featureBadges!=null)
-                SetBadges(_featureBadges,HeroMovie,large:true);
             RefreshCoverAfterLayout();
         }
         var visible=_page==Page.Discover?_shelves.SelectMany(s=>s.Panel.Children.OfType<FilmTile>()):
@@ -59,7 +57,7 @@ public partial class MainWindow
         if(_shelves.Count==0)
         {
             var notice=Label("暂时没有已核实的 "+P.Quality.Title()+" 影片。可搜片名核对在线片源。","Small",true);
-            notice.Margin=new Thickness(0,FullBleed?92:16,0,10);
+            notice.Margin=new Thickness(0,92,0,10);
             Shelves.Children.Add(notice);
             var clear=ActionButton("显示全部画质",()=>SetQuality(QualityMode.Hd,false),"Secondary");
             clear.HorizontalAlignment=HorizontalAlignment.Left;

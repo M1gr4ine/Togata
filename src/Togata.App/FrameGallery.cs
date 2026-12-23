@@ -22,7 +22,7 @@ public partial class MainWindow
         { Toast("无法打开截图目录。"); }
     }
 
-    private void ShowFrames(int page=0)
+    private void ShowFrames(int page=0,int direction=0)
     {
         ShowDrawer("我的留影");
         var total=Math.Max(1,(P.Frames.Count+FramesPerPage-1)/FramesPerPage);
@@ -31,9 +31,9 @@ public partial class MainWindow
         header.Children.Add(ActionButton("打开图片文件夹  ↗",OpenFrameFolder,"Link"));
         if (total>1)
         {
-            var prev=ActionButton("上一页",()=>ShowFrames(page-1),"Link");
+            var prev=ActionButton("上一页",()=>ShowFrames(page-1,-1),"Link");
             prev.IsEnabled=page>0;
-            var next=ActionButton("下一页",()=>ShowFrames(page+1),"Link");
+            var next=ActionButton("下一页",()=>ShowFrames(page+1,1),"Link");
             next.IsEnabled=page+1<total;
             header.Children.Add(prev); header.Children.Add(Label($"{page+1} / {total}","Small")); header.Children.Add(next);
         }
@@ -44,6 +44,9 @@ public partial class MainWindow
             return;
         }
         DrawerBody.Children.Add(Paragraph("点画面从这一刻重看。移出留影只取消时间标记，原图保存在图片文件夹。"));
+        var frames=new StackPanel();
+        DrawerBody.Children.Add(frames);
+        BrowseMotion.FollowTab(frames,direction,horizontal:true);
         var batch=P.Frames.Skip(page*FramesPerPage).Take(FramesPerPage).ToArray();
         foreach(var mark in batch)
         {
@@ -57,7 +60,7 @@ public partial class MainWindow
             frame.Content=image;
             frame.ToolTip="从 "+Display.Time(mark.Position)+" 重看";
             AutomationProperties.SetName(frame,mark.Title+" 从 "+Display.Time(mark.Position)+" 重看");
-            DrawerBody.Children.Add(frame);
+            frames.Children.Add(frame);
             var row=new DockPanel {Margin=new Thickness(0,4,0,19)};
             var remove=ActionButton("移出",()=>
             {
@@ -70,7 +73,7 @@ public partial class MainWindow
             var label=Label(Display.Join(mark.Title,Display.Time(mark.Position)),null,true);
             label.FontWeight=FontWeights.SemiBold;
             row.Children.Add(label);
-            DrawerBody.Children.Add(row);
+            frames.Children.Add(row);
             image.Loaded+=LoadOnce;
             void LoadOnce(object sender,RoutedEventArgs args)
             {

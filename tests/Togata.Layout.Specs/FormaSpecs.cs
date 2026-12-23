@@ -37,32 +37,41 @@ public partial class MainWindow
             {
                 bool library=scene>0,bt=scene==2;
                 _page=library?Page.Library:Page.Discover;
-                Grid.SetRow(CanvasScroll,!library && FullBleed?0:2);
-                Grid.SetRowSpan(CanvasScroll,!library && FullBleed?3:1);
+                Grid.SetRow(CanvasScroll,!library?0:2);
+                Grid.SetRowSpan(CanvasScroll,!library?3:1);
                 ShowLibraryLayer(library,bt);BuildNavigation();
                 for(int i=0;i<4;i++){Layout();ArrangeCover();}
                 Layout();
-                bool top=look is "dusk" or "poster";
-                var emblem=top?TitleEmblem:(Image)AvatarBack.Child;
+                var emblem=(Image)AvatarBack.Child;
                 checks["emblem"+w+scene]=Shown(emblem) && emblem.Source is BitmapSource {PixelWidth:>0} &&
-                    ReferenceEquals(TitleEmblem.Source,((Image)AvatarBack.Child).Source) &&
-                    Shown(TitleEmblem)==top && Shown(SideRail)!=top && Bounds(emblem).Width>0 &&
-                    Bounds(emblem).Right<=Bounds(SearchBox).Left &&
-                    (!top || Bounds(TitleEmblem).Right<=Bounds(FormaLogo).Left &&
-                    Bounds(FormaLogo).Right<=Bounds(TopNavHost).Left);
-                var track=look is "dusk" or "poster"?TopTrack:RailTrack;
-                var strip=track==RailTrack?RailTabs:TopNav;
+                    Shown(SideRail) && Bounds(emblem).Width>0 && Bounds(emblem).Right<=Bounds(SearchBox).Left;
+                var track=RailTrack;
+                var strip=RailTabs;
                 var first=(Button)strip.Children[0];
                 if(scene==0)
                 {
                     homeButton=first;
                     homeMark=track.CurrentBounds;
+                    // Retarget twice before the next layout pass. The marker is
+                    // still at Discover, so the second motion must also go down.
+                    _page=Page.History;BuildNavigation();
+                    _page=Page.Saved;BuildNavigation();
+                    checks["interruptedDown"+w]=track.DirectionToSelection(-1)==1;
+                    _page=Page.Discover;BuildNavigation();Layout();
                 }
                 else if(scene==1)
                 {
                     checks["retainsNav"+w]=ReferenceEquals(homeButton,first);
-                    CheckGlide("nav"+w,homeMark,track.CurrentBounds,track==TopTrack,checks);
+                    CheckGlide("nav"+w,homeMark,track.CurrentBounds,false,checks);
                     ordinaryMark=LibraryTrack.CurrentBounds;
+                    _page=Page.Discover;BuildNavigation();
+                    checks["interruptedUp"+w]=track.DirectionToSelection(1)==-1;
+                    _page=Page.Library;BuildNavigation();Layout();
+                    var marker=(Border)LibraryTrack.Children[0];
+                    checks["sharedOutline"+w]=marker.BorderThickness==new Thickness(1) &&
+                        marker.BorderBrush is SolidColorBrush brush && brush.Color==((SolidColorBrush)BrushOf("Accent")).Color &&
+                        OrdinaryTab.Style==FindResource("LibraryTab") && BtTab.Style==OrdinaryTab.Style;
+                    checks["ball"+w]=homeMark.Width==6 && homeMark.Height==6 && track.CurrentBounds.Y-homeMark.Y==56;
                 }
                 else
                 {
@@ -95,6 +104,26 @@ public partial class MainWindow
                 }
             }
         }
+        var draw=FindVisuals<Button>(RailTabs).Single(b=>AutomationProperties.GetName(b)=="随机放映");
+        int beforeDraw=_drawClicks;
+        draw.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        checks["navRandomAction"]=_drawClicks==beforeDraw+1;
+        var wrapped=new WrapPanel();
+        for(int j=0;j<4;j++)wrapped.Children.Add(new Border{Width=70,Height=28});
+        wrapped.Measure(new Size(140,56));
+        wrapped.Arrange(new Rect(0,0,140,56));
+        checks["filterRightLeft"]=BrowseMotion.Between(wrapped,0,1)==new Vector(1,0) &&
+            BrowseMotion.Between(wrapped,1,0)==new Vector(-1,0);
+        checks["filterDownUp"]=BrowseMotion.Between(wrapped,1,2)==new Vector(0,1) &&
+            BrowseMotion.Between(wrapped,2,1)==new Vector(0,-1);
+        checks["sameTabStill"]=BrowseMotion.Between(wrapped,1,1)==default && BrowseMotion.Between(wrapped,-1,2)==default;
+        _heroIndex=0;
+        StepCover(-1);
+        checks["coverPrevWrap"]=_heroIndex==_focus.Count-1 && HeroTitle.Text==_focus[^1].Title;
+        StepCover(1);
+        checks["coverNextWrap"]=_heroIndex==0 && HeroTitle.Text==_focus[0].Title;
+        ((Button)HeroDots.Children[2]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        checks["coverJump"]=_heroIndex==2 && HeroTitle.Text==_focus[2].Title;
         CheckSearchBehavior(checks);
         if(images.Count==3)
         {
@@ -127,8 +156,9 @@ public partial class MainWindow
         double Length(Rect r)=>horizontal?r.Width:r.Height;
         checks[key+"Track"]=!start.IsEmpty && !end.IsEmpty && Axis(end)>Axis(start);
         if(!checks[key+"Track"])return;
-        static double Sample(DoubleAnimationBase a,double value,int ms)
+        static double Sample(DoubleAnimationBase? a,double value,int ms)
         {
+            if(a==null)return value;
             var clock=a.CreateClock();
             clock.Controller!.SeekAlignedToLastTick(TimeSpan.FromMilliseconds(ms),TimeSeekOrigin.BeginTime);
             return clock.CurrentState==ClockState.Stopped?value:a.GetCurrentValue(value,value,clock);
@@ -142,6 +172,18 @@ public partial class MainWindow
                 b.Y+Sample(motion.Y,0,time)+(b.Height-height)/2,width,height);
         }
         static bool Close(Rect a,Rect b)=>Math.Abs(a.Left-b.Left)+Math.Abs(a.Top-b.Top)+Math.Abs(a.Width-b.Width)+Math.Abs(a.Height-b.Height)<.01;
+        var slide=TabTrack.Slide(start,end);
+        checks[key+"OnlyMovingAxis"]=horizontal?slide.Y==null && slide.Height==null:slide.X==null && slide.Width==null;
+        var hold=TabTrack.HoldOutline();
+        checks[key+"OutlineAfterLanding"]=Sample(hold,1,0)==0 && Sample(hold,1,294)==0 &&
+            Sample(hold,1,295)==1 && Close(Frame(start,end,295),end);
+        foreach(var direction in new[]{-1,1})
+        {
+            var incoming=BrowseMotion.TabEntrance(direction,16);
+            var m=Sample(incoming,0,78);
+            checks[key+"Follow"+direction]=Math.Sign(m)==-direction && Math.Abs(m)<16 &&
+                Math.Abs(m)>Math.Abs(Sample(incoming,0,200)) && Sample(incoming,0,295)==0;
+        }
         var early=Frame(start,end,52);
         var mid=Frame(start,end,128);
         var late=Frame(start,end,224);
@@ -203,123 +245,5 @@ public partial class MainWindow
         Search.TextChanged-=TermChanged;
         browser.Stop();
         _checkingSearch=_started=false;
-    }
-
-    internal bool WriteFormaLayout(string look,string output)
-    {
-        InitializeComponent();
-        UseLook(look,false);
-        Grid.SetRow(CanvasScroll,FullBleed?0:2);
-        Grid.SetRowSpan(CanvasScroll,FullBleed?3:1);
-        var picks=JsonSerializer.Deserialize<Film[]>(File.ReadAllBytes(Path.Combine(App.ContentPath,"forma-films.json")),JsonSerializerOptions.Web) ?? [];
-        if(picks.Length!=3 || picks.Any(f=>!Artwork.Known(f.Poster)||!Artwork.Known(f.Backdrop)||
-           f.Sources.Any(s=>s.Url.Length!=0)||f.Website.Length!=0||f.Subtitles.Length!=0))
-            throw new InvalidDataException("Unexpected feature fixture");
-        picks=picks.Select(MovieDesk.WithKeys).ToArray();
-        RefreshPicks();
-        _focus.Clear();_focus.AddRange(picks);_heroIndex=0;
-        BuildNavigation();UpdateHero();BuildShelves();
-        var checks=new Dictionary<string,bool>();
-        var headers=new List<object>();
-        var sizes=new[]{(905,590),(1320,850),(1440,900)};
-        foreach(var (w,h) in sizes)
-        {
-            var size=new Size(w,h);
-            void Layout(){ Measure(size);Arrange(new Rect(size));UpdateLayout(); }
-            for(int pass=0;pass<3;pass++)
-            {
-                Layout();ArrangeCover();
-                FormaHome.Margin=new Thickness(Look=="dusk"?0:Gutter,0,Look=="dusk"?0:Gutter,0);
-                Shelves.Margin=new Thickness(Gutter,0,Gutter,0);
-                foreach(var (panel,wide,films) in _shelves)FillShelf(panel,wide,films);
-            }
-            foreach(var (panel,_,_) in _shelves)
-                foreach(var tile in panel.Children.OfType<FilmTile>())tile.BindOfflinePicture();
-            Layout();
-            Rect Bounds(FrameworkElement element)=>element.TransformToAncestor(this).TransformBounds(new Rect(element.RenderSize));
-            var buttons=FindVisuals<Button>(Masthead).Where(b=>Shown(b) && b.ActualWidth>0 && b.ActualHeight>0).ToArray();
-            var header=new Rect(size);
-            bool Overlap(Rect a,Rect b)=>a.Left<b.Right-.5 && a.Right>b.Left+.5 && a.Top<b.Bottom-.5 && a.Bottom>b.Top+.5;
-            var headerChecks=buttons.Length>=5 && buttons.All(b=>header.Contains(Bounds(b)) &&
-                buttons.All(other=>ReferenceEquals(other,b)||!Overlap(Bounds(other),Bounds(b))));
-            checks["header"+w]=headerChecks;
-            headers.Add(new { w, buttons=buttons.Select(b=>new {name=AutomationProperties.GetName(b),box=Bounds(b).ToString(),
-                overlaps=buttons.Where(other=>!ReferenceEquals(other,b)&&Overlap(Bounds(other),Bounds(b))).Select(AutomationProperties.GetName).ToArray()}).ToArray() });
-            checks["artwork"+w]=HeroImage.Source is BitmapSource { PixelWidth: >0 } && FormaHome.Visibility==Visibility.Visible;
-            var homeButtons=FindVisuals<Button>(FormaHome).Where(b=>Shown(b) && b.ActualWidth>0 && b.ActualHeight>0).ToArray();
-            checks["homeButtons"+w]=homeButtons.Length>=3 && homeButtons.Any(b=>AutomationProperties.GetName(b) is "立即播放" or "继续播放");
-            if(look=="weekend")
-            {
-                checks["randomVisible"+w]=homeButtons.Any(b=>AutomationProperties.GetName(b)=="随机放映" &&
-                    Bounds(b).Width>=44 && Bounds(b).Height>=38 && header.Contains(Bounds(b)));
-                checks["savedEmpty"+w]=_weekendSavedCount?.Text=="0 部影片";
-            }
-            var bitmap=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);
-            bitmap.Render(this);
-            var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
-            using var file=File.Open(Path.Combine(output,look+"-"+w+(look=="weekend" && w==1440?"-empty":"")+".png"),FileMode.CreateNew,FileAccess.Write);
-            png.Save(file);
-        }
-
-        var navRandom=FindVisuals<Button>(look=="weekend"?RailTabs:TopNav)
-            .FirstOrDefault(b=>AutomationProperties.GetName(b)=="随机放映" && Shown(b));
-        int beforeDraw=_drawClicks;
-        if(navRandom!=null)navRandom.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        checks["navRandomAction"]=navRandom!=null && _drawClicks==beforeDraw+1;
-        if(look=="weekend")
-        {
-            beforeDraw=_drawClicks;
-            var random=FindVisuals<Button>(FormaHome).SingleOrDefault(b=>AutomationProperties.GetName(b)=="随机放映");
-            if(random!=null)random.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            checks["randomAction"]=_drawClicks==beforeDraw+1;
-            ToggleSaved(HeroMovie);UpdateWeekendHero();
-            checks["savedAction"]=P.IsSaved(HeroMovie) && _weekendSavedCount?.Text=="1 部影片" &&
-                _weekendSavedCollage?.Children.Count==1;
-            // A detached visual never raises Loaded. Populate the single local
-            // thumbnail explicitly to preview the successful saved state.
-            if(_weekendSavedCollage?.Children.OfType<Border>().FirstOrDefault() is { } poster)
-                poster.Background=new ImageBrush(_desk.Pictures.Read(HeroMovie.Poster,220)){Stretch=Stretch.UniformToFill};
-            var size=new Size(1320,850);
-            Measure(size);Arrange(new Rect(size));UpdateLayout();
-            var bitmap=new RenderTargetBitmap(1320,850,96,96,PixelFormats.Pbgra32);
-            bitmap.Render(this);
-            var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
-            using var file=File.Open(Path.Combine(output,look+"-saved.png"),FileMode.CreateNew,FileAccess.Write);
-            png.Save(file);
-        }
-        if(look=="weekend")
-        {
-            P.Watchlist.Clear();P.Watchlist.AddRange(picks);
-            P.History.Clear();
-            foreach(var film in picks)
-            {
-                var watchable=film with {DurationSeconds=1800};
-                P.History.Add(new Progress(watchable,420,1800,DateTimeOffset.Now));
-            }
-            BuildWeekendHome();
-            var size=new Size(1440,900);
-            for(int pass=0;pass<3;pass++) {Measure(size);Arrange(new Rect(size));UpdateLayout();ArrangeCover();}
-            Measure(size);Arrange(new Rect(size));UpdateLayout();
-            var savedCards=_weekendSavedCollage!.Children.OfType<Border>().ToArray();
-            var savedFilms=Filtered(P.Watchlist).Take(3).Reverse().ToArray();
-            for(int i=0;i<Math.Min(savedCards.Length,savedFilms.Length);i++)
-                savedCards[i].Background=new ImageBrush(_desk.Pictures.Read(savedFilms[i].Poster,220)){Stretch=Stretch.UniformToFill};
-            var historyButtons=FindVisuals<Button>(_weekendBottom!).Where(b=>AutomationProperties.GetName(b).StartsWith("继续播放 ",StringComparison.Ordinal)).ToArray();
-            for(int i=0;i<Math.Min(historyButtons.Length,P.History.Count);i++)
-            {
-                var thumb=FindVisuals<Border>(historyButtons[i]).FirstOrDefault(b=>b.Width==80 && b.Height==52);
-                if(thumb!=null)thumb.Background=new ImageBrush(_desk.Pictures.Read(P.History[i].Movie.Backdrop,400)){Stretch=Stretch.UniformToFill};
-            }
-            checks["populatedHistory"]=historyButtons.Length==3;
-            checks["populatedWatchlist"]=_weekendSavedCount?.Text=="3 部影片" && savedCards.Length==3;
-            Measure(size);Arrange(new Rect(size));UpdateLayout();
-            var bitmap=new RenderTargetBitmap(1440,900,96,96,PixelFormats.Pbgra32);bitmap.Render(this);
-            var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
-            using var file=File.Open(Path.Combine(output,"weekend-1440.png"),FileMode.CreateNew,FileAccess.Write);png.Save(file);
-        }
-        RunBtBrowserChecks(checks,output,look,_desk.Films.ToArray());
-        checks["noWindow"]=Application.Current.Windows.Count==0 && PresentationSource.FromVisual(this)==null;
-        File.WriteAllText(Path.Combine(output,look+"-forma.json"),JsonSerializer.Serialize(new{look,checks,headers},new JsonSerializerOptions{WriteIndented=true}));
-        return checks.Values.All(v=>v);
     }
 }

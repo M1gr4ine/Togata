@@ -94,15 +94,6 @@ public partial class MainWindow
         }
         if (_channel=="典藏")
         {
-            if(_filter=="弹幕索引")
-            {
-                var indexed=ArrangeMovies(Filtered(CommentProvider.IndexedMovies(_desk.CommentIndex,_desk.Films,HasFeatures?_desk.Features:[])
-                    .Where(Catalog.Browseable)).Where(LibraryMatches)).ToList();
-                ListSubtitle.Text=$"{indexed.Count} 部有匹配记录。播放时按 D 读取，实际条数以平台返回为准。";
-                RenderMovies(indexed,false);
-                if(indexed.Count==0)DescribeLibraryEmpty();
-                return;
-            }
             var grade=QualityPolicy.ShelfGrade(_filter)??P.FilterGrade;
             var list=(grade is { } target ? GradeMovies(target) : Filtered(_desk.PublicFilms
                 .Concat(VerifiedBtMovies).DistinctBy(f=>f.Identity))).Where(f=>_filter switch
@@ -224,7 +215,7 @@ public partial class MainWindow
         if (number==_pageNumber) return;
         _pageNumber=number;
         Navigate(Page.Library);
-        BrowseMotion.Reveal(CanvasScroll,dx:Math.Sign(delta)*26,milliseconds:245);
+        BrowseMotion.FollowTab(ListPage,delta,horizontal:true,distance:22);
     }
     private void DrawPage()
     {
@@ -312,7 +303,6 @@ public partial class MainWindow
         b.FontWeight=selected?FontWeights.SemiBold:FontWeights.Normal;
         b.FontSize=13;
         b.Foreground=BrushOf(selected?"Accent":"Subtle");
-        if(selected && Material) b.Background=Paint("#FFDACA");
         return b;
     }
 
@@ -340,7 +330,7 @@ public partial class MainWindow
     private void CancelLookup(object sender,RoutedEventArgs e)=>AbortMatch();
     private void FocusIndex(Film f,int delay=430)
     {
-        if (!HasOnline || !P.Warmup || _taking || _detailsRequested || _startedHere || InPlayer) return;
+        if (BtWatchlist.IsBookmark(f) || !HasOnline || !P.Warmup || _taking || _detailsRequested || _startedHere || InPlayer) return;
         Resolve(f,delay,false,false,false);
     }
     private void Resolve(Film f,int delay,bool play,bool details,bool restart,double? startAt=null,double? markDuration=null,QualityMode? once=null)

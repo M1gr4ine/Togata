@@ -11,7 +11,8 @@ internal sealed partial class MovieDesk : IDisposable
     public readonly ProfileFile Store = new(App.DataPath);
     private readonly ProfileWriter _writer;
     public readonly List<Film> Films = Catalog.Load(App.ContentPath);
-    public readonly HttpClient Http = Network.CreateClient();
+    public readonly NetworkRoutes Routes;
+    public readonly HttpClient Http;
     public readonly HlsBuffer Hls;
     public readonly ProgressiveCache Mp4;
     public readonly Profile Profile;
@@ -23,16 +24,6 @@ internal sealed partial class MovieDesk : IDisposable
     private readonly IReadOnlyList<Film> _features;
     public IReadOnlyList<Film> Features {get;private set;} = [];
     public IReadOnlyList<Film> DirectoryFilms {get;private set;} = [];
-    private readonly Lazy<IReadOnlyList<CommentReference>> _comments=new(()=>
-    {
-        try { return CommentProvider.ReadIndex(App.ContentPath); }
-        catch(Exception e) when(e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {
-            App.Log("comment index "+e.GetType().Name);
-            return [];
-        }
-    });
-    public IReadOnlyList<CommentReference> CommentIndex=>_comments.Value;
     public readonly List<SourceRule> DefaultRules;
     private readonly List<Film> _optional=[];
     private readonly ILookup<string,Film> _optionalCover;
@@ -59,6 +50,8 @@ internal sealed partial class MovieDesk : IDisposable
         var rules = Path.Combine(App.ContentPath, "sources.json");
         DefaultRules = File.Exists(rules) ? Imports.Rules(File.ReadAllText(rules)).ToList() : [];
         Profile = Store.Load();
+        Routes=new NetworkRoutes(DefaultRules,Profile.NetworkRules);
+        Http=Network.CreateClient(Routes);
         _bundledClassicUrls=Films.Where(f=>f.Origin==Origin.Classics).SelectMany(f=>f.Sources).Select(s=>s.Url).ToHashSet();
         foreach(var site in new[]{Catalog.Recent,Catalog.Documentaries,Catalog.World,Catalog.Nasa})
         {
@@ -105,7 +98,7 @@ internal sealed partial class MovieDesk : IDisposable
         LoadBtMeasurements();
         var posterFilms=_features.Concat(Films).Concat(_optional).Concat(DirectoryFilms).Distinct().ToArray();
         _btPosters=Task.Run(()=>new BtPosters(posterFilms));
-        Pictures = new Artwork(Http, _features.Concat(Films).Concat(_optional).DistinctBy(f=>f.Id).ToArray(),
+        Pictures = new Artwork(Http, _features.Concat(Films).Concat(_optional).DistinctBy(f=>f.Id).ToArray(),sites,
             path=>SiteIndex.CoverAllowed(path,ActiveRules) &&
                 !_optionalCover[path].Any(f=>!Selected(Catalog.Station(f)!)));
     }
@@ -245,11 +238,11 @@ internal sealed class Artwork
     private readonly Func<string,bool> _allowed;
     public const int DiskLimitMiB = PosterCache<BitmapSource>.DiskLimitMiB;
 
-    public Artwork(HttpClient http, IReadOnlyList<Film> features,Func<string,bool> allowed)
+    public Artwork(HttpClient http, IReadOnlyList<Film> features,SiteIndex sites,Func<string,bool> allowed)
     {
         _allowed=allowed;
         var approved = features.SelectMany(f => new[] { f.Poster, f.Backdrop });
-        _cache = new PosterCache<BitmapSource>(http, App.DataPath, approved, Decode, ReadLocal, App.Log);
+        _cache = new PosterCache<BitmapSource>(http, App.DataPath, approved, Decode, ReadLocal, App.Log, bundledIndex:sites);
     }
 
     public Task<BitmapSource?> Get(string path, int width) => _allowed(path)?_cache.Get(path,width):Task.FromResult<BitmapSource?>(null);

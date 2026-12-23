@@ -13,7 +13,8 @@ public partial class MainWindow
         Roll();
     }
 
-    private async void Roll()
+    private void Roll()=>Roll(default);
+    private async void Roll(Vector direction)
     {
         AbortMatch();
         ShowDrawer("随机放映");
@@ -29,61 +30,73 @@ public partial class MainWindow
         heading.Margin=new(0,4,0,9);
         DrawerBody.Children.Add(heading);
         var line=new WrapPanel {Margin=new(-9,0,0,17)};
+        int current=-1;
         foreach(var (minutes,text) in new[]{(0,"时长不限"),(30,"30 分钟"),(60,"60 分钟"),(90,"90 分钟"),(120,"两小时")})
-            line.Children.Add(TextTab(text,()=>{_slot=minutes;Roll();},_slot==minutes));
+        {
+            int index=line.Children.Count;
+            if(_slot==minutes)current=index;
+            line.Children.Add(TextTab(text,()=>
+            {
+                _slot=minutes;
+                Roll(BrowseMotion.Between(line,current,index));
+            },_slot==minutes));
+        }
         DrawerBody.Children.Add(line);
+        var result=new StackPanel();
+        DrawerBody.Children.Add(result);
+        BrowseMotion.FollowTab(result,direction);
 
         var online=HasOnline;
-        var available=Filtered(P.Watchlist).Where(m=>m.Indexed?online:_desk.Eligible(m).Any())
+        var available=Filtered(P.Watchlist).Where(m=>BtWatchlist.IsBookmark(m) || (m.Indexed?online:_desk.Eligible(m).Any()))
             .Select(m=>m.Identity).ToHashSet();
         var (saved,count)=_watchDraw.Next(P,_slot,m=>available.Contains(m.Identity),Random.Shared);
         if(saved==null)
         {
             if(available.Count>0)
             {
-                DrawerBody.Children.Add(Paragraph("没有能在这段时间里看完的影片。"));
-                DrawerBody.Children.Add(ActionButton("不限时长再抽",ShowDraw,"Strong"));
+                result.Children.Add(Paragraph("没有能在这段时间里看完的影片。"));
+                result.Children.Add(ActionButton("不限时长再抽",ShowDraw,"Strong"));
             }
             else if(P.QualityLocked)
             {
-                DrawerBody.Children.Add(Paragraph($"想看里暂无可用的 {P.Quality.Title()} 影片。可以在「画质」里选自动后再试。"));
-                DrawerBody.Children.Add(ActionButton("查看画质",ShowQuality,"Strong"));
+                result.Children.Add(Paragraph($"想看里暂无可用的 {P.Quality.Title()} 影片。可以在「画质」里选自动后再试。"));
+                result.Children.Add(ActionButton("查看画质",ShowQuality,"Strong"));
             }
             else
             {
-                DrawerBody.Children.Add(Paragraph("想看里的影片暂时没有可用线路。可以检查片源，或添加其他影片。"));
-                DrawerBody.Children.Add(ActionButton("选择片源",ChooseSources,"Strong"));
+                result.Children.Add(Paragraph("想看里的影片暂时没有可用线路。可以检查片源，或添加其他影片。"));
+                result.Children.Add(ActionButton("选择片源",ChooseSources,"Strong"));
             }
             return;
         }
         var f=_desk.Grades.Current(saved);
         heading.Text=$"来自我的想看    ·    {count} 部可抽";
         var wide=f.Backdrop.Length>0;
-        var art=new Border {Height=wide?225:265, CornerRadius=new(_skin.Art),Background=BrushOf("Raised"),Margin=new(0,0,0,17)};
+        var art=new Border {Height=wide?225:265, CornerRadius=new(3),Background=BrushOf("Raised"),Margin=new(0,0,0,17)};
         if(!wide) { art.Width=183;art.HorizontalAlignment=HorizontalAlignment.Left; }
         art.Child=CoverGrades(f);
-        DrawerBody.Children.Add(art);
+        result.Children.Add(art);
         var title=Label(f.Title,"Heading",true);
-        title.FontFamily=DisplayFace(_skin);
+        title.FontFamily=EditorialFace;
         title.FontWeight=FontWeights.Bold;
         title.FontSize=26;
         title.LineHeight=37;
-        DrawerBody.Children.Add(title);
+        result.Children.Add(title);
         var meta=Paragraph(f.Meta);
         meta.Margin=new(0,9,0,12);
-        DrawerBody.Children.Add(meta);
+        result.Children.Add(meta);
         if (f.Description.Length>0)
         {
             var synopsis=Paragraph(f.Description);
             synopsis.MaxHeight=97;
-            DrawerBody.Children.Add(synopsis);
+            result.Children.Add(synopsis);
         }
         int left=Showtime.Left(f,P);
         if(left>0)
         {
             var time=Label($"现在开始，约 {DateTime.Now.AddSeconds(left):HH:mm} 看完");
             time.Foreground=BrushOf("Accent");time.Margin=new(0,0,0,20);
-            DrawerBody.Children.Add(time);
+            result.Children.Add(time);
         }
         var row=new WrapPanel();
         row.Children.Add(ActionButton(P.Find(f)?.Resume>0?"继续播放":"立即播放",()=>Play(f),"Strong"));
@@ -94,10 +107,10 @@ public partial class MainWindow
             row.Children.Add(another);
         }
         row.Children.Add(ActionButton("我的想看",()=>Navigate(Page.Saved),"Link"));
-        DrawerBody.Children.Add(row);
+        result.Children.Add(row);
         if(f.Indexed) FocusIndex(f,840); else _desk.Warm(f,400);
         var still=await _desk.Pictures.Get(wide?f.Backdrop:f.Poster,wide?1024:440);
-        if(still!=null && DrawerBody.Children.Contains(art))
+        if(still!=null && DrawerBody.Children.Contains(result))
         {
             art.Background=new ImageBrush(still){Stretch=Stretch.UniformToFill};
             if(SystemParameters.ClientAreaAnimation) art.BeginAnimation(OpacityProperty,new DoubleAnimation(.2,1,TimeSpan.FromMilliseconds(160)));

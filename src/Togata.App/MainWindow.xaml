@@ -21,8 +21,8 @@
         <Grid Margin="0,12,0,18">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <StackPanel VerticalAlignment="Top" HorizontalAlignment="Center" x:Name="RailUpper">
-            <Button x:Name="RailLogo" Click="HomeClick" ToolTip="Togata 首页" AutomationProperties.Name="Togata 首页" Width="46" Height="46" Style="{StaticResource Flat}" Margin="0,0,0,28">
-              <Border x:Name="AvatarBack" Width="38" Height="38" CornerRadius="20" Background="#F1EBE1" ClipToBounds="True">
+            <Button x:Name="RailLogo" Click="HomeClick" ToolTip="Togata 首页" AutomationProperties.Name="Togata 首页" Width="46" Height="46" Style="{StaticResource Flat}" Margin="0,0,0,20">
+              <Border x:Name="AvatarBack" Width="38" Height="38" CornerRadius="20" Background="#F3EEE5" ClipToBounds="True">
                 <Image Width="36" Height="36" Source="{StaticResource TogataAvatar}" RenderOptions.BitmapScalingMode="HighQuality"/>
               </Border>
             </Button>
@@ -33,24 +33,11 @@
           <StackPanel x:Name="RailLower" Grid.Row="2" HorizontalAlignment="Center"/>
         </Grid>
       </Border>
-      <Border x:Name="Masthead" Grid.Column="1" Panel.ZIndex="3" MouseLeftButtonDown="DragBar" Background="Transparent">
-        <Grid x:Name="Header" Margin="36,0,16,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition x:Name="NavColumn" Width="0"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <Border x:Name="TopNavHost" Grid.Column="1" Visibility="Collapsed" VerticalAlignment="Center">
-            <local:TabTrack x:Name="TopTrack">
-              <StackPanel x:Name="TopNav" Orientation="Horizontal"/>
-            </local:TabTrack>
-          </Border>
+      <Border x:Name="Masthead" Grid.Column="1" Margin="0,0,14,0" Panel.ZIndex="3" MouseLeftButtonDown="DragBar" Background="Transparent">
+        <Grid x:Name="Header" Margin="22,0,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <Button x:Name="BrandButton" Click="HomeClick" Style="{StaticResource Flat}" ToolTip="Togata · 发现" AutomationProperties.Name="Togata 标志" Width="110" Height="46" HorizontalContentAlignment="Left">
             <Grid>
-              <StackPanel x:Name="FormaBrand" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
-                <Image x:Name="TitleEmblem" Width="40" Height="40" Margin="0,0,6,0" VerticalAlignment="Center"
-                       Source="{StaticResource TogataAvatar}" RenderOptions.BitmapScalingMode="HighQuality"/>
-                <StackPanel>
-                  <TextBlock x:Name="FormaLogo" Text="togata" FontSize="27" FontWeight="Black" FontFamily="Segoe UI Black"/>
-                  <TextBlock x:Name="WeekendGreeting" Text="今晚看什么？" FontSize="34" FontWeight="Bold" Margin="-2,-2,0,0" Visibility="Collapsed"/>
-                </StackPanel>
-              </StackPanel>
               <Viewbox Height="31" Width="107" x:Name="Wordmark" HorizontalAlignment="Left">
                 <Canvas Width="120" Height="39">
                   <Path Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="4.9"
@@ -66,8 +53,8 @@
               </Viewbox>
             </Grid>
           </Button>
-          <Border x:Name="SearchBox" Visibility="Collapsed" Grid.Column="2" Margin="30,0,18,0" MaxWidth="550" Height="44" CornerRadius="4"
-                  Background="Transparent" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Line}" VerticalAlignment="Center">
+          <Border x:Name="SearchBox" Grid.Column="1" Margin="30,0" MaxWidth="760" Height="44" CornerRadius="9"
+                  BorderThickness="1" BorderBrush="{DynamicResource Line}" VerticalAlignment="Center">
             <Grid Margin="7,0,8,0">
               <Grid.ColumnDefinitions><ColumnDefinition Width="35"/><ColumnDefinition/><ColumnDefinition Width="35"/></Grid.ColumnDefinitions>
               <Button Style="{StaticResource Flat}" Width="35" Height="35" Click="SearchClick" ToolTip="搜索电影 (Ctrl+K)" AutomationProperties.Name="提交搜索"><local:LineIcon Kind="search" Height="19" Width="19"/></Button>
@@ -80,7 +67,7 @@
               </Button>
             </Grid>
           </Border>
-          <StackPanel Orientation="Horizontal" Grid.Column="3" VerticalAlignment="Center" x:Name="WindowKeys">
+          <StackPanel Orientation="Horizontal" Grid.Column="2" VerticalAlignment="Center" x:Name="WindowKeys">
             <Button Style="{StaticResource Caption}" Click="MinimizeClick" ToolTip="最小化" AutomationProperties.Name="最小化"><local:LineIcon Kind="min" Width="16" Height="16"/></Button>
             <Button Style="{StaticResource Caption}" Click="MaximizeClick" ToolTip="最大化" x:Name="MaxButton" AutomationProperties.Name="最大化或还原"><local:LineIcon x:Name="MaxIcon" Kind="max" Width="16" Height="16"/></Button>
             <Button Style="{StaticResource Caption}" Click="QuitClick" ToolTip="关闭" AutomationProperties.Name="关闭"><local:LineIcon Kind="close" Width="16" Height="16"/></Button>
@@ -88,7 +75,8 @@
         </Grid>
       </Border>
       <ScrollViewer x:Name="CanvasScroll" Grid.Column="1" Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Visible"
-                    PanningMode="VerticalOnly" ScrollChanged="CanvasScrollChanged" Focusable="False">
+                    PanningMode="VerticalOnly" ScrollChanged="CanvasScrollChanged" Focusable="False"
+                    Template="{StaticResource OverlayScrollViewer}">
         <StackPanel x:Name="Body" SizeChanged="BodyChanged" Margin="0,0,0,46">
           <Border x:Name="HeroFrame" Background="{DynamicResource Base}">
             <Grid x:Name="Hero" Height="475" ClipToBounds="True">
@@ -99,40 +87,40 @@
                 <Border x:Name="HeroSideFade" IsHitTestVisible="False"/>
                 <Border x:Name="HeroFloorFade" IsHitTestVisible="False"/>
               </Grid>
-              <local:QualityBadges x:Name="HeroQuality" MaxWidth="460"/>
-              <StackPanel x:Name="HeroText" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="52,4,0,0" Width="448" TextElement.Foreground="#FFFCF6">
-                <TextBlock x:Name="HeroOriginal" FontFamily="{DynamicResource Display}" FontWeight="Medium" Foreground="#E9E1D9" FontSize="14" Margin="2,0,0,10"/>
-                <TextBlock x:Name="HeroTitle" FontFamily="{DynamicResource Ink}" FontWeight="Bold" FontSize="62" Margin="-2,0,0,0"/>
-                <TextBlock x:Name="HeroMeta" Margin="1,16,0,0" FontSize="14" Foreground="#E5E5E5"/>
-                <TextBlock x:Name="HeroDescription" Margin="1,13,0,0" HorizontalAlignment="Left" MaxWidth="345" FontSize="14.5" LineHeight="24" MaxHeight="49" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Foreground="#E4E3E2"/>
-                <StackPanel x:Name="HeroButtons" Orientation="Horizontal" Margin="0,27,0,0">
-                  <Button x:Name="HeroGo" Style="{StaticResource Flat}" Click="PlayHero" Height="46" ToolTip="以首选画质开播" AutomationProperties.Name="{Binding ElementName=HeroAction,Path=Text}">
-                    <Grid Height="46">
-                      <Border x:Name="GoButtonBack" CornerRadius="5"/>
-                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="22,0,25,0">
-                        <local:LineIcon Kind="play" Height="18" Width="18" Margin="0,0,9,0"/>
-                        <TextBlock x:Name="HeroAction" Text="立即播放" FontWeight="SemiBold" FontSize="15"/>
+              <Grid x:Name="CoverContent">
+                <local:QualityBadges x:Name="HeroQuality" MaxWidth="460"/>
+                <StackPanel x:Name="HeroText" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="52,4,0,0" Width="448" TextElement.Foreground="{DynamicResource Bright}">
+                  <TextBlock x:Name="HeroOriginal" FontFamily="Bahnschrift SemiCondensed, Segoe UI Variable Display, Microsoft YaHei UI" FontSize="14" Margin="2,0,0,10"/>
+                  <TextBlock x:Name="HeroTitle" FontFamily="{DynamicResource Ink}" FontWeight="Normal" Padding="1,0,12,0" TextOptions.TextRenderingMode="Grayscale" TextOptions.TextFormattingMode="Ideal" FontSize="62" Margin="-2,0,0,0"/>
+                  <TextBlock x:Name="HeroMeta" Margin="1,16,0,0" FontSize="14" Foreground="#E5E5E5"/>
+                  <TextBlock x:Name="HeroDescription" Margin="1,13,0,0" HorizontalAlignment="Left" MaxWidth="345" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14" LineHeight="24" MaxHeight="49" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Foreground="#E4E3E2"/>
+                  <StackPanel x:Name="HeroButtons" Orientation="Horizontal" Margin="0,27,0,0">
+                    <Button x:Name="HeroGo" Foreground="{DynamicResource ActionText}" Style="{StaticResource Flat}" Click="PlayHero" Height="46" ToolTip="以首选画质开播" AutomationProperties.Name="{Binding ElementName=HeroAction,Path=Text}">
+                      <Grid Height="46">
+                        <Border Background="{DynamicResource Action}" CornerRadius="5"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="22,0,25,0">
+                          <local:LineIcon Kind="play" Height="18" Width="18" Margin="0,0,9,0"/>
+                          <TextBlock x:Name="HeroAction" Text="立即播放" FontWeight="SemiBold" FontSize="15"/>
+                        </StackPanel>
+                      </Grid>
+                    </Button>
+                    <Grid Margin="14,0,0,0" VerticalAlignment="Center">
+                      <StackPanel Orientation="Horizontal">
+                        <Button x:Name="HeroSave" Style="{StaticResource Flat}" Click="SaveHero" Height="46" ToolTip="加入想看" AutomationProperties.Name="想看">
+                          <StackPanel Orientation="Horizontal" Margin="12,0">
+                            <local:LineIcon x:Name="HeroSaveIcon" Kind="saved" Width="21" Height="21"/>
+                          </StackPanel>
+                        </Button>
+                        <Button x:Name="HeroInfo" Style="{StaticResource Flat}" Click="HeroDetails" Height="46" ToolTip="影片详情与线路" AutomationProperties.Name="影片详情">
+                          <StackPanel Orientation="Horizontal" Margin="12,0">
+                            <local:LineIcon Kind="info" Width="21" Height="21"/>
+                          </StackPanel>
+                        </Button>
                       </StackPanel>
                     </Grid>
-                  </Button>
-                  <Grid Margin="14,0,0,0" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal">
-                      <Button x:Name="HeroSave" Style="{StaticResource Flat}" Click="SaveHero" Height="46" ToolTip="加入想看" AutomationProperties.Name="想看">
-                        <StackPanel Orientation="Horizontal" Margin="12,0">
-                          <local:LineIcon x:Name="HeroSaveIcon" Kind="saved" Width="21" Height="21"/>
-                          <TextBlock x:Name="HeroSaveLabel" Text="想看" FontSize="14" Margin="7,0,2,0" Visibility="Collapsed"/>
-                        </StackPanel>
-                      </Button>
-                      <Button x:Name="HeroInfo" Style="{StaticResource Flat}" Click="HeroDetails" Height="46" ToolTip="影片详情与线路" AutomationProperties.Name="影片详情">
-                        <StackPanel Orientation="Horizontal" Margin="12,0">
-                          <local:LineIcon Kind="info" Width="21" Height="21"/>
-                          <TextBlock x:Name="HeroInfoLabel" Text="详情" Margin="7,0,0,0" Visibility="Collapsed"/>
-                        </StackPanel>
-                      </Button>
-                    </StackPanel>
-                  </Grid>
+                  </StackPanel>
                 </StackPanel>
-              </StackPanel>
+              </Grid>
               <Grid x:Name="HeroControls" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,43,34">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                   <Button x:Name="HeroPrev" Style="{StaticResource Flat}" Width="38" Height="38" Click="PrevHero" ToolTip="上一部" AutomationProperties.Name="上一部">
@@ -147,19 +135,18 @@
               </Grid>
             </Grid>
           </Border>
-          <StackPanel x:Name="FormaHome" Visibility="Collapsed"/>
           <StackPanel x:Name="Shelves" Margin="44,0,44,0"/>
           <StackPanel x:Name="ListPage" Margin="44,25,44,0" Visibility="Collapsed">
             <DockPanel LastChildFill="True">
               <StackPanel x:Name="ListActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"/>
-              <TextBlock x:Name="ListTitle" FontFamily="{DynamicResource PageFont}" FontSize="32" FontWeight="SemiBold"/>
+              <TextBlock x:Name="ListTitle" FontFamily="{DynamicResource PageFont}" FontSize="32"/>
             </DockPanel>
             <WrapPanel x:Name="Suggestions" Margin="0,8,0,0"/>
             <DockPanel LastChildFill="True" Margin="1,5,0,0">
               <Border x:Name="TopPager" DockPanel.Dock="Right"/>
               <TextBlock x:Name="ListSubtitle" Style="{StaticResource Small}" TextWrapping="Wrap"/>
             </DockPanel>
-            <Grid x:Name="ProgressLine" Height="2" Margin="0,16,0,0" ClipToBounds="True" Background="#292C31" Visibility="Collapsed">
+            <Grid x:Name="ProgressLine" Height="2" Margin="0,16,0,0" ClipToBounds="True" Background="{DynamicResource Line}" Visibility="Collapsed">
               <Border Width="230" HorizontalAlignment="Left">
                 <Border.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
                   <GradientStop Color="#00FF785A" Offset="0"/><GradientStop Color="#FFFF785A" Offset=".6"/><GradientStop Color="#00FF785A" Offset="1"/>
@@ -191,8 +178,8 @@
           <Button Content="核验 BT 片源" DockPanel.Dock="Right" VerticalAlignment="Center" Style="{StaticResource Link}" Click="CheckBtClick"/>
           <local:TabTrack x:Name="LibraryTrack" VerticalAlignment="Center">
             <StackPanel Orientation="Horizontal">
-              <Button x:Name="OrdinaryTab" Content="普通片库" FontSize="17" Padding="17,7" FontWeight="SemiBold" VerticalAlignment="Center" Click="OrdinaryClick"/>
-              <Button x:Name="BtTab" Content="BT 片库" FontSize="17" Padding="17,7" FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center" Click="BtClick"/>
+              <Button x:Name="OrdinaryTab" Style="{StaticResource LibraryTab}" Content="普通片库" FontSize="17" Padding="17,7" FontWeight="SemiBold" VerticalAlignment="Center" Click="OrdinaryClick"/>
+              <Button x:Name="BtTab" Style="{StaticResource LibraryTab}" Content="BT 片库" FontSize="17" Padding="17,7" FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center" Click="BtClick"/>
             </StackPanel>
           </local:TabTrack>
         </DockPanel>
@@ -208,7 +195,7 @@
             <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <DockPanel Margin="27,0,19,0">
           <Button x:Name="CloseDrawerButton" Style="{StaticResource Icon}" Click="DismissDrawer" DockPanel.Dock="Right" ToolTip="关闭 (Esc)" FontSize="15" AutomationProperties.Name="关闭侧栏"><local:LineIcon Kind="close" Width="20" Height="20"/></Button>
-              <TextBlock x:Name="DrawerTitle" FontFamily="{DynamicResource PageFont}" Style="{StaticResource Heading}"/>
+              <TextBlock x:Name="DrawerTitle" FontSize="22" FontWeight="Normal" FontFamily="{DynamicResource PageFont}" Style="{StaticResource Heading}"/>
             </DockPanel>
             <ScrollViewer x:Name="DrawerScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <StackPanel x:Name="DrawerBody" Margin="32,6,32,32"/>
@@ -219,9 +206,9 @@
       </Grid>
       <Grid x:Name="Resolving" Grid.ColumnSpan="2" Grid.RowSpan="3" Panel.ZIndex="8" Background="{DynamicResource Veil}" Visibility="Collapsed">
         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="650">
-          <TextBlock x:Name="MatchTitle" FontFamily="{DynamicResource Ink}" FontSize="36" HorizontalAlignment="Center" FontWeight="Bold"/>
+          <TextBlock x:Name="MatchTitle" FontFamily="{DynamicResource Ink}" FontSize="36" HorizontalAlignment="Center"/>
           <TextBlock x:Name="MatchCaption" FontSize="14" Foreground="{DynamicResource Subtle}" HorizontalAlignment="Center" Margin="0,16,0,10"/>
-          <Grid Height="2" Background="#3F4547" Width="175" ClipToBounds="True" Margin="0,14,0,18">
+          <Grid Height="2" Background="{DynamicResource Line}" Width="175" ClipToBounds="True" Margin="0,14,0,18">
             <Border Background="{DynamicResource Accent}" Width="58" HorizontalAlignment="Left">
               <Border.RenderTransform><TranslateTransform x:Name="MatchPulse" X="-60"/></Border.RenderTransform>
             </Border>
