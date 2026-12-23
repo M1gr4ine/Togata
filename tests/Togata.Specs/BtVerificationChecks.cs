@@ -61,6 +61,60 @@ internal static class BtVerificationChecks
         string path=Path.Combine(temp,"measurements.json");
         try
         {
+            var ordinary=Film(title:"原片中文名",origin:Origin.Community) with {Indexed=true};
+            Film Session(string input)=>new(){Id="bt:"+Guid.NewGuid().ToString("N"),Title="测试电影",
+                Origin=Origin.Personal,Sources=[new(){Url="bt:temporary",TorrentInput=input}]};
+            var first=Session(option.Magnet+"&tr=private&dn=hidden");
+            var second=Session(Option("1080p",'b').Magnet);
+            var card=BtWatchlist.Card(first,null,Title(listing),[ordinary]);
+            var another=BtWatchlist.Card(second,null,Title(listing),[ordinary]);
+            var profile=new Profile {SelectedSites=[]};
+            check(profile.Toggle(card) && BtWatchlist.IsBookmark(card) && card.Identity==ordinary.Identity &&
+                profile.IsSaved(another) && profile.IsSaved(ordinary) && profile.Watchlist.Count==1 &&
+                ReferenceEquals(BtWatchlist.Card(second,ordinary,Title(listing),[]),ordinary) &&
+                ReferenceEquals(BtWatchlist.Card(ordinary,null,null,[]),ordinary),
+                "ordinary and BT variants use one watchlist identity");
+            var profileFile=new ProfileFile(temp);
+            profileFile.Save(profile);
+            var serialized=File.ReadAllText(Path.Combine(temp,"library.json"));
+            var loaded=profileFile.Load();
+            check(profileFile.LoadedExisting && loaded.Watchlist.Count==1 && loaded.IsSaved(ordinary) &&
+                loaded.History.Count==0 && !serialized.Contains("magnet:") && !serialized.Contains("bt:") &&
+                !serialized.Contains(new string('a',40)) && !serialized.Contains("hidden") &&
+                !loaded.Toggle(ordinary) && loaded.Watchlist.Count==0 && loaded.Toggle(ordinary) && !loaded.Toggle(another),
+                "BT watchlist survives restart without session URLs or history, removable from either source");
+            loaded.Record(card,769.25,7200,false);
+            profileFile.Save(loaded);
+            var continued=profileFile.Load();
+            var progress=continued.Find(another);
+            check(progress?.Position==769.25 && continued.Find(ordinary)==progress &&
+                QualityPolicy.OpenPosition(progress,7200,7200)==764.25 &&
+                QualityPolicy.OpenPosition(progress,7200,0)==764.25 &&
+                QualityPolicy.OpenPosition(progress,7200,7200,fromStart:true)==0 &&
+                QualityPolicy.OpenPosition(progress,7200,7200,startAt:120.5,markDuration:7200)==120.5 &&
+                QualityPolicy.OpenPosition(progress,7200,7220)==0,
+                "BT and ordinary cards share the actual timestamp and rewind only on automatic reopen");
+            continued.Record(another,4,7200,false);
+            check(continued.History.Count==1 && QualityPolicy.OpenPosition(continued.Find(ordinary),7200,7200)==0,
+                "opening before five seconds clamps to zero");
+            continued.Record(another,7200,7200,true);
+            continued.Remember=false;
+            continued.Record(another,30,7200,false);
+            check(continued.Find(ordinary)?.Finished==true && QualityPolicy.OpenPosition(continued.Find(ordinary),7200,7200)==0,
+                "finished films restart and disabled history does not record BT playback");
+            var standalone=BtWatchlist.Card(first,null,null,[]);
+            var local=BtWatchlist.Card(Session(@"C:\personal-folder\test.torrent"),null,null,[]);
+            loaded.Toggle(standalone);
+            loaded.Toggle(local);
+            profileFile.Save(loaded);
+            serialized=File.ReadAllText(Path.Combine(temp,"library.json"));
+            var reopened=profileFile.Load();
+            check(reopened.Watchlist.Count==2 && BtWatchlist.IsLocalFile(reopened.Watchlist[0]) &&
+                BtWatchlist.Magnet(reopened.Watchlist[1])==BtDirectory.HashMagnet(option.Magnet) &&
+                !serialized.Contains("personal-folder") && !serialized.Contains("private") &&
+                !serialized.Contains("hidden") && !serialized.Contains("bt:temporary"),
+                "manual BT bookmarks retain no tracker parameters, temporary keys or local paths");
+
             check(BtMeasurement.Read(path).Length==0,"missing BT measurements load as empty");
             BtMeasurement.Save(path,[uhd,qhd]);
             var data=File.ReadAllText(path);
@@ -77,6 +131,7 @@ internal static class BtVerificationChecks
         }
         finally
         {
+            File.Delete(Path.Combine(temp,"library.json"));
             if(File.Exists(path))File.Delete(path);
             Directory.Delete(temp);
         }
@@ -238,6 +293,7 @@ internal static class BtVerificationChecks
             where Catalog.SameCut(f.DurationSeconds,s.Seconds)
             select (Film:f,Tier:VideoQuality.Tier(s.Width,s.Height))).ToArray();
         var real=BtDirectory.Read(content);
+        CheckPlaybackMenu(real.Single(t=>t.Listings.Any(l=>l.Imdb=="tt15398776")),check);
         var ballerina=real.Single(t=>t.Listings.Any(l=>l.Imdb=="tt7181546"));
         var rules=Imports.Rules(File.ReadAllText(Path.Combine(content,"sources.json"))).ToArray();
         var directory=SiteIndex.Load(content,rules).Browse(rules,features);
@@ -269,5 +325,57 @@ internal static class BtVerificationChecks
             $"4k_from_720p={Priority("2160p",720)} 4k_from_1080p={Priority("2160p",1080)} " +
             $"2k_from_720p={Priority("1440p",720)} 2k_from_1080p={Priority("1440p",1080)} " +
             $"other_4k={plans.Count(p=>!p.Upgrade && p.Quality=="2160p")} other_2k={plans.Count(p=>!p.Upgrade && p.Quality=="1440p")}");
+    }
+
+    // Reuse the shipped listings and simulated release identities. A disappearing
+    // web result must not remove the previous selection from this playback.
+    private static void CheckPlaybackMenu(BtTitle title,Action<bool,string> check)
+    {
+        var yts=title.Listings.Single(l=>l.Provider=="YTS");
+        var rutor=title.Listings.First(l=>l.Provider=="Rutor");
+        var card=Film("奥本海默","Oppenheimer",2023,10860);
+        var four=Option(provider:"YTS");
+        var hd=Option("1080p",'b',"YTS");
+        var hd2=Option("1080p",'c',"YTS");
+        var sd=Option("720p",'d',"YTS");
+        var other=Option("2160p",'e');
+        var direct=new MovieSource {Url="https://example.org/movie.mp4",Width=1920,Height=1080};
+        var measured=BtMeasurement.Observe(yts,four,3840,2160,10822,Now)!;
+        var edition=new BtEdition(yts,measured);
+        var versions=new[]{edition.Route};
+        var current=new MovieSource {TorrentInput=hd.Magnet,TorrentOption=hd};
+        var session=new Togata.App.BtRouteContext(title,card);
+        session.Retain(four,yts);
+        check(!session.HasResults(yts) && session.Choices(current,versions).Single().Edition==edition,
+            "Oppenheimer 1080p can return to verified YTS 4K before a directory response");
+        session.Remember([hd,hd2,sd,four,four with {Seeds=5}],yts);
+        session.Remember([other],rutor);
+        session.Retain(hd,yts);
+        var choices=session.Choices(current,versions).ToArray();
+        check(choices.Length==4 && choices[0].Edition==edition &&
+            choices.Any(c=>c.Option==hd2) && choices.Any(c=>c.Option==other) && choices.Any(c=>c.Option==sd),
+            "BT 1080p lists the other 1080p, 720p, YTS 4K and Rutor 4K, with no duplicate for the current release");
+        var ordinary=session.Choices(direct,versions).ToArray();
+        check(ordinary.Length==5 && ordinary[0].Edition==edition && ordinary[1].Option==other &&
+            ordinary.Count(c=>c.Option?.Quality=="1080p")==2,
+            "direct 1080p retains both YTS 1080p variants and a single verified YTS 4K return");
+        var back=edition.PlaybackSession(card).Sources[0];
+        check(session.Choices(back,versions).All(c=>c.Fingerprint!=measured.Fingerprint) &&
+            session.Choices(back,versions).First().Option==other && session.Choices(back,versions).Any(c=>c.Option==hd),
+            "previous 1080p stays available without outranking another 4K release or duplicating the active release");
+        check(session.KnownListing(four with {Seeds=72})==yts &&
+            session.KnownListing(four with {Provider="Rutor"})==null && session.KnownListing(Option(hash:'f'))==null,
+            "search more can only reconnect a matching release and provider to the original film");
+        session.BeginRefresh();
+        check(!session.HasResults(yts) && !session.HasResults(rutor) && session.Choices(current,[]).Single().Option==four,
+            "refresh keeps an explicit return even while a new directory response is pending");
+        session.Remember([hd],yts);
+        check(session.Choices(current,[]).Single().Option==four,
+            "partial refresh cannot erase previously selected 4K even without an active measurement");
+        session.Remember([other,four with {Provider="Rutor"}],rutor);
+        check(session.Choices(current,versions).Count(c=>c.Fingerprint==measured.Fingerprint)==2,
+            "a mirrored release retains both provider labels when switching back");
+        check(!new Togata.App.BtRouteContext(title,card).Choices(direct,[]).Any(),
+            "new playback never inherits temporary routes");
     }
 }

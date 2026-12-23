@@ -28,6 +28,8 @@ internal static class Bootstrap
 
 public partial class App : Application
 {
+    internal static string? PreviousBuild { get; private set; }
+    internal static ProcessStartInfo? UpdateRestart { get; set; }
     private Mutex? _instance;
     private bool _owned;
     public static readonly Stopwatch Lifetime = Stopwatch.StartNew();
@@ -55,6 +57,11 @@ public partial class App : Application
         }
         try
         {
+            if(!background && args is ["--updated-from",var previous])
+            {
+                PreviousBuild=previous;
+                args.Clear();
+            }
             _instance = new Mutex(false, @"Local\Togata-" + Links.Hash(DataPath.ToUpperInvariant()));
             try { _owned = _instance.WaitOne(0); } catch (AbandonedMutexException) { _owned = true; }
             if (!_owned)
@@ -94,5 +101,16 @@ public partial class App : Application
         if (_owned) _instance?.ReleaseMutex();
         _instance?.Dispose();
         base.OnExit(e);
+        // The new process uses the same profile and must be able to acquire
+        // its single-instance mutex. Only an explicit restart sets this field.
+        if(e.ApplicationExitCode==0 && UpdateRestart is {} start)
+        {
+            try { Process.Start(start)?.Dispose(); }
+            catch(Exception ex)
+            {
+                MessageBox.Show($"未能自动打开新版。旧版仍然可用。\n新版位置为 {start.FileName}\n{ex.Message}",
+                    "Togata 软件更新",MessageBoxButton.OK,MessageBoxImage.Warning);
+            }
+        }
     }
 }

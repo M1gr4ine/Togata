@@ -41,6 +41,185 @@ internal static class BtChecks
         protected override void Dispose(bool disposing){if(disposing)stream.Dispose();base.Dispose(disposing);}
     }
 
+    private sealed class CountingEndpoint(Func<int,CancellationToken,Task<HttpResponseMessage>> reply):HttpMessageHandler
+    {
+        private int count;
+        internal int Count=>Volatile.Read(ref count);
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)=>
+            reply(Interlocked.Increment(ref count),token);
+    }
+
+    private static async Task SharedChecks(Action<bool,string> check)
+    {
+        static HttpResponseMessage Reply(string body,HttpStatusCode status=HttpStatusCode.OK)=>
+            new(status){Content=new StringContent(body,Encoding.UTF8,"application/json")};
+        string hash=new('a',40);
+        string Json(string h)=>JsonSerializer.Serialize(new {data=new {movies=new[]{
+            new {title="Fixture",year=2025,imdb_code="tt1234567",runtime=120,
+                torrents=new[]{new {quality="2160p",hash=h,seeds=7}}}
+        }}});
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var endpoint=new CountingEndpoint(async (_,ct)=>{
+            started.TrySetResult();await release.Task.WaitAsync(ct);return Reply(Json(hash));
+        });
+        using(var client=new HttpClient(endpoint))
+        using(var cancelled=new CancellationTokenSource())
+        {
+            var first=new BtDirectory(client).SearchAsync("Fixture",2025,false,cancelled.Token);
+            await started.Task;
+            var second=new BtDirectory(client).SearchAsync("Fixture",2025,false,CancellationToken.None);
+            cancelled.Cancel();
+            try{await first;check(false,"one BT search waiter cancels independently");}
+            catch(OperationCanceledException){check(true,"one BT search waiter cancels independently");}
+            release.TrySetResult();
+            var result=await second;
+            var cached=await new BtDirectory(client).SearchAsync("Fixture",2025,false,CancellationToken.None);
+            check(result.Length==1 && cached.Length==1 && endpoint.Count==1,
+                "two concurrent BT searches plus one repeat make 1 HTTP request");
+            result[0]=result[0] with {Name="mutated"};
+            check((await new BtDirectory(client).SearchAsync("Fixture",2025,false,CancellationToken.None))[0].Name!="mutated",
+                "cached BT result arrays cannot be mutated by another caller");
+        }
+
+        var allStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var abandoned=new CountingEndpoint(async (n,ct)=>{
+            if(n>1)return Reply(Json(hash));
+            allStarted.TrySetResult();
+            try{await Task.Delay(Timeout.InfiniteTimeSpan,ct);}
+            catch(OperationCanceledException){stopped.TrySetResult();throw;}
+            throw new InvalidOperationException();
+        });
+        using(var client=new HttpClient(abandoned))
+        using(var one=new CancellationTokenSource())
+        using(var two=new CancellationTokenSource())
+        {
+            var first=new BtDirectory(client).SearchAsync("Fixture",2025,false,one.Token);
+            await allStarted.Task;
+            var second=new BtDirectory(client).SearchAsync("Fixture",2025,false,two.Token);
+            one.Cancel();two.Cancel();
+            try{await first;}catch(OperationCanceledException){}
+            try{await second;}catch(OperationCanceledException){}
+            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var again=await new BtDirectory(client).SearchAsync("Fixture",2025,false,CancellationToken.None);
+            check(again.Length==1 && abandoned.Count==2,
+                "last cancelled BT waiter stops the shared request; the next query starts fresh");
+        }
+
+        var isolated1=new CountingEndpoint((_,_)=>Task.FromResult(Reply(Json(hash))));
+        var isolated2=new CountingEndpoint((_,_)=>Task.FromResult(Reply(Json(hash))));
+        using(var firstClient=new HttpClient(isolated1))
+        using(var secondClient=new HttpClient(isolated2))
+        {
+            await new BtDirectory(firstClient).SearchAsync("Fixture",2025,false,CancellationToken.None);
+            await new BtDirectory(secondClient).SearchAsync("Fixture",2025,false,CancellationToken.None);
+            check(isolated1.Count==1 && isolated2.Count==1,"BT search cache never crosses HttpClient instances");
+        }
+
+        var empty=new CountingEndpoint((_,_)=>Task.FromResult(Reply("{\"data\":{\"movies\":[]}}")));
+        using(var client=new HttpClient(empty))
+        {
+            await new BtDirectory(client).SearchAsync("Fixture",2025,false,CancellationToken.None);
+            await new BtDirectory(client).SearchAsync("Fixture",2025,false,CancellationToken.None);
+            check(empty.Count==2,"empty BT results are not cached (2 calls, 2 requests)");
+        }
+        var limited=new CountingEndpoint((_,_)=>Task.FromResult(Reply("{}",HttpStatusCode.TooManyRequests)));
+        using(var client=new HttpClient(limited))
+        {
+            for(int i=0;i<2;i++)
+                try{await new BtDirectory(client).SearchAsync("Fixture",2025,false,CancellationToken.None);check(false,"limited BT query");}
+                catch(InvalidDataException){}
+            check(limited.Count==2,"rate-limited BT searches are not cached");
+        }
+
+        var versions=new CountingEndpoint((n,_)=>Task.FromResult(Reply(Json(n==1?hash:new string('b',40)))));
+        using(var client=new HttpClient(versions))
+        {
+            const string url="https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt1234567&limit=5";
+            var listing=new BtListing("Fixture","Fixture",2025,"tt1234567",url,"2160p","YTS",DurationSeconds:7200);
+            var first=await new BtDirectory(client).ResolveAsync(url,listing,CancellationToken.None);
+            var second=await new BtDirectory(client).ResolveAsync(url,listing,CancellationToken.None);
+            check(versions.Count==2 && first.Single().Magnet!=second.Single().Magnet,
+                "verified BT listing re-resolution always observes a changed version");
+        }
+
+        var pageReady=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pages=new CountingEndpoint(async (n,ct)=>{
+            if(n==1)await pageReady.Task.WaitAsync(ct);
+            return Reply(Json(n==1?hash:new string('b',40)));
+        });
+        using(var client=new HttpClient(pages))
+        using(var cancel=new CancellationTokenSource())
+        using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            const string url="https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt1234567&limit=5";
+            var listing=new BtListing("Fixture","Fixture",2025,"tt1234567",url,"2160p","YTS",DurationSeconds:7200);
+            var reader=new BtDirectory(client);
+            var cancelledPage=reader.BrowseVersionsAsync(listing,cancel.Token);
+            var pending=new BtDirectory(client).BrowseVersionsAsync(listing,timeout.Token);
+            var mismatch=reader.BrowseVersionsAsync(listing with {Year=2024},timeout.Token);
+            cancel.Cancel();
+            try{await cancelledPage;check(false,"cancelled directory browse");}
+            catch(OperationCanceledException) when(cancel.IsCancellationRequested){}
+            check(pages.Count==1,"concurrent directory browses share one page across readers");
+            var verified=await reader.ResolveAsync(url,listing,timeout.Token);
+            var pasted=await reader.ResolveAsync(url,null,timeout.Token);
+            check(pages.Count==3 && verified.Single()==pasted.Single(),"verification and pasted pages bypass pending browse");
+            pageReady.SetResult();
+            check((await pending).Single().Magnet!=verified.Single().Magnet && (await mismatch).Length==0,
+                "directory readers validate independently after one cancels");
+            check((await reader.BrowseVersionsAsync(listing,timeout.Token)).Single()==verified.Single() && pages.Count==4,
+                "completed directory page is never reused");
+        }
+
+        var retries=new CountingEndpoint((n,_)=>Task.FromResult(n switch {
+            1=>Reply("{}",HttpStatusCode.TooManyRequests),
+            2=>Reply("{}",HttpStatusCode.ServiceUnavailable),
+            3=>Reply("{}"),
+            _=>Reply(Json(hash))
+        }));
+        using(var client=new HttpClient(retries))
+        {
+            var reader=new BtDirectory(client);
+            var listing=new BtListing("Fixture","Fixture",2025,"tt1234567",
+                "https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt1234567","2160p","YTS");
+            Task<BtOption[]> Browse()=>reader.BrowseVersionsAsync(listing,CancellationToken.None);
+            try{await Browse();check(false,"expected directory rate limit");}catch(InvalidDataException){}
+            try{await Browse();check(false,"expected directory HTTP failure");}catch(HttpRequestException){}
+            check((await Browse()).Length==0 && (await Browse()).Length==1 && retries.Count==4,
+                "rate limit, failure and empty directory response all permit immediate retry");
+        }
+
+        var manifestStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manifestRelease=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manifestEndpoint=new CountingEndpoint(async (_,ct)=>{
+            manifestStarted.TrySetResult();await manifestRelease.Task.WaitAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(Encoding.ASCII.GetBytes("d4:infod4:name4:testee"))};
+        });
+        using(var client=new HttpClient(manifestEndpoint))
+        {
+            var option=new BtOption("fixture","YTS","2160p","magnet:?xt=urn:btih:"+hash.ToUpperInvariant()){HasManifest=true};
+            var first=new BtDirectory(client).ReadManifestAsync(option,CancellationToken.None);
+            await manifestStarted.Task;
+            var second=new BtDirectory(client).ReadManifestAsync(option,CancellationToken.None);
+            manifestRelease.TrySetResult();
+            var both=await Task.WhenAll(first,second);
+            check(manifestEndpoint.Count==1 && both[0].SequenceEqual(both[1]) && !ReferenceEquals(both[0],both[1]),
+                "two concurrent manifest reads make 1 request and return separate buffers");
+            await new BtDirectory(client).ReadManifestAsync(option,CancellationToken.None);
+            check(manifestEndpoint.Count==2,"manifest bytes are not cached after completion");
+        }
+
+        var bounded=new CountingEndpoint((_,_)=>Task.FromResult(Reply(Json(hash))));
+        using(var client=new HttpClient(bounded))
+        {
+            for(int i=0;i<65;i++)await new BtDirectory(client).SearchAsync("Fixture "+i,2025,false,CancellationToken.None);
+            await new BtDirectory(client).SearchAsync("Fixture 64",2025,false,CancellationToken.None);
+            check(bounded.Count==66,"BT search cache is bounded to 64 entries");
+        }
+    }
+
     private static async Task ManifestChecks(Action<bool,string> check)
     {
         const string id="tt1234567";
@@ -323,6 +502,7 @@ internal static class BtChecks
         check(BtDirectory.ParseYts(Encoding.UTF8.GetBytes(timed.Replace("125","59")),"",2025).Length==0,
             "reject short films in directory search");
         await ManifestChecks(check);
+        await SharedChecks(check);
         if(!online)return;
         using var client=Network.CreateClient();
         using var clock=new CancellationTokenSource(TimeSpan.FromSeconds(90));
