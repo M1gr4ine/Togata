@@ -65,6 +65,11 @@ public sealed class SiteIndex
     public int Count(SourceRule rule) => _sites.TryGetValue(rule.Url,out var rows)
         ? rows.Sum(g=>g.Count()) : 0;
 
+    // Entries were filtered by Card while parsing the bundled index. Keep the
+    // exact URLs, including those not currently selected, for disk-cache eligibility.
+    internal IEnumerable<string> ApprovedPosters() => _sites.Values.SelectMany(rows=>rows.SelectMany(group=>group))
+        .Select(row=>row.Poster).OfType<string>().Where(url=>url.Length>0);
+
     internal bool IsIndexed(SourceRule rule) => rule.DirectoryOnly || _sites.ContainsKey(rule.Url);
 
     // Catalogue records are leads, never playable routes or proof of quality.

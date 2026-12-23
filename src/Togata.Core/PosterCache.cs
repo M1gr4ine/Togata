@@ -46,11 +46,11 @@ public sealed class PosterCache<T> where T : class
     public PosterCache(HttpClient http, string dataFolder, IEnumerable<string> featuredUrls,
         Func<byte[], int, PosterFrame<T>?> decode, Func<string, CancellationToken, Task<byte[]?>> readLocal,
         Action<string> log, long diskLimit = DiskLimitMiB * 1024L * 1024, long memoryLimit = 88L * 1024 * 1024,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, SiteIndex? bundledIndex = null)
     {
         _http = http;
         _clock = clock ?? TimeProvider.System;
-        _files = new PosterFiles(dataFolder, featuredUrls, diskLimit, _clock, log);
+        _files = new PosterFiles(dataFolder, featuredUrls, bundledIndex, diskLimit, _clock, log);
         _decode = decode;
         _readLocal = readLocal;
         _log = log;
@@ -246,13 +246,13 @@ public sealed class PosterCache<T> where T : class
 }
 
 // All file access runs on the worker threads. Memory hits can update recency without waiting on file I/O.
-internal sealed class PosterFiles(string root, IEnumerable<string> featured, long limit, TimeProvider clock, Action<string> log)
+internal sealed class PosterFiles(string root, IEnumerable<string> featured, SiteIndex? bundledIndex, long limit, TimeProvider clock, Action<string> log)
 {
     internal const int MaxFile = 6 * 1024 * 1024;
     private const int Header = 8 + 32;
     private readonly string _folder = Path.Combine(root, "posters-v1");
     private readonly object _io = new();
-    private readonly Lazy<HashSet<string>> _allowed = new(() => Allowlist(featured));
+    private readonly Lazy<HashSet<string>> _allowed = new(() => Allowlist(featured,bundledIndex));
     private readonly Dictionary<string, Item> _index = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Item> _hot = new(StringComparer.Ordinal);
     private bool _loaded;
@@ -264,7 +264,7 @@ internal sealed class PosterFiles(string root, IEnumerable<string> featured, lon
         internal long Order;
     }
 
-    private static HashSet<string> Allowlist(IEnumerable<string> urls)
+    private static HashSet<string> Allowlist(IEnumerable<string> urls, SiteIndex? bundledIndex)
     {
         var allowed = new HashSet<string>(StringComparer.Ordinal);
         foreach (string url in urls)
@@ -274,6 +274,7 @@ internal sealed class PosterFiles(string root, IEnumerable<string> featured, lon
             if (url.Contains("/w1280/", StringComparison.Ordinal))
                 allowed.Add(url.Replace("/w1280/", "/w300/", StringComparison.Ordinal));
         }
+        if(bundledIndex!=null)allowed.UnionWith(bundledIndex.ApprovedPosters());
         return allowed;
     }
 

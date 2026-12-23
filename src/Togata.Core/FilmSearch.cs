@@ -19,7 +19,12 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
     private readonly SemaphoreSlim _probeSlots = new(7);
     private readonly SemaphoreSlim _searchSlots = new(5);
     private readonly ConcurrentDictionary<string, (DateTimeOffset Time, IReadOnlyList<ProviderFilm> Films)> _cache = new();
-    private readonly ConcurrentDictionary<(string Url,int Target), (long Expires, MovieSource Source)> _validated = new();
+    private readonly SharedRequests<(long Generation,string Key),IReadOnlyList<ProviderFilm>> _lookups = new(TimeSpan.Zero,_=>false);
+    private sealed record Measurement(CheckResult Result,long Expires);
+    private readonly SharedRequests<(long Generation,string Url,int Target),Measurement?> _probes = new(TimeSpan.Zero,_=>false);
+    private readonly object _generationGate = new();
+    private long _generation;
+    private readonly ConcurrentDictionary<(string Url,int Target), Measurement> _validated = new();
 
     // Apply the same guard at the edit box, history and provider boundaries.
     public static bool LooksLikeAddress(string input)
@@ -113,20 +118,37 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
             async Task<Film[]> Lookup(string term, CancellationToken lookupToken, bool original=false)
             {
                 var cacheKey = id + (exactIndex ? ":exact:" : ":") + expectedYear + ":" + term;
-                if (!_cache.TryGetValue(cacheKey, out var cached) || DateTimeOffset.UtcNow - cached.Time > TimeSpan.FromMinutes(3))
+                // Keep catalogue misses across alias checks. Free searches retry immediately.
+                bool reuseMiss=exactFilm!=null;
+                if (!_cache.TryGetValue(cacheKey, out var cached) || (!reuseMiss && cached.Films.Count==0) ||
+                    DateTimeOffset.UtcNow - cached.Time > TimeSpan.FromMinutes(3))
                 {
-                    await _searchSlots.WaitAsync(lookupToken).ConfigureAwait(false);
-                    try
+                    long generation=Volatile.Read(ref _generation);
+                    var result=await _lookups.Get((generation,cacheKey),async sharedToken=>
                     {
-                        IReadOnlyList<ProviderFilm> result = rule == null
-                            ? await new OpenFilmProvider(client).SearchAsync(term, lookupToken).ConfigureAwait(false)
-                            : await Sites.SearchAsync(client,rule,term,expectedYear,lookupToken,exactIndex).ConfigureAwait(false);
-                        lookupToken.ThrowIfCancellationRequested();
-                        if (_cache.Count >= 64) _cache.Clear();
-                        cached = (DateTimeOffset.UtcNow, result);
-                        _cache[cacheKey] = cached;
-                    }
-                    finally { _searchSlots.Release(); }
+                        await _searchSlots.WaitAsync(sharedToken).ConfigureAwait(false);
+                        try
+                        {
+                            // A completed request can have populated the cache while this task waited for a slot.
+                            if (generation==Volatile.Read(ref _generation) && _cache.TryGetValue(cacheKey,out var ready) &&
+                                (reuseMiss || ready.Films.Count>0) && DateTimeOffset.UtcNow-ready.Time<=TimeSpan.FromMinutes(3)) return ready.Films;
+                            IReadOnlyList<ProviderFilm> found = rule == null
+                                ? await new OpenFilmProvider(client).SearchAsync(term, sharedToken).ConfigureAwait(false)
+                                : await Sites.SearchAsync(client,rule,term,expectedYear,sharedToken,exactIndex).ConfigureAwait(false);
+                            sharedToken.ThrowIfCancellationRequested();
+                            lock(_generationGate)
+                            {
+                                if(generation==_generation && (found.Count>0 || reuseMiss))
+                                {
+                                    if (_cache.Count >= 64) _cache.Clear();
+                                    _cache[cacheKey]=(DateTimeOffset.UtcNow,found);
+                                }
+                            }
+                            return found;
+                        }
+                        finally { _searchSlots.Release(); }
+                    },lookupToken).ConfigureAwait(false);
+                    cached=(DateTimeOffset.UtcNow,result);
                 }
                 var key=Display.Key(term);
                 return cached.Films.Select(item => Film.FromProvider(item,
@@ -180,9 +202,9 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
         if (!cancel.IsCancellationRequested) output.TryWrite(new(name, null, true, issue, matched, valid));
     }
 
-    private static (string,int) CacheKey(MovieSource src,int target) => (src.Url,src.IsHls ? target : 0);
-    private MovieSource? Cached(MovieSource src,int target) =>
-        _validated.TryGetValue(CacheKey(src,target), out var record) && record.Expires>Environment.TickCount64 ? record.Source : null;
+    private static (string Url,int Target) CacheKey(MovieSource src,int target) => (src.Url,src.IsHls ? target : 0);
+    private Measurement? Cached(MovieSource src,int target) =>
+        _validated.TryGetValue(CacheKey(src,target), out var record) && record.Expires>Environment.TickCount64 ? record : null;
 
     public async Task<Film?> CheckCandidateAsync(Film movie,MovieSource source,CancellationToken token,int targetHeight=0)
     {
@@ -260,25 +282,49 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
     {
         token.ThrowIfCancellationRequested();
         if (movie.Origin == Origin.Community && movie.DurationSeconds is > 0 and < 1200) return null;
-        if (Cached(source,targetHeight) is { } hit)
+        long generation=Volatile.Read(ref _generation);
+        try
         {
-            int duration=hit.DurationSeconds>0 ? hit.DurationSeconds : movie.DurationSeconds;
-            return movie with { Sources=[source with { Width=hit.Width, Height=hit.Height, Verified=true,
-                CheckedUntil=hit.CheckedUntil, Measured=hit.Measured, MasterRevision=hit.MasterRevision, AvailableTiers=hit.AvailableTiers, MeasuredTiers=hit.MeasuredTiers, TargetHeight=hit.TargetHeight,
-                Bytes=hit.Bytes, Codec=hit.Codec, Discontinuities=hit.Discontinuities, OpeningKbps=hit.OpeningKbps,
-                StartupMs=hit.StartupMs, DurationSeconds=duration }], DurationSeconds=duration };
+            var key=CacheKey(source,targetHeight);
+            var measurement=Cached(source,targetHeight) ??
+                await _probes.Get((generation,key.Url,key.Target),
+                    ct=>ReadProbeAsync(source,targetHeight,generation,ct),token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if(measurement==null)return null;
+            var check=measurement.Result;
+            int runtime=check.DurationSeconds>0 ? checked((int)Math.Round(check.DurationSeconds)) : movie.DurationSeconds;
+            var validated = source with
+            {
+                Width = check.Width, Height = check.Height, Verified = true, StartupMs = check.LatencyMs,
+                Codec=check.Codec.Length>0 ? check.Codec : source.Codec,
+                Discontinuities=check.Discontinuities, OpeningKbps=check.OpeningKbps,
+                CheckedUntil=measurement.Expires, Measured=check.Measured, MasterRevision=check.MasterRevision, AvailableTiers=check.AvailableTiers?.ToArray()??[], MeasuredTiers=check.MeasuredTiers?.ToArray()??[],
+                TargetHeight=source.IsHls?targetHeight:0, Bytes=check.Bytes>0?check.Bytes:source.Bytes,
+                DurationSeconds=runtime
+            };
+            return movie with { Sources=[validated], DurationSeconds=runtime };
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or OperationCanceledException
+                                   or FormatException or NotSupportedException or ArgumentException or OverflowException)
+        { return null; }
+    }
+
+    // Share only the media measurement, never a caller's Film or source metadata.
+    private async Task<Measurement?> ReadProbeAsync(MovieSource source,int targetHeight,long generation,CancellationToken token)
+    {
         await _probeSlots.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            if(generation==Volatile.Read(ref _generation) && Cached(source,targetHeight) is { } ready)return ready;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(9));
             CheckResult check;
             if (source.IsHls)
             {
                 if (!source.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return null;
-                check = await checkHls(source.Url, targetHeight, deadline.Token).ConfigureAwait(false);
-                if (check.DurationSeconds < 1200) return null;
+                check=await checkHls(source.Url, targetHeight, deadline.Token).ConfigureAwait(false);
+                if(check.DurationSeconds<1200)return null;
             }
             else
             {
@@ -293,27 +339,23 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
                 if (length is < 512000) return null;
                 var size=await Mp4Probe.DimensionsAsync(client,response.RequestMessage?.RequestUri ?? new Uri(source.Url),
                     head.AsMemory(0,got),length,deadline.Token,response.Headers.ETag).ConfigureAwait(false);
-                check = new(size?.Width??0, size?.Height??0, movie.DurationSeconds,
+                check=new(size?.Width??0, size?.Height??0, 0,
                     (int)stamp.ElapsedMilliseconds, size!=null, Bytes:length??0);
             }
-            int runtime=check.DurationSeconds>0 ? checked((int)Math.Round(check.DurationSeconds)) : movie.DurationSeconds;
-            var validated = source with
+            token.ThrowIfCancellationRequested();
+            // Reject invalid measured durations before caching, just as before sharing.
+            if(check.DurationSeconds>0) _=checked((int)Math.Round(check.DurationSeconds));
+            var result=new Measurement(check,Environment.TickCount64+55_000);
+            lock(_generationGate)
             {
-                Width = check.Width, Height = check.Height, Verified = true, StartupMs = check.LatencyMs,
-                Codec=check.Codec.Length>0 ? check.Codec : source.Codec,
-                Discontinuities=check.Discontinuities, OpeningKbps=check.OpeningKbps,
-                CheckedUntil=Environment.TickCount64+55_000, Measured=check.Measured, MasterRevision=check.MasterRevision, AvailableTiers=check.AvailableTiers??[], MeasuredTiers=check.MeasuredTiers??[],
-                TargetHeight=source.IsHls?targetHeight:0, Bytes=check.Bytes>0?check.Bytes:source.Bytes,
-                DurationSeconds=runtime
-            };
-            if (_validated.Count>=256) _validated.Clear();
-            _validated[CacheKey(source,targetHeight)]=(validated.CheckedUntil,validated);
-            return movie with { Sources=[validated], DurationSeconds=runtime };
+                if(generation==_generation)
+                {
+                    if (_validated.Count>=256) _validated.Clear();
+                    _validated[CacheKey(source,targetHeight)]=result;
+                }
+            }
+            return result;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or OperationCanceledException
-                                   or FormatException or NotSupportedException or ArgumentException or OverflowException)
-        { return null; }
         finally { _probeSlots.Release(); }
     }
 
@@ -324,9 +366,21 @@ public sealed class FilmSearch(HttpClient client, Func<string, int, Cancellation
 
     public void Forget(string url)
     {
-        foreach(var key in _validated.Keys) if(key.Url==url) _validated.TryRemove(key,out _);
-        foreach (var entry in _cache)
-            if (entry.Value.Films.Any(f=>f.Sources.Any(s=>s.Url==url))) _cache.TryRemove(entry.Key,out _);
+        lock(_generationGate)
+        {
+            _generation++;
+            foreach(var key in _validated.Keys) if(key.Url==url) _validated.TryRemove(key,out _);
+            foreach (var entry in _cache)
+                if (entry.Value.Films.Any(f=>f.Sources.Any(s=>s.Url==url))) _cache.TryRemove(entry.Key,out _);
+        }
     }
-    public void Reset() { _cache.Clear(); _validated.Clear(); }
+    public void Reset()
+    {
+        lock(_generationGate)
+        {
+            _generation++;
+            _cache.Clear();
+            _validated.Clear();
+        }
+    }
 }

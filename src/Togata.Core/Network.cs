@@ -59,26 +59,35 @@ public static class Network
         }
     }
 
-    private sealed class Guard(HttpMessageHandler inner) : DelegatingHandler(inner)
+    internal sealed class Guard(HttpMessageHandler inner) : DelegatingHandler(inner)
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if ((request.Method != HttpMethod.Get && request.Method != HttpMethod.Head)
                 || request.RequestUri is null || !IsPublicHost(request.RequestUri))
                 throw new HttpRequestException("在线片源不允许访问本机、私网或非标准端口。");
+            // Negotiate multiplexing for shared HTTPS origins, retaining the
+            // existing HTTP/1.1 path for older providers and system proxies.
+            if(request.RequestUri.Scheme=="https" && request.Version==HttpVersion.Version11 &&
+                request.VersionPolicy==HttpVersionPolicy.RequestVersionOrLower)
+                request.Version=HttpVersion.Version20;
             return base.SendAsync(request, cancellationToken);
         }
     }
 
-    public static HttpClient CreateClient()
+    private static SocketsHttpHandler Transport(NetworkRoutes? direct=null) => new()
     {
-        var handler = new SocketsHttpHandler
-        {
-            UseCookies = false, AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(6),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5), PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
-            MaxConnectionsPerServer = 8, AutomaticDecompression = DecompressionMethods.All,
-            ConnectCallback = Connect, MaxResponseHeadersLength = 48
-        };
+        UseProxy = direct==null,
+        UseCookies = false, AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(6),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(10), PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
+        MaxConnectionsPerServer = 8, AutomaticDecompression = DecompressionMethods.All,
+        ConnectCallback = direct==null ? Connect : direct.ConnectDirect, MaxResponseHeadersLength = 48
+    };
+
+    public static HttpClient CreateClient(NetworkRoutes? routes=null)
+    {
+        HttpMessageHandler handler=Transport();
+        if(routes!=null)handler=new NetworkRoutes.Handler(routes,handler,Transport(routes));
         var client = new HttpClient(new Guard(handler)) { Timeout = TimeSpan.FromSeconds(20) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Togata/1.0");
         return client;
