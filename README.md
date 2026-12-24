@@ -10,6 +10,7 @@
 [![Windows x64](https://img.shields.io/badge/Windows-x64-323b47?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-38634a?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Android.apk)
 [![Rust](https://img.shields.io/badge/Rust-9c4226?style=flat-square&logo=rust&logoColor=white)](stream/)
+[![Flutter](https://img.shields.io/badge/Flutter-02569b?style=flat-square&logo=flutter&logoColor=white)](https://flutter.dev/)
 [![Dart](https://img.shields.io/badge/Dart-0175c2?style=flat-square&logo=dart&logoColor=white)](lib/)
 [![GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-825442?style=flat-square)](LICENSE)
 
