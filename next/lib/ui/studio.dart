@@ -55,8 +55,8 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   final search = TextEditingController();
   final searchFocus = FocusNode();
   late final _TabMotion _railMotion, _libraryMotion;
-  late final AnimationController _heroClock;
-  int _heroDirection = 0;
+  late final AnimationController _heroClock, _pageClock;
+  int _heroDirection = 0, _pageDirection = 0;
   final _frontScroll = ScrollController();
   final _listScroll = ScrollController();
   ScrollController get scroll => mode == PageMode.home ? _frontScroll : _listScroll;
@@ -94,6 +94,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     _railMotion = _TabMotion(this, Axis.vertical);
     _libraryMotion = _TabMotion(this, Axis.horizontal);
     _heroClock = AnimationController(vsync: this, duration: _travelTime, value: 1);
+    _pageClock = AnimationController(vsync: this, duration: _travelTime, value: 1);
     HardwareKeyboard.instance.addHandler(_keyboard);
     if (widget.direct case final movie?) {
       watching = Ticket(movie);
@@ -212,6 +213,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     _railMotion.clock.dispose();
     _libraryMotion.clock.dispose();
     _heroClock.dispose();
+    _pageClock.dispose();
     _frontScroll.dispose();
     _listScroll.dispose();
     toastTimer?.cancel();
@@ -266,6 +268,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
           ..sort = normal.sort;
       }
       mode = to;
+      _pageClock.value = 1;
       _animateSwitch(hadTabs);
       expanded = notice = problem = '';
       searchIndex = -1;

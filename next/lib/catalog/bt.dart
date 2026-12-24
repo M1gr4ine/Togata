@@ -243,6 +243,19 @@ final class BtFilter {
       (!upgrades || _tiers.any((grade) => listing.has(grade) && allows(title, grade)));
 }
 
+enum BtVersionSource {
+  yts('YTS'),
+  russian('俄站');
+
+  const BtVersionSource(this.label);
+  final String label;
+
+  bool includes(String provider) => switch (this) {
+    yts => provider == 'YTS',
+    russian => provider == 'Rutor' || provider == 'NNM-Club',
+  };
+}
+
 final class BtOption {
   const BtOption({
     required this.name,
@@ -262,6 +275,9 @@ final class BtOption {
   int get tier => btTier(quality);
   String? get fingerprint => btFingerprint(magnet);
 }
+
+int compareBtOptions(BtOption a, BtOption b) =>
+    a.tier == b.tier ? (b.seeds ?? 0) - (a.seeds ?? 0) : b.tier - a.tier;
 
 final class BtMeasurement {
   const BtMeasurement({
@@ -804,8 +820,14 @@ final class BtCatalog {
     return readLimited(fetch, Uri.parse(address), timeout: const Duration(seconds: 14));
   }
 
-  Future<List<BtOption>> versions(BtTitle title, {BtFilter filter = const BtFilter()}) async {
-    final bids = title.listings.where((row) => filter.includes(title, row));
+  Future<List<BtOption>> versions(
+    BtTitle title, {
+    BtFilter filter = const BtFilter(),
+    BtVersionSource? source,
+  }) async {
+    final bids = title.listings.where(
+      (row) => (source == null || source.includes(row.provider)) && filter.includes(title, row),
+    );
     final outcomes = await Future.wait(
       bids.map((listing) async {
         try {
@@ -822,7 +844,7 @@ final class BtCatalog {
         .expand((outcome) => outcome.$1)
         .where((option) => seen.add((option.fingerprint, option.provider)))
         .toList();
-    return ranked..sort((a, b) => a.tier == b.tier ? (b.seeds ?? 0) - (a.seeds ?? 0) : b.tier - a.tier);
+    return ranked..sort(compareBtOptions);
   }
 
   Future<List<BtOption>> directory(String address, {BtListing? expected}) =>

@@ -9,6 +9,50 @@ Uint8List _json(Object value) => Uint8List.fromList(utf8.encode(jsonEncode(value
 
 void main() {
   final root = p.absolute(p.join('..', 'content'));
+  test('MacCMS search and detail requests pass the real public URL guard', () async {
+    final requests = <Uri>[];
+    final web = CatalogWeb(
+      {},
+      '',
+      diskBytes: 0,
+      transport: (uri, direct, limit) async {
+        requests.add(uri);
+        expect(uri.hasFragment, isFalse);
+        expect(uri.queryParameters['token'], 'example');
+        final detail = uri.queryParameters['ac'] == 'detail';
+        return (
+          status: 200,
+          headers: <String, String>{},
+          bytes: _json({
+            'code': 1,
+            'list': [
+              {
+                'vod_id': 1,
+                'vod_name': '小城之春',
+                'vod_year': 1948,
+                'vod_duration': '93分钟',
+                if (detail) 'vod_play_url': 'https://media.example.org/film.mp4',
+              },
+            ],
+          }),
+        );
+      },
+    );
+    addTearDown(web.dispose);
+    const source = SourceRule(name: '测试片源', url: 'https://vod.example.org/api?token=example&ac=list#old');
+    final catalog = await Catalog.open(
+      root,
+      fetch: web.fetch,
+      probe: (source, _) async => source.copyWith(width: 1920, height: 1080, measured: true),
+    );
+    final updates = await catalog
+        .searchOnline('小城之春 1948', enabled: {source.id}, custom: [source], useArchive: false)
+        .toList();
+    expect(requests.map((uri) => uri.queryParameters['ac']), ['list', 'detail']);
+    expect(updates.where((event) => event.film != null), hasLength(1));
+    expect(updates.last.issue, isNull);
+    expect(updates.last.valid, 1);
+  });
 
   test(
     'catalog opens built-in titles before directory, then directory-only search uses indexed IDs',

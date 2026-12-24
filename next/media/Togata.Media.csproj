@@ -10,31 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="MonoTorrent" Version="[3.0.2]" />
-    <PackageReference Include="BergamotTranslatorSharp" Version="[0.7.0]" />
-    <PackageReference Include="NAudio.Wasapi" Version="[3.4.0]" />
-    <PackageReference Include="Whisper.net" Version="[1.9.6]" />
-    <PackageDownload Include="Whisper.net.Runtime" Version="[1.9.6]" />
-    <PackageDownload Include="Whisper.net.Runtime.Vulkan" Version="[1.9.6]" />
-    <Content Include="$(NuGetPackageRoot)/whisper.net.runtime/1.9.6/build/win-x64/*.dll"
-             Link="runtimes/win-x64/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="$(NuGetPackageRoot)/whisper.net.runtime.vulkan/1.9.6/build/win-x64/*.dll"
-             Link="runtimes/vulkan/win-x64/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../../.tools/whisper/ggml-small-q5_1.bin" Condition="Exists('../../.tools/whisper/ggml-small-q5_1.bin')"
-             Link="speech/ggml-small-q5_1.bin" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../../.tools/translation/enzh/*.bin;../../.tools/translation/enzh/*.spm"
-             Link="translation/enzh/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../../tools/translation-config.txt" Link="translation/enzh/config.txt"
+    <Content Include="../../native/win-x64/licenses/torrent/LICENSE.*.txt" Link="licenses/torrent/%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../../src/Togata.Torrent/LICENSE.*.txt" Link="licenses/torrent/%(Filename)%(Extension)"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../../native/win-x64/licenses/speech/*.txt" Link="licenses/speech/%(Filename)%(Extension)"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../../native/win-x64/licenses/translation/*.txt" Link="licenses/translation/%(Filename)%(Extension)"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../../tools/translation-assets.json" Link="licenses/translation/translation-assets.json"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="FFmpeg-NOTICE.txt;../../native/win-x64/licenses/libmpv/FFmpeg-COPYING.GPLv3.txt"
-             Link="licenses/ffmpeg/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="PublishRuntimeNotices" AfterTargets="ComputeFilesToPublish">
     <ItemGroup>

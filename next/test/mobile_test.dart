@@ -1,0 +1,148 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:togata_next/catalog/catalog.dart';
+import 'package:togata_next/mobile/app.dart';
+import 'package:togata_next/mobile/library.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('app.togata/mobile');
+  late Directory directory;
+  late MobileLibrary library;
+  final calls = <MethodCall>[];
+
+  setUp(() async {
+    calls.clear();
+    directory = await Directory.systemTemp.createTemp('togata-mobile-test-');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call);
+      return call.method == 'openVideo';
+    });
+    library = await MobileLibrary.open(p.absolute('../content'), directory.path, channel: channel);
+  });
+
+  tearDown(() async {
+    await library.shutdown();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+    await directory.delete(recursive: true);
+  });
+
+  test('真实片库筛选、BT 目录与资料保存', () async {
+    final bundled = library.browse(scope: '随附片库');
+    expect(bundled, isNotEmpty);
+    expect(library.browse(scope: '精选', query: 'Interstellar 2014'), isNotEmpty);
+    final bt = await library.torrents();
+    expect(bt.browse(const BtFilter(query: 'Dune Part Two 2024')), isNotEmpty);
+    final film = bundled.first;
+    await library.toggle(film);
+    expect(library.profile.saved(film), isTrue);
+    expect(File(p.join(directory.path, 'library.json')).existsSync(), isTrue);
+  });
+
+  test('系统播放只接收允许的地址，成功后记录打开而不伪造进度', () async {
+    final film = Film(id: 'test', title: '测试', origin: 'Studio');
+    final local = MovieSource(url: 'videos/dailydweebs.mp4');
+    expect(library.playableUrl(film, local), isNotNull);
+    expect(library.playableUrl(film, MovieSource(url: p.join(library.paths.content, 'films.json'))), isNull);
+    expect(library.playableUrl(film, MovieSource(url: 'videos/../films.json')), isNull);
+    expect(library.playableUrl(film, MovieSource(url: library.paths.content)), isNull);
+    expect(library.playableUrl(film, MovieSource(url: 'https://example.org/movie.m3u8')), isNull);
+    expect(library.playableUrl(film, MovieSource(url: 'http://example.org/movie.mp4')), isNull);
+    expect(library.playableUrl(film, MovieSource(url: 'https://example.org/movie.mp4', hls: true)), isNull);
+    expect(library.playableUrl(film, MovieSource(url: 'https://127.0.0.1/movie.mp4')), isNull);
+    expect(await library.openVideo(film, local), isTrue);
+    expect(calls.single.method, 'openVideo');
+    expect((calls.single.arguments as Map)['title'], '测试');
+    expect(library.opened.single.title, '测试');
+    expect(library.profile.history, isEmpty);
+    expect(File(p.join(directory.path, 'mobile-opened.json')).existsSync(), isTrue);
+  });
+
+  test('海报偏好独立保存，封面回退保持站点选择不变', () async {
+    library.profile.selectedSites = {'site-retained'};
+    library.profile.online = true;
+    final original = library.enabled.toSet();
+    final film = Film(
+      id: 'bt-film:test',
+      title: '测试',
+      imdb: 'tt1234567',
+      poster: 'https://image.tmdb.org/t/p/w342/example.jpg',
+      backdrop: 'https://image.tmdb.org/t/p/w1280/example.jpg',
+    );
+    expect(library.coverCandidates(film), isEmpty);
+    await library.setCovers(true);
+    expect(library.enabled, original);
+    expect(library.profile.selectedSites, {'site-retained'});
+    expect(library.coverCandidates(film), [
+      film.poster,
+      film.backdrop,
+      'https://images.metahub.space/poster/medium/tt1234567/img',
+    ]);
+    expect(library.coverCandidates(film.copyWith(imdb: 'tt12/bad')), [film.poster, film.backdrop]);
+    await library.shutdown();
+    library = await MobileLibrary.open(p.absolute('../content'), directory.path, channel: channel);
+    expect(library.coversEnabled, isTrue);
+    await library.setCovers(false);
+    expect(library.coverCandidates(film), isEmpty);
+  });
+
+  test('海报线路持久化，保留其他分组并清除海报域名覆盖', () async {
+    expect(library.coversEnabled, isFalse);
+    expect(library.coverRoute, 0);
+    expect(library.profile.networkRules, isEmpty);
+    library.profile.networkRules['group:普通片源'] = 2;
+    library.profile.networkRules['api.ffzyapi.com'] = 1;
+    library.profile.networkRules['image.tmdb.org'] = 2;
+    library.profile.networkRules['snzypic.vip'] = 0;
+
+    await library.setCoverRoute(1);
+    expect(library.coverRoute, 1);
+    expect(library.net.mode('image.tmdb.org'), 'auto');
+    expect(library.profile.networkRules, {'group:普通片源': 2, 'api.ffzyapi.com': 1, 'group:海报': 1});
+    expect(library.coverRouteRevision, 1);
+    expect(calls, isEmpty);
+
+    await library.shutdown();
+    library = await MobileLibrary.open(p.absolute('../content'), directory.path, channel: channel);
+    expect(library.coversEnabled, isFalse);
+    expect(library.coverRoute, 1);
+    expect(library.profile.networkRules['group:普通片源'], 2);
+    expect(library.profile.networkRules['api.ffzyapi.com'], 1);
+    await library.setCoverRoute(2);
+    expect(library.net.mode('image.tmdb.org'), 'direct');
+    await library.setCoverRoute(0);
+    expect(library.net.mode('image.tmdb.org'), 'system');
+    await expectLater(library.setCoverRoute(3), throwsRangeError);
+    expect(library.coverRoute, 0);
+    expect(calls, isEmpty);
+  });
+
+  testWidgets('手机页面可进入片库并显示真实目录', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MobileApp(library: library));
+    await tester.pumpAndSettle();
+    expect(find.text('电影刊物'), findsOneWidget);
+    await tester.tap(find.text('片库').last);
+    await tester.pumpAndSettle();
+    expect(find.text('普通片库'), findsOneWidget);
+    expect(find.text('BT 目录'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+    final topPage = find.textContaining(' / ').first;
+    await tester.tap(topPage);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('page-input')), '2');
+    await tester.tap(find.text('跳转').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 / '), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+}

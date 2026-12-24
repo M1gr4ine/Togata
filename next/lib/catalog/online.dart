@@ -208,8 +208,7 @@ final class _MacCms {
   final SourceRule rule;
   final Uri endpoint;
 
-  Uri _address(Map<String, String> params) => endpoint.replace(
-    fragment: '',
+  Uri _address(Map<String, String> params) => endpoint.removeFragment().replace(
     queryParameters: {
       for (final entry in endpoint.queryParameters.entries)
         if (!const {'ac', 'pg', 'wd', 'ids', 't'}.contains(entry.key.toLowerCase())) entry.key: entry.value,

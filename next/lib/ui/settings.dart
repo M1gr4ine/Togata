@@ -350,6 +350,7 @@ class _SettingsState extends State<Settings> {
       desk.net.cancelCovers();
       await desk.catalog.prepareDirectory(old.enabled);
       await prefs.importSettings(old);
+      desk.net.resetConnections();
       desk.refreshSources();
       widget.onAppearance(old.light);
       result = '已应用旧版设置。';
@@ -388,7 +389,7 @@ class _SettingsState extends State<Settings> {
       _set(() => prefs.warmup = on);
       if (!on) unawaited(desk.cancelWarmup());
     }, detail: '停在海报上时，预读一部影片的片头或前两个分片。'),
-    const Section('字幕与听译'),
+    const Section('字幕与翻译'),
     Toggle(
       '自动选择字幕',
       prefs.showChineseSubtitles,
@@ -399,18 +400,12 @@ class _SettingsState extends State<Settings> {
       '文字字幕自动翻译',
       prefs.translateCaptions,
       (on) => _set(() => prefs.translateCaptions = on),
-      detail: '没有中文时，按进度翻译随片或外挂的英文字幕。',
+      detail: '没有中文字幕时，用已启用的默认 API 预译内封、随片或外挂的外语文字字幕。',
     ),
     ActionRow(
       '字幕翻译 API',
       detail: '配置或管理服务商、模型和密钥。',
       onTap: () => _act(() => showApiSettings(context, Vault(desk.paths, widget.desktop.protect))),
-    ),
-    Toggle(
-      '缺字幕时启用 Whisper',
-      prefs.autoSpeech,
-      (on) => _set(() => prefs.autoSpeech = on),
-      detail: '自动选择字幕开启时生效。优先预读当前音轨，不够时切到实时听译。',
     ),
     ActionRow('随机放映', detail: '从想看里抽一部 · Ctrl+R', onTap: () => Navigator.pop(context, 'random')),
   ];
@@ -418,7 +413,7 @@ class _SettingsState extends State<Settings> {
   List<Widget> _sources() => [
     ActionRow(
       '网络加速',
-      detail: '为普通片源、BT 目录和海报分别设置线路。',
+      detail: '选择片源、海报和视频线路，查看各站连接耗时。',
       onTap: () => sideSheet<void>(context, (ctx) => _NetworkPanel(desk)),
     ),
     ActionRow('搜索片源', detail: '已选 ${desk.enabled.length} 个来源', onTap: () => Navigator.pop(context, 'sites')),
@@ -497,7 +492,7 @@ class _SettingsState extends State<Settings> {
   ];
 
   List<Widget> _about() => [
-    const Section('Togata 3.0.0 dev.1'),
+    Section('Togata ${update.currentVersion}'),
     const Hint('Windows x64    /    Flutter、Rust、libmpv 与 D3D11'),
     if (download != null) LinearProgressIndicator(value: download),
     if (update.notes.isNotEmpty) Hint(update.notes),
@@ -531,7 +526,7 @@ class _SettingsState extends State<Settings> {
           if (mounted) await sideSheet<void>(context, (ctx) => Panel.list('内容与许可', [SelectableText(text)]));
         }),
       ),
-    const Hint('播放器、模型和其他依赖的许可位于程序目录内的 licenses 和 media 文件夹。'),
+    const Hint('播放器和其他依赖的许可位于程序目录内的 licenses 和 media 文件夹。'),
   ];
 
   @override
@@ -576,6 +571,40 @@ class _NetworkPanelState extends State<_NetworkPanel> {
   late final rules = {...widget.desk.profile.networkRules};
   final expanded = <String>{};
   static const names = ['跟随系统', '自动择优', '直连'];
+  final failures = <String, String>{};
+  String? testing;
+  bool saving = false;
+  String? saveError;
+
+  Future<void> _test(String host) async {
+    setState(() {
+      testing = host;
+      failures.remove(host);
+    });
+    try {
+      await widget.desk.net.testDirect(host);
+    } on TlsException {
+      failures[host] = 'TLS 握手失败，未采用此地址。';
+    } catch (e) {
+      failures[host] = errorText(e);
+    } finally {
+      if (mounted) setState(() => testing = null);
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() => saving = true);
+    try {
+      await widget.desk.saveNetworkRules({...rules});
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          saving = false;
+          saveError = errorText(e);
+        });
+    }
+  }
 
   Widget _row(String key, String label, {String? group}) {
     final current = rules[key] ?? (group == null ? 0 : rules['group:$group'] ?? 0);
@@ -599,30 +628,61 @@ class _NetworkPanelState extends State<_NetworkPanel> {
                 current == i,
                 () => setState(() {
                   rules[key] = i;
-                  if (group == null) {
+                  if (group == null && key != CatalogWeb.hlsRule) {
                     for (final host in widget.desk.net.groups[label]!) rules.remove(host);
                   }
                 }),
               ),
             if (group != null && rules.containsKey(key))
               TextButton(onPressed: () => setState(() => rules.remove(key)), child: const Text('用分组')),
+            if (group != null && current != 0 && widget.desk.net.canTestDirect(key))
+              TextButton(
+                onPressed: testing == null && !saving ? () => _test(key) : null,
+                child: Text(testing == key ? '测试中…' : '测试直连'),
+              ),
           ],
         ),
-        if (group != null) Hint(widget.desk.net.reading(key)),
+        if (group != null) Hint('已生效 · ' + widget.desk.net.reading(key)),
+        if (failures.containsKey(key)) Hint(failures[key]!, warning: true),
       ],
     );
   }
 
   @override
   Widget build(BuildContext context) => Panel.list(
-    '线路规则',
+    '网络加速',
     [
-      const Hint('默认跟随系统。自动择优用正常访问的响应头耗时比较线路。直连和自动择优会让对应站点看到直连出口 IP。'),
-      TextButton.icon(
-        onPressed: () => setState(() {}),
-        icon: const Icon(Icons.refresh_rounded),
-        label: const Text('刷新读数'),
+      const Hint('默认跟随系统。自动择优比较正常请求的响应耗时，直连只走直连。两种模式都可能让站点看到你的直连出口 IP。保存后对新请求生效。'),
+      Wrap(
+        spacing: 6,
+        children: [
+          TextButton.icon(
+            onPressed: () => setState(() {
+              for (final group in widget.desk.net.groups.keys) {
+                rules['group:$group'] = 1;
+              }
+            }),
+            icon: const Icon(Icons.bolt_rounded),
+            label: const Text('内置分组自动择优'),
+          ),
+          TextButton(
+            onPressed: () => setState(() {
+              for (final group in widget.desk.net.groups.entries) {
+                rules.remove('group:${group.key}');
+                for (final host in group.value) rules.remove(host);
+              }
+              rules.remove(CatalogWeb.hlsRule);
+            }),
+            child: const Text('恢复系统线路'),
+          ),
+          TextButton.icon(
+            onPressed: () => setState(() {}),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('刷新读数'),
+          ),
+        ],
       ),
+      const Hint('快捷择优保留单独设置的域名。保存后可展开片源、BT 目录或海报，测试直连只建立加密连接。'),
       for (final group in widget.desk.net.groups.entries) ...[
         _row('group:${group.key}', group.key),
         TextButton(
@@ -634,16 +694,19 @@ class _NetworkPanelState extends State<_NetworkPanel> {
         if (expanded.contains(group.key))
           for (final host in group.value) _row(host, host, group: group.key),
       ],
+      _row(CatalogWeb.hlsRule, '其他 HLS'),
+      const Hint('适用于未列出域名的播放清单，包括自定义来源。后续分片和字幕沿用清单线路。'),
     ],
-    footer: FilledButton(
-      onPressed: () async {
-        widget.desk.profile.networkRules
-          ..clear()
-          ..addAll(rules);
-        await widget.desk.profile.save();
-        if (context.mounted) Navigator.pop(context);
-      },
-      child: const Text('保存线路规则'),
+    footer: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (saveError != null) Hint(saveError!, warning: true),
+        FilledButton(
+          onPressed: saving || testing != null ? null : _save,
+          child: Text(saving ? '正在保存…' : '保存线路规则'),
+        ),
+      ],
     ),
   );
 }

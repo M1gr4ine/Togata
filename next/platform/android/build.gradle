@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application' version '8.9.1'
+}
+
+def sdk = file(System.getenv('FLUTTER_ROOT'))
+def engine = new File(sdk, 'bin/cache/engine.stamp').text.trim()
+def engineVersion = "1.0.0-${engine}"
+def generated = file('../../build/mobile')
+layout.buildDirectory = file('../../build/android-host')
+android {
+    namespace 'app.togata.next'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.togata.next'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '3.0.0-dev.1'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    sourceSets {
+        main {
+            assets.srcDir new File(generated, 'assets')
+            jniLibs.srcDir new File(generated, 'jni')
+            res.srcDir new File(generated, 'res')
+        }
+    }
+    buildTypes {
+        release {
+            // A side-by-side dev build, independent of the 2.0 signing key.
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+        }
+    }
+    androidResources { noCompress 'mp4', 'bin' }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation "io.flutter:flutter_embedding_release:$engineVersion"
+    implementation 'androidx.core:core:1.15.0'
+}

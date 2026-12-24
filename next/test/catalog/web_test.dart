@@ -70,6 +70,35 @@ void main() {
     expect(publicOrigin(Uri.parse('https://example.org/file')), isTrue);
   });
 
+  test('only a configured loopback proxy may resolve synthetic answers for bundled HTTPS hosts', () {
+    final fake = [
+      InternetAddress('198.18.0.7'),
+      InternetAddress('198.19.255.254'),
+      InternetAddress('2001:2::33'),
+    ];
+    final origin = Uri.parse('https://image.tmdb.org/t/p/w342/cover.jpg');
+    const proxy = '127.0.0.1';
+    expect(fake.any(publicAddress), isFalse);
+    expect(CatalogWeb.canTunnelFakeIp(origin, proxy, fake), isTrue);
+    expect(CatalogWeb.canTunnelFakeIp(Uri.parse('https://api.ffzyapi.com/api'), '::1', fake), isTrue);
+    for (final host in [null, 'proxy.example.org', '192.168.0.1', '127.0.0.2']) {
+      expect(CatalogWeb.canTunnelFakeIp(origin, host, fake), isFalse);
+    }
+    for (final other in [
+      'https://unknown.example.org/a',
+      'https://image.tmdb.org.evil.example/a',
+      'https://198.18.0.7/a',
+      'http://image.tmdb.org/a',
+      'https://image.tmdb.org:444/a',
+    ]) {
+      expect(CatalogWeb.canTunnelFakeIp(Uri.parse(other), proxy, fake), isFalse);
+    }
+    expect(CatalogWeb.canTunnelFakeIp(origin, proxy, []), isFalse);
+    for (final other in ['127.0.0.1', '10.0.1.2', '169.254.169.254', '::1', '2001:2:1::1', '8.8.8.8']) {
+      expect(CatalogWeb.canTunnelFakeIp(origin, proxy, [...fake, InternetAddress(other)]), isFalse);
+    }
+  });
+
   test('direct HTTPS negotiates TLS with the original poster host before sending a request', () async {
     final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final socket = await Socket.startConnect(listener.address, listener.port);
@@ -91,6 +120,124 @@ void main() {
     await failed;
     expect(first.first, 0x16, reason: 'HTTPS must begin with a TLS handshake, not a plaintext GET');
     expect(ascii.decode(first, allowInvalid: true), contains('image.tmdb.org'));
+  });
+
+  test('media rules reach the relay without claiming a catalog sample', () {
+    final client = build(
+      (_, _, _) async => throw StateError('no network'),
+      rules: {'group:媒体直链': 1, 'video.blender.org': 2},
+    );
+    expect(client.mode('assets.science.nasa.gov'), 'auto');
+    expect(client.reading('assets.science.nasa.gov'), contains('媒体服务'));
+    expect(client.mode('video.blender.org'), 'direct');
+    expect(client.mode('archive.org'), 'system');
+    expect(client.mode('assets.science.nasa.gov.example'), 'system');
+    expect(client.mode('image.tmdb.org'), 'system');
+  });
+
+  test('unlisted HLS is opt-in, separate from catalog traffic and exact host overrides', () {
+    final rules = {'group:普通片源': 1, 'group:媒体直链': 2, 'archive.org': 0};
+    final client = build((_, _, _) async => throw StateError('offline'), rules: rules);
+    final manifest = MovieSource(url: 'https://cdn.example.org/list.m3u8');
+    expect(client.mediaMode(manifest), 'system');
+    rules[CatalogWeb.hlsRule] = 1;
+    expect(client.mediaMode(manifest), 'auto');
+    expect(client.mode('cdn.example.org'), 'system');
+    expect(client.mediaMode(MovieSource(url: 'https://cdn.example.org/video.mp4')), 'system');
+    expect(client.mediaMode(MovieSource(url: 'https://archive.org/list.m3u8')), 'system');
+    expect(client.mediaMode(MovieSource(url: 'https://video.blender.org/list.m3u8')), 'direct');
+    expect(client.mediaMode(MovieSource(url: 'http://cdn.example.org/list.m3u8')), 'system');
+    rules[CatalogWeb.hlsRule] = 2;
+    expect(client.mediaMode(manifest), 'direct');
+    expect(
+      CatalogWeb.canTunnelFakeIp(Uri.parse(manifest.url), '127.0.0.1', [InternetAddress('198.18.1.2')]),
+      isFalse,
+    );
+  });
+
+  test('concurrent auto samples start both routes, then reuse the first success without replay', () async {
+    final slow = Completer<WebResponse>();
+    final sent = <(String, bool)>[];
+    final client = build((uri, direct, _) async {
+      sent.add((uri.path, direct));
+      return direct ? _image() : slow.future;
+    }, rules: {'group:海报': 1});
+    Future<Uint8List> get(String name) => client.fetch(Uri.https('image.tmdb.org', name), 256);
+    final first = get('first');
+    final second = get('second');
+    expect(sent, [('/first', false), ('/second', true)]);
+    await second;
+    await get('third');
+    slow.complete(_image());
+    await first;
+    expect(sent, [('/first', false), ('/second', true), ('/third', true)]);
+    client.resetConnections();
+    expect(client.reading('image.tmdb.org'), contains('系统 待测'));
+    await get('fourth');
+    expect(sent.last, ('/fourth', false));
+  });
+
+  test('direct test needs an opted-in exact catalog host and rejects synthetic answers', () async {
+    var lookups = 0;
+    final client = CatalogWeb(
+      {'image.tmdb.org': 2, 'video.blender.org': 2},
+      cache,
+      lookup: (host) async {
+        lookups++;
+        return [InternetAddress('198.18.0.1')];
+      },
+    );
+    clients.add(client);
+    for (final host in ['archive.org', 'image.tmdb.org.example', 'video.blender.org', '127.0.0.1']) {
+      await expectLater(client.testDirect(host), throwsStateError);
+    }
+    expect(lookups, 0);
+    await expectLater(client.testDirect('image.tmdb.org'), throwsA(isA<UnsentConnectionException>()));
+    await expectLater(client.fetch(Uri.parse(_approved), 256), throwsA(isA<HttpException>()));
+    expect(lookups, 2, reason: 'never cache a rejected DNS answer');
+  });
+
+  test('cold direct race starts both families and cancels the unused socket before TLS', () async {
+    final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final socket = await Socket.startConnect(listener.address, listener.port);
+    final peer = await listener.first;
+    final pending = Completer<Socket>();
+    final started = <String>[];
+    final client = CatalogWeb(
+      {'image.tmdb.org': 2},
+      cache,
+      lookup: (_) async => [
+        InternetAddress('8.8.8.8'),
+        InternetAddress('8.8.4.4'),
+        InternetAddress('2606:4700:4700::1111'),
+      ],
+    );
+    clients.add(client);
+    final result = IOOverrides.runZoned(
+      () => client.testDirect('image.tmdb.org'),
+      socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) async {
+        started.add((host as InternetAddress).address);
+        if (started.length == 1) {
+          return ConnectionTask.fromSocket(pending.future, () {
+            if (!pending.isCompleted) pending.completeError(const SocketException('cancelled'));
+          });
+        }
+        return socket;
+      },
+    );
+    final failed = expectLater(result, throwsA(isA<Exception>()));
+    try {
+      final first = await peer.first.timeout(const Duration(seconds: 3));
+      expect(first.first, 0x16);
+      expect(ascii.decode(first, allowInvalid: true), contains('image.tmdb.org'));
+      expect(pending.isCompleted, isTrue);
+      expect(started, ['8.8.8.8', '2606:4700:4700::1111']);
+    } finally {
+      peer.destroy();
+      await listener.close();
+    }
+    await failed;
+    expect(client.reading('image.tmdb.org'), isNot(contains('TCP')), reason: 'failed TLS must not pin an IP');
   });
 
   test('manual routes override groups, auto samples without duplicating a request', () async {
@@ -120,6 +267,70 @@ void main() {
     expect(client.mode(uri.host), 'direct');
   });
 
+  test('auto falls back once only for an unsent direct connection and cools it down', () async {
+    final routes = <bool>[];
+    final client = build((uri, direct, _) async {
+      routes.add(direct);
+      if (direct) throw const UnsentConnectionException(SocketException('no public connection'));
+      return _image();
+    }, rules: {'archive.org': 1});
+    final uri = Uri.parse('https://archive.org/test');
+    await client.fetch(uri, 256); // Initial system sample.
+    await client.fetch(uri, 256); // Direct connection fails before a request, then uses system.
+    await client.fetch(uri, 256);
+    await client.fetch(uri, 256);
+    expect(routes, [false, true, false, false, false]);
+    expect(client.reading(uri.host), contains('直连 连接失败'));
+    expect(client.reading(uri.host), contains('当前优先系统'));
+    now = now.add(const Duration(seconds: 61));
+    await client.fetch(uri, 256);
+    expect(routes.sublist(5), [true, false]);
+  });
+
+  test('explicit direct and ambiguous failures never retry on system', () async {
+    final routes = <bool>[];
+    final rules = {'archive.org': 2};
+    var definite = true;
+    final client = build((uri, direct, _) async {
+      routes.add(direct);
+      if (!direct) return _image();
+      if (definite) throw const UnsentConnectionException(SocketException('preflight'));
+      throw const SocketException('the request may already have been sent');
+    }, rules: rules);
+    final uri = Uri.parse('https://archive.org/test');
+    await expectLater(client.fetch(uri, 256), throwsA(isA<SocketException>()));
+    expect(routes, [true]);
+    rules['archive.org'] = 1;
+    await client.fetch(uri, 256); // system sample
+    definite = false;
+    await expectLater(client.fetch(uri, 256), throwsA(isA<SocketException>()));
+    expect(routes, [true, false, true]);
+  });
+
+  test('TLS failures do not trigger automatic replay', () async {
+    final routes = <bool>[];
+    final client = build((uri, direct, _) async {
+      routes.add(direct);
+      if (direct) throw HandshakeException('certificate rejected');
+      return _image();
+    }, rules: {'archive.org': 1});
+    final uri = Uri.parse('https://archive.org/test');
+    await client.fetch(uri, 256);
+    await expectLater(client.fetch(uri, 256), throwsA(isA<HandshakeException>()));
+    expect(routes, [false, true]);
+  });
+  test('an HTTP error from the direct route is never replayed on system', () async {
+    final routes = <bool>[];
+    final client = build((uri, direct, _) async {
+      routes.add(direct);
+      if (direct) return (status: 503, headers: <String, String>{}, bytes: Uint8List(0));
+      return _image();
+    }, rules: {'archive.org': 1});
+    final uri = Uri.parse('https://archive.org/test');
+    await client.fetch(uri, 256);
+    await expectLater(client.fetch(uri, 256), throwsA(isA<CatalogHttpException>()));
+    expect(routes, [false, true]);
+  });
   test('secure download limits reject redirects to HTTP and oversized responses', () async {
     var calls = 0;
     final client = build((uri, direct, limit) async {

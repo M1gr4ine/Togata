@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' as math;
 
 import '../worker.dart';
 import 'mpv_api.dart';
@@ -216,11 +215,6 @@ class Engine {
 
   Future<void> set(String key, Object value) async => await call('set', (key, value));
   Future<void> command(List<String> arguments) async => await call('command', arguments);
-  Future<({double anchor, double seconds})> cacheSpan(double start, double seconds) async =>
-      await call('cacheSpan', (start, seconds)) as ({double anchor, double seconds});
-  Future<void> dumpAudio(double start, double end, String pipe) async =>
-      await call('dumpAudio', (start, end, pipe));
-  Future<void> cancelDump() async => await call('cancelDump');
 
   void _cancelSeek() {
     _wanted = ++_revision;
@@ -307,8 +301,6 @@ class _EngineHost {
   final SendPort out;
   final watch = Stopwatch()..start();
   Timer? _timer;
-  int _dumpId = 0;
-  ({int id, Completer<void> reply})? _dump;
   int _generation = 0, _expected = 0, _current = 0;
   int _requestTime = 0;
   int _seekId = 0;
@@ -402,7 +394,6 @@ class _EngineHost {
   void close() {
     _closed = true;
     _timer?.cancel();
-    _cancelDump();
     api.dispose();
   }
 
@@ -431,116 +422,15 @@ class _EngineHost {
       case 'set':
         api.set(data.$1, data.$2);
       case 'command':
-        final args = data as List<String>;
-        if (args.first == 'stop') _cancelDump();
-        return api.command(args);
+        return api.command(data as List<String>);
       case 'get':
         return api.property(data);
       case 'cues':
         return api.cues(data);
-      case 'anchor':
-        return _anchor(data.$1, data.$2);
-      case 'cacheSpan':
-        return _cacheSpan(data.$1, data.$2);
-      case 'dumpAudio':
-        return _dumpAudio(data.$1, data.$2, data.$3);
-      case 'cancelDump':
-        _cancelDump();
       default:
         throw ArgumentError.value(action);
     }
     return null;
-  }
-
-  double _anchor(double start, double end, {bool allowLoop = true}) {
-    final oldA = api.property('ab-loop-a') ?? 'no';
-    final oldB = api.property('ab-loop-b') ?? 'no';
-    final oldCount = api.property('ab-loop-count') ?? 'inf';
-    if (!allowLoop && (oldA != 'no' || oldB != 'no')) {
-      throw StateError('AB 循环开启时不能对齐音频缓存。');
-    }
-    try {
-      api.set('ab-loop-count', 0);
-      api.set('ab-loop-a', start);
-      api.set('ab-loop-b', end);
-      api.command(['no-osd', 'ab-loop-align-cache']);
-      return api.number('ab-loop-a', -1);
-    } finally {
-      api.set('ab-loop-a', oldA);
-      api.set('ab-loop-b', oldB);
-      api.set('ab-loop-count', oldCount);
-    }
-  }
-
-  ({double anchor, double seconds}) _cacheSpan(double start, double seconds) {
-    if (!start.isFinite || start < 0 || !seconds.isFinite || seconds < .2 || seconds > 6) {
-      throw const FormatException('音频预读的时间范围无效。');
-    }
-    if (_dump != null) throw StateError('上一段音频缓存还未结束。');
-    if (!current || !_loaded || _seeking) throw StateError('当前没有稳定的播放缓存。');
-    final position = api.number('time-pos', double.nan);
-    final cache = api.property('demuxer-cache-state');
-    if (!position.isFinite || start < position - .5 || cache is! Json || cache['seekable-ranges'] is! List) {
-      throw StateError('当前位置还没有可对齐的播放缓存。');
-    }
-    final ranges = cache['seekable-ranges'] as List;
-    final eof = cache['eof'] == true && cache['eof-cached'] == true;
-    final duration = api.number('duration');
-    double available = 0;
-    for (final (i, range) in ranges.indexed) {
-      if (range is! Json || range['start'] is! num || range['end'] is! num) continue;
-      final low = (range['start'] as num).toDouble();
-      var high = (range['end'] as num).toDouble();
-      if (!low.isFinite || !high.isFinite || high < low) continue;
-      if (eof && i == ranges.length - 1 && duration >= high && duration - high <= 2) high = duration;
-      if (start >= low - (start < .25 ? .25 : 0) && start < high) {
-        available = math.max(available, high - start - (eof ? 0 : .1));
-      }
-    }
-    var length = math.min(seconds, available);
-    if (length < .2 || !eof && start > position + 1 && length < math.min(seconds, 1.5)) {
-      throw StateError('当前位置的播放缓存不足。');
-    }
-    final anchor = _anchor(start, start + length, allowLoop: false);
-    if (!anchor.isFinite || anchor < 0 || anchor > start + .25 || start - anchor > 30) {
-      throw StateError('未找到对应的缓存关键帧。');
-    }
-    final bitrate = api.number('video-bitrate') + api.number('audio-bitrate');
-    if (bitrate.isFinite && bitrate > 0) {
-      // The sidecar takes at most 32 MiB, including video and the preceding GOP.
-      final budget = (32 << 20) * 8 * .8 / bitrate - math.max(0, start - anchor);
-      if (budget < .2) throw StateError('缓存关键帧跨度超过音频预读预算。');
-      length = math.min(length, budget);
-    }
-    return (anchor: anchor, seconds: length);
-  }
-
-  Future<void> _dumpAudio(double start, double end, String pipe) {
-    const prefix =
-        r'\\.\pipe'
-        '\\';
-    if (!start.isFinite ||
-        !end.isFinite ||
-        start < 0 ||
-        end <= start ||
-        !pipe.startsWith(prefix) ||
-        !RegExp(r'^[a-zA-Z0-9_-]{1,100}\.(mkv|ts)$').hasMatch(pipe.substring(prefix.length))) {
-      throw const FormatException('音频缓存必须导出到本机命名管道。');
-    }
-    if (!current || !_loaded || _seeking) throw StateError('当前不能导出播放缓存。');
-    if (_dump != null) throw StateError('已有音频缓存正在导出。');
-    final id = ++_dumpId;
-    api.commandAsync(id, ['dump-cache', '$start', '$end', pipe]);
-    final reply = Completer<void>();
-    _dump = (id: id, reply: reply);
-    return reply.future;
-  }
-
-  void _cancelDump() {
-    final dump = _dump;
-    if (dump == null || dump.reply.isCompleted) return;
-    api.abortCommand(dump.id);
-    dump.reply.completeError(StateError('音频缓存导出已取消。'));
   }
 
   void _load(Json options) {
@@ -559,7 +449,6 @@ class _EngineHost {
       }
     }
     _timer?.cancel();
-    _cancelDump();
     _loaded = _started = _seeking = _seekEvent = false;
     _interrupt = null;
     _relay = options['relay'];
@@ -574,11 +463,17 @@ class _EngineHost {
     api.set('volume', options['volume']);
     api.set('mute', options['muted']);
     api.set('speed', options['speed']);
-    api.set('sub-visibility', true);
+    // mpv may select an English track before CaptionSession chooses the
+    // original or translated display. Keep decoding, but defer presentation.
+    api.set('sub-visibility', false);
     api.set('sid', 'auto');
     api.set('aid', 'auto');
     api.set('sub-delay', 0);
     final local = [
+      // A compressed 200 response to a byte-range request hides the file size
+      // and makes libmpv treat an otherwise seekable HTTP video as a live stream.
+      if (!isFile && !_relay && !options['hls'] && _recovery == null)
+        'http-header-fields-append=Accept-Encoding: identity',
       if (options['hls']) ...[
         'access-references=yes',
         'demuxer=lavf',
@@ -617,22 +512,11 @@ class _EngineHost {
         case 0:
           if (refresh && current && _loaded) _publish('state');
           return;
-        case 5:
-          final dump = _dump;
-          if (dump == null || dump.id != event.userData) continue;
-          _dump = null;
-          if (dump.reply.isCompleted) continue;
-          if (event.error < 0) {
-            dump.reply.completeError(StateError('音频缓存导出：${api.error(event.error)}'));
-          } else {
-            dump.reply.complete();
-          }
         case 6:
           _current = event.data.cast<Int64>().value;
         case 7:
           final end = event.data.cast<FileEnd>().ref;
           if (end.entry != _expected) continue;
-          _cancelDump();
           _timer?.cancel();
           _loaded = false;
           _expected = 0;
@@ -685,7 +569,6 @@ class _EngineHost {
   void _publish(String name) {
     // mpv can hold its core lock while writing a full pipe. Don't let a
     // speculative property refresh prevent the isolate from receiving abort.
-    if (_dump != null && (name == 'tick' || name == 'state')) return;
     final now = watch.elapsedMicroseconds;
     if (_dirty && current) {
       _dirty = false;

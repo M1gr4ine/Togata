@@ -7,7 +7,7 @@ import 'package:ffi/ffi.dart';
 import 'catalog/catalog.dart' show publicWeb;
 
 typedef _WindowSignal = Void Function(Int32, Pointer<Utf16>);
-typedef _Bounds = Void Function(Int32, Int32, Int32, Int32, Int32, Int32, Int32);
+typedef _Bounds = Void Function(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Pointer<Int32>, Int32);
 
 class Desktop {
   Desktop(this.onOpen, this.onImport, this.onClose, this.onWindowChanged) {
@@ -30,9 +30,10 @@ class Desktop {
   late final _command = _host.lookupFunction<Void Function(Int32), void Function(int)>('windowCommand');
   static final _openWebsite = DynamicLibrary.executable()
       .lookupFunction<Int32 Function(Pointer<Utf16>), int Function(Pointer<Utf16>)>('openWebsite');
-  late final _bounds = _host.lookupFunction<_Bounds, void Function(int, int, int, int, int, int, int)>(
-    'videoBounds',
-  );
+  late final _bounds = _host
+      .lookupFunction<_Bounds, void Function(int, int, int, int, int, int, int, Pointer<Int32>, int)>(
+        'videoBounds',
+      );
   late final _vault = _host
       .lookupFunction<
         Int32 Function(Int32, Pointer<Uint8>, Uint32, Pointer<Pointer<Uint8>>),
@@ -112,10 +113,44 @@ class Desktop {
   }
 
   (Rect, int, int, int)? _last;
+  final _covers = <Object, (Rect, double)>{};
+
+  void coverVideo(Object key, Rect? pixels, double radius) {
+    if (pixels == null) {
+      if (_covers.remove(key) == null) return;
+    } else {
+      final cover = (pixels, radius);
+      if (_covers[key] == cover) return;
+      _covers[key] = cover;
+    }
+    final last = _last;
+    if (last == null || last.$1.isEmpty) return;
+    final (frame, top, bottom, right) = last;
+    _layout(frame, top, bottom, right);
+  }
+
   void showVideo(Rect pixels, {int top = 0, int bottom = 0, int right = 0}) {
     final current = (pixels, top, bottom, right);
     if (current == _last) return;
     _last = current;
+    _layout(pixels, top, bottom, right);
+  }
+
+  void _layout(Rect pixels, int top, int bottom, int right) => using((arena) {
+    // Match runner.cpp's Cutout. Flutter reports physical window coordinates;
+    // the video child can extend beyond the work area when maximized.
+    final count = pixels.isEmpty ? 0 : _covers.length;
+    final Pointer<Int32> regions = count == 0 ? nullptr : arena<Int32>(count * 5);
+    if (count > 0) {
+      var i = 0;
+      for (final (box, radius) in _covers.values) {
+        regions[i++] = box.left.floor() - pixels.left.round();
+        regions[i++] = box.top.floor() - pixels.top.round();
+        regions[i++] = box.right.ceil() - pixels.left.round();
+        regions[i++] = box.bottom.ceil() - pixels.top.round();
+        regions[i++] = (radius * 2).round();
+      }
+    }
     _bounds(
       pixels.left.round(),
       pixels.top.round(),
@@ -124,8 +159,10 @@ class Desktop {
       top,
       bottom,
       right,
+      regions,
+      count,
     );
-  }
+  });
 
   Uint8List protect(Uint8List bytes, {required bool decrypt}) => using((a) {
     final input = a<Uint8>(bytes.length);

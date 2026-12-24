@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -5,12 +6,15 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata_next/catalog/catalog.dart';
+import 'package:togata_next/desk.dart';
+import 'package:togata_next/desktop.dart';
 import 'package:togata_next/environment.dart';
 import 'package:togata_next/player/bt_stats.dart';
 import 'package:togata_next/player/captions.dart';
 import 'package:togata_next/player/engine.dart';
 import 'package:togata_next/player/subtitles.dart';
 import 'package:togata_next/player/translation.dart';
+import 'package:togata_next/profile.dart';
 
 MediaTrack track(int id, String lang, String title, {bool external = false}) => MediaTrack({
   'type': 'sub',
@@ -20,6 +24,52 @@ MediaTrack track(int id, String lang, String title, {bool external = false}) => 
   'codec': 'subrip',
   'external': external,
 });
+
+class _CaptionDesk extends Fake implements FilmDesk {
+  _CaptionDesk(this.paths) : profile = Profile(paths);
+  @override
+  final Paths paths;
+  @override
+  final Profile profile;
+}
+
+class _CaptionWindow extends Fake implements Desktop {
+  @override
+  Uint8List protect(Uint8List bytes, {required bool decrypt}) => Uint8List.fromList(bytes);
+}
+
+class _CaptionEngine extends Fake implements Engine {
+  final List<Map<String, dynamic>> lines = [], tracks = [];
+  final commands = <List<String>>[];
+  final changes = <(String, Object)>[];
+  Completer<Object?>? pendingCues;
+  @override
+  Future<Object?> call(String action, [Object? data]) async => switch (action) {
+    'cues' => pendingCues?.future ?? lines,
+    'get' when data == 'track-list' => tracks,
+    _ => throw StateError('Unexpected engine request: $action'),
+  };
+  @override
+  Future<void> set(String key, Object value) async => changes.add((key, value));
+  @override
+  Future<void> command(List<String> arguments) async => commands.add(arguments);
+}
+
+class _CaptionService extends Fake implements CaptionService {
+  final requests = <List<String>>[];
+  bool fail = false, closed = false;
+  Completer<List<String>>? pending;
+  @override
+  Future<List<String>> translate(List<String> input, {Duration limit = const Duration(seconds: 8)}) async {
+    requests.add(List.of(input));
+    if (fail) throw const FormatException('模拟 API 失败');
+    if (pending != null) return pending!.future;
+    return [for (final text in input) '译$text'];
+  }
+
+  @override
+  void close() => closed = true;
+}
 
 void main() {
   test('优先简中、其他中文、完整 CC；歌曲、强制、解说和无标识文件不自动发给服务商', () {
@@ -38,12 +88,11 @@ void main() {
       ('zh-Hans', '中英'),
       ('', 'Once in the West.srt'),
     ]) {
-      expect(automaticText(entry.$1, entry.$2, cloud: true), isFalse, reason: entry.toString());
+      expect(automaticText(entry.$1, entry.$2), isFalse, reason: entry.toString());
     }
-    expect(automaticText('ja', 'Japanese', cloud: true), isTrue);
-    expect(automaticText('ja', 'Japanese', cloud: false), isFalse);
-    expect(automaticText('', 'English CC · VTT', cloud: false), isTrue);
-    expect(automaticText('en-US', 'subtitle', cloud: true), isTrue);
+    expect(automaticText('ja', 'Japanese'), isTrue);
+    expect(automaticText('', 'English CC · VTT'), isTrue);
+    expect(automaticText('en-US', 'subtitle'), isTrue);
     expect(english(track(1, 'und', '同名字幕 · SRT')), isTrue);
     expect(english(track(1, 'und', '')), isTrue);
     expect(english(track(1, 'und', 'Japanese')), isFalse);
@@ -73,6 +122,445 @@ void main() {
     expect(captionBatch(near, 6, {cue(6), cue(7)}), near.sublist(8, 16));
     expect(captionBatch([cue(9), cue(10), cue(18), cue(22)], 9, {}), [cue(9), cue(10)]);
     expect(captionBatch([cue(55)], 10, {}), isEmpty);
+  });
+
+  test('空白字幕不进入翻译批次，也不改变有效台词的顺序和内容', () {
+    const first = (start: 0.0, end: 1.0, text: ' Hello ');
+    const blank = (start: 1.0, end: 2.0, text: ' \n\t ');
+    const second = (start: 2.0, end: 3.0, text: 'World');
+    expect(captionBatch([first, blank, second], 0, {}), [first, second]);
+    expect(captionBatch([blank], 0, {}), isEmpty);
+    expect(captionBatch([first, blank, second], 0, {first}), [second]);
+  });
+
+  group('仅 API 字幕预译', () {
+    late Directory sandbox;
+    late Paths paths;
+    late _CaptionDesk desk;
+    late _CaptionEngine engine;
+    late _CaptionService service;
+    late List<String> notices;
+    late CaptionSession session;
+    final subData = {
+      'type': 'sub',
+      'id': 1,
+      'lang': 'en',
+      'title': 'English',
+      'codec': 'subrip',
+      'external': true,
+      'selected': true,
+    };
+    late MediaTrack sub;
+    late PlaybackSnapshot playing;
+    late ApiProfile api;
+
+    setUp(() async {
+      sandbox = await Directory.systemTemp.createTemp('togata-api-captions-');
+      paths = Paths(sandbox.path, sandbox.path);
+      desk = _CaptionDesk(paths);
+      engine = _CaptionEngine()
+        ..tracks.add(subData)
+        ..lines.addAll([
+          {'start': 0.0, 'end': 1.0, 'text': ' Hello '},
+          {'start': 1.0, 'end': 2.0, 'text': '  '},
+          {'start': 2.0, 'end': 3.0, 'text': 'World'},
+        ]);
+      service = _CaptionService();
+      notices = [];
+      session = CaptionSession(desk, _CaptionWindow(), engine, notices.add, service: (_) => service);
+      sub = MediaTrack(subData);
+      playing = PlaybackSnapshot(position: .5, duration: 30, tracks: [sub]);
+      api = ApiProfile(name: '测试', endpoint: 'https://example.org', model: 'test', key: 'test-only');
+    });
+
+    tearDown(() async {
+      await session.dispose();
+      await sandbox.delete(recursive: true);
+    });
+
+    test('没有选 API 不发请求，明确选择后只发送非空字幕，关闭后恢复原文', () async {
+      session.onState(playing);
+      await session.select(sub);
+      await expectLater(session.select(sub, translate: true), throwsFormatException);
+      expect(session.mode, CaptionMode.original);
+      expect(service.requests, isEmpty);
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(playing);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(service.requests, [
+        [' Hello ', 'World'],
+      ]);
+      expect(session.status, '已预译 2 条文字字幕');
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.commands.where((args) => args.contains('ass-events')).last[3], contains('译 Hello '));
+      await session.changeApi(null);
+      expect(session.mode, CaptionMode.original);
+      expect(engine.changes, contains(('sub-visibility', true)));
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, hasLength(1));
+      expect(notices, isEmpty);
+    });
+
+    test('译文间隙和等待下一句时不重新打开原字幕，退出预译恢复原文', () async {
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      expect(engine.changes.take(2), [('sub-visibility', false), ('sid', 1)]);
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.commands.last[2], 'ass-events');
+      session.onState(PlaybackSnapshot(position: 1.5, duration: 30, tracks: [sub]));
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.commands.last[2], 'none');
+      session.onState(PlaybackSnapshot(position: 2.5, duration: 30, tracks: [sub]));
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.commands.last[3], contains('译World'));
+      expect(engine.changes, isNot(contains(('sub-visibility', true))));
+      await session.select(sub);
+      expect(engine.changes.last, ('sub-visibility', true));
+    });
+
+    test('跳转后按时间使用已翻译的字幕', () async {
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(playing);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await session.reset();
+      session.onState(PlaybackSnapshot(position: 2.5, duration: 30, tracks: [sub]));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(engine.commands.where((args) => args.contains('ass-events')).last[3], contains('译World'));
+      expect(service.requests, hasLength(1));
+    });
+
+    test('跳转会关闭在途请求，过期译文不会覆盖当前字幕', () async {
+      service.pending = Completer<List<String>>();
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, hasLength(1));
+      await session.reset();
+      expect(service.closed, isTrue);
+      service.pending!.complete(['过期一', '过期二']);
+      await Future<void>.delayed(Duration.zero);
+      expect(session.status, contains('等待'));
+      expect(engine.changes.where((entry) => entry.$1 == 'sub-visibility'), [('sub-visibility', false)]);
+      expect(engine.commands.where((args) => args.contains('ass-events')), isEmpty);
+    });
+
+    test('读取字幕期间切换轨道不会发送旧轨内容', () async {
+      engine.pendingCues = Completer<Object?>();
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      final other = MediaTrack({'type': 'sub', 'id': 2, 'lang': 'ja', 'codec': 'subrip', 'selected': true});
+      session.onState(PlaybackSnapshot(position: .5, duration: 30, tracks: [other]));
+      engine.pendingCues!.complete(engine.lines);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, isEmpty);
+    });
+
+    test('等待 API 返回时切换字幕轨，不使用旧轨译文', () async {
+      service.pending = Completer<List<String>>();
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, hasLength(1));
+      final other = MediaTrack({...subData, 'id': 2, 'lang': 'ja'});
+      final changed = PlaybackSnapshot(position: .5, duration: 30, tracks: [other]);
+      session.onState(changed);
+      service.pending!.complete(['旧轨一', '旧轨二']);
+      await Future<void>.delayed(Duration.zero);
+      session.onState(changed);
+      expect(session.status, isNot(contains('已预译')));
+      expect(engine.commands.where((args) => args.contains('ass-events')), isEmpty);
+    });
+
+    test('API 失败恢复原文并提示，不再重试或启动本地服务', () async {
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(playing);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.commands.where((args) => args.contains('ass-events')), isNotEmpty);
+      service.fail = true;
+      engine.lines.add({'start': 3.0, 'end': 4.0, 'text': 'Another line'});
+      await Future<void>.delayed(const Duration(milliseconds: 520));
+      session.onState(playing);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(session.mode, CaptionMode.original);
+      expect(session.status, contains('已恢复原文'));
+      expect(engine.changes.last, ('sub-visibility', true));
+      expect(notices.single, contains('模拟 API 失败'));
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, hasLength(2));
+    });
+
+    test('默认无配置或关闭时选择原始英文字幕，不发 API', () async {
+      await session.begin(playing, const [], movie: 'test', route: 'one');
+      expect(session.mode, CaptionMode.original);
+      expect(engine.changes, contains(('sid', 1)));
+      expect(notices.single, contains('保留原字幕'));
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, isEmpty);
+    });
+
+    test('已保存但未启用的 API 不会自动发送字幕', () async {
+      await session.vault.save([api], api.id);
+      await session.begin(playing, const [], movie: 'test', route: 'one');
+      expect(session.mode, CaptionMode.original);
+      expect(engine.changes, contains(('sid', 1)));
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, isEmpty);
+    });
+
+    test('关闭自动翻译设置时即使 API 已启用也不发送字幕', () async {
+      final enabled = ApiProfile(
+        name: '自动测试',
+        endpoint: 'https://example.org',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+      await session.vault.save([enabled], enabled.id);
+      desk.profile.translateCaptions = false;
+      await session.begin(playing, const [], movie: 'test', route: 'one');
+      expect(session.mode, CaptionMode.original);
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, isEmpty);
+    });
+
+    test('自动预译必须启用 API，且优先显示已有中文字幕', () async {
+      final enabled = ApiProfile(
+        name: '自动测试',
+        endpoint: 'https://example.org',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+      await session.vault.save([enabled], enabled.id);
+      engine.tracks.insert(0, {
+        'type': 'sub',
+        'id': 2,
+        'lang': 'zh-Hans',
+        'title': '中文',
+        'codec': 'subrip',
+        'selected': true,
+      });
+      await session.begin(playing, const [], movie: 'test', route: 'one');
+      expect(session.mode, CaptionMode.original);
+      expect(engine.changes, contains(('sid', 2)));
+      expect(engine.changes.last, ('sub-visibility', true));
+      expect(service.requests, isEmpty);
+      await session.clear();
+      engine.tracks.removeAt(0);
+      await session.begin(playing, const [], movie: 'another', route: 'two');
+      expect(session.mode, CaptionMode.text);
+      session.onState(playing);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(service.requests.single, [' Hello ', 'World']);
+    });
+
+    test('内封英文使用选为默认的第二个启用配置并发送字幕', () async {
+      final first = ApiProfile(
+        name: '服务一',
+        endpoint: 'https://first.example',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+      final selected = ApiProfile(
+        name: '服务二',
+        endpoint: 'https://second.example',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+      await session.vault.save([first, selected], selected.id);
+      final embedded = {...subData, 'external': false};
+      engine.tracks
+        ..clear()
+        ..add(embedded);
+      final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(embedded)]);
+
+      await session.begin(state, const [], movie: 'test', route: 'bt');
+      expect(session.mode, CaptionMode.text);
+      expect(session.api?.id, selected.id);
+      expect(engine.changes, contains(('sid', 1)));
+      session.onState(state);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(service.requests.single, [' Hello ', 'World']);
+    });
+
+    test('内封中文字幕优先于可翻译的内封英文', () async {
+      final selected = ApiProfile(
+        name: '自动',
+        endpoint: 'https://example.org',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+      await session.vault.save([selected], selected.id);
+      final english = {...subData, 'external': false};
+      final chinese = {
+        ...subData,
+        'id': 2,
+        'external': false,
+        'lang': 'zh-Hans',
+        'title': '中文',
+        'selected': false,
+      };
+      engine.tracks
+        ..clear()
+        ..addAll([english, chinese]);
+      final state = PlaybackSnapshot(
+        position: .5,
+        duration: 30,
+        tracks: [MediaTrack(english), MediaTrack(chinese)],
+      );
+
+      await session.begin(state, const [], movie: 'test', route: 'bt');
+      expect(session.mode, CaptionMode.original);
+      expect(engine.changes, contains(('sid', 2)));
+      session.onState(state);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, isEmpty);
+    });
+
+    test('默认配置未启用时不会改用其他已启用配置', () async {
+      final enabled = ApiProfile(
+        name: '其他服务',
+        endpoint: 'https://other.example',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+      final disabled = ApiProfile(
+        name: '默认服务',
+        endpoint: 'https://default.example',
+        model: 'test',
+        key: 'test-only',
+      );
+      await session.vault.save([enabled, disabled], disabled.id);
+      final embedded = {...subData, 'external': false};
+      engine.tracks
+        ..clear()
+        ..add(embedded);
+      final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(embedded)]);
+
+      await session.begin(state, const [], movie: 'test', route: 'bt');
+      expect(session.mode, CaptionMode.original);
+      expect(session.api, isNull);
+      expect(engine.changes, contains(('sid', 1)));
+      session.onState(state);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, isEmpty);
+    });
+
+    test('播放中启用默认配置后自动预译当前内封字幕', () async {
+      final embedded = {...subData, 'external': false};
+      engine.tracks
+        ..clear()
+        ..add(embedded);
+      final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(embedded)]);
+      await session.begin(state, const [], movie: 'test', route: 'bt');
+      expect(session.mode, CaptionMode.original);
+      final selected = ApiProfile(
+        name: '自动',
+        endpoint: 'https://example.org',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+
+      await session.manageApi(() => session.vault.save([selected], selected.id));
+      expect(session.mode, CaptionMode.text);
+      expect(session.api?.id, selected.id);
+      session.onState(state);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(service.requests.single, [' Hello ', 'World']);
+    });
+
+    test('手动关闭翻译后编辑默认配置不会重新开启', () async {
+      final embedded = {...subData, 'external': false};
+      engine.tracks
+        ..clear()
+        ..add(embedded);
+      final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(embedded)]);
+      await session.begin(state, const [], movie: 'test', route: 'bt');
+      await session.changeApi(null);
+      final selected = ApiProfile(
+        name: '自动',
+        endpoint: 'https://example.org',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+
+      await session.manageApi(() => session.vault.save([selected], selected.id));
+      expect(session.mode, CaptionMode.original);
+      expect(session.api, isNull);
+      session.onState(state);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, isEmpty);
+    });
+
+    test('强制、图片和评论字幕轨不会自动发送翻译', () async {
+      final selected = ApiProfile(
+        name: '自动',
+        endpoint: 'https://example.org',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+      await session.vault.save([selected], selected.id);
+      final tracks = [
+        {...subData, 'external': false, 'forced': true},
+        {...subData, 'external': false, 'codec': 'hdmv_pgs_subtitle'},
+        {...subData, 'external': false, 'title': 'English Commentary'},
+      ];
+      for (var i = 0; i < tracks.length; i++) {
+        final candidate = tracks[i];
+        engine.tracks
+          ..clear()
+          ..add(candidate);
+        final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(candidate)]);
+        await session.begin(state, const [], movie: 'test-$i', route: 'bt');
+        expect(session.mode, CaptionMode.original, reason: '轨道 $i');
+        session.onState(state);
+        await Future<void>.delayed(Duration.zero);
+        expect(service.requests, isEmpty, reason: '轨道 $i');
+        await session.clear();
+      }
+    });
+
+    test('手动关闭会覆盖自动 API，切换线路后继续显示原文', () async {
+      final enabled = ApiProfile(
+        name: '自动测试',
+        endpoint: 'https://example.org',
+        model: 'test',
+        key: 'test-only',
+        enabled: true,
+      );
+      await session.vault.save([enabled], enabled.id);
+      await session.begin(playing, const [], movie: 'test', route: 'one');
+      expect(session.mode, CaptionMode.text);
+      await session.changeApi(null);
+      await session.begin(playing, const [], movie: 'test', route: 'two');
+      expect(session.mode, CaptionMode.original);
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, isEmpty);
+    });
   });
 
   test('BT 按累计有效载荷计算近十秒下载，跳转和暂停不计入卡顿', () {
@@ -177,7 +665,6 @@ void main() {
       await file.writeAsString(jsonEncode(old));
       final vault = Vault(paths, copy)..load();
       expect(vault.current?.enabled, isTrue);
-      expect(vault.current?.speech, isFalse);
       expect(vault.current?.mask, isNot(contains('example-test')));
       final other = Vault(paths, copy)
         ..profiles = [

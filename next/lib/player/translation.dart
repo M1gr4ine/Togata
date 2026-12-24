@@ -168,7 +168,6 @@ class ApiProfile {
     required this.model,
     required this.key,
     this.enabled = false,
-    this.speech = false,
     String? id,
   }) : id = id ?? _id() {
     if (name.trim().isEmpty ||
@@ -179,7 +178,7 @@ class ApiProfile {
     if (model.length > 200 || model.isEmpty || RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(model)) {
       throw const FormatException('请填写有效的模型 ID。');
     }
-    if ((enabled || speech || key.isNotEmpty) && !RegExp(r'^[!-~]{1,4096}$').hasMatch(key)) {
+    if ((enabled || key.isNotEmpty) && !RegExp(r'^[!-~]{1,4096}$').hasMatch(key)) {
       throw const FormatException('请填写有效的 API 密钥。');
     }
     if (key == name ||
@@ -194,7 +193,7 @@ class ApiProfile {
   }
 
   final String name, endpoint, model, key, id;
-  final bool enabled, speech;
+  final bool enabled;
   late final Uri address;
   Provider? get preset => providers.where((p) => serviceAddress(p.endpoint) == address).firstOrNull;
   String get vendor => preset?.name ?? address.host;
@@ -217,7 +216,6 @@ class ApiProfile {
       key: json['ApiKey'] as String,
       id: json['Id'] as String?,
       enabled: json['Enabled'] as bool? ?? false,
-      speech: json['Speech'] as bool? ?? false,
     );
   }
 
@@ -228,7 +226,6 @@ class ApiProfile {
     'Model': model,
     'ApiKey': key,
     'Enabled': enabled,
-    'Speech': speech,
   };
 
   JsonMap payload(List<String> lines) {
@@ -299,8 +296,7 @@ class Vault {
         entry.key == current.key &&
         entry.address == current.address &&
         entry.model == current.model &&
-        entry.enabled == current.enabled &&
-        entry.speech == current.speech,
+        entry.enabled == current.enabled,
   );
 
   static void _validate(List<ApiProfile> items, String selected) {

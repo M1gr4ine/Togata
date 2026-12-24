@@ -234,6 +234,26 @@ class FilmDesk {
     if (changed) refreshSources();
   }
 
+  Future<void> saveNetworkRules(Map<String, int> rules) async {
+    final previous = {...profile.networkRules};
+    if (previous.length == rules.length && rules.entries.every((e) => previous[e.key] == e.value)) return;
+    await cancelWarmup();
+    _warm.clear();
+    profile.networkRules
+      ..clear()
+      ..addAll(rules);
+    net.resetConnections();
+    try {
+      await profile.save();
+    } catch (_) {
+      profile.networkRules
+        ..clear()
+        ..addAll(previous);
+      net.resetConnections();
+      rethrow;
+    }
+  }
+
   void refreshSources() {
     index.reset(catalog.publicFilms(enabled));
     catalog.clearOnlineObservations();
@@ -281,12 +301,11 @@ class FilmDesk {
   }
 
   WorkerCall request(String op, MovieSource source, int tier) {
-    final uri = Uri.parse(source.url);
     return streams.begin(op, {
       'url': source.url,
       'kind': source.hls ? 'hls' : 'file',
       'target': source.hls ? tier : 0,
-      'mode': net.mode(uri.host),
+      'mode': net.mediaMode(source),
     });
   }
 
@@ -316,7 +335,7 @@ class FilmDesk {
   }
 
   (String, String, int) _key(MovieSource route, int tier) =>
-      (route.url, net.mode(Uri.parse(route.url).host), route.hls ? tier : 0);
+      (route.url, net.mediaMode(route), route.hls ? tier : 0);
 
   Future<void> cancelWarmup({MovieSource? keep, int tier = 0}) async {
     ++_intent;

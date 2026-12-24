@@ -158,7 +158,7 @@ class Profile {
   Profile(this.paths);
   final Paths paths;
   final networkRules = <String, int>{};
-  bool qualityPicked = false, autoSpeech = false, directVerifiedBt = false;
+  bool qualityPicked = false, directVerifiedBt = false;
   bool translateCaptions = true,
       warmup = true,
       showChineseSubtitles = true,
@@ -254,7 +254,6 @@ class Profile {
     muted = flag('muted', false);
     light = data['appearance'] == 'editorial-light';
     remember = flag('remember', true);
-    autoSpeech = flag('autoSpeech', false);
     directVerifiedBt = flag('directVerifiedBt', false);
     translateCaptions = flag('translateCaptions', true);
     warmup = flag('warmup', true);
@@ -446,7 +445,6 @@ class Profile {
   Future<void> importSettings(Profile old) {
     tier = old.tier;
     qualityPicked = old.qualityPicked;
-    autoSpeech = old.autoSpeech;
     directVerifiedBt = old.directVerifiedBt;
     translateCaptions = old.translateCaptions;
     showChineseSubtitles = old.showChineseSubtitles;
@@ -530,7 +528,6 @@ class Profile {
   JsonMap toJson() => {
     'quality': qualityModes.indexOf(tier),
     'qualityPicked': qualityPicked,
-    'autoSpeech': autoSpeech,
     'volume': volume,
     'muted': muted,
     'appearance': light ? 'editorial-light' : 'editorial',

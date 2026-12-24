@@ -1,5 +1,7 @@
 # Togata HLS 点播中继
 
+> 本文记录 Togata 2.0 的实现与测试。源码链接指向固定历史提交，文中的构建命令需在单独检出的 2.0 目录运行。3.0 说明见 [Next 文档](../next/README.md)。
+
 `Togata.Streaming` 面向允许直接访问的 HTTPS 点播视频。调用方负责片源授权、内容筛选、片长门槛和失败后的换源。中继检查播放清单、TS 数据和按需读取的 WebVTT 字幕。媒体格式检查无法判断影片是否为正片，或来源是否获得授权。
 
 ## 画质选择
@@ -32,13 +34,13 @@
 
 ## 字幕和内嵌 CC
 
-[主清单解析器](../src/Togata.Streaming/Manifest.cs) 读取 `EXT-X-MEDIA`。主清单最多包含 128 条媒体声明和 32 个码率选项。视频选定后，`HlsStream.Captions` 只列出与该版本 `SUBTITLES` 组匹配的可用字幕。轨道编号只对当前流有效。检查、预热和打开视频都不会下载字幕正文，回环清单也不会暴露远端字幕地址。
+[主清单解析器](https://github.com/M1gr4ine/Togata/blob/b3ca9cb/src/Togata.Streaming/Manifest.cs) 读取 `EXT-X-MEDIA`。主清单最多包含 128 条媒体声明和 32 个码率选项。视频选定后，`HlsStream.Captions` 只列出与该版本 `SUBTITLES` 组匹配的可用字幕。轨道编号只对当前流有效。检查、预热和打开视频都不会下载字幕正文，回环清单也不会暴露远端字幕地址。
 
 - **独立字幕**支持 UTF-8 WebVTT 单文件，或完整的点播字幕清单和 WebVTT 分片。调用 `await stream.ReadCaptionAsync(id, token)` 获取重建后的 WebVTT 字节。每个流同时读取一轨，排队和读取共用 20 秒时限。关闭流会取消仍在等待和读取的任务。可选字幕加载失败不会触发视频的 `Faulted` 事件。
 - **内嵌 CC** 允许 `CLOSED-CAPTIONS` 使用 `CC1` 至 `CC4` 或 `SERVICE1` 至 `SERVICE63`，不接受外部 URI。字幕留在原始 TS 里，能否显示取决于播放器是否识别该轨。它们不会出现在独立 WebVTT 列表中。压进画面的文字无法单独开关。
 - **时间轴**以首个视频 PTS 和 `X-TIMESTAMP-MAP` 为基准，处理 33 位时间戳回绕并去除完全重复的跨片字幕。没有时间映射的单文件使用影片时间，分段字幕按 WebVTT 零点映射到 PES 零点。分段模式下，视频和字幕清单都不能含 `EXT-X-DISCONTINUITY`。两份清单允许的时长差为片长的 1%，最少 2 秒、最多 10 秒。
-- **读取限制**为每轨最多 64 个分片，字幕清单不超过 256 KiB，清单与正文合计不超过 2 MiB。拒绝不完整响应、加密分片、初始化片和越界时间轴。[转换器](../src/Togata.Streaming/WebVtt.cs) 只保留时间和纯文本，移除样式、区域、位置及行内标记，最多输出 20,000 条、2 MiB。
-- **Windows 播放器**在收到播放恢复事件后才[自动选择字幕](../src/Togata.App/PlayerCaptions.cs)，结合语言、轨道名称、CC、强制字幕和默认标记判断优先级。用户也可以手选或关闭。HLS 字幕在内存中交给 libmpv，自动尝试两条清单字幕均失败后不再尝试其他清单字幕。此处描述的是 Windows 中继，Android 有独立的播放实现。
+- **读取限制**为每轨最多 64 个分片，字幕清单不超过 256 KiB，清单与正文合计不超过 2 MiB。拒绝不完整响应、加密分片、初始化片和越界时间轴。[转换器](https://github.com/M1gr4ine/Togata/blob/b3ca9cb/src/Togata.Streaming/WebVtt.cs) 只保留时间和纯文本，移除样式、区域、位置及行内标记，最多输出 20,000 条、2 MiB。
+- **Windows 播放器**在收到播放恢复事件后才[自动选择字幕](https://github.com/M1gr4ine/Togata/blob/b3ca9cb/src/Togata.App/PlayerCaptions.cs)，结合语言、轨道名称、CC、强制字幕和默认标记判断优先级。用户也可以手选或关闭。HLS 字幕在内存中交给 libmpv，自动尝试两条清单字幕均失败后不再尝试其他清单字幕。此处描述的是 Windows 中继，Android 有独立的播放实现。
 
 ## 离线测试
 
@@ -50,9 +52,9 @@ dotnet run --project tests/Togata.Streaming.Specs -c Release
 
 测试运行时临时合成 854 × 478、8 秒、4 段的 H.264 音视频及一段 3840 × 2160 HEVC 样片，使用模拟 HTTP 处理器返回清单、重定向和分片。HttpClient 和 FFmpeg 通过实际的本地 TCP 端口读取内容。本文的 `artifacts/` 路径均指历史测试机器上的本地记录，未纳入仓库。早期 67 项断言记录在 `artifacts/hls/latency-specs.log`。`artifacts/hls/before-seek.log` 保留了旧实现因 RST 断连误报 502 的复现结果。测试覆盖 TCP 断连、跨请求乱序、上游超时、并发取消、两片预热接手、慢网重叠限制、首片尾部损坏、SPS 尺寸、只读路径、Range、跳片、完整音视频解码、上游错误和拒绝不支持的引用。此测试不访问公网，不代表真实站点或 libmpv 的播放验收。
 
-在加入字幕测试前，一轮离线复测共 92 项（`artifacts/hls-status/verification/offline.log`），包括[拖动时旧请求失败](拖动性能.md)和 [19 项 HTTP 状态与分片完整性检查](../tests/Togata.Streaming.Specs/RangeChecks.cs)。按实际观察到的前缀边界，用自制 TS 构造 759,708 字节分片，首次只发 0–245,759 字节。测试逐字节比对补读结果，并另测跨四次响应、版本变化、提前断流、无效长度、连续极小响应和拒绝授权等情况。
+在加入字幕测试前，一轮离线复测共 92 项（`artifacts/hls-status/verification/offline.log`），包括[拖动时旧请求失败](拖动性能.md)和 [19 项 HTTP 状态与分片完整性检查](https://github.com/M1gr4ine/Togata/blob/b3ca9cb/tests/Togata.Streaming.Specs/RangeChecks.cs)。按实际观察到的前缀边界，用自制 TS 构造 759,708 字节分片，首次只发 0–245,759 字节。测试逐字节比对补读结果，并另测跨四次响应、版本变化、提前断流、无效长度、连续极小响应和拒绝授权等情况。
 
-当前测试另有 [WebVTT 专项检查](../tests/Togata.Streaming.Specs/CaptionChecks.cs)，涵盖字幕分组、时间戳映射与回绕、分片去重、错误响应、取消和字幕失败后的继续播放。测试程序还会让 FFmpeg 将重建的 WebVTT 解码为 SRT，核对中文文本。
+当前测试另有 [WebVTT 专项检查](https://github.com/M1gr4ine/Togata/blob/b3ca9cb/tests/Togata.Streaming.Specs/CaptionChecks.cs)，涵盖字幕分组、时间戳映射与回绕、分片去重、错误响应、取消和字幕失败后的继续播放。测试程序还会让 FFmpeg 将重建的 WebVTT 解码为 SRT，核对中文文本。
 
 ## 4K 片头复核
 
@@ -60,7 +62,7 @@ dotnet run --project tests/Togata.Streaming.Specs -c Release
 
 ## 首片和跳转对照
 
-版本 1.4 的 [大分片回归](../tests/Togata.Streaming.Specs/LargePartChecks.cs)另外验证了接近 32 MiB 的分片、2K 与宽银幕 SPS、分片续传、伪报和坏尾、跨片跳转取消及按字节淘汰。样本以真实编码视频和 TS 填充包构造，用于核对传输和限额。
+版本 1.4 的 [大分片回归](https://github.com/M1gr4ine/Togata/blob/b3ca9cb/tests/Togata.Streaming.Specs/LargePartChecks.cs)另外验证了接近 32 MiB 的分片、2K 与宽银幕 SPS、分片续传、伪报和坏尾、跨片跳转取消及按字节淘汰。样本以真实编码视频和 TS 填充包构造，用于核对传输和限额。
 
 在同一台机器用 .NET 10 Release 运行 `Togata.Streaming.Bench`。模拟上游每个分片请求等待 100 毫秒，响应体共享 32 MiB/s，客户端通过真实回环 HTTP 读取。每个场景丢弃一次预跑，取随后五次的中位数。表中单位为毫秒，每格依次为优化前和优化后。分片尺寸按 188 字节包向下取整。
 

@@ -328,7 +328,7 @@ extension StudioActions on StudioState {
   Future<void> _random() async {
     int limit = 0;
     var pick = draw.next(prefs, limit, _matchesGrade);
-    final film = await sideSheet<Film>(
+    final film = await centeredPanel<Film>(
       context,
       (ctx) => StatefulBuilder(
         builder: (ctx, set) {

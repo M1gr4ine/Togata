@@ -93,12 +93,21 @@ class _Versions extends StatefulWidget {
 
 class _VersionsState extends State<_Versions> {
   late final TextEditingController search;
+  late final String movieTerm;
+  BtVersionSource? selected;
   BtTitle? title;
-  List<BtOption> choices = [];
+  final results = <BtVersionSource, List<BtOption>>{};
+  final pending = <BtVersionSource>{};
+  final errors = <BtVersionSource, String>{};
+  List<BtOption> direct = [];
   String message = '';
-  bool busy = false, russian = false;
+  String? submitted;
+  bool opening = false;
   int request = 0;
   FilmDesk get desk => widget.desk;
+  Film? get movie => search.text.trim() == movieTerm ? widget.movie : null;
+
+  Iterable<BtVersionSource> get sources => selected == null ? BtVersionSource.values : [selected!];
 
   @override
   void initState() {
@@ -109,9 +118,9 @@ class _VersionsState extends State<_Versions> {
         : film.originalTitle.isEmpty
         ? film.title
         : film.originalTitle;
-    final term = film != null && film.year > 0 ? '$name ${film.year}' : name;
-    search = TextEditingController(text: widget.query.isEmpty ? term : widget.query);
-    russian = widget.filter.russian;
+    movieTerm = film != null && film.year > 0 ? '$name ${film.year}' : name;
+    search = TextEditingController(text: widget.query.isEmpty ? movieTerm : widget.query);
+    if (widget.filter.russian) selected = BtVersionSource.russian;
     if (widget.title != null || film != null || looksLikeBtInput(widget.query)) _load(initial: true);
   }
 
@@ -121,23 +130,86 @@ class _VersionsState extends State<_Versions> {
     super.dispose();
   }
 
-  Future<void> _load({bool initial = false}) async {
-    final id = ++request;
-    final input = search.text.trim();
-    setState(() {
-      busy = true;
-      choices = [];
-      message = '';
-      title = null;
-    });
+  // Change the request generation only when the query changes. Source switches
+  // share the same results, even when one directory is still responding.
+  void _reset() {
+    request++;
+    opening = false;
+    title = null;
+    submitted = null;
+    message = '';
+    results.clear();
+    pending.clear();
+    errors.clear();
+    direct = [];
+  }
+
+  void _select(BtVersionSource? source) {
+    if (source == selected) return;
+    setState(() => selected = source);
+    _fetchMissing();
+  }
+
+  void _fetchMissing() {
+    final input = submitted;
+    if (input == null || looksLikeBtInput(input)) return;
+    for (final source in sources) {
+      if (!results.containsKey(source) && !errors.containsKey(source) && pending.add(source)) {
+        unawaited(_fetch(source, input, request));
+      }
+    }
+  }
+
+  Future<void> _fetch(BtVersionSource source, String input, int id) async {
     try {
       final catalog = await desk.torrents();
       if (!mounted || id != request) return;
-      List<BtOption> next;
+      final filter = BtFilter(
+        tier: widget.filter.tier,
+        upgrades: widget.filter.upgrades,
+        russian: source == BtVersionSource.russian,
+      );
+      final match = title;
+      final List<BtOption> next;
+      if (match != null) {
+        next = await catalog.versions(match, filter: filter, source: source);
+      } else {
+        final parsed = splitTitle(input);
+        next = await catalog.findVersions(parsed.title, parsed.year, russian: filter.russian);
+      }
+      if (!mounted || id != request) return;
+      results[source] = next.where((option) {
+        if (!source.includes(option.provider)) return false;
+        if (filter.tier != 0 && option.tier != filter.tier) return false;
+        if (filter.upgrades &&
+            movie != null &&
+            widget.title != null &&
+            !filter.allows(widget.title!, option.tier))
+          return false;
+        return widget.exclude == null || option.fingerprint != widget.exclude;
+      }).toList();
+    } catch (e) {
+      if (mounted && id == request) errors[source] = errorText(e);
+    } finally {
+      if (mounted && id == request) setState(() => pending.remove(source));
+    }
+  }
+
+  Future<void> _load({bool initial = false}) async {
+    final input = search.text.trim();
+    setState(() {
+      _reset();
+      opening = true;
+    });
+    final id = request;
+    try {
+      final catalog = await desk.torrents();
+      if (!mounted || id != request) return;
       final magnet = cleanMagnet(input);
-      final movie = widget.movie;
+      final film = movie;
+      List<BtOption> next;
       if (magnet != null) {
-        next = [BtOption(name: movie?.title ?? '磁力影片', provider: '磁力', quality: '', magnet: input)];
+        next = [BtOption(name: film?.title ?? '磁力影片', provider: '磁力', quality: '', magnet: input)];
       } else if (input.toLowerCase().startsWith('magnet:')) {
         throw const FormatException('磁力链接里没有有效的 BTIH 标识。');
       } else if (p.isAbsolute(input) && input.toLowerCase().endsWith('.torrent')) {
@@ -147,28 +219,26 @@ class _VersionsState extends State<_Versions> {
       } else if (btDirectoryHost(input).isNotEmpty) {
         next = await catalog.directory(input);
       } else {
-        if (initial)
-          title = widget.title ?? (movie == null ? null : desk.bookmark(movie) ?? catalog.match(movie));
-        if (title != null) {
-          next = await catalog.versions(title!, filter: widget.filter);
-        } else {
-          if (!isSearchTerm(input)) throw const FormatException('请输入片名和年份、磁力链接或目录详情链接。');
-          final parsed = splitTitle(input);
-          next = await catalog.findVersions(parsed.title, parsed.year, russian: russian);
+        if (initial) {
+          title = widget.title ?? (film == null ? null : desk.bookmark(film) ?? catalog.match(film));
         }
+        if (title == null && (!isSearchTerm(input) || looksLikeBtInput(input))) {
+          throw const FormatException('请输入片名和年份、磁力链接或目录详情链接。');
+        }
+        submitted = input;
+        _fetchMissing();
+        return;
       }
       if (!mounted || id != request) return;
-      setState(() {
-        choices = next
-            .where((option) => widget.exclude == null || option.fingerprint != widget.exclude)
-            .toList();
-        if (choices.isEmpty) message = '未找到其他版本。试试英文原名和年份。';
-      });
-      if (choices.length == 1 && {'本机', '磁力'}.contains(choices.first.provider)) await _confirm(choices.first);
+      submitted = input;
+      direct = next
+          .where((option) => widget.exclude == null || option.fingerprint != widget.exclude)
+          .toList();
+      if (direct.length == 1 && {'本机', '磁力'}.contains(direct.first.provider)) await _confirm(direct.first);
     } catch (e) {
-      if (mounted && id == request) setState(() => message = errorText(e));
+      if (mounted && id == request) message = errorText(e);
     } finally {
-      if (mounted && id == request) setState(() => busy = false);
+      if (mounted && id == request) setState(() => opening = false);
     }
   }
 
@@ -180,7 +250,7 @@ class _VersionsState extends State<_Versions> {
   ]);
 
   BtEdition? _verified(BtOption option) {
-    final film = widget.movie;
+    final film = movie;
     return film == null ? null : desk.editions(film).where((e) => e.matches(option)).firstOrNull;
   }
 
@@ -209,8 +279,8 @@ class _VersionsState extends State<_Versions> {
       if (answer != true || !mounted) return;
     }
     final magnet = cleanMagnet(option.magnet);
-    final movie =
-        widget.movie ??
+    final chosenFilm =
+        movie ??
         title?.film ??
         Film(
           title: option.name,
@@ -225,46 +295,75 @@ class _VersionsState extends State<_Versions> {
     Navigator.pop(
       context,
       Ticket(
-        movie,
+        chosenFilm,
         bt: option,
         edition: measured,
         listing: listing,
-        position: measured == null && widget.switching ? 0 : widget.position,
+        position: movie == null || measured == null && widget.switching ? 0 : widget.position,
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context) => Panel.list('BT 片源', [
-    if (widget.movie != null) ...[Section(widget.movie!.title), Hint(meta(widget.movie!))],
-    TextField(
-      controller: search,
-      decoration: const InputDecoration(hintText: '原名 年份、磁力或目录详情链接'),
-      onSubmitted: (_) => _load(),
-    ),
-    const SizedBox(height: 8),
-    Row(
-      children: [
-        Pill('YTS', !russian, () => setState(() => russian = false)),
-        const SizedBox(width: 6),
-        Pill('俄站', russian, () => setState(() => russian = true)),
-        const Spacer(),
-        FilledButton(onPressed: busy ? null : () => _load(), child: const Text('查找版本')),
-      ],
-    ),
-    const SizedBox(height: 14),
-    if (busy) const LinearProgressIndicator(minHeight: 2),
-    if (message.isNotEmpty) Hint(message, warning: true),
-    if (choices.isNotEmpty) const Hint('标称画质和做种数来自站点。开播后按 I 看实际尺寸。'),
-    for (final option in choices)
-      ActionRow(
-        option.name,
-        maxLines: 3,
-        detail: sentence([_option(option), if (_verified(option) case final e?) sourceDetail(e.route)]),
-        chosen: _verified(option) != null,
-        onTap: () => _confirm(option),
+  Widget build(BuildContext context) {
+    final isDirect = looksLikeBtInput(search.text.trim());
+    final busy = opening || sources.any(pending.contains);
+    final choices = isDirect
+        ? direct
+        : ([for (final source in sources) ...?results[source]]..sort(compareBtOptions));
+    final failures = [
+      for (final s in sources)
+        if (errors[s] case final problem?) '${s.label} · $problem',
+    ];
+    return Panel.list('BT 片源', [
+      if (widget.movie != null) ...[Section(widget.movie!.title), Hint(meta(widget.movie!))],
+      TextField(
+        controller: search,
+        decoration: const InputDecoration(hintText: '原名 年份、磁力或目录详情链接'),
+        onChanged: (_) => setState(_reset),
+        onSubmitted: (_) => _load(),
       ),
-  ]);
+      const SizedBox(height: 8),
+      Row(
+        children: [
+          Expanded(
+            child: isDirect
+                ? const Hint('使用输入的链接或文件')
+                : Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      Pill('全部', selected == null, () => _select(null)),
+                      for (final source in BtVersionSource.values)
+                        Pill(source.label, selected == source, () => _select(source)),
+                    ],
+                  ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(onPressed: busy ? null : () => _load(), child: const Text('查找版本')),
+        ],
+      ),
+      const SizedBox(height: 14),
+      if (busy) const LinearProgressIndicator(minHeight: 2),
+      if (message.isNotEmpty) Hint(message, warning: true),
+      for (final failure in failures) Hint(failure, warning: true),
+      if (submitted != null && !busy && choices.isEmpty && failures.isEmpty && message.isEmpty)
+        Hint(
+          !isDirect && selected != null
+              ? '${selected!.label} 没有符合条件的版本。可切换来源，或按片名查找更多版本。'
+              : '未找到其他版本。试试英文原名和年份。',
+        ),
+      if (choices.isNotEmpty) const Hint('标称画质和做种数来自站点。开播后按 I 看实际尺寸。'),
+      for (final option in choices)
+        ActionRow(
+          option.name,
+          maxLines: 3,
+          detail: sentence([_option(option), if (_verified(option) case final e?) sourceDetail(e.route)]),
+          chosen: _verified(option) != null,
+          onTap: () => _confirm(option),
+        ),
+    ]);
+  }
 }
 
 Future<void> showVerification(BuildContext context, FilmDesk desk) =>

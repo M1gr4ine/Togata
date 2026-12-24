@@ -103,14 +103,6 @@ class MpvApi {
         Int32 Function(Handle, Pointer<Pointer<Utf8>>, Pointer<_Node>),
         int Function(Handle, Pointer<Pointer<Utf8>>, Pointer<_Node>)
       >('mpv_command_ret');
-  late final _commandAsync = _dll
-      .lookupFunction<
-        Int32 Function(Handle, Uint64, Pointer<Pointer<Utf8>>),
-        int Function(Handle, int, Pointer<Pointer<Utf8>>)
-      >('mpv_command_async');
-  late final _abortAsync = _dll.lookupFunction<Void Function(Handle, Uint64), void Function(Handle, int)>(
-    'mpv_abort_async_command',
-  );
   late final _observe = _dll
       .lookupFunction<
         Int32 Function(Handle, Uint64, Pointer<Utf8>, Int32),
@@ -239,12 +231,6 @@ class MpvApi {
       _freeNode(result);
     }
   });
-
-  void commandAsync(int id, List<String> args) => using((a) {
-    _check(_commandAsync(_handle, id, _argv(args, a)), args.first);
-  });
-
-  void abortCommand(int id) => _abortAsync(_handle, id);
 
   void dispose() {
     _wakeup(_handle, nullptr, nullptr);

@@ -6,11 +6,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <DefineConstants>$(DefineConstants);TOGATA_STREAMING</DefineConstants>
+    <LegacyRoot Condition="'$(LegacyRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../..'))</LegacyRoot>
   </PropertyGroup>
   <ItemGroup>
     <!-- Keep the original player, timing events and upstream HTTP server on both sides. -->
-    <Compile Include="../../../src/Togata.Playback/*.cs;../../../src/Togata.Streaming/*.cs" />
-    <Compile Include="../../../src/Togata.Core/VideoQuality.cs;../../../tests/Togata.Seek.Bench/Origins.cs" />
+    <Compile Include="$(LegacyRoot)/src/Togata.Playback/*.cs;$(LegacyRoot)/src/Togata.Streaming/*.cs" />
+    <Compile Include="$(LegacyRoot)/src/Togata.Core/VideoQuality.cs;$(LegacyRoot)/tests/Togata.Seek.Bench/Origins.cs" />
     <None Include="../../../native/win-x64/libmpv-2.dll" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="CheckLegacySources" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(LegacyRoot)/src/Togata.Playback/MpvPlayer.cs') Or !Exists('$(LegacyRoot)/src/Togata.Playback/ProgressiveCache.cs') Or !Exists('$(LegacyRoot)/src/Togata.Streaming/HlsStream.cs') Or !Exists('$(LegacyRoot)/src/Togata.Core/VideoQuality.cs') Or !Exists('$(LegacyRoot)/tests/Togata.Seek.Bench/Origins.cs')"
+           Text="Missing Togata 2.0 baseline sources under $(LegacyRoot). Set LegacyRoot to an independent 2.0 checkout." />
+  </Target>
 </Project>

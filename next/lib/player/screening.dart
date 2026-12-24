@@ -440,7 +440,7 @@ class Screening extends ChangeNotifier {
       desk.index.observe(updated);
       desk.index.remember(film);
     }
-    _accept(played, external, local: route.local ? url : null, hls: route.hls ? Uri.parse(url) : null);
+    _accept(played, external, hls: route.hls ? Uri.parse(url) : null);
   }
 
   Iterable<Caption> _bundledSubtitles() sync* {
@@ -616,7 +616,7 @@ class Screening extends ChangeNotifier {
     }
   }
 
-  void _accept(PlaybackSnapshot decoded, List<Caption> subtitles, {String? local, Uri? hls}) {
+  void _accept(PlaybackSnapshot decoded, List<Caption> subtitles, {Uri? hls}) {
     state = decoded;
     _stallAt = null;
     ready = true;
@@ -632,8 +632,6 @@ class Screening extends ChangeNotifier {
           .begin(
             state,
             subtitles,
-            local: local,
-            language: film.language,
             hls: hls,
             movie: film.identity,
             route: torrent == null ? source!.url : stableId(torrent!.magnet),

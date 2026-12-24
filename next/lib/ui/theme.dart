@@ -1,6 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../desktop.dart';
+
+part 'popup.dart';
 
 const background = Color(0xff111110);
 const paper = Color(0xfff6f3eb);
@@ -329,35 +333,38 @@ class WindowButtons extends StatelessWidget {
 const sheetWidth = 490.0;
 
 Future<T?> sideSheet<T>(BuildContext context, WidgetBuilder builder, {bool dismissible = true}) {
+  // A route picker opened inside a playback menu stays at that button.
+  final parent = _PopupScope.of(context);
+  if (parent != null && parent.anchor != null) {
+    return anchoredPanel<T>(context, builder, anchor: parent.anchor!, controlBar: parent.controlBar);
+  }
   FocusManager.instance.primaryFocus?.unfocus();
   return showGeneralDialog<T>(
     context: context,
     barrierLabel: '关闭侧栏',
     barrierDismissible: dismissible,
     barrierColor: Colors.black.withValues(alpha: .63),
-    transitionDuration: const Duration(milliseconds: 180),
+    transitionDuration: const Duration(milliseconds: 220),
+    transitionBuilder: (ctx, animation, secondary, child) => child,
     pageBuilder: (ctx, animation, secondary) => Align(
       alignment: Alignment.centerRight,
-      child: SizedBox(
-        width: sheetWidth,
-        height: double.infinity,
-        child: Material(
-          color: ctx.panel,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              border: Border(left: BorderSide(color: ctx.line)),
+      child: _panelMotion(
+        animation,
+        _PanelType.side,
+        SizedBox(
+          width: sheetWidth,
+          height: double.infinity,
+          child: Material(
+            color: ctx.panel,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border(left: BorderSide(color: ctx.line)),
+              ),
+              child: Builder(builder: builder),
             ),
-            child: builder(ctx),
           ),
         ),
       ),
-    ),
-    transitionBuilder: (ctx, animation, secondary, child) => SlideTransition(
-      position: Tween(
-        begin: const Offset(.15, 0),
-        end: Offset.zero,
-      ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
-      child: FadeTransition(opacity: animation, child: child),
     ),
   );
 }
@@ -380,49 +387,64 @@ class Panel extends StatelessWidget {
     footer: footer,
     onBack: onBack,
     header: header,
-    body: ListView(padding: const EdgeInsets.fromLTRB(30, 0, 30, 24), children: items),
+    body: Builder(
+      builder: (context) {
+        final popup = _PopupScope.of(context);
+        final menu = popup?.anchor != null;
+        return ListView(
+          shrinkWrap: popup != null,
+          padding: menu ? const EdgeInsets.fromLTRB(12, 0, 12, 10) : const EdgeInsets.fromLTRB(30, 0, 30, 24),
+          children: items,
+        );
+      },
+    ),
   );
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(27, 14, 18, 13),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(title, style: headline(24), overflow: TextOverflow.ellipsis),
-            ),
-            IconButton(
-              onPressed: onBack ?? () => Navigator.pop(context),
-              tooltip: '关闭 · Esc',
-              icon: const Icon(Icons.close_rounded, size: 20),
-            ),
-          ],
+  Widget build(BuildContext context) {
+    final popup = _PopupScope.of(context);
+    final menu = popup?.anchor != null;
+    return Column(
+      mainAxisSize: popup == null ? MainAxisSize.max : MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: menu ? const EdgeInsets.fromLTRB(17, 4, 6, 4) : const EdgeInsets.fromLTRB(27, 14, 18, 13),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(title, style: headline(menu ? 19 : 24), overflow: TextOverflow.ellipsis),
+              ),
+              IconButton(
+                onPressed: onBack ?? () => Navigator.pop(context),
+                tooltip: '关闭 · Esc',
+                icon: const Icon(Icons.close_rounded, size: 20),
+              ),
+            ],
+          ),
         ),
-      ),
-      ?header,
-      Expanded(child: body),
-      if (footer != null) Padding(padding: const EdgeInsets.fromLTRB(30, 12, 30, 22), child: footer!),
-    ],
-  );
+        ?header,
+        if (popup != null) Flexible(child: body) else Expanded(child: body),
+        if (footer != null) Padding(padding: const EdgeInsets.fromLTRB(30, 12, 30, 22), child: footer!),
+      ],
+    );
+  }
 }
 
 Future<bool> confirm(BuildContext context, String title, String description, String action) async =>
-    await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ctx.panel,
-        title: Text(title, style: headline(22)),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 390),
-          child: Text(description, style: const TextStyle(height: 1.7)),
+    await centeredPanel<bool>(
+      context,
+      (ctx) => Panel.list(
+        title,
+        [Text(description, style: const TextStyle(height: 1.7))],
+        footer: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            const SizedBox(width: 8),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action)),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action)),
-        ],
       ),
     ) ??
     false;

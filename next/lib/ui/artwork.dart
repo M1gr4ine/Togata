@@ -209,7 +209,7 @@ class Grades extends StatelessWidget {
     spacing: 3,
     runSpacing: 3,
     children: [
-      for (final tier in tiers.take(5))
+      for (final tier in bt && tiers.contains(selected) ? [selected] : tiers.take(bt ? 1 : 5))
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
           decoration: BoxDecoration(
@@ -217,7 +217,7 @@ class Grades extends StatelessWidget {
             borderRadius: BorderRadius.circular(4),
           ),
           child: Text(
-            qualityName(tier),
+            bt ? '标称 ${qualityName(tier)}' : qualityName(tier),
             style: TextStyle(
               fontFamily: 'Segoe UI',
               fontSize: 12,
@@ -225,17 +225,6 @@ class Grades extends StatelessWidget {
               fontWeight: FontWeight.w600,
               color: tier == selected ? background : Colors.white,
             ),
-          ),
-        ),
-      if (bt)
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            color: Color(0xb8171717),
-            borderRadius: BorderRadius.all(Radius.circular(4)),
-          ),
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-            child: Text('标称', style: TextStyle(fontSize: 11, color: Colors.white)),
           ),
         ),
     ],

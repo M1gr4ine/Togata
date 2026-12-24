@@ -134,13 +134,13 @@ void main() {
       request: _fixture(bytes, advertisedDigest: 'sha256:${'0' * 64}'),
     );
     await expectLater(disagreement.check(), throwsFormatException);
-    final stableOverDev = WindowsUpdate(paths, request: _fixture(bytes, version: '3.0.0'));
-    expect(await stableOverDev.check(), '3.0.0');
-    final sameStable = WindowsUpdate(
+    final stableOverDev = WindowsUpdate(
       paths,
-      currentVersion: '3.0.0',
+      currentVersion: '3.0.0-dev.1',
       request: _fixture(bytes, version: '3.0.0'),
     );
+    expect(await stableOverDev.check(), '3.0.0');
+    final sameStable = WindowsUpdate(paths, request: _fixture(bytes, version: '3.0.0'));
     expect(await sameStable.check(), isNull);
   });
 

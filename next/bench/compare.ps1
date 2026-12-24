@@ -1,10 +1,13 @@
 # Build the two Release packages first (see ../README.md). Run from PowerShell 7.
+# For a separate 2.0 checkout, pass -LegacyRoot <path>. It must contain the 2.0
+# source, outputs/Togata-Baseline and artifacts/solution benchmark builds.
 [CmdletBinding()]
 param(
     [ValidateSet('Build', 'Catalog', 'Control', 'Seek', 'Stall', 'Window')]
     [string[]]$Stage = @('Build','Catalog','Control','Seek','Stall','Window'),
     [ValidateRange(2,40)][int]$Rounds = 12,
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]+$')][string]$Run = (Get-Date -Format 'yyyyMMdd-HHmmss'),
+    [string]$LegacyRoot,
     [switch]$Offline,
     [switch]$Generate
 )
@@ -13,8 +16,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($Rounds % 2) { throw 'Use an even round count for AB/BA.' }
 $repo = (Resolve-Path "$PSScriptRoot/../..").Path
+if (!$LegacyRoot) { $LegacyRoot = $repo }
+$LegacyRoot = (Resolve-Path -LiteralPath $LegacyRoot).Path
 $app = Join-Path $repo 'outputs/Togata-Next'
-$old = Join-Path $repo 'outputs/Togata-Baseline'
+$old = Join-Path $LegacyRoot 'outputs/Togata-Baseline'
 $out = Join-Path $repo "outputs/Togata-AB/$Run"
 $work = Join-Path $repo '_work/win3/seek-samples'
 $clips = Join-Path $work 'artifacts/seek/samples'
@@ -22,7 +27,7 @@ $binaries = Join-Path $repo 'artifacts/win3-runner'
 $control = Join-Path $repo 'artifacts/win3-control/bin/Control/release/Control.dll'
 $stream = Join-Path $repo 'artifacts/win3-measure'
 $fixture = Join-Path $stream 'x86_64-pc-windows-msvc/release/togata-stream.exe'
-$original = Join-Path $repo 'artifacts/solution/bin'
+$original = Join-Path $LegacyRoot 'artifacts/solution/bin'
 $catalog = Join-Path $original 'Togata.Catalog.Bench/release/Togata.Catalog.Bench.dll'
 $seek = Join-Path $original 'Togata.Seek.Bench/release/Togata.Seek.Bench.dll'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -57,7 +62,7 @@ try {
     if ($Generate) { & "$PSScriptRoot/fixtures.ps1" -OutputRoot $work }
     if ('Build' -in $Stage) {
         $flags = @('build', 'next/bench/baseline/Control.csproj', '-c','Release',
-                   '--artifacts-path','artifacts/win3-control')
+                   '--artifacts-path','artifacts/win3-control',"-p:LegacyRoot=$LegacyRoot")
         if ($Offline) {
             $env:CARGO_NET_OFFLINE = 'true'
             $flags += @('--source',$env:NUGET_PACKAGES,'-p:NuGetAudit=false')

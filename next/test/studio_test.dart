@@ -19,6 +19,17 @@ class _Window extends Fake implements Desktop {
   bool get maximized => false;
 }
 
+// Widget tests pump a simulated clock. Record the persisted theme choice
+// here rather than waiting on the profile writer's real filesystem isolate.
+class _StudioProfile extends Profile {
+  _StudioProfile(super.paths);
+  final savedThemes = <bool>[];
+  @override
+  Future<void> save() async {
+    savedThemes.add(light);
+  }
+}
+
 Rect _marker(WidgetTester tester, Axis axis, {bool? outlined}) {
   final track = find.byKey(ValueKey(axis));
   late Rect rect;
@@ -66,7 +77,7 @@ Future<void> _switchTabs(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
   final ordinary = _marker(tester, Axis.horizontal, outlined: true);
-  final grid = find.byType(GridView);
+  final grid = find.byType(CustomScrollView);
   final rest = tester.getTopLeft(grid).dx;
   await tester.tap(find.text('BT 片库'));
   await tester.pump();
@@ -88,6 +99,101 @@ Future<void> _switchTabs(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 295));
   expect(_marker(tester, Axis.horizontal, outlined: true), ordinary);
   expect(tester.getTopLeft(grid).dx, rest);
+}
+
+Future<void> _checkPages(WidgetTester tester, StudioState studio) async {
+  Future<void> settle() async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 330));
+  }
+
+  Future<void> tap(Finder target) async {
+    await tester.tap(target.hitTestable().first);
+    await settle();
+  }
+
+  final pages = (studio.movies.length / 36).ceil();
+  final prev = find.byTooltip('上一页');
+  final next = find.byTooltip('下一页');
+  final jump = find.byTooltip('跳转页码');
+  final number = find.descendant(of: find.byType(Panel), matching: find.byType(TextField));
+  final clear = find.widgetWithText(TextButton, '清除筛选');
+  int shown() => tester.widget<SliverGrid>(find.byType(SliverGrid)).delegate.estimatedChildCount!;
+  String firstId() => tester.widget<Poster>(find.byType(Poster).first).movie.id;
+  expect(find.text('1   /   $pages').hitTestable(), findsOneWidget);
+  expect(shown(), 36);
+  expect(tester.widget<TextButton>(clear).onPressed, isNull);
+  expect(
+    tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.chevron_left_rounded).first).onPressed,
+    isNull,
+  );
+  expect(find.text('全部类型'), findsOneWidget);
+  expect(find.text('不限地区'), findsOneWidget);
+  expect(find.textContaining('跳页'), findsNothing);
+  expect(
+    tester.getCenter(next.hitTestable().first).dy,
+    lessThan(tester.getTopLeft(find.byType(Poster).first).dy),
+  );
+  await tap(next);
+  expect(firstId(), studio.movies[36].id);
+  expect(studio.scroll.offset, 0);
+  final width = tester.view.physicalSize;
+  tester.view.physicalSize = const Size(800, 530);
+  await settle();
+  expect(find.text('2   /   $pages').hitTestable(), findsOneWidget);
+  expect(firstId(), studio.movies[36].id);
+  await tap(find.byTooltip('类型'));
+  await tap(find.text('全部类型').last);
+  expect(studio.normal.page, 2);
+  expect(studio.expanded, isEmpty);
+
+  studio.scroll.jumpTo(studio.scroll.position.maxScrollExtent);
+  await settle();
+  expect(tester.getCenter(next.hitTestable().first).dx, closeTo(400 + 35 + 60, 36));
+  await tap(next);
+  expect(studio.normal.page, 3);
+  expect(studio.scroll.offset, 0);
+  expect(firstId(), studio.movies[72].id);
+  await tap(jump);
+  expect(find.text('跳到哪一页？'), findsOneWidget);
+  expect(find.text('页码'), findsNothing);
+  expect(tester.getCenter(find.byType(Panel)), const Offset(400, 265));
+  expect(tester.getSize(find.byType(Panel)), const Size(490, 290));
+  final input = tester.widget<TextField>(number).controller!;
+  expect(input.selection.textInside(input.text), '3');
+  await tester.enterText(number, '0');
+  await tap(find.text('跳转'));
+  expect(find.text('请输入 1 到 $pages 之间的页码。'), findsOneWidget);
+  await tester.enterText(number, '4');
+  await tester.testTextInput.receiveAction(TextInputAction.done);
+  await settle();
+  await settle();
+  expect(firstId(), studio.movies[108].id);
+  await tap(jump);
+  await tap(find.text('最后一页'));
+  await settle();
+  expect(studio.normal.page, pages);
+  expect(shown(), studio.movies.length - 36 * (pages - 1));
+  expect(
+    tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.chevron_right_rounded).first).onPressed,
+    isNull,
+  );
+  await tap(prev);
+  expect(studio.normal.page, pages - 1);
+  await tap(jump);
+  await tap(find.text('第一页'));
+  await settle();
+  expect(firstId(), studio.movies.first.id);
+  await tap(next);
+  await tap(find.byTooltip('类型'));
+  await tap(find.text('喜剧'));
+  expect(studio.normal.page, 1);
+  expect(studio.normal.genre, '喜剧');
+  expect(tester.widget<TextButton>(clear).onPressed, isNotNull);
+  await tap(clear);
+  expect(studio.normal.genre, '全部类型');
+  tester.view.physicalSize = width;
+  await settle();
 }
 
 Future<void> _hoverPoster(WidgetTester tester) async {
@@ -121,7 +227,7 @@ void main() {
     final sandbox = Directory(p.absolute('..', '_work', 'win3'))..createSync(recursive: true);
     final testRoot = sandbox.createTempSync('studio-');
     final data = Paths(p.normalize(p.absolute('..')), testRoot.path, offlineCovers: true);
-    final profile = Profile(data)
+    final profile = _StudioProfile(data)
       ..selectedSites = {}
       ..online = false
       ..useArchive = false
@@ -136,15 +242,69 @@ void main() {
         await desk.torrents();
       });
       await tester.pumpWidget(
-        MaterialApp(
-          theme: magazineTheme(false),
-          home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+        ValueListenableBuilder<bool>(
+          valueListenable: theme,
+          builder: (context, light, child) => MaterialApp(
+            theme: magazineTheme(light),
+            themeAnimationDuration: const Duration(milliseconds: 160),
+            home: child,
+          ),
+          child: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
         ),
       );
       await step();
       final studio = key.currentState!;
       expect(studio.mode, PageMode.home);
       expect(studio.focus, isNotEmpty);
+      final appearance = find.byTooltip('切换外观 · Ctrl+1 / Ctrl+2');
+      expect(theme.value, isFalse);
+      expect(profile.light, isFalse);
+      await tester.tap(appearance);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      final middle = Theme.of(tester.element(find.byType(Studio))).scaffoldBackgroundColor;
+      expect(middle, isNot(magazineTheme(false).scaffoldBackgroundColor));
+      expect(middle, isNot(magazineTheme(true).scaffoldBackgroundColor));
+      await step();
+      expect(theme.value, isTrue);
+      expect(profile.light, isTrue);
+      expect(Theme.of(tester.element(find.byType(Studio))).brightness, Brightness.light);
+      expect(find.byType(Panel), findsNothing);
+      expect(find.text('电影刊物 · 浅色'), findsNothing);
+      await tester.tap(appearance);
+      await tester.pump();
+      await step();
+      expect(theme.value, isFalse);
+      expect(profile.light, isFalse);
+      expect(Theme.of(tester.element(find.byType(Studio))).brightness, Brightness.dark);
+      expect(find.byType(Panel), findsNothing);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await step();
+      expect(theme.value, isTrue);
+      expect(profile.light, isTrue);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await step();
+      expect(theme.value, isFalse);
+      expect(profile.light, isFalse);
+      expect(find.byType(Panel), findsNothing);
+      expect(profile.savedThemes, [true, false, true, false]);
+      for (final entry in {'随机放映 · Ctrl+R': '随机放映'}.entries) {
+        await tester.tap(find.byTooltip(entry.key));
+        await tester.pump();
+        await step();
+        expect(find.text(entry.value), findsOneWidget);
+        final rect = tester.getRect(find.byType(Panel));
+        expect(rect.center, const Offset(659, 413));
+        expect(rect.width, sheetWidth);
+        expect(rect.height, lessThan(440));
+        await tester.tap(find.byTooltip('关闭 · Esc'));
+        await tester.pump();
+        await step();
+      }
       expect(studio.focus.every((f) => f.durationSeconds >= 900 || f.durationSeconds <= 0), isTrue);
       expect(studio.shelves.first.name, '外网 · 电影与纪录片');
       final first = studio.focus[studio.heroIndex];
@@ -156,6 +316,7 @@ void main() {
       await _hoverPoster(tester);
       final offlineCount = studio.movies.length;
       expect(offlineCount, greaterThan(200));
+      await _checkPages(tester, studio);
       final field = find.byType(TextField);
       profile.online = true;
       profile.selectedSites = desk.catalog.recommended;
@@ -176,6 +337,7 @@ void main() {
       expect(studio.mode, PageMode.bt);
       expect(studio.titles.length, 32647);
       expect(studio.search.text, isEmpty);
+      expect(find.text('查找版本'), findsNothing);
       expect(identical(studio.titles, desk.bt!.titles), isTrue);
       await tester.tap(
         find.byType(Poster).first,
@@ -197,6 +359,7 @@ void main() {
       expect(find.text('影片详情'), findsNothing);
       await tester.enterText(field, '沙丘');
       await step();
+      expect(find.text('查找版本'), findsOneWidget);
       expect(studio.titles.length, 3);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       expect(studio.searchIndex, 0);
@@ -240,19 +403,20 @@ void main() {
       await swap();
       expect(studio.mode, PageMode.bt);
       expect(studio.scroll.offset, closeTo(position, 1));
-      await tester.tap(find.textContaining('跳页'));
+      expect(find.byTooltip('下一页'), findsNothing);
+      await tester.tap(find.byTooltip('跳转页码'));
       await step();
       await step();
-      final number = find.descendant(of: find.byType(AlertDialog), matching: field);
+      final number = find.descendant(of: find.byType(Panel), matching: field);
       await tester.enterText(number, '0');
       await tester.tap(find.text('跳转'));
       await step();
-      expect(find.textContaining('页码范围'), findsOneWidget);
+      expect(find.textContaining('之间的页码'), findsOneWidget);
       await tester.enterText(number, '577');
       await tester.tap(find.text('跳转'));
       await step();
       await step();
-      expect(find.textContaining('577 / '), findsOneWidget);
+      expect(studio.scroll.offset, closeTo(576 * studio.grid.stride * 5, 1));
       for (final film in desk.catalog.featured.take(12)) {
         profile.record(film, 35, 5400);
       }

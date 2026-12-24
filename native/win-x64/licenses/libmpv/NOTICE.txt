@@ -22,6 +22,6 @@ See FFmpeg-COPYING.LGPLv3.txt, FFmpeg-COPYING.GPLv3.txt, FFmpeg-LICENSE.md.txt.
 https://github.com/FFmpeg/FFmpeg/tree/bd505dec2
 
 Additional third-party components are included in the upstream library.
-This is a local development build. Before public distribution, verify the
-licenses of all linked libraries and make the corresponding sources and
-build scripts available as required. These URLs alone are not a source offer.
+Togata 3.0.0 ships snapshots of the mpv and FFmpeg sources and the upstream
+build scripts listed above in the accompanying Togata-Player-Sources.zip.
+See the build scripts for the additional dependencies and build options.

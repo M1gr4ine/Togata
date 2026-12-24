@@ -1,5 +1,6 @@
 part of 'studio.dart';
 
+const _sheetSize = 36;
 const _genres = [
   '全部类型',
   '剧情',
@@ -159,6 +160,10 @@ extension _Library on StudioState {
           normal.scope = _defaultChannel;
         }
         movies = _ordinary(normal);
+        if (normal.scope != '在线') {
+          normal.pages = normal.scope == '本机' ? 1 : math.max(1, (movies.length / _sheetSize).ceil());
+          normal.page = normal.page.clamp(1, normal.pages);
+        }
       case PageMode.bt:
         titles = desk.bt?.browse(torrents!.bt) ?? [];
       case PageMode.saved:
@@ -355,7 +360,7 @@ extension _Library on StudioState {
             if (stamp != _revision) return;
             if (page.issue != null) failed.add('${page.provider}：${page.issue}');
             change(() {
-              normal.pages = math.max(normal.pages, page.pages);
+              normal.pages = math.max(normal.pages, page.pages.clamp(1, 100000));
               online = mergeFilms([...online, ...page.films]);
               _refresh();
             });
@@ -462,6 +467,7 @@ extension _Library on StudioState {
       expanded = '';
       switch (label) {
         case '范围':
+          if (!inBt) f.reset(false);
           f.scope = pick;
         case '类型':
           f.genre = pick;
@@ -532,6 +538,9 @@ extension _Library on StudioState {
       '排序': (_order[f.sort]!, _order.values.toList()),
     };
     final showing = entries[expanded];
+    final active = entries.entries.any(
+      (entry) => (inBt || entry.key != '范围') && entry.value.$1 != entry.value.$2.first,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -540,19 +549,45 @@ extension _Library on StudioState {
           runSpacing: 6,
           children: [
             for (final entry in entries.entries)
-              Pill(
-                entry.value.$1 == entry.value.$2.first && entry.key != '范围' ? entry.key : entry.value.$1,
-                expanded == entry.key || entry.value.$1 != entry.value.$2.first,
-                () => change(() => expanded = expanded == entry.key ? '' : entry.key),
-                trailing: AnimatedRotation(
-                  turns: expanded == entry.key ? .5 : 0,
-                  duration: const Duration(milliseconds: 210),
-                  curve: Curves.easeOutCubic,
-                  child: const Icon(Icons.expand_more, size: 15),
+              Tooltip(
+                message: entry.key,
+                child: TextButton(
+                  onPressed: () => change(() => expanded = expanded == entry.key ? '' : entry.key),
+                  style: TextButton.styleFrom(
+                    backgroundColor: Colors.transparent,
+                    foregroundColor: expanded == entry.key || entry.value.$1 != entry.value.$2.first
+                        ? context.accent
+                        : context.ink,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(entry.key, style: TextStyle(color: context.muted, fontSize: 12)),
+                      const SizedBox(width: 8),
+                      Text(
+                        entry.value.$1,
+                        style: TextStyle(
+                          fontWeight: expanded == entry.key || entry.value.$1 != entry.value.$2.first
+                              ? FontWeight.w600
+                              : FontWeight.normal,
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      AnimatedRotation(
+                        turns: expanded == entry.key ? .5 : 0,
+                        duration: const Duration(milliseconds: 210),
+                        curve: Curves.easeOutCubic,
+                        child: const Icon(Icons.expand_more, size: 15),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             TextButton(
-              onPressed: () => _filter('清除', ''),
+              onPressed: active ? () => _filter('清除', '') : null,
               style: TextButton.styleFrom(
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 minimumSize: const Size(62, 32),
@@ -581,7 +616,34 @@ extension _Library on StudioState {
                 runSpacing: 6,
                 children: [
                   for (final pick in showing.$2)
-                    Pill(pick, pick == showing.$1, () => _filter(expanded, pick)),
+                    TextButton(
+                      onPressed: () {
+                        if (pick == showing.$1) {
+                          change(() => expanded = '');
+                        } else {
+                          _filter(expanded, pick);
+                        }
+                      },
+                      style: TextButton.styleFrom(
+                        backgroundColor: Colors.transparent,
+                        foregroundColor: pick == showing.$1 ? context.accent : context.muted,
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        textStyle: TextStyle(
+                          fontFamily: bodyFont,
+                          fontSize: 13,
+                          fontWeight: pick == showing.$1 ? FontWeight.w600 : FontWeight.normal,
+                        ),
+                      ),
+                      child: Text(pick),
+                    ),
+                  if (!inBt && expanded == '画质')
+                    TextButton.icon(
+                      onPressed: _quality,
+                      icon: const Icon(Icons.hd_outlined, size: 18),
+                      label: const Text('画质设置'),
+                    ),
                 ],
               ),
             ),
@@ -595,7 +657,11 @@ extension _Library on StudioState {
     final label = mode == PageMode.history && last != null
         ? sentence([last.finished ? '已看完' : '看到 ${clockText(last.position)}', briefDate(last.updated)])
         : title != null
-        ? sentence(['${title.year}', title.providers.join(' / ')])
+        ? [
+            '${title.year}',
+            if (title.minutes > 0) '${title.minutes} 分钟',
+            title.providers.join(' / '),
+          ].join(' · ')
         : '';
     return Poster(
       desk,
@@ -684,8 +750,10 @@ extension _Library on StudioState {
                 icon: const Icon(Icons.delete_outline_rounded),
               ),
             ],
-            const SizedBox(width: 14),
-            Text('$count ${frames ? '张' : '部'}', style: TextStyle(color: context.muted, fontSize: 13)),
+            if (!browsing) ...[
+              const SizedBox(width: 14),
+              Text('$count ${frames ? '张' : '部'}', style: TextStyle(color: context.muted, fontSize: 13)),
+            ],
             const Spacer(),
             if (thinking)
               const Padding(
@@ -719,14 +787,10 @@ extension _Library on StudioState {
             if (browsing)
               TextButton(
                 onPressed: () => showVerification(context, desk).then((_) => change(_refresh)),
+                style: TextButton.styleFrom(foregroundColor: context.muted),
                 child: const Text('核验 BT 片源'),
               ),
-            if (inBt)
-              TextButton(
-                onPressed: () => _versions(null, query: search.text),
-                child: const Text('查找版本'),
-              ),
-            if (!inBt && !frames)
+            if (!browsing && !frames)
               TextButton.icon(
                 onPressed: _quality,
                 icon: const Icon(Icons.hd_outlined, size: 18),
@@ -745,7 +809,7 @@ extension _Library on StudioState {
               style: TextStyle(color: problem.isEmpty ? context.muted : context.accent, fontSize: 12),
             ),
           ),
-        const SizedBox(height: 18),
+        SizedBox(height: browsing ? 10 : 18),
       ],
     );
   }
@@ -796,194 +860,300 @@ extension _Library on StudioState {
     );
   }
 
+  void _turnPage(int page) {
+    if (mode != PageMode.library || page == normal.page || page < 1 || page > normal.pages) return;
+    _pageDirection = (page - normal.page).sign;
+    if (!MediaQuery.disableAnimationsOf(context)) _pageClock.forward(from: 0);
+    change(() => normal.page = page);
+    if (normal.scope == '在线') _feed();
+    _position(0);
+  }
+
+  Widget _libraryPager() => _Pages(
+    normal.page,
+    normal.pages,
+    _turnPage,
+    busy: thinking,
+    mixed: normal.scope == '在线' && normal.genre == _genres.first,
+  );
+
+  Widget _summary(int count) {
+    final live = normal.scope == '在线';
+    final label = live
+        ? online.length == count
+              ? '本页 $count 部'
+              : '本页 ${online.length} 部中有 $count 部符合筛选'
+        : normal.scope == '典藏'
+        ? '随附及已核验电影    $count 部'
+        : '$count 部电影';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(1, 3, 16, 16),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(label, style: TextStyle(color: context.muted, fontSize: 13)),
+          ),
+          if (normal.scope != '本机') _libraryPager(),
+        ],
+      ),
+    );
+  }
+
+  // These lists scroll continuously. Keep quick navigation out of the poster wall.
+  Widget _continuousNavigation(int count, int columns, double stride) {
+    final pages = (count / (columns * 5)).ceil();
+    final step = stride * 5;
+    int current() {
+      final position = scroll.positions.lastOrNull;
+      if (position == null || !position.hasContentDimensions) return 1;
+      if (position.maxScrollExtent > 0 && position.extentAfter < .5) return pages;
+      return ((position.pixels + .5) ~/ step + 1).clamp(1, pages);
+    }
+
+    void jump(int page) {
+      if (!scroll.hasClients || page == current()) return;
+      scroll.jumpTo(math.min((page - 1) * step, scroll.position.maxScrollExtent));
+    }
+
+    if (!inBt) {
+      if (pages < 2) return const SizedBox.shrink();
+      return AnimatedBuilder(animation: scroll, builder: (ctx, child) => _Pages(current(), pages, jump));
+    }
+    final label = Text('$count 部电影', style: TextStyle(color: context.muted, fontSize: 13));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(1, 3, 16, 16),
+      child: SizedBox(
+        height: 32,
+        child: Row(
+          children: [
+            if (pages > 1)
+              Tooltip(
+                message: '跳转页码',
+                child: TextButton(
+                  onPressed: () => _showPagePicker(context, current(), pages, jump),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                  child: label,
+                ),
+              )
+            else
+              label,
+            const Spacer(),
+            if (torrents!.query.isNotEmpty)
+              TextButton(
+                onPressed: () => _versions(null, query: search.text),
+                child: const Text('查找版本'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _grid() {
     final count = frames
         ? prefs.frames.length
         : inBt
         ? titles.length
         : movies.length;
+    final library = mode == PageMode.library;
+    final paged = library && normal.scope != '在线' && normal.scope != '本机';
+    final start = paged ? (normal.page - 1) * _sheetSize : 0;
+    final shown = paged ? math.min(_sheetSize, count - start) : count;
     final wide =
         inHistory ||
-        mode == PageMode.library &&
-            (normal.scope == '本机' || normal.scope == '典藏' && normal.category == '华语经典');
+        library &&
+            (normal.scope == '本机' ||
+                normal.scope == '典藏' && const {'华语经典', '长片'}.contains(normal.category)) ||
+        !inBt &&
+            !frames &&
+            shown > 0 &&
+            movies.skip(start).take(shown).every((movie) => movie.origin == 'Classics');
     return Padding(
       padding: const EdgeInsets.fromLTRB(31, 9, 24, 12),
-      child: Column(
-        children: [
-          _follow(_header(count), vertical: 10),
-          Expanded(
-            child: count == 0
-                ? _follow(_empty(), vertical: 16, horizontal: 22)
-                : LayoutBuilder(
-                    builder: (ctx, box) {
-                      final columns = (box.maxWidth / (wide ? 270 : 172)).round().clamp(2, 12);
-                      final width = (box.maxWidth - 16 - (columns - 1) * 16) / columns;
-                      final height = width * (wide ? 9 / 16 : 1.45) + 54;
-                      final stride = height + 23;
-                      grid = (columns: columns, stride: stride);
-                      final live = mode == PageMode.library && normal.scope == '在线';
-                      final pageSize = columns * 5;
-                      final pages = live ? normal.pages : (count / pageSize).ceil();
-                      final cards = GridView.builder(
-                        key: PageStorageKey(mode),
-                        controller: scroll,
-                        padding: const EdgeInsets.fromLTRB(0, 2, 16, 30),
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(350),
-                        itemCount: count,
-                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: columns,
-                          mainAxisSpacing: 23,
-                          crossAxisSpacing: 16,
-                          mainAxisExtent: height,
-                        ),
-                        itemBuilder: (ctx, index) {
-                          if (frames) return _frameCard(prefs.frames[index]);
-                          final title = inBt ? titles[index] : null;
-                          final card = _poster(title?.film ?? movies[index], title: title, wide: wide);
-                          if (index != searchIndex) return card;
-                          return DecoratedBox(
-                            decoration: BoxDecoration(border: Border.all(color: context.accent, width: 2)),
-                            child: card,
-                          );
-                        },
-                      );
-                      return Column(
-                        children: [
-                          Expanded(
-                            child: Scrollbar(
-                              controller: scroll,
-                              child: ScrollConfiguration(
-                                behavior: ScrollConfiguration.of(ctx).copyWith(scrollbars: false),
-                                child: ClipRect(child: _follow(cards, vertical: 16, horizontal: 22)),
-                              ),
-                            ),
-                          ),
-                          if (pages > 1)
-                            AnimatedBuilder(
-                              animation: scroll,
-                              builder: (ctx, child) {
-                                final position = scroll.positions.lastOrNull;
-                                final atEnd =
-                                    position != null &&
-                                    position.hasContentDimensions &&
-                                    position.maxScrollExtent > 0 &&
-                                    position.extentAfter < .5;
-                                final row = ((position?.pixels ?? 0) + .5) ~/ stride;
-                                final page = live
-                                    ? normal.page
-                                    : atEnd
-                                    ? pages
-                                    : (row ~/ 5 + 1).clamp(1, pages);
-                                void jump(int index) {
-                                  if (live) {
-                                    normal.page = index;
-                                    _feed();
-                                    _position(0);
-                                  } else {
-                                    scroll.jumpTo(
-                                      math.min((index - 1) * stride * 5, scroll.position.maxScrollExtent),
-                                    );
-                                  }
-                                }
-
-                                return _Pages(page, pages, jump);
-                              },
-                            ),
-                        ],
+      child: LayoutBuilder(
+        builder: (ctx, box) {
+          final columns = wide ? (box.maxWidth ~/ 288).clamp(2, 6) : (box.maxWidth ~/ 190).clamp(4, 10);
+          final width = (box.maxWidth - 16 - (columns - 1) * 16) / columns;
+          final height = width * (wide ? 9 / 16 : 1.4) + 54;
+          final stride = height + 23;
+          grid = (columns: columns, stride: stride);
+          final cards = CustomScrollView(
+            key: PageStorageKey(mode),
+            controller: scroll,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(350),
+            slivers: [
+              if (library) SliverToBoxAdapter(child: _summary(count)),
+              if (shown == 0)
+                SliverFillRemaining(hasScrollBody: false, child: _empty())
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(0, 2, 16, 24),
+                  sliver: SliverGrid.builder(
+                    itemCount: shown,
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      mainAxisSpacing: 23,
+                      crossAxisSpacing: 16,
+                      mainAxisExtent: height,
+                    ),
+                    itemBuilder: (ctx, index) {
+                      if (frames) return _frameCard(prefs.frames[index]);
+                      final title = inBt ? titles[index] : null;
+                      final card = _poster(title?.film ?? movies[start + index], title: title, wide: wide);
+                      if (index != searchIndex) return card;
+                      return DecoratedBox(
+                        decoration: BoxDecoration(border: Border.all(color: context.accent, width: 2)),
+                        child: card,
                       );
                     },
                   ),
-          ),
-        ],
+                ),
+              if (library && normal.scope != '本机' && shown >= 12)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 6, 16, 36),
+                    child: Center(child: _libraryPager()),
+                  ),
+                ),
+            ],
+          );
+          return Column(
+            children: [
+              _follow(_header(count), vertical: 10),
+              if (inBt) _follow(_continuousNavigation(count, columns, stride), horizontal: 22, vertical: 16),
+              Expanded(
+                child: Scrollbar(
+                  controller: scroll,
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(ctx).copyWith(scrollbars: false),
+                    child: ClipRect(child: _follow(cards, vertical: 16, horizontal: 22, page: library)),
+                  ),
+                ),
+              ),
+              if (!browsing) _continuousNavigation(count, columns, stride),
+            ],
+          );
+        },
       ),
     );
   }
 }
 
 class _Pages extends StatelessWidget {
-  const _Pages(this.page, this.total, this.jump);
+  const _Pages(this.page, this.total, this.jump, {this.busy = false, this.mixed = false});
   final int page, total;
+  final bool busy, mixed;
   final ValueChanged<int> jump;
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      IconButton(
-        onPressed: page > 1 ? () => jump(page - 1) : null,
-        tooltip: '上一页',
-        icon: const Icon(Icons.chevron_left_rounded),
-      ),
-      Flexible(
-        child: LayoutBuilder(
-          builder: (context, bounds) {
-            final radius = bounds.maxWidth < 470 ? 1 : 2;
-            final first = math.max(2, page - radius);
-            final last = math.min(total - 1, page + radius);
-            return FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Pill('1', page == 1, () => jump(1)),
-                  if (first > 2) const SizedBox(width: 24, child: Center(child: Text('…'))),
-                  for (var n = first; n <= last; n++) Pill('$n', n == page, () => jump(n)),
-                  if (last < total - 1) const SizedBox(width: 24, child: Center(child: Text('…'))),
-                  Pill('$total', page == total, () => jump(total)),
-                ],
-              ),
-            );
-          },
-        ),
-      ),
-      IconButton(
-        onPressed: page < total ? () => jump(page + 1) : null,
-        tooltip: '下一页',
-        icon: const Icon(Icons.chevron_right_rounded),
-      ),
-      TextButton(
-        onPressed: () async {
-          final selected = await showDialog<int>(
-            context: context,
-            builder: (ctx) {
-              String value = '';
-              String? issue;
-              return StatefulBuilder(
-                builder: (context, set) {
-                  void submit() {
-                    final n = int.tryParse(value);
-                    if (n == null || n < 1 || n > total) {
-                      set(() => issue = '页码范围：1 – $total');
-                    } else {
-                      Navigator.pop(ctx, n);
-                    }
-                  }
 
-                  return AlertDialog(
-                    title: Text('跳到第几页？', style: headline(21)),
-                    content: TextField(
-                      autofocus: true,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: InputDecoration(hintText: '1 – $total', errorText: issue),
-                      onChanged: (text) {
-                        value = text;
-                        if (issue != null) set(() => issue = null);
-                      },
-                      onSubmitted: (_) => submit(),
-                    ),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-                      FilledButton(onPressed: submit, child: const Text('跳转')),
-                    ],
-                  );
-                },
-              );
-            },
-          );
-          if (selected != null && context.mounted) jump(selected);
-        },
-        child: Text('$page / $total  跳页'),
+  @override
+  Widget build(BuildContext context) {
+    Widget arrow(IconData icon, String tooltip, VoidCallback? action) => IconButton(
+      onPressed: action,
+      tooltip: tooltip,
+      style: IconButton.styleFrom(
+        minimumSize: const Size.square(32),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-    ],
+      icon: Icon(icon, size: 18),
+    );
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        arrow(Icons.chevron_left_rounded, '上一页', page > 1 ? () => jump(page - 1) : null),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Tooltip(
+            message: '跳转页码',
+            child: TextButton(
+              onPressed: !busy && total > 1
+                  ? () => _showPagePicker(context, page, total, jump, mixed: mixed)
+                  : null,
+              style: TextButton.styleFrom(
+                foregroundColor: context.muted,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(mixed ? '第 $page 页' : '$page   /   $total', semanticsLabel: '跳转页码，当前第 $page 页'),
+            ),
+          ),
+        ),
+        arrow(Icons.chevron_right_rounded, '下一页', !busy && page < total ? () => jump(page + 1) : null),
+      ],
+    );
+  }
+}
+
+Future<void> _showPagePicker(
+  BuildContext context,
+  int page,
+  int total,
+  ValueChanged<int> jump, {
+  bool mixed = false,
+}) async {
+  final selected = await centeredPanel<int>(
+    context,
+    (ctx) => SizedBox(height: 290, child: _PagePicker(page, total, mixed)),
   );
+  if (selected != null && selected != page && context.mounted) jump(selected);
+}
+
+class _PagePicker extends StatefulWidget {
+  const _PagePicker(this.page, this.total, this.mixed);
+  final int page, total;
+  final bool mixed;
+  @override
+  State<_PagePicker> createState() => _PagePickerState();
+}
+
+class _PagePickerState extends State<_PagePicker> {
+  late final input = TextEditingController(text: '${widget.page}')
+    ..selection = TextSelection(baseOffset: 0, extentOffset: '${widget.page}'.length);
+  String? issue;
+
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  void submit() {
+    final n = int.tryParse(input.text);
+    if (n == null || n < 1 || n > widget.total) {
+      setState(() => issue = '请输入 1 到 ${widget.total} 之间的页码。');
+    } else {
+      Navigator.pop(context, n);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Panel.list('跳到哪一页？', [
+    const SizedBox(height: 6),
+    Hint('可输入 1 到 ${widget.total}，当前是第 ${widget.page} 页'),
+    const SizedBox(height: 8),
+    TextField(
+      autofocus: true,
+      controller: input,
+      keyboardType: TextInputType.number,
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(6)],
+      decoration: InputDecoration(errorText: issue),
+      onChanged: (_) {
+        if (issue != null) setState(() => issue = null);
+      },
+      onSubmitted: (_) => submit(),
+    ),
+    const SizedBox(height: 18),
+    Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        FilledButton(onPressed: submit, child: const Text('跳转')),
+        TextButton(onPressed: () => Navigator.pop(context, 1), child: const Text('第一页')),
+        if (!widget.mixed)
+          TextButton(onPressed: () => Navigator.pop(context, widget.total), child: const Text('最后一页')),
+      ],
+    ),
+  ]);
 }

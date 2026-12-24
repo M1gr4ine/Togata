@@ -7,12 +7,11 @@ import 'package:path/path.dart' as p;
 import '../catalog/catalog.dart';
 import '../desk.dart';
 import '../desktop.dart';
-import '../worker.dart';
 import 'engine.dart';
 import 'subtitles.dart';
 import 'translation.dart';
 
-enum CaptionMode { original, text, buffered, live }
+enum CaptionMode { original, text }
 
 int captionRank(MediaTrack track) =>
     _rank(track.language, track.title, hearingImpaired: track.cc, forced: track.forced);
@@ -94,14 +93,9 @@ Iterable<String> _languageNames(String label) => label
     );
 
 // A filename or an untagged track is not consent to send dialogue to an API.
-bool automaticText(String language, String label, {required bool cloud}) {
+bool automaticText(String language, String label) {
   if (_rank(language, label) >= 300 || _nonDialogue.hasMatch('$language $label')) return false;
-  bool supported(String value) => cloud
-      ? _foreignLanguage.hasMatch(value) || _languageLabel.hasMatch(value)
-      : RegExp(
-          r'^(?:en|eng)(?:[-_][a-z0-9]{2,8})*$|^(?:english|英文|英语|英語)$',
-          caseSensitive: false,
-        ).hasMatch(value);
+  bool supported(String value) => _foreignLanguage.hasMatch(value) || _languageLabel.hasMatch(value);
   return supported(language) || _languageNames(label).any(supported);
 }
 
@@ -123,7 +117,9 @@ List<Cue> captionBatch(Iterable<Cue> lines, double at, Set<Cue> known) {
   final result = <Cue>[];
   double? previous;
   for (final line in lines) {
-    if (line.end <= at || line.end <= line.start || line.start > at + 20) continue;
+    if (line.end <= at || line.end <= line.start || line.start > at + 20 || line.text.trim().isEmpty) {
+      continue;
+    }
     if (previous != null && line.start - previous > 6) break;
     previous = line.end;
     if (known.contains(line)) continue;
@@ -134,8 +130,13 @@ List<Cue> captionBatch(Iterable<Cue> lines, double at, Set<Cue> known) {
 }
 
 class CaptionSession {
-  CaptionSession(this.desk, this.window, this.engine, this.notice) {
-    _events = desk.media.events.listen(_speechEvent);
+  CaptionSession(
+    this.desk,
+    this.window,
+    this.engine,
+    this.notice, {
+    CaptionService Function(ApiProfile)? service,
+  }) : _service = service ?? CaptionService.new {
     vault = Vault(desk.paths, window.protect);
   }
 
@@ -143,51 +144,34 @@ class CaptionSession {
   final Desktop window;
   final Engine engine;
   final void Function(String) notice;
+  final CaptionService Function(ApiProfile) _service;
   late final Vault vault;
-  late final StreamSubscription<Message> _events;
   final _clock = Stopwatch()..start();
   final _translated = <Cue, String>{};
   final _services = <CaptionService>{};
-  final _jobs = <WorkerCall>{};
   PlaybackSnapshot _state = const PlaybackSnapshot();
   CaptionMode mode = CaptionMode.original;
-  String status = '', _language = '', _display = '';
-  String? _local;
-  bool _busy = false, _fallingBack = false, _configuring = false;
+  String status = '', _display = '';
+  bool _busy = false, _configuring = false;
   bool? _manualApi;
   String _movie = '', _route = '';
   double _offset = 0;
   int _duration = 0;
   final _imported = <String, Caption>{};
   ({CaptionMode mode, MediaTrack? track, String route})? _selection;
-  bool _resetting = false, _retryBuffered = false;
-  bool _dumping = false;
-  WorkerCall? _listening;
-  Future<void>? _stoppingLive;
-  int _epoch = 0, _choice = 0, _next = 0, _misses = 0, _liveId = 0, _sequence = 0, _timeouts = 0;
+  bool _resetting = false;
+  int _epoch = 0, _choice = 0, _next = 0;
   final pending = <Caption>[];
   Uri? _hls;
   int? _textId;
   ApiProfile? api;
-  double _readAt = 0;
-  bool get _speech => mode == CaptionMode.buffered || mode == CaptionMode.live;
-  bool get _idle =>
-      _configuring || _state.paused || _state.buffering || _speech && (_state.muted || _state.volume == 0);
-  String get _tag {
-    final audio = _state.selected('audio');
-    if (audio != null && audio.language.isNotEmpty && audio.language != 'und') return audio.language;
-    return _state.tracks.where((t) => t.type == 'audio').length == 1 && _language.isNotEmpty
-        ? _language
-        : 'auto';
-  }
+  bool get _idle => _configuring || _state.paused || _state.buffering;
 
   Future<void> begin(
     PlaybackSnapshot state,
     List<Caption> external, {
-    String? local,
     required String movie,
     required String route,
-    String language = '',
     Uri? hls,
   }) async {
     final current = ++_choice;
@@ -196,7 +180,6 @@ class CaptionSession {
       _manualApi = null;
       _imported.clear();
       _offset = 0;
-      _timeouts = 0;
     } else if (!sameRendition(_duration, state.duration.round())) {
       _offset = 0;
       _imported.clear();
@@ -207,14 +190,12 @@ class CaptionSession {
     _route = route;
     _duration = state.duration.round();
     _state = state;
-    _language = language;
-    _local = local;
     _hls = hls;
     if (_manualApi != true) api = null;
     try {
       vault.load();
     } catch (e) {
-      notice('读取翻译配置失败，已使用本地模式。$e');
+      notice('读取翻译配置失败，已保留原字幕。$e');
     }
     if (api != null && !vault.contains(api!)) {
       api = null;
@@ -239,11 +220,6 @@ class CaptionSession {
     final subs = await _tracks();
     if (current != _choice) return;
     if (_selection case final choice?) {
-      if (choice.mode == CaptionMode.live || choice.mode == CaptionMode.buffered) {
-        if (_manualApi == null && vault.current?.speech == true) api = vault.current;
-        await listen(buffered: choice.mode == CaptionMode.buffered, manual: false);
-        return;
-      }
       final prior = choice.track;
       if (prior == null) {
         await engine.set('sid', 'no');
@@ -251,7 +227,7 @@ class CaptionSession {
       }
       if (choice.mode == CaptionMode.text && _manualApi == null && vault.current?.enabled == true)
         api = vault.current;
-      final translate = choice.mode == CaptionMode.text && (api != null || english(prior));
+      final translate = choice.mode == CaptionMode.text && api != null;
       final found = matchingTrack(subs, prior, sameRoute: route == choice.route);
       if (found != null) {
         await select(found, translate: translate, manual: false);
@@ -273,19 +249,25 @@ class CaptionSession {
       await engine.set('sid', 'no');
       return;
     }
-    final useApi = _manualApi ?? vault.current?.enabled == true;
-    bool autoText(String language, String title) =>
-        profile.translateCaptions && automaticText(language, title, cloud: useApi);
-    bool translateTrack(MediaTrack t) =>
-        t.external &&
-        t.text &&
-        !t.forced &&
-        !{'ass', 'ssa'}.contains(t.codec) &&
-        autoText(t.language, t.title);
-    int localScore(MediaTrack t) => translateTrack(t) ? 225 : captionRank(t);
-    int remoteScore(Caption c) => autoText(c.language, c.label) ? 225 : _rank(c.language, c.label);
+    await _chooseAutomatic(subs, current);
+  }
 
-    // Prefer Chinese, then translatable external text, then a complete CC track.
+  Future<void> _chooseAutomatic(List<MediaTrack> subs, int current) async {
+    final profile = desk.profile;
+    final hls = _hls;
+    final useApi = _manualApi == true ? api != null : _manualApi != false && vault.current?.enabled == true;
+    bool autoText(String language, String title) =>
+        profile.translateCaptions && useApi && automaticText(language, title);
+    // Embedded and external dialogue use the same decoded mpv text cues.
+    bool translateTrack(MediaTrack t) => t.text && !t.forced && autoText(t.language, t.title);
+    int localScore(MediaTrack t) => translateTrack(t)
+        ? 225
+        : math.max(captionRank(t), t.text && automaticText(t.language, t.title) ? 150 : 0);
+    int remoteScore(Caption c) => autoText(c.language, c.label)
+        ? 225
+        : math.max(_rank(c.language, c.label), automaticText(c.language, c.label) ? 150 : 0);
+
+    // Prefer full Chinese subtitles, then translatable text, then a complete CC track.
     subs.sort((a, b) => localScore(b).compareTo(localScore(a)));
     pending.sort((a, b) => remoteScore(b).compareTo(remoteScore(a)));
     final best = subs.firstOrNull;
@@ -312,25 +294,28 @@ class CaptionSession {
       final translate = autoText(caption.language, caption.label);
       if (translate && useApi) api ??= vault.current;
       await select(track, translate: translate, manual: false);
+      if (!translate &&
+          profile.translateCaptions &&
+          !useApi &&
+          automaticText(caption.language, caption.label)) {
+        notice('未启用字幕翻译 API，已保留原字幕。');
+      }
       return;
     }
     if (best != null && localRank > 0) {
       final translate = translateTrack(best);
       if (translate && useApi) api ??= vault.current;
       await select(best, translate: translate, manual: false);
-    } else if (best == null &&
-        pending.length == hlsFailures + catalogFailures &&
-        profile.autoSpeech &&
-        state.selected('audio') != null) {
-      if (_manualApi == null && vault.current?.speech == true) api = vault.current;
-      await listen(buffered: true, manual: false);
+      if (!translate && profile.translateCaptions && !useApi && automaticText(best.language, best.title)) {
+        notice('未启用字幕翻译 API，已保留原字幕。');
+      }
     } else {
       await select(null, manual: false);
     }
   }
 
   Caption? get previewSource {
-    final options = pending.where((t) => automaticText(t.language, t.label, cloud: api != null));
+    final options = pending.where((t) => automaticText(t.language, t.label));
     return options.where((t) => _english(t.language, t.label)).firstOrNull ?? options.firstOrNull;
   }
 
@@ -340,6 +325,7 @@ class CaptionSession {
   }
 
   Future<void> openCaption(Caption caption, {bool translate = false, bool manual = true}) async {
+    if (translate && api == null) throw const FormatException('请先选择字幕翻译 API，当前字幕保持原文。');
     final current = ++_choice;
     final track = await _attach(caption, current);
     if (current == _choice && track != null) await select(track, translate: translate, manual: manual);
@@ -376,45 +362,39 @@ class CaptionSession {
   }
 
   Future<void> select(MediaTrack? track, {bool translate = false, bool manual = true}) async {
-    if (translate && (track == null || !track.text || !english(track) && api == null)) {
-      throw const FormatException('本地仅支持英文文字轨。其他外语可以选择 API，图片字幕请直接观看。');
-    }
+    if (translate && api == null) throw const FormatException('请先选择字幕翻译 API，当前字幕保持原文。');
+    if (translate && (track == null || !track.text)) throw const FormatException('请选择文字字幕，图片字幕请直接观看。');
     final current = ++_choice;
     await reset();
     if (current != _choice) return;
     _translated.clear();
     mode = translate ? CaptionMode.text : CaptionMode.original;
     _textId = track?.id;
-    status = translate ? '按当前时间预译文字字幕' : '';
+    status = translate ? '等待可读取的文字字幕' : '';
+    // Visibility belongs to the selected mode, never to an individual cue.
+    // Hide before selecting a translated track, restore after switching away.
+    if (translate) {
+      await engine.set('sub-visibility', false);
+      if (current != _choice) return;
+    }
     await engine.set('sid', track?.id ?? 'no');
+    if (!translate && current == _choice) await engine.set('sub-visibility', true);
     if (current == _choice && manual) _selection = (mode: mode, track: track, route: _route);
   }
 
-  Future<void> listen({required bool buffered, bool manual = true}) async {
-    if (_state.selected('audio') == null) throw const FormatException('影片没有可听译的音轨。');
-    final choice = ++_choice;
-    mode = CaptionMode.original;
-    _textId = null;
-    _translated.clear();
-    await reset();
-    if (choice != _choice) return;
-    await engine.set('sid', 'no');
-    if (choice != _choice) return;
-    mode = buffered ? CaptionMode.buffered : CaptionMode.live;
-    if (manual) _selection = (mode: mode, track: null, route: _route);
-    _fallingBack = _retryBuffered = false;
-    status = buffered ? '按进度预读当前音轨' : '实时听译 · 仅本播放器';
-  }
-
   Future<void> changeApi(ApiProfile? selected, {bool manual = true}) async {
+    if (selected != null && selected.key.isEmpty) throw const FormatException('请先填写字幕翻译 API 密钥。');
     api = selected;
     if (manual) _manualApi = selected != null;
     _translated.clear();
-    _timeouts = 0;
     await reset();
-    final selectedTrack = _state.selected('sub');
-    if (mode == CaptionMode.text && selected == null && selectedTrack != null && !english(selectedTrack)) {
-      await select(selectedTrack);
+    if (mode == CaptionMode.text && selected == null) {
+      mode = CaptionMode.original;
+      status = '字幕翻译已关闭，显示原文';
+      if (_selection?.mode == CaptionMode.text) {
+        _selection = (mode: CaptionMode.original, track: _selection?.track, route: _route);
+      }
+      await engine.set('sub-visibility', true);
     }
   }
 
@@ -426,12 +406,14 @@ class CaptionSession {
     }
     if (before.id == vault.currentId && vault.contains(before)) return;
     final current = vault.current;
-    final enabled = _speech ? current?.speech == true : mode == CaptionMode.text && current?.enabled == true;
+    final enabled = mode == CaptionMode.text && current?.enabled == true;
     await changeApi(enabled ? current : null, manual: false);
   }
 
   Future<void> manageApi(Future<void> Function() edit) async {
     final before = api;
+    final previousDefault = vault.current;
+    final choice = _choice;
     _configuring = true;
     try {
       await reset();
@@ -443,6 +425,22 @@ class CaptionSession {
         _configuring = false;
         await _reconcileApi(before);
       }
+    }
+    // Enabling a default while watching should take effect on this film too.
+    // A manual track, provider, or off selection always wins.
+    final selected = vault.current;
+    if (before == null &&
+        selected != null &&
+        selected.enabled &&
+        (previousDefault?.id != selected.id || previousDefault?.enabled != true) &&
+        _manualApi == null &&
+        _selection == null &&
+        _movie.isNotEmpty &&
+        desk.profile.showChineseSubtitles &&
+        desk.profile.translateCaptions &&
+        choice == _choice) {
+      final tracks = await _tracks();
+      if (choice == _choice) await _chooseAutomatic(tracks, choice);
     }
   }
 
@@ -465,63 +463,41 @@ class CaptionSession {
   Future<void> reset() async {
     final current = ++_epoch;
     _resetting = true;
-    ++_sequence;
     _busy = false;
-    _misses = _next = 0;
-    _readAt = 0;
-    if (_speech) _translated.clear();
+    _next = 0;
     for (final service in _services) {
       service.close();
     }
     _services.clear();
     try {
-      await Future.wait([
-        _stopLive(),
-        _show(''),
-        for (final task in _jobs.toList()) task.cancel(),
-        if (_dumping) engine.cancelDump(),
-      ]);
+      await _show('');
     } finally {
       if (current == _epoch) {
-        _dumping = false;
         _resetting = false;
       }
     }
   }
 
   void onState(PlaybackSnapshot state) {
-    final audioChanged = _state.selected('audio')?.id != state.selected('audio')?.id;
     _state = state;
     if (mode == CaptionMode.original || _resetting || _configuring) return;
-    if (_speech && (audioChanged || _retryBuffered && !_idle && state.buffer >= 8)) {
-      if (_fallingBack) {
-        mode = CaptionMode.buffered;
-        _fallingBack = _retryBuffered = false;
-        status = '按进度预读当前音轨';
-      }
-      unawaited(reset());
+    if (state.selected('sub')?.id != _textId) {
+      if (_display.isNotEmpty) unawaited(_show(''));
       return;
     }
-    final at = mode == CaptionMode.live ? state.position : state.position - state.delay;
-    final silent = _speech && (state.buffering || state.volume == 0 || state.muted);
-    final label = silent
-        ? ''
-        : _translated.entries
-              .where((e) => e.key.start <= at && at < e.key.end)
-              .map((e) => e.value)
-              .join('\n');
-    if (label != _display) unawaited(_show(label));
-    if (_idle) {
-      if (_liveId != 0) unawaited(_stopLive());
-      return;
-    }
+    _paintCurrent();
+    if (_idle) return;
     if (_busy || _clock.elapsedMilliseconds < _next) return;
-    if (mode == CaptionMode.text && state.selected('sub')?.id != _textId) return;
-    if (mode == CaptionMode.live && (_liveId != 0 || _stoppingLive != null)) return;
-    if (mode == CaptionMode.buffered &&
-        (_readAt > state.position + 10 || state.duration > 0 && _readAt >= state.duration - .2))
-      return;
     unawaited(_work(_epoch));
+  }
+
+  void _paintCurrent() {
+    final at = _state.position - _state.delay;
+    final label = _translated.entries
+        .where((e) => e.key.start <= at && at < e.key.end)
+        .map((e) => e.value)
+        .join('\n');
+    if (label != _display) unawaited(_show(label));
   }
 
   int _x = 640, _y = 635, _position = 100;
@@ -566,67 +542,36 @@ class CaptionSession {
       '720',
       '10',
     ]);
-    if (label == _display) await engine.set('sub-visibility', label.isEmpty);
   }
 
   Future<void> _work(int epoch) async {
     _busy = true;
     _next = _clock.elapsedMilliseconds + 510;
     try {
-      switch (mode) {
-        case CaptionMode.original:
-          return;
-        case CaptionMode.text:
-          await _text(epoch);
-        case CaptionMode.buffered:
-          await _read(epoch);
-        case CaptionMode.live:
-          await _startLive(epoch);
-      }
-      if (_epoch == epoch) _misses = 0;
+      if (mode == CaptionMode.text) await _text(epoch);
     } catch (e) {
       if (_epoch != epoch) return;
-      _misses++;
-      if (mode == CaptionMode.buffered && _misses >= 3) {
-        mode = CaptionMode.live;
-        _fallingBack = true;
-        _retryBuffered = _local == null && _state.buffer < 3;
-        status = '预读不可用，已切到本机实时听译';
-        notice('$status：$e');
-      } else if (mode != CaptionMode.buffered) {
-        mode = CaptionMode.original;
-        status = '已停止翻译：$e';
-        notice(status);
-        await _show('');
+      mode = CaptionMode.original;
+      _translated.clear();
+      if (_selection?.mode == CaptionMode.text) {
+        _selection = (mode: CaptionMode.original, track: _selection?.track, route: _route);
       }
+      status = '字幕翻译失败，已恢复原文：$e';
+      notice(status);
+      await _show('');
+      if (_epoch == epoch) await engine.set('sub-visibility', true);
     } finally {
       if (_epoch == epoch) _busy = false;
     }
   }
 
-  Future<Message> _job(String op, Message body) async {
-    final task = desk.media.begin(op, body);
-    _jobs.add(task);
-    try {
-      return await task.result;
-    } finally {
-      _jobs.remove(task);
-    }
-  }
-
-  Future<List<String>> _localize(List<String> lines) async {
-    final service = await _job('translate', {'lines': lines});
-    return (service['lines'] as List).cast<String>();
-  }
-
-  Future<List<String>> _remote(List<String> lines, {bool live = false}) async {
-    final service = CaptionService(api!);
+  Future<List<String>> _remote(List<String> lines) async {
+    final selected = api;
+    if (selected == null) throw const FormatException('请先选择字幕翻译 API。');
+    final service = _service(selected);
     _services.add(service);
     try {
-      return await service.translate(
-        lines,
-        limit: live ? const Duration(milliseconds: 500) : const Duration(seconds: 8),
-      );
+      return await service.translate(lines);
     } finally {
       _services.remove(service);
       service.close();
@@ -636,201 +581,26 @@ class CaptionSession {
   Future<void> _text(int epoch) async {
     final at = _state.position - _state.delay;
     final raw = await engine.call('cues', at) as List;
-    if (epoch != _epoch || _idle) return;
+    if (epoch != _epoch || _idle || mode != CaptionMode.text || _state.selected('sub')?.id != _textId) return;
     final lines = raw.map<Cue>(
       (item) => (start: item['start'] as double, end: item['end'] as double, text: item['text'] as String),
     );
     final batch = captionBatch(lines, at, _translated.keys.toSet());
     if (batch.isEmpty) return;
     final texts = batch.map((c) => c.text).toList();
-    List<String>? translated;
-    if (api != null && (_manualApi == true || api!.enabled)) {
-      try {
-        translated = await _remote(texts);
-      } catch (e) {
-        if (epoch != _epoch) return;
-        if (!english(_state.selected('sub')!)) rethrow;
-        status = 'API 暂不可用，改用本机英中翻译。';
-        notice(status);
-        api = null;
-        _manualApi = false;
-      }
+    if (api == null || _manualApi != true && !api!.enabled) {
+      throw const FormatException('字幕翻译 API 未启用。');
     }
-    if (translated == null) {
-      if (!english(_state.selected('sub')!)) throw const FormatException('本地仅支持英文文字字幕，已保留原字幕。');
-      translated = await _localize(texts);
-    }
-    if (epoch != _epoch) return;
+    final translated = await _remote(texts);
+    if (epoch != _epoch || _state.selected('sub')?.id != _textId) return;
     for (final (i, cue) in batch.indexed) {
       _translated[cue] = translated[i];
     }
     status = '已预译 ${_translated.length} 条文字字幕';
-  }
-
-  Future<void> _read(int epoch) async {
-    final audio = _state.selected('audio');
-    if (audio == null || audio.external || audio.index < 0) throw const FormatException('选中音轨不支持预读。');
-    final start = math.max(_readAt, _state.position);
-    var span = _state.duration > 0 ? math.min(6.0, _state.duration - start) : 6.0;
-    double? anchor;
-    if (_local == null) {
-      final cache = await engine.call('get', 'demuxer-cache-state') as JsonMap;
-      final ranges = (cache['seekable-ranges'] as List? ?? []).cast<JsonMap>();
-      final range = ranges
-          .where((r) => (r['start'] as num) <= start && (r['end'] as num) > start)
-          .firstOrNull;
-      if (range == null) throw const FormatException('当前位置还没有缓存。');
-      span = math.min(span, (range['end'] as num).toDouble() - start - .1);
-      if (span < .2 || span < 1.5 && start > _state.position + 1) throw const FormatException('缓存不足，等待后续片段。');
-      if (_idle || epoch != _epoch) return;
-      final window = await engine.cacheSpan(start, span);
-      anchor = window.anchor;
-      span = window.seconds;
-    }
-    if (span < .2 || epoch != _epoch || _idle) return;
-    final setup = await _job('prepareAudio', {
-      if (_local != null) 'file': _local,
-      'start': start,
-      'seconds': span,
-      'audio': audio.index,
-      'language': _tag,
-      'format': _hls != null ? 'ts' : 'mkv',
-    });
-    final job = setup['job'];
-    if (_idle || epoch != _epoch) {
-      await desk.media.call('cancelAudio', {'job': job});
-      return;
-    }
-    final read = _job('readAudio', {'job': job, if (anchor != null) 'anchor': anchor});
-    _dumping = anchor != null;
-    final List<Object?> results;
-    try {
-      results = await Future.wait<Object?>([
-        read,
-        if (anchor != null) engine.dumpAudio(start, start + span, setup['pipe']),
-      ]);
-    } finally {
-      if (epoch == _epoch) _dumping = false;
-    }
-    if (epoch != _epoch) return;
-    final data = results.first as Message;
-    _readAt = start + (data['seconds'] as num).toDouble();
-    _translated.removeWhere((key, value) => key.end < _state.position - 10);
-    final foreign = <Cue>[];
-    for (final segment in (data['segments'] as List).cast<Message>()) {
-      final cue = (
-        start: (segment['start'] as num).toDouble(),
-        end: (segment['end'] as num).toDouble(),
-        text: segment['text'] as String,
-      );
-      if (segment['language'] == 'zh' && segment['pivot'] != true) {
-        _translated[cue] = cue.text;
-      } else {
-        foreign.add(cue);
-      }
-    }
-    if (foreign.isEmpty) return;
-    final lines = foreign.map((cue) => cue.text).toList();
-    final local = await _localize(lines);
-    if (epoch != _epoch) return;
-    for (final (i, cue) in foreign.indexed) _translated[cue] = local[i];
-    if (api == null || _manualApi != true && !api!.speech || _idle) return;
-    double captionClock() => _state.position - math.min(0, _state.delay);
-    final pending = foreign.where((cue) => cue.start > captionClock()).take(8).toList();
-    if (pending.isEmpty) return;
-    try {
-      final translated = await _remote(pending.map((cue) => cue.text).toList());
-      if (epoch != _epoch) return;
-      for (final (i, cue) in pending.indexed) {
-        if (cue.start > captionClock()) _translated[cue] = translated[i];
-      }
-    } catch (e) {
-      if (epoch == _epoch) {
-        api = null;
-        _manualApi = false;
-        notice('听译 API 不可用，保留本机预译。$e');
-      }
-    }
-  }
-
-  Future<void> _startLive(int epoch) async {
-    final request = _listening = desk.media.begin('listen', {'pid': pid, 'language': _tag});
-    _liveId = request.id;
-    try {
-      await request.result;
-    } catch (e) {
-      if (_epoch != epoch || _liveId != request.id) return;
-      _liveId = 0;
-      rethrow;
-    } finally {
-      if (_listening == request) _listening = null;
-    }
-  }
-
-  Future<void> _stopLive() => _stoppingLive ??= _finishListening().whenComplete(() => _stoppingLive = null);
-
-  Future<void> _finishListening() async {
-    if (_liveId == 0) return;
-    _liveId = 0;
-    ++_sequence;
-    await _listening?.cancel();
-    if (desk.media.active) await desk.media.call('stopListen');
-  }
-
-  Future<void> _speechEvent(Message event) async {
-    if (_liveId == 0 || event['request'] != _liveId || _idle) return;
-    if (event['event'] == 'speechError') {
-      status = '听译停止：${event['error']}';
-      notice(status);
-      mode = CaptionMode.original;
-      await reset();
-      return;
-    }
-    if (event['event'] != 'speech') return;
-    final seq = ++_sequence;
-    final preview = event['partial'] == true;
-    final text = event['text'] as String;
-    if (text.isEmpty) return;
-    final start = _state.position;
-    var translated = text;
-    try {
-      if (event['language'] != 'zh' || event['pivot'] == true) {
-        String? result;
-        if (_manualApi == true && !_fallingBack && api != null && !preview && _timeouts < 2) {
-          try {
-            result = (await _remote([text], live: true)).single;
-            if (seq != _sequence) return;
-            _timeouts = 0;
-          } on TimeoutException {
-            if (seq != _sequence) return;
-            _timeouts++;
-            if (_timeouts == 2) notice('实时听译连续两次超时，本次改用本机翻译。');
-          } on Exception catch (e) {
-            if (seq != _sequence) return;
-            _timeouts = 2;
-            notice('实时 API 不可用，改用本机翻译。$e');
-          }
-        }
-        if (seq != _sequence) return;
-        translated = result ?? (await _localize([text])).single;
-      }
-      if (_idle || seq != _sequence) return;
-      _translated
-        ..clear()
-        ..[(start: start, end: _state.position + (preview ? 2.5 : 4), text: text)] = preview
-            ? '$translated…'
-            : translated;
-      status = '实时听译 · ${event['language']} · ${event['backend']}';
-    } catch (e) {
-      if (seq == _sequence) {
-        notice('实时听译停止：$e');
-        await select(null);
-      }
-    }
+    _paintCurrent();
   }
 
   Future<void> dispose() async {
-    await _events.cancel();
     await clear();
   }
 }

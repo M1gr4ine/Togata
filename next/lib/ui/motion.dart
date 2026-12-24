@@ -145,15 +145,26 @@ extension _BrowseMotion on StudioState {
 
   // Only the transform ticks. The poster grid, filters and hero keep their
   // own paint layers; no second copy of a live scrollable during a switch.
-  Widget _follow(Widget child, {double vertical = 0, double horizontal = 0, bool hero = false}) {
+  Widget _follow(
+    Widget child, {
+    double vertical = 0,
+    double horizontal = 0,
+    bool hero = false,
+    bool page = false,
+  }) {
     final x = hero ? _heroClock : _libraryMotion.clock;
     return AnimatedBuilder(
-      animation: Listenable.merge([if (vertical != 0) _railMotion.clock, if (horizontal != 0) x]),
+      animation: Listenable.merge([
+        if (vertical != 0) _railMotion.clock,
+        if (horizontal != 0) x,
+        if (page) _pageClock,
+      ]),
       child: RepaintBoundary(child: child),
       builder: (context, child) {
         final shift = hero ? _heroDirection * (_travel.transform(x.value) - 1) : _libraryMotion.shift;
+        final turn = page ? _pageDirection * (_travel.transform(_pageClock.value) - 1) : 0;
         return Transform.translate(
-          offset: Offset(horizontal * shift, vertical * _railMotion.shift),
+          offset: Offset(horizontal * (shift + turn), vertical * _railMotion.shift),
           child: child,
         );
       },

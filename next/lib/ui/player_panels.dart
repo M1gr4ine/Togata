@@ -1,7 +1,35 @@
 part of 'player.dart';
 
 extension _Menus on PlayerViewState {
-  Future<void> _info() => _drawer(
+  Future<void> _quickMenu() async {
+    VoidCallback? action;
+    await _menu(_speedButton, (ctx) {
+      Widget option(String title, IconData icon, VoidCallback run) => ActionRow(
+        title,
+        icon: icon,
+        onTap: () {
+          action = run;
+          Navigator.pop(ctx);
+        },
+      );
+      return Panel.list('放映', [
+        option(
+          session.state.paused ? '继续播放' : '暂停',
+          session.state.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+          session.toggle,
+        ),
+        option('切换线路', Icons.tune_rounded, _quality),
+        option('载入字幕', Icons.closed_caption_outlined, () => window.pick(subtitle: true)),
+        option('保存当前画面', Icons.photo_camera_outlined, session.screenshot),
+        option('播放信息', Icons.info_outline_rounded, _info),
+        option(window.full ? '退出全屏' : '全屏', Icons.fullscreen_rounded, window.fullscreen),
+      ]);
+    }, width: 250);
+    if (mounted && !exiting) action?.call();
+  }
+
+  Future<void> _info() => _menu(
+    _infoButton,
     (ctx) => AnimatedBuilder(
       animation: session,
       builder: (ctx, child) {
@@ -64,7 +92,8 @@ extension _Menus on PlayerViewState {
     ),
   );
 
-  Future<void> _audio() => _drawer(
+  Future<void> _audio() => _menu(
+    _audioButton,
     (ctx) => AnimatedBuilder(
       animation: session,
       builder: (ctx, child) {
@@ -84,45 +113,27 @@ extension _Menus on PlayerViewState {
         ]);
       },
     ),
+    width: 320,
   );
 
-  Future<void> _speed() => _drawer(
+  Future<void> _speed() => _menu(
+    _speedButton,
     (ctx) => AnimatedBuilder(
       animation: session,
-      builder: (ctx, child) => Panel.list('播放速度', [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            IconButton(
-              onPressed: session.speed > .5 ? () => session.rate(session.speed - .25) : null,
-              icon: const Icon(Icons.remove_rounded),
-            ),
-            SizedBox(
-              width: 125,
-              child: Text(rateText(session.speed), style: headline(43), textAlign: TextAlign.center),
-            ),
-            IconButton(
-              onPressed: session.speed < 3 ? () => session.rate(session.speed + .25) : null,
-              icon: const Icon(Icons.add_rounded),
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        Wrap(
-          spacing: 7,
-          runSpacing: 7,
-          children: [
-            for (double n = .5; n <= 3; n += .25)
-              Pill(rateText(n), session.speed == n, () => session.rate(n)),
-          ],
-        ),
-        const Hint('英文逗号、句号每次调节 0.25 倍。'),
-      ]),
+      builder: (ctx, child) =>
+          PlayerSpeedMenu(speed: session.speed, onRate: session.rate, onClose: () => Navigator.pop(ctx)),
     ),
+    width: 154,
   );
 
   Future<void> _quality() => _overlay(() async {
-    final selection = await sideSheet<Ticket>(context, (ctx) => _Routes(session, widget.open));
+    final selection = await anchoredPanel<Ticket>(
+      context,
+      (ctx) => PlaybackRoutes(session, widget.open),
+      anchor: _qualityButton,
+      controlBar: true,
+      backButton: (key: _backButton, press: widget.leave),
+    );
     if (selection == null || !mounted || exiting) return;
     if (identical(selection, session.original)) {
       await session.play(selection);
@@ -144,83 +155,133 @@ extension _Menus on PlayerViewState {
     );
   });
 
-  Future<void> _captionMenu() => _drawer((ctx) => _Captions(session));
+  Future<void> _captionMenu() => _menu(_subtitleButton, (ctx) => _Captions(session));
 }
 
-class _Routes extends StatefulWidget {
-  const _Routes(this.session, this.open);
+class PlaybackRoutes extends StatefulWidget {
+  const PlaybackRoutes(this.session, this.open, {super.key});
   final Screening session;
   final Future<void> Function() open;
   @override
-  State<_Routes> createState() => _RoutesState();
+  State<PlaybackRoutes> createState() => _PlaybackRoutesState();
 }
 
-class _RoutesState extends State<_Routes> {
+class _PlaybackRoutesState extends State<PlaybackRoutes> {
   Screening get session => widget.session;
   FilmDesk get desk => session.desk;
   late Film movie;
+  late bool btTab;
+  int grade = 0;
   BtTitle? title;
-  List<BtOption> options = [];
-  String issue = '';
+  List<BtOption> options = const [];
   StreamSubscription<OnlineUpdate>? _direct;
+  bool findingDirect = false, findingBt = false, btRequested = false;
+  String directIssue = '', btIssue = '', checkIssue = '';
   WorkerCall? _checking;
   int _choice = 0;
   String checking = '';
-  bool loading = false;
 
   @override
   void initState() {
     super.initState();
     movie = session.film;
-    if (!movie.personal) {
-      _findBt();
-      if (desk.enabled.isNotEmpty) _findDirect();
+    if (session.ready && !movie.personal && session.state.duration > 0) {
+      movie = movie.copyWith(durationSeconds: session.state.duration.round());
+    }
+    btTab = session.bt;
+    _loadTab();
+  }
+
+  void _loadTab() {
+    // Never look up a local filename or a private magnet by its display name.
+    if (movie.personal) return;
+    if (btTab) {
+      if (!btRequested) unawaited(_findBt());
+    } else if (_direct == null && desk.enabled.isNotEmpty) {
+      _findDirect();
     }
   }
 
+  void _filter(bool bt, int tier) {
+    if (btTab == bt && grade == tier) return;
+    _cancelCheck();
+    setState(() {
+      btTab = bt;
+      grade = tier;
+      _loadTab();
+    });
+  }
+
   void _findDirect() {
-    loading = true;
+    if (findingDirect) return;
+    findingDirect = true;
+    // Keep the old detail until completion so that the retry row stays in
+    // place in the bottom-anchored menu, even on repeated clicks.
+    String issue = '';
     _direct = desk
         .resolve(movie, 0)
         .listen(
           (event) {
             if (!mounted) return;
             if (event.film != null) setState(() => movie = desk.current(movie));
-            if (event.issue != null && issue.isEmpty) setState(() => issue = '${event.name}：${event.issue}');
+            if (event.issue != null && issue.isEmpty) {
+              issue = '${event.name}：${event.issue}';
+            }
           },
           onDone: () {
-            if (mounted) setState(() => loading = false);
+            if (mounted)
+              setState(() {
+                directIssue = issue;
+                findingDirect = false;
+              });
           },
           onError: (Object e) {
-            if (mounted) setState(() => issue = errorText(e));
+            if (mounted)
+              setState(() {
+                directIssue = errorText(e);
+                findingDirect = false;
+              });
           },
+          cancelOnError: true,
         );
   }
 
   Future<void> _findBt() async {
+    findingBt = btRequested = true;
+    btIssue = '';
     try {
       final catalog = await desk.torrents();
       if (!mounted) return;
       setState(
         () => title = desk.bookmark(movie) ?? catalog.match(movie) ?? catalog.match(movie, upgrade: true),
       );
-      if (title == null || !session.bt) return;
+      if (title == null) return;
       final rows = await catalog.versions(title!);
-      if (mounted)
-        setState(() => options = rows.where((o) => o.fingerprint != session.torrent?.fingerprint).toList());
+      if (mounted) options = rows;
     } catch (e) {
-      if (mounted) setState(() => issue = errorText(e));
+      if (mounted) btIssue = errorText(e);
+    } finally {
+      if (mounted) setState(() => findingBt = false);
     }
+  }
+
+  void _cancelCheck() {
+    _choice++;
+    unawaited(_checking?.cancel());
+    _checking = null;
+    checkIssue = checking = '';
   }
 
   @override
   void dispose() {
     _direct?.cancel();
-    _checking?.cancel();
+    _cancelCheck();
     super.dispose();
   }
 
   void _choose(Ticket selection) {
+    if (ModalRoute.isCurrentOf(context) == false) return;
+    _cancelCheck();
     final route = selection.route;
     if (session.ready &&
         !session.finished &&
@@ -235,14 +296,32 @@ class _RoutesState extends State<_Routes> {
     Navigator.pop(context, selection);
   }
 
+  List<MovieSource> get _routes {
+    final current = session.bt ? null : session.source;
+    final rows = desk.routes(movie, all: true);
+    return [
+      if (current != null) current,
+      for (final row in rows)
+        if (row.provider != 'BT' && row.url != current?.url) row,
+    ];
+  }
+
+  Iterable<int> _tiers(MovieSource row) sync* {
+    if (row.knownSize) yield row.tier;
+    if (row.hls) {
+      yield* row.measuredTiers;
+      yield* row.availableTiers;
+    }
+  }
+
   // A playlist's RESOLUTION is only a hint. Check a new rendition and its
   // timeline while the current decoder and relay are still playing.
-  Future<void> _grade(int tier) async {
+  Future<void> _grade(int tier, {MovieSource? only}) async {
     final choice = ++_choice;
     final label = tier == 0 ? '最高画质' : qualityName(tier);
     setState(() {
       checking = '正在核对 $label';
-      issue = '';
+      checkIssue = '';
     });
     try {
       await _checking?.cancel();
@@ -252,18 +331,15 @@ class _RoutesState extends State<_Routes> {
           route.knownSize &&
           (tier == 0 || route.tier == tier) &&
           sameRendition(length, route.durationSeconds);
-      final routes = desk.routes(movie, all: true);
+      final routes = only == null ? _routes : [only];
       MovieSource? best = rankSources(routes.where(matches), preferredTier: tier).firstOrNull;
       final masters = routes.where(
-        (s) =>
-            s.hls &&
-            s.targetHeight != tier &&
-            (tier == 0 || s.availableTiers.contains(tier) || s.measuredTiers.contains(tier)),
+        (s) => s.hls && (tier == 0 || s.availableTiers.contains(tier) || s.measuredTiers.contains(tier)),
       );
       Object? failure;
       for (final master in masters.take(4)) {
         if (best != null && tier > 0) break;
-        if (best != null && !master.availableTiers.any((v) => v > best!.tier)) continue;
+        if (best != null && !_tiers(master).any((v) => v > best!.tier)) continue;
         final probe = _checking = desk.request('check', master, tier);
         try {
           final data = await probe.result;
@@ -281,7 +357,7 @@ class _RoutesState extends State<_Routes> {
         }
       }
       final lateMatch = rankSources(
-        desk.routes(movie, all: true).where(matches),
+        (only == null ? _routes : [only]).where(matches),
         preferredTier: tier,
       ).firstOrNull;
       if (lateMatch != null && (best == null || lateMatch.tier > best.tier)) best = lateMatch;
@@ -289,14 +365,7 @@ class _RoutesState extends State<_Routes> {
         _choose(Ticket(movie, route: best, tier: tier));
         return;
       }
-      final edition = desk.editions(movie).where((e) => e.route.tier == tier).firstOrNull;
-      if (edition != null) {
-        if (await confirmEdition(context, desk, edition) && mounted && choice == _choice) {
-          _choose(Ticket(movie, edition: edition));
-        }
-        return;
-      }
-      issue = failure == null ? '暂时没有核实到 $label 的同版线路。' : errorText(failure);
+      checkIssue = failure == null ? '暂时没有核实到 $label 的同版线路。' : errorText(failure);
     } finally {
       if (mounted && choice == _choice)
         setState(() {
@@ -310,8 +379,9 @@ class _RoutesState extends State<_Routes> {
     final selected = await chooseTorrent(
       context,
       desk,
-      movie,
+      movie.personal ? null : movie,
       title: title,
+      filter: BtFilter(tier: grade),
       switching: true,
       exclude: session.torrent?.fingerprint,
     );
@@ -331,77 +401,143 @@ class _RoutesState extends State<_Routes> {
       _choose(Ticket(movie, bt: option, listing: desk.bt!.listingFor(title!, option)));
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final direct = desk.routes(movie, all: true);
-    final bt = desk.editions(movie);
-    final current = session.source;
-    final measured = {for (final edition in bt) edition.measurement.fingerprint};
-    final grades = {...desk.grades(movie), if (session.tier > 0) session.tier}.toList()
-      ..sort((a, b) => b - a);
-    final candidates = {
-      for (final route in direct)
-        if (route.hls) ...route.availableTiers,
-    }.difference(grades.toSet()).toList()..sort((a, b) => b - a);
-    return Panel.list('播放画质', [
-      if (session.ready)
-        Hint('实测 ${session.state.width} × ${session.state.height}  ·  ${session.state.decoder}'),
-      if (session.original case final ticket?)
-        ActionRow(
-          '返回原直连',
-          detail: '从 ${clockText(ticket.position ?? 0)} 继续',
-          icon: Icons.undo_rounded,
-          onTap: () => _choose(ticket),
-        ),
-      if (grades.isNotEmpty || candidates.isNotEmpty)
+  Widget _filters(List<int> grades) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
         Wrap(
           spacing: 7,
-          runSpacing: 7,
+          runSpacing: 6,
           children: [
-            if (direct.length > 1 || candidates.isNotEmpty || direct.any((s) => s.hls))
-              Pill('自动', false, () => _grade(0)),
-            for (final grade in grades) Pill(qualityName(grade), session.tier == grade, () => _grade(grade)),
-            for (final grade in candidates) Pill('核对 ${qualityName(grade)}', false, () => _grade(grade)),
+            Pill('普通片源', !btTab, () {
+              if (btTab) _filter(false, 0);
+            }),
+            Pill('BT 片源', btTab, () {
+              if (!btTab) _filter(true, 0);
+            }),
           ],
         ),
+        if (grades.isNotEmpty) ...[
+          const SizedBox(height: 7),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              Pill('全部', grade == 0, () => _filter(btTab, 0)),
+              for (final tier in grades) Pill(qualityName(tier), grade == tier, () => _filter(btTab, tier)),
+            ],
+          ),
+        ],
+      ],
+    ),
+  );
+
+  Widget _directRow(MovieSource row) {
+    if (grade != 0 && (!row.knownSize || grade != row.tier)) {
+      final measured = row.measuredTiers.contains(grade);
+      return ActionRow(
+        sentence([qualityName(grade), row.label.isEmpty ? row.provider : row.label]),
+        detail: measured ? 'HLS · 已实测，切换前复核' : 'HLS · 播放列表标称，切换前核对画质和片长',
+        onTap: () => _grade(grade, only: row),
+      );
+    }
+    return ActionRow(
+      sourceName(row),
+      detail: sourceDetail(row),
+      chosen: !session.bt && session.source?.url == row.url,
+      onTap: () => _choose(Ticket(movie, route: row, tier: grade == 0 ? null : grade)),
+    );
+  }
+
+  List<Widget> _directRows(List<MovieSource> routes) {
+    final rows = routes.where((row) => grade == 0 || _tiers(row).contains(grade));
+    final original = session.original;
+    final canReturn = original != null && (grade == 0 || original.route?.tier == grade);
+    return [
+      if (canReturn)
+        ActionRow(
+          '返回原直连',
+          detail: '从 ${clockText(original.position ?? 0)} 继续',
+          icon: Icons.undo_rounded,
+          onTap: () => _choose(original),
+        ),
       if (checking.isNotEmpty) Hint(checking),
-      if (issue.isNotEmpty) Hint(issue, warning: true),
-      if (loading || checking.isNotEmpty)
-        const Padding(padding: EdgeInsets.only(top: 13), child: LinearProgressIndicator(minHeight: 2)),
-      if (direct.isNotEmpty) ...[
-        const Section('直连线路'),
-        for (final row in direct)
+      if (checkIssue.isNotEmpty) Hint(checkIssue, warning: true),
+      if (findingDirect || checking.isNotEmpty) const LinearProgressIndicator(minHeight: 2),
+      if (grade == 0 && (routes.length > 1 || routes.any((s) => s.hls)))
+        ActionRow('自动选择最高画质', icon: Icons.auto_awesome_outlined, onTap: () => _grade(0)),
+      for (final row in rows) _directRow(row),
+      if (rows.isEmpty && !canReturn) ...[
+        if (movie.personal)
+          const Hint('本地影片和磁力链接不自动匹配在线片源。')
+        else if (routes.isNotEmpty)
+          const Hint('当前画质没有可用的普通片源。')
+        else if (desk.enabled.isEmpty)
+          const Hint('请先在「片源与设置」中启用普通片源。')
+        else
           ActionRow(
-            sourceName(row),
-            detail: sourceDetail(row),
-            chosen: !session.bt && current?.url == row.url,
-            onTap: () => _choose(Ticket(movie, route: row)),
+            findingDirect ? '正在查找普通片源…' : '重新查找普通片源',
+            detail: directIssue.isNotEmpty
+                ? directIssue
+                : findingDirect
+                ? '正在核对片名、年份和片长。'
+                : '暂未找到可播放的同版线路。',
+            icon: Icons.refresh_rounded,
+            trailing: const SizedBox.shrink(),
+            onTap: findingDirect ? null : () => setState(_findDirect),
           ),
       ],
-      if (!movie.personal) ...[
-        const Section('BT 片源'),
-        for (final entry in bt)
-          ActionRow(
-            sourceName(entry.route),
-            detail: sourceDetail(entry.route),
-            chosen: entry.measurement.fingerprint == session.torrent?.fingerprint,
-            onTap: () async {
-              if (await confirmEdition(context, desk, entry) && mounted)
-                _choose(Ticket(movie, edition: entry));
-            },
-          ),
-        for (final row in options.where((r) => !measured.contains(r.fingerprint)))
-          ActionRow(
-            row.name,
-            detail: sentence([
-              row.provider,
-              '标称 ${row.quality}',
-              row.size ?? '',
-              if (row.seeds != null) '站报做种 ${row.seeds}',
-            ]),
-            onTap: () => _release(row),
-          ),
-        ActionRow('查找其他 BT 版本', detail: title?.providers.join(' / ') ?? '按原名与年份查找', onTap: _torrent),
+    ];
+  }
+
+  List<Widget> _btRows(MovieSource? current, List<BtEdition> editions, List<BtOption> candidates) {
+    bool matches(int tier) => grade == 0 || grade == tier;
+    final showCurrent = current != null && matches(current.tier);
+    final verified = editions.where((e) => matches(e.route.tier));
+    final other = candidates.where((o) => matches(o.tier));
+    return [
+      if (findingBt) const LinearProgressIndicator(minHeight: 2),
+      if (showCurrent)
+        ActionRow(
+          sourceName(current),
+          detail: sentence(['正在播放', sourceDetail(current)]),
+          chosen: true,
+          onTap: () => Navigator.pop(context),
+        ),
+      for (final entry in verified)
+        ActionRow(
+          sourceName(entry.route),
+          detail: sourceDetail(entry.route),
+          onTap: () async {
+            if (await confirmEdition(context, desk, entry) && mounted) _choose(Ticket(movie, edition: entry));
+          },
+        ),
+      for (final row in other)
+        ActionRow(
+          row.name,
+          detail: sentence([
+            row.provider,
+            if (row.quality.isNotEmpty) '标称 ${row.quality}',
+            row.size ?? '',
+            if (row.seeds != null) '站报做种 ${row.seeds}',
+          ]),
+          onTap: () => _release(row),
+        ),
+      if (btIssue.isNotEmpty)
+        ActionRow(
+          '重新加载 BT 目录',
+          detail: btIssue,
+          icon: Icons.refresh_rounded,
+          onTap: () => setState(() {
+            unawaited(_findBt());
+          }),
+        )
+      else if (!findingBt && !showCurrent && verified.isEmpty && other.isEmpty)
+        Hint(movie.personal ? '输入片名和年份查找 BT 版本。' : '暂未找到匹配的 BT 片源。'),
+      ActionRow('查找其他 BT 版本', detail: title?.providers.join(' / ') ?? '按原名与年份查找', onTap: _torrent),
+      if (!movie.personal)
         ActionRow(
           '批量核验 BT',
           onTap: () async {
@@ -409,9 +545,47 @@ class _RoutesState extends State<_Routes> {
             if (mounted) setState(() {});
           },
         ),
-      ],
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Measured dimensions take precedence over the advertised BT quality.
+    // A release should never appear in two different grade filters.
+    final grades = <int>{if (grade > 0) grade};
+    final List<Widget> rows;
+    if (btTab) {
+      final current = session.bt ? session.source : null;
+      final seen = <String>{};
+      if (current != null) {
+        grades.add(current.tier);
+        if (session.torrent?.fingerprint case final id?) seen.add(id);
+      }
+      final editions = [
+        if (!movie.personal)
+          for (final e in desk.editions(movie))
+            if (seen.add(e.measurement.fingerprint)) e,
+      ];
+      final candidates = [
+        for (final row in options)
+          if (row.fingerprint == null || seen.add(row.fingerprint!)) row,
+      ];
+      grades.addAll(editions.map((e) => e.route.tier));
+      grades.addAll(candidates.map((o) => o.tier));
+      rows = _btRows(current, editions, candidates);
+    } else {
+      final routes = _routes;
+      grades.addAll(routes.expand(_tiers));
+      if (session.original?.route case final source?) grades.add(source.tier);
+      rows = _directRows(routes);
+    }
+    final tiers = grades.where((t) => t > 0).toList()..sort((a, b) => b - a);
+    return Panel.list('播放画质', [
+      if (session.ready)
+        Hint('当前实测 ${session.state.width} × ${session.state.height}  ·  ${session.state.decoder}'),
+      ...rows,
       ActionRow('打开其他影片', icon: Icons.folder_open_rounded, onTap: widget.open),
-    ]);
+    ], header: _filters(tiers));
   }
 }
 
@@ -442,7 +616,7 @@ class _CaptionsState extends State<_Captions> {
     if (vault.profiles.isEmpty) {
       await ai.manageApi(() => showApiSettings(context, vault));
       if (!mounted) return;
-      if (vault.profiles.isEmpty) return;
+      if (vault.profiles.isEmpty || ai.api != null) return;
     }
     final profiles = vault.profiles.where((e) => e.key.isNotEmpty).toList();
     if (profiles.isEmpty) throw const FormatException('需要先保存一套带密钥的翻译配置。');
@@ -499,26 +673,26 @@ class _CaptionsState extends State<_Captions> {
   );
 
   Future<void> _preview(List<MediaTrack> subs) async {
-    if (ai.mode == CaptionMode.text || ai.mode == CaptionMode.buffered) {
+    if (ai.mode == CaptionMode.text) {
       await ai.select(session.state.selected('sub'));
       return;
     }
-    final choices = subs
-        .where((t) => t.text && captionRank(t) < 300 && (ai.api != null || english(t)))
-        .toList();
+    if (ai.api == null) {
+      throw const FormatException('请先选择或配置字幕翻译 API。');
+    }
+    final choices = subs.where((track) => track.text).toList();
+    final selected = choices.where((track) => track.selected).firstOrNull;
+    if (selected != null) {
+      await ai.select(selected, translate: true);
+      return;
+    }
     final source = ai.previewSource;
-    if (source != null && !subs.any((t) => t.selected)) {
+    if (source != null) {
       await ai.openCaption(source, translate: true);
       return;
     }
     if (choices.isEmpty) {
-      await ai.listen(buffered: true);
-      return;
-    }
-    final preferred = choices.where((t) => t.selected && t.external).firstOrNull;
-    if (preferred != null) {
-      await ai.select(preferred, translate: true);
-      return;
+      throw const FormatException('没有可预译的文字字幕。请选择随片字幕或导入字幕文件。');
     }
     final track = await sideSheet<MediaTrack>(
       context,
@@ -530,13 +704,6 @@ class _CaptionsState extends State<_Captions> {
             chosen: item.selected,
             onTap: () => Navigator.pop(ctx, item),
           ),
-        ActionRow(
-          '改用缓存音频',
-          onTap: () {
-            Navigator.pop(ctx);
-            act(() => ai.listen(buffered: true));
-          },
-        ),
       ]),
     );
     if (track != null && mounted) await ai.select(track, translate: true);
@@ -547,12 +714,12 @@ class _CaptionsState extends State<_Captions> {
     animation: session,
     builder: (context, child) {
       final subs = session.state.tracks.where((t) => t.type == 'sub').toList();
-      return Panel.list('字幕与听译', [
+      return Panel.list('字幕与翻译', [
         Row(
           children: [
-            Pill('本地', ai.api == null, () => act(() => ai.changeApi(null))),
+            Pill('关闭翻译', ai.api == null, () => act(() => ai.changeApi(null))),
             const SizedBox(width: 6),
-            Pill('API', ai.api != null, () => act(_api)),
+            Pill('选择 API', ai.api != null, () => act(_api)),
             const Spacer(),
             TextButton(onPressed: _files, child: const Text('文件与时间')),
           ],
@@ -566,26 +733,20 @@ class _CaptionsState extends State<_Captions> {
         const SizedBox(height: 10),
         ActionRow(
           '提前预译',
-          detail: '优先翻译文字字幕，没有可读文本时预读当前音轨。',
-          chosen: ai.mode == CaptionMode.text || ai.mode == CaptionMode.buffered,
+          detail: '通过所选 API 预译文字字幕，再点一次显示原文。',
+          chosen: ai.mode == CaptionMode.text,
           onTap: () => act(() => _preview(subs)),
-        ),
-        ActionRow(
-          '实时听译',
-          detail: 'Whisper 只听当前播放器的声音。',
-          chosen: ai.mode == CaptionMode.live,
-          onTap: () => act(() => ai.mode == CaptionMode.live ? ai.select(null) : ai.listen(buffered: false)),
         ),
         if (ai.status.isNotEmpty) Hint(ai.status),
         if (issue.isNotEmpty) Hint(issue, warning: true),
-        if (ai.api != null) const Hint('只发送当前进度附近的短文本，服务商可能计费。'),
+        if (ai.api != null) const Hint('只发送当前进度附近的短文本，服务商可能计费。') else const Hint('请先选择或配置翻译 API。未启用时显示原字幕。'),
         const Section('字幕轨'),
         ActionRow(
           '关闭字幕',
           chosen: ai.mode == CaptionMode.original && session.state.selected('sub') == null,
           onTap: () => act(() => ai.select(null)),
         ),
-        if (subs.isEmpty && ai.pending.isEmpty) const Hint('没有字幕轨。可导入文件或使用听译。'),
+        if (subs.isEmpty && ai.pending.isEmpty) const Hint('没有字幕轨。可以导入字幕文件。'),
         for (final track in subs)
           ActionRow(
             track.label,
@@ -605,5 +766,101 @@ class _CaptionsState extends State<_Captions> {
         ),
       ]);
     },
+  );
+}
+
+class PlayerSpeedMenu extends StatefulWidget {
+  const PlayerSpeedMenu({required this.speed, required this.onRate, required this.onClose, super.key});
+  final double speed;
+  final ValueChanged<double> onRate;
+  final VoidCallback onClose;
+
+  @override
+  State<PlayerSpeedMenu> createState() => _PlayerSpeedMenuState();
+}
+
+class _PlayerSpeedMenuState extends State<PlayerSpeedMenu> {
+  late double speed = widget.speed.clamp(.5, 3.0);
+
+  @override
+  void didUpdateWidget(PlayerSpeedMenu oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.speed != oldWidget.speed) speed = widget.speed.clamp(.5, 3.0);
+  }
+
+  void _step(double delta) {
+    final next = (speed + delta).clamp(.5, 3.0);
+    if (next == speed) return;
+    setState(() => speed = next);
+    widget.onRate(next);
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 154,
+    height: 73,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(7, 4, 7, 7),
+      child: Column(
+        children: [
+          SizedBox(
+            height: 28,
+            child: Row(
+              children: [
+                const SizedBox(width: 5),
+                const Expanded(child: Text('播放速度', style: TextStyle(fontSize: 14))),
+                IconButton(
+                  tooltip: '关闭 · Esc',
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  style: IconButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(28, 28),
+                    maximumSize: const Size(28, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Row(
+              children: [
+                _button('−', '放慢 0.25 倍', speed > .5 ? () => _step(-.25) : null),
+                Expanded(
+                  child: Text(
+                    rateText(speed),
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    style: const TextStyle(fontFamily: bodyFont, fontSize: 17),
+                  ),
+                ),
+                _button('+', '加快 0.25 倍', speed < 3 ? () => _step(.25) : null),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _button(String label, String tooltip, VoidCallback? onPressed) => Tooltip(
+    message: tooltip,
+    child: SizedBox(
+      width: 32,
+      height: 30,
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(32, 30),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          textStyle: const TextStyle(fontSize: 16),
+        ),
+        child: Text(label),
+      ),
+    ),
   );
 }

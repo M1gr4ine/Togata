@@ -29,7 +29,7 @@ final class UpdateCancelled implements Exception {
 final class WindowsUpdate {
   WindowsUpdate(
     this.paths, {
-    this.currentVersion = '3.0.0-dev.1',
+    this.currentVersion = '3.0.0',
     UpdateRequest? request,
     UpdateLaunch? start,
     String Function(String executable)? readVersion,
@@ -480,21 +480,10 @@ const windowsUpdateRequiredFiles = <String>{
   'media/Togata.Media.dll',
   'media/Togata.Media.deps.json',
   'media/Togata.Media.runtimeconfig.json',
-  'media/ffmpeg.exe',
   'media/hostfxr.dll',
   'media/hostpolicy.dll',
   'media/coreclr.dll',
   'media/MonoTorrent.dll',
-  'media/speech/ggml-small-q5_1.bin',
-  'media/translation/enzh/config.txt',
-  'media/translation/enzh/lex.50.50.enzh.s2t.bin',
-  'media/translation/enzh/model.enzh.intgemm.alphas.bin',
-  'media/translation/enzh/srcvocab.enzh.spm',
-  'media/translation/enzh/trgvocab.enzh.spm',
-  'media/runtimes/win-x64/ggml-base-whisper.dll',
-  'media/runtimes/win-x64/ggml-cpu-whisper.dll',
-  'media/runtimes/win-x64/ggml-whisper.dll',
-  'media/runtimes/win-x64/whisper.dll',
 };
 
 final _device = RegExp(r'^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$', caseSensitive: false);
@@ -646,7 +635,6 @@ void extractWindowsBundle(
       'Togata.exe',
       'togata-stream.exe',
       'media/Togata.Media.exe',
-      'media/ffmpeg.exe',
       'flutter_windows.dll',
       'libmpv-2.dll',
     ]) {

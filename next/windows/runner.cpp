@@ -11,7 +11,7 @@
 #include <wincrypt.h>
 #include <flutter_windows.h>
 #include <algorithm>
-#include <atomic>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <vector>
@@ -21,14 +21,19 @@ namespace {
 HWND window, view, surface;
 FlutterDesktopViewControllerRef controller;
 using Listener = void (*)(int, const wchar_t*);
-std::atomic<Listener> listener;
+std::mutex listenerMutex;
+Listener listener = nullptr;
 bool fullscreen = false;
 bool background = false;
 WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 constexpr DWORD frameStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr UINT command = WM_APP + 1;
 constexpr UINT layout = WM_APP + 2;
-struct Bounds { int left, top, width, height, clipTop, clipBottom, clipRight; };
+struct Cutout { int left, top, right, bottom, diameter; };
+struct Bounds {
+  int left, top, width, height, clipTop, clipBottom, clipRight;
+  std::vector<Cutout> covers;
+};
 
 std::string utf8(const wchar_t* value) {
   int n = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
@@ -38,17 +43,20 @@ std::string utf8(const wchar_t* value) {
   return result;
 }
 
-void notify(int event, const wchar_t* text = nullptr) {
-  const auto send = listener.load();
-  if (!send) return;
+bool notify(int event, const wchar_t* text = nullptr) {
+  // NativeCallable.listener only posts to Dart. Unsubscribe must wait for
+  // that post to finish before Dart can safely dispose the callback.
+  std::lock_guard guard(listenerMutex);
+  if (!listener) return false;
   wchar_t* payload = nullptr;
   if (text) {
     auto bytes = (wcslen(text) + 1) * sizeof(wchar_t);
     payload = static_cast<wchar_t*>(CoTaskMemAlloc(bytes));
-    if (!payload) return;
+    if (!payload) return false;
     memcpy(payload, text, bytes);
   }
-  send(event, payload);
+  listener(event, payload);
+  return true;
 }
 
 void toggleFullscreen() {
@@ -151,6 +159,15 @@ void arrange(const Bounds& bounds) {
   auto region = CreateRectRgn(0, bounds.clipTop,
       std::max(0, bounds.width - bounds.clipRight),
       std::max(0, bounds.height - bounds.clipBottom));
+  for (const auto& box : bounds.covers) {
+    auto hole = box.diameter > 0
+        ? CreateRoundRectRgn(box.left, box.top, box.right + 1, box.bottom + 1, box.diameter, box.diameter)
+        : CreateRectRgn(box.left, box.top, box.right, box.bottom);
+    if (hole) {
+      CombineRgn(region, region, hole, RGN_DIFF);
+      DeleteObject(hole);
+    }
+  }
   if (!SetWindowRgn(surface, region, TRUE)) DeleteObject(region);
   SetWindowPos(surface, HWND_TOP, bounds.left, bounds.top, bounds.width, bounds.height,
                SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -194,8 +211,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_ERASEBKGND: return 1;
     case WM_CLOSE:
-      if (listener.load()) notify(2);
-      else PostQuitMessage(0);
+      if (!notify(2)) PostQuitMessage(0);
       return 0;
     case WM_DESTROY:
       PostQuitMessage(0);
@@ -235,7 +251,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }  // namespace
 
 #define API extern "C" __declspec(dllexport)
-API void listenWindow(Listener callback) { listener.store(callback); }
+API void listenWindow(Listener callback) {
+  std::lock_guard guard(listenerMutex);
+  listener = callback;
+}
 API intptr_t videoWindow() { return reinterpret_cast<intptr_t>(surface); }
 API int monitorFrame(RECT* pixels) {
   MONITORINFO info{sizeof(MONITORINFO)};
@@ -247,8 +266,12 @@ API void windowCommand(int op) { PostMessage(window, command, op, 0); }
 API int openWebsite(const wchar_t* url) {
   return reinterpret_cast<INT_PTR>(ShellExecute(window, L"open", url, nullptr, nullptr, SW_SHOWNORMAL)) > 32;
 }
-API void videoBounds(int x, int y, int width, int height, int top, int bottom, int right) {
-  auto args = new Bounds{x,y,width,height,top,bottom,right};
+API void videoBounds(int x, int y, int width, int height, int top, int bottom, int right,
+                     const int* boxes, int count) {
+  auto args = new Bounds{x,y,width,height,top,bottom,right,{}};
+  // The Dart arena is gone before the window thread processes the message.
+  for (int i = 0; i < count; ++i, boxes += 5)
+    args->covers.push_back({boxes[0], boxes[1], boxes[2], boxes[3], boxes[4]});
   if (!PostMessage(window, layout, 0, reinterpret_cast<LPARAM>(args))) delete args;
 }
 API int cacheBudget() {
@@ -352,7 +375,15 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
     TranslateMessage(&message);
     DispatchMessage(&message);
   }
-  listener.store(nullptr);
+  listenWindow(nullptr);
+  // Flutter's Windows view destroys its accessibility bridge before its
+  // window binding. Close the HWND while the view and bridge are still alive
+  // so a synchronous accessibility query during window destruction cannot
+  // re-enter an already-destroyed bridge.
+  if (view && DestroyWindow(view)) {
+    view = nullptr;
+    surface = nullptr;
+  }
   auto oldController = std::exchange(controller, nullptr);
   FlutterDesktopViewControllerDestroy(oldController);
   DestroyWindow(window);

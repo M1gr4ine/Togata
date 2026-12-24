@@ -122,6 +122,26 @@ void main() {
     }
   });
 
+  test('网络规则写入失败后还原，重开保留单站选择和独立 HLS 模式', () async {
+    final profile = await Profile.open(data);
+    final desk = FilmDesk(data, profile);
+    try {
+      final blocked = await Directory(data.library).create();
+      final rules = {'group:海报': 1, 'image.tmdb.org': 0, CatalogWeb.hlsRule: 2};
+      await expectLater(desk.saveNetworkRules(rules), throwsA(isA<FileSystemException>()));
+      expect(profile.networkRules, isEmpty);
+      await blocked.delete();
+      await desk.saveNetworkRules(rules);
+      expect(Profile.read(data).networkRules, rules);
+      expect(desk.net.mode('image.tmdb.org'), 'system');
+      expect(desk.net.mode('images.metahub.space'), 'auto');
+      expect(desk.net.mediaMode(MovieSource(url: 'https://media.example.org/list.m3u8')), 'direct');
+      expect(desk.streams.active, isFalse);
+    } finally {
+      await desk.shutdown();
+    }
+  });
+
   test('添加片源失败不改选择，成功后重开生效，移除时停用并刷新索引', () async {
     final paths = Paths(p.normalize(p.absolute('..')), sandbox.path, offlineCovers: true);
     final profile = await Profile.open(paths);

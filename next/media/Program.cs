@@ -13,7 +13,6 @@ internal static class Program
     public static async Task<int> Main(string[] args)
     {
         if (args is ["--self-test"]) return await MediaChecks.Run();
-        if (args is ["--vulkan"]) return await VulkanSpeech.Serve();
         if (args.Length != 0 || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
         using var outgoing = new StreamWriter(Console.OpenStandardOutput(), Utf8) { AutoFlush = true };
         using var incoming = new StreamReader(Console.OpenStandardInput(), Utf8, false);
@@ -29,17 +28,12 @@ internal static class Program
         private readonly ConcurrentDictionary<int, Work> inFlight = new();
         private readonly ConcurrentDictionary<string, TorrentTransfer> torrents = new();
         private readonly RecentTorrents cache = new();
-        private readonly LocalAi ai = new();
-        private readonly PreparedAudio prepared;
         private readonly StreamWriter output;
-        private readonly SemaphoreSlim listenGate = new(1);
-        private (CancellationTokenSource Stop, Task Worker)? listening;
         private readonly object outputGate = new();
 
         public Session(StreamWriter output)
         {
             this.output = output;
-            prepared = new(ai, lifetime.Token);
         }
 
         private sealed class Work(CancellationToken parent) : IDisposable
@@ -111,12 +105,8 @@ internal static class Program
             {
                 lifetime.Cancel();
                 await Task.WhenAll(inFlight.Values.Select(job => job.Done.Task));
-                await StopListening();
                 await Task.WhenAll(torrents.Values.Select(CloseOnExit));
-                prepared.Dispose();
                 cache.Dispose();
-                await ai.DisposeAsync();
-                listenGate.Dispose();
                 lifetime.Dispose();
             }
         }
@@ -173,101 +163,12 @@ internal static class Program
                     if (torrents.TryRemove(RequiredText(request, "stream"), out var torrent)) await torrent.DisposeAsync();
                     return new { };
                 }
-                case "translate":
-                {
-                    string[] lines = request.GetProperty("lines").EnumerateArray()
-                        .Select(line => line.GetString() ?? throw new InvalidDataException("台词须是文字。")).ToArray();
-                    return new { lines = await ai.Translate(lines, token) };
-                }
-                case "transcribe":
-                {
-                    byte[] pcm = request.GetProperty("pcm").GetBytesFromBase64();
-                    return await ai.Transcribe(pcm, RequiredText(request, "language"), token);
-                }
-                case "prepareAudio": return prepared.Prepare(
-                    request.TryGetProperty("file", out var local) ? local.GetString() : null,
-                    request.GetProperty("start").GetDouble(), request.GetProperty("seconds").GetDouble(),
-                    request.GetProperty("audio").GetInt32(), RequiredText(request, "language"),
-                    request.TryGetProperty("format", out var format) ? format.GetString() ?? "mkv" : "mkv");
-                case "readAudio": return await prepared.Read(RequiredText(request, "job"),
-                    request.TryGetProperty("anchor", out var anchor) ? anchor.GetDouble() : null, token);
-                case "cancelAudio": prepared.Cancel(RequiredText(request, "job")); return new { };
-                case "listen":
-                {
-                    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
-                        throw new PlatformNotSupportedException("实时听译需要 Windows 版本 20348 或更新版本。");
-                    int pid = request.GetProperty("pid").GetInt32();
-                    if (pid <= 0) throw new InvalidDataException("播放器进程号无效。");
-                    using (var process = System.Diagnostics.Process.GetProcessById(pid))
-                        if (process.HasExited) throw new InvalidDataException("播放器进程已退出。");
-                    await StartListening(id, pid, LocalAi.Normalize(RequiredText(request, "language")), token);
-                    return new { };
-                }
-                case "stopListen": await StopListening(); return new { };
                 default: throw new InvalidDataException("不支持的媒体操作。");
             }
         }
 
         private TorrentTransfer Stream(JsonElement request) => torrents.TryGetValue(RequiredText(request, "stream"), out var torrent) ?
             torrent : throw new InvalidDataException("该 BT 播放会话已关闭。");
-
-        [System.Runtime.Versioning.SupportedOSPlatform("windows10.0.20348")]
-        private async Task StartListening(int id, int pid, string language, CancellationToken startup)
-        {
-            await listenGate.WaitAsync(startup);
-            try
-            {
-                await ClearListener();
-                var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var worker = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await new ProcessListening().Run(pid, language, ai, () => started.TrySetResult(), (heard, preview, end) =>
-                        {
-                            if (!stop.IsCancellationRequested) Write(new
-                            {
-                                @event = "speech", request = id, heard.Text, heard.Language, heard.Pivot, heard.Confidence,
-                                partial = preview, endMilliseconds = end, backend = ai.Backend
-                            });
-                        }, stop.Token);
-                    }
-                    catch (OperationCanceledException) when (stop.IsCancellationRequested) { started.TrySetCanceled(); }
-                    catch (Exception e)
-                    {
-                        if (!started.TrySetException(e) && !stop.IsCancellationRequested)
-                            Write(new { @event = "speechError", request = id, error = Error(e) });
-                    }
-                });
-                listening = (stop, worker);
-                try { await started.Task.WaitAsync(startup); }
-                catch
-                {
-                    await ClearListener();
-                    throw;
-                }
-            }
-            finally { listenGate.Release(); }
-        }
-
-        private async Task ClearListener()
-        {
-            if (listening is not { } active) return;
-            listening = null;
-            using (active.Stop)
-            {
-                active.Stop.Cancel();
-                await active.Worker;
-            }
-        }
-
-        private async Task StopListening()
-        {
-            await listenGate.WaitAsync();
-            try { await ClearListener(); }
-            finally { listenGate.Release(); }
-        }
 
         private static async Task CloseOnExit(TorrentTransfer transfer)
         {
@@ -291,7 +192,6 @@ internal static class Program
         ScanRejected or TimeoutException or InvalidDataException or PlatformNotSupportedException when HasChinese(error.Message) => error.Message,
         IOException or InvalidOperationException when HasChinese(error.Message) => error.Message,
         FormatException or KeyNotFoundException or JsonException or ArgumentException => "媒体请求或输入数据格式不正确。",
-        System.Runtime.InteropServices.COMException => "播放器进程音频捕获初始化失败。",
         _ => "媒体组件未能处理该请求。"
     };
 

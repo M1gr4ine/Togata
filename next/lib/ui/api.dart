@@ -5,7 +5,7 @@ import 'theme.dart';
 
 Future<void> showApiSettings(BuildContext context, Vault vault) {
   vault.load();
-  return sideSheet<void>(context, (ctx) => _ApiList(vault));
+  return centeredPanel<void>(context, (ctx) => _ApiList(vault), width: 794, maxHeight: 540, hideOnPush: true);
 }
 
 class _ApiList extends StatefulWidget {
@@ -33,7 +33,12 @@ class _ApiListState extends State<_ApiList> {
   }
 
   Future<void> _edit([ApiProfile? item]) async {
-    final saved = await sideSheet<ApiProfile>(context, (ctx) => _ApiEditor(item));
+    final saved = await centeredPanel<ApiProfile>(
+      context,
+      (ctx) => _ApiEditor(item),
+      width: 526,
+      maxHeight: 718,
+    );
     if (!mounted || saved == null) return;
     await _store([saved, ...vault.profiles.where((p) => p.id != saved.id)], saved.id);
   }
@@ -50,7 +55,7 @@ class _ApiListState extends State<_ApiList> {
   Widget build(BuildContext context) => Panel.list(
     '字幕翻译 API',
     [
-      const Hint('密钥由当前 Windows 账户加密保存在本机。未开启 API 时使用本地模型。'),
+      const Hint('密钥由当前 Windows 账户加密保存在本机。未启用 API 时显示原字幕。'),
       if (vault.profiles.isNotEmpty)
         TextField(
           onChanged: (input) => setState(() => term = input.toLowerCase().trim()),
@@ -65,7 +70,7 @@ class _ApiListState extends State<_ApiList> {
           children: [
             ActionRow(
               item.name,
-              detail: sentence([item.vendor, item.model, item.mask]),
+              detail: sentence([item.enabled ? '已启用' : '未启用', item.vendor, item.model, item.mask]),
               chosen: item.id == vault.currentId,
               onTap: () => _edit(item),
             ),
@@ -104,7 +109,8 @@ class _ApiEditor extends StatefulWidget {
 class _ApiEditorState extends State<_ApiEditor> {
   late final TextEditingController name, address, model;
   final secret = TextEditingController();
-  bool busy = false, enabled = false, speech = false, failed = false;
+  final _providerAnchor = GlobalKey(), _modelAnchor = GlobalKey();
+  bool busy = false, enabled = false, failed = false;
   String result = '';
   List<String> fetched = [];
   CaptionService? task;
@@ -116,7 +122,6 @@ class _ApiEditorState extends State<_ApiEditor> {
     final profile = widget.entry;
     preset = profile == null ? providers.first : profile.preset;
     enabled = profile?.enabled ?? false;
-    speech = profile?.speech ?? false;
     name = TextEditingController(text: profile?.name ?? '');
     address = TextEditingController(text: profile?.endpoint ?? preset!.endpoint);
     model = TextEditingController(text: profile?.model ?? preset!.models.first);
@@ -147,12 +152,11 @@ class _ApiEditorState extends State<_ApiEditor> {
       model: discovering ? 'list-models' : model.text.trim(),
       key: key,
       enabled: enabled,
-      speech: speech,
     );
   }
 
   Future<void> _provider() async {
-    final choice = await sideSheet<String>(
+    final choice = await anchoredPanel<String>(
       context,
       (ctx) => Panel.list('模型供应商', [
         for (final item in providers)
@@ -169,6 +173,9 @@ class _ApiEditorState extends State<_ApiEditor> {
           onTap: () => Navigator.pop(ctx, ''),
         ),
       ]),
+      anchor: _providerAnchor,
+      width: 430,
+      maxHeight: 320,
     );
     if (choice == null || !mounted) return;
     setState(() {
@@ -185,7 +192,7 @@ class _ApiEditorState extends State<_ApiEditor> {
   Future<void> _models() async {
     final models = {...fetched, ...?preset?.models};
     String filter = '';
-    final selected = await sideSheet<String>(
+    final selected = await anchoredPanel<String>(
       context,
       (ctx) => StatefulBuilder(
         builder: (ctx, set) {
@@ -200,6 +207,7 @@ class _ApiEditorState extends State<_ApiEditor> {
               ),
             ),
             body: ListView.builder(
+              shrinkWrap: true,
               padding: const EdgeInsets.symmetric(horizontal: 28),
               itemCount: visible.length,
               itemBuilder: (ctx, i) => ActionRow(
@@ -212,6 +220,9 @@ class _ApiEditorState extends State<_ApiEditor> {
           );
         },
       ),
+      anchor: _modelAnchor,
+      width: 430,
+      maxHeight: 350,
     );
     if (selected != null && mounted) setState(() => model.text = selected);
   }
@@ -264,7 +275,7 @@ class _ApiEditorState extends State<_ApiEditor> {
       decoration: const InputDecoration(labelText: '名称', hintText: '例如：电影字幕'),
     ),
     const SizedBox(height: 16),
-    ActionRow(preset?.name ?? '自定义地址', detail: '模型供应商', onTap: busy ? null : _provider),
+    ActionRow(preset?.name ?? '自定义地址', key: _providerAnchor, detail: '模型供应商', onTap: busy ? null : _provider),
     const SizedBox(height: 12),
     TextField(
       controller: address,
@@ -282,6 +293,7 @@ class _ApiEditorState extends State<_ApiEditor> {
       decoration: InputDecoration(
         labelText: '模型 ID',
         suffixIcon: IconButton(
+          key: _modelAnchor,
           onPressed: busy ? null : _models,
           tooltip: '选择模型',
           icon: const Icon(Icons.expand_more),
@@ -309,7 +321,6 @@ class _ApiEditorState extends State<_ApiEditor> {
     if (result.isNotEmpty) Hint(result, warning: failed),
     const Hint('测试连接会发送一句示例台词，服务商可能计费。获取模型只查询列表。'),
     Toggle('对文字字幕使用 API 翻译', enabled, (on) => setState(() => enabled = on)),
-    Toggle('对 Whisper 听译使用 API 翻译', speech, (on) => setState(() => speech = on)),
-    const Hint('自动翻译只发送当前进度附近的文本，不发送音视频、影片地址或整份字幕。'),
-  ], footer: FilledButton(onPressed: busy ? null : _save, child: const Text('保存并设为当前')));
+    const Hint('开启后，无中文字幕时可用默认配置自动预译。只发送当前进度附近的文本，不发送音视频、影片地址或整份字幕。服务商可能计费。'),
+  ], footer: FilledButton(onPressed: busy ? null : _save, child: const Text('保存并设为默认')));
 }

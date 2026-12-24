@@ -1,20 +1,26 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
+import 'windows_proxy.dart';
 
 typedef WebResponse = ({int status, Map<String, String> headers, Uint8List bytes});
 typedef WebTransport = Future<WebResponse> Function(Uri uri, bool direct, int limit);
+
+// Thrown only when a connection fails before an HTTP request can be sent.
+final class UnsentConnectionException implements Exception {
+  const UnsentConnectionException(this.cause);
+  final Exception cause;
+  @override
+  String toString() => cause.toString();
+}
 
 final class CatalogHttpException extends HttpException {
   const CatalogHttpException(this.statusCode, String message, {super.uri}) : super(message);
@@ -76,12 +82,7 @@ final class CatalogWeb {
        _lookup = lookup,
        _override = transport,
        _memoryLimit = memoryBytes,
-       _diskLimit = diskBytes {
-    _system = _client()..findProxy = (uri) => _proxyByUri[uri] ?? HttpClient.findProxyFromEnvironment(uri);
-    _direct = _client()..findProxy = (_) => 'DIRECT';
-    _system.connectionFactory = (uri, proxyHost, proxyPort) => _connect(uri, proxyHost, proxyPort, false);
-    _direct.connectionFactory = (uri, proxyHost, proxyPort) => _connect(uri, null, null, true);
-  }
+       _diskLimit = diskBytes;
 
   final Map<String, int> rules;
   final Directory _directory;
@@ -89,10 +90,12 @@ final class CatalogWeb {
   final Future<List<InternetAddress>> Function(String) _lookup;
   final WebTransport? _override;
   final int _memoryLimit, _diskLimit;
-  late final HttpClient _system, _direct;
+  final _windows = WindowsProxy();
+  final _clients = LinkedHashMap<String, _Pool>();
+  final _retiring = <_Pool>{};
   final _routes = <String, _RouteRead>{};
   final _dns = <String, Future<List<InternetAddress>>>{};
-  final _proxyByUri = <Uri, String>{};
+  final _answers = <String, (DateTime, List<InternetAddress>)>{};
   final _approved = <String>{};
   final _memory = LinkedHashMap<String, _CoverEntry>();
   final _flights = <String, _CoverFlight>{};
@@ -118,35 +121,139 @@ final class CatalogWeb {
       'caiji.mgzyapi.com',
       'archive.org',
     ],
+    '媒体直链': [
+      'assets.science.nasa.gov',
+      'images-assets.nasa.gov',
+      'upload.wikimedia.org',
+      'video.blender.org',
+    ],
     'BT 目录': ['movies-api.accel.li', 'rutor.info', 'nnmclub.to', 'yts.pw'],
     '海报': ['image.tmdb.org', 'images.metahub.space', 'snzypic.vip', 'shandianpic.vip', 'pic.yayazy.info'],
   };
 
   Map<String, List<String>> get groups => _groups;
+  static const hlsRule = 'group:其他 HLS';
+  static final _groupFor = {
+    for (final group in _groups.entries)
+      for (final host in group.value) host: group.key,
+  };
 
-  static HttpClient _client() => HttpClient()
-    ..connectionTimeout = const Duration(seconds: 6)
-    ..idleTimeout = const Duration(minutes: 5)
-    ..maxConnectionsPerHost = 8
-    ..userAgent = 'Togata/3.0';
+  static bool _fakeIp(InternetAddress address) {
+    final bytes = address.rawAddress;
+    return switch (bytes) {
+      [198, 18 || 19, _, _] => true, // 198.18.0.0/15
+      [0x20, 1, 0, 2, 0, 0, ...] => true, // 2001:2::/48
+      _ => false,
+    };
+  }
+
+  // A local HTTPS tunnel can resolve a bundled host itself. Never connect a
+  // socket to the synthetic address or extend this trust to unknown hosts.
+  static bool canTunnelFakeIp(Uri uri, String? proxyHost, List<InternetAddress> answers) =>
+      (proxyHost == '127.0.0.1' || proxyHost == '::1') &&
+      uri.scheme == 'https' &&
+      publicOrigin(uri) &&
+      _groupFor.containsKey(uri.host) &&
+      answers.isNotEmpty &&
+      answers.every(_fakeIp);
+
+  // Separate proxy endpoints, but share one real DIRECT pool when Windows
+  // and the explicit direct route resolve to exactly the same transport.
+  _Pool _acquire(String proxy) {
+    if (_disposed) throw StateError('网络客户端已经关闭。');
+    final pool =
+        _clients.remove(proxy) ??
+        _Pool(
+          HttpClient()
+            ..connectionTimeout = const Duration(seconds: 6)
+            ..idleTimeout = const Duration(minutes: 5)
+            ..maxConnectionsPerHost = 8
+            ..userAgent = 'Togata/3.0'
+            ..connectionFactory = _connect
+            ..findProxy = (_) => proxy,
+        );
+    if (_clients.length >= 8) _retire(_clients.remove(_clients.keys.first)!);
+    _clients[proxy] = pool;
+    pool.active++;
+    return pool;
+  }
+
+  void _retire(_Pool pool) {
+    if (pool.active == 0) {
+      pool.client.close();
+    } else {
+      _retiring.add(pool);
+    }
+  }
+
+  void resetConnections() {
+    for (final pool in _clients.values) {
+      _retire(pool);
+    }
+    _clients.clear();
+    _windows.clear();
+    _routes.clear();
+    _dns.clear();
+    _answers.clear();
+  }
+
+  static String _mode(int? value) => switch (value) {
+    1 => 'auto',
+    2 => 'direct',
+    _ => 'system',
+  };
 
   String mode(String host) {
     final key = host.toLowerCase();
-    final group = groups.entries.where((group) => group.value.contains(key)).firstOrNull;
+    final group = _groupFor[key];
     if (group == null) return 'system';
-    return switch (rules[key] ?? rules['group:${group.key}']) {
-      1 => 'auto',
-      2 => 'direct',
-      _ => 'system',
-    };
+    return _mode(rules[key] ?? rules['group:$group']);
+  }
+
+  // A VOD API and its HLS CDN usually have different hosts. Only an
+  // explicit media rule can opt unlisted playlists into a direct route.
+  String mediaMode(MovieSource source) {
+    final uri = Uri.parse(source.url);
+    if (uri.scheme != 'https') return 'system';
+    if (source.hls && !_groupFor.containsKey(uri.host)) return _mode(rules[hlsRule]);
+    return mode(uri.host);
+  }
+
+  bool canTestDirect(String host) =>
+      _groupFor.containsKey(host) && _groupFor[host] != '媒体直链' && mode(host) != 'system';
+
+  // Explicit, single-host check. Complete the same TLS handshake as a real
+  // connection, without requesting a page or creating an HTTP timing sample.
+  Future<void> testDirect(String host) async {
+    if (_disposed || !canTestDirect(host)) throw StateError('该域名未启用直连优选。');
+    final route = _routes.putIfAbsent(host, _RouteRead.new);
+    route.previous = null;
+    route.connection = null;
+    _answers.remove(host);
+    final task = await _connect(Uri.https(host), null, null);
+    final socket = await task.socket.timeout(
+      const Duration(seconds: 6),
+      onTimeout: () {
+        task.cancel();
+        throw TimeoutException('直连测试超时。');
+      },
+    );
+    socket.destroy();
   }
 
   String reading(String host) {
     final routeMode = mode(host);
     final route = _routes[host.toLowerCase()];
     if (routeMode == 'system') return '跟随系统';
-    final tcp = route?.tcp;
+    // Media requests run in the Rust process, outside the catalog timing samples.
+    if (_groups['媒体直链']!.contains(host.toLowerCase())) {
+      return routeMode == 'auto' ? '自动择优 · 播放时由媒体服务测速' : '直连 · 播放时生效';
+    }
+    final tcp = route?.connection;
     if (routeMode == 'direct') return tcp ?? '下次建立直连时优选地址';
+    if (route?.systemDirect == true) {
+      return '系统已直连 · 共用连接池${tcp == null ? '' : '\n$tcp'}';
+    }
     final system = route?.system.label ?? '待测', direct = route?.direct.label ?? '待测';
     return '系统 $system  ·  直连 $direct  ·  当前优先${route?.preferDirect == true ? '直连' : '系统'}${tcp == null ? '' : '\n$tcp'}';
   }
@@ -186,8 +293,8 @@ final class CatalogWeb {
   Future<WebResponse> _request(Uri uri, int limit, Duration timeout) async {
     final routeMode = uri.scheme == 'https' ? mode(uri.host) : 'system';
     final route = routeMode == 'system' ? null : _routes.putIfAbsent(uri.host, _RouteRead.new);
-    final (direct, sample) = routeMode == 'auto' ? route!.begin(_clock()) : (routeMode == 'direct', false);
-    final timer = Stopwatch()..start();
+    var (direct, sample) = routeMode == 'auto' ? route!.begin(_clock()) : (routeMode == 'direct', false);
+    final deadline = Stopwatch()..start();
     HttpClientRequest? request;
     var timedOut = false;
     var headersObserved = false;
@@ -197,11 +304,11 @@ final class CatalogWeb {
         route!.end(
           direct,
           _clock(),
-          milliseconds: status >= 200 && status < 300 ? timer.elapsedMicroseconds / 1000 : null,
+          milliseconds: status >= 200 && status < 300 ? deadline.elapsedMicroseconds / 1000 : null,
         );
     }
 
-    Future<WebResponse> send() async {
+    Future<WebResponse> send({Exception? fallback}) async {
       final transport = _override;
       if (transport != null) {
         final response = await transport(uri, direct, limit);
@@ -212,13 +319,14 @@ final class CatalogWeb {
           headers: {for (final entry in response.headers.entries) entry.key.toLowerCase(): entry.value},
         );
       }
-      if (!direct && Platform.isWindows) {
-        final proxy = await _windowsProxy(uri);
-        if (timedOut) throw TimeoutException('请求超时');
-        if (proxy != null) _proxyByUri[uri] = proxy;
-      }
+      final windows = !direct && Platform.isWindows ? await _windows.resolve(uri) : null;
+      if (timedOut) throw TimeoutException('请求超时');
+      final proxy = direct ? 'DIRECT' : windows ?? HttpClient.findProxyFromEnvironment(uri);
+      if (routeMode == 'auto' && !direct) route!.systemDirect = proxy == 'DIRECT';
+      if (fallback != null && proxy == 'DIRECT') throw fallback;
+      final pool = _acquire(proxy);
       try {
-        final outgoing = await (direct ? _direct : _system).getUrl(uri);
+        final outgoing = await pool.client.getUrl(uri);
         request = outgoing;
         if (timedOut) {
           outgoing.abort();
@@ -247,66 +355,164 @@ final class CatalogWeb {
         }
         return (status: response.statusCode, headers: headers, bytes: output.takeBytes());
       } finally {
-        _proxyByUri.remove(uri);
+        pool.active--;
+        if (pool.active == 0 && _retiring.remove(pool)) pool.client.close();
       }
     }
 
-    try {
-      return await send().timeout(
-        timeout,
+    Future<WebResponse> withinDeadline({Exception? fallback}) {
+      final remaining = timeout - deadline.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('请求超时');
+      return send(fallback: fallback).timeout(
+        remaining,
         onTimeout: () {
           timedOut = true;
           request?.abort();
           throw TimeoutException('请求超时');
         },
       );
+    }
+
+    try {
+      try {
+        return await withinDeadline();
+      } on UnsentConnectionException catch (error, stack) {
+        if (routeMode != 'auto' || !direct || timedOut) {
+          Error.throwWithStackTrace(error.cause, stack);
+        }
+        // Only connection failures explicitly marked as pre-request are safe
+        // to retry. The same overall deadline applies to both attempts.
+        route!.end(true, _clock(), failed: true, ownsSample: sample);
+        direct = false;
+        sample = false;
+        return await withinDeadline(fallback: error.cause);
+      }
     } on Exception catch (error) {
-      if (sample && !headersObserved)
-        route!.end(direct, _clock(), failed: error is SocketException || error is TimeoutException);
+      if (routeMode == 'auto' && !headersObserved) {
+        final failed = error is SocketException || error is TimeoutException || error is TlsException;
+        if (sample || failed) route!.end(direct, _clock(), failed: failed, ownsSample: sample);
+      }
       rethrow;
     }
   }
 
-  Future<ConnectionTask<Socket>> _connect(Uri uri, String? proxyHost, int? proxyPort, bool fast) async {
-    final host = uri.host;
-    final addresses = await _dns.putIfAbsent(host, () {
-      final address = InternetAddress.tryParse(host);
-      final lookup = address == null ? _lookup(host) : Future.value([address]);
-      return lookup.whenComplete(() {
-        _dns.remove(host);
-      });
+  // Share concurrent lookups. Reuse entirely public answers briefly for the
+  // built-in direct destinations only. Proxy policy checks always re-resolve.
+  Future<List<InternetAddress>> _resolve(String host, {required bool reuse}) {
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) return Future.value([literal]);
+    final prior = reuse ? _answers[host] : null;
+    if (prior != null && _clock().isBefore(prior.$1)) return Future.value(prior.$2);
+    return _dns.putIfAbsent(host, () {
+      late final Future<List<InternetAddress>> pending;
+      pending = Future.sync(() => _lookup(host))
+          .timeout(const Duration(seconds: 4))
+          .then((values) {
+            if (identical(_dns[host], pending) && _groupFor.containsKey(host)) {
+              if (values.isNotEmpty && values.every(publicAddress)) {
+                _answers[host] = (_clock().add(const Duration(seconds: 30)), List.unmodifiable(values));
+              } else {
+                _answers.remove(host);
+              }
+            }
+            return values;
+          })
+          .whenComplete(() {
+            if (identical(_dns[host], pending)) _dns.remove(host);
+          });
+      return pending;
     });
+  }
+
+  Future<ConnectionTask<Socket>> _connect(Uri uri, String? proxyHost, int? proxyPort) async {
+    final host = uri.host;
+    final fast = proxyHost == null && uri.scheme == 'https' && mode(host) != 'system';
+    final route = fast ? _routes[host] : null;
+    final List<InternetAddress> addresses;
+    try {
+      addresses = await _resolve(host, reuse: fast);
+    } on Exception catch (error) {
+      if (fast && (error is SocketException || error is TimeoutException)) {
+        throw UnsentConnectionException(error);
+      }
+      rethrow;
+    }
+    if (_disposed || route != null && route != _routes[host]) throw const HttpException('线路已切换。');
     final usable = addresses.where(publicAddress).toSet().toList();
+    if (proxyHost != null && usable.isEmpty && canTunnelFakeIp(uri, proxyHost, addresses)) {
+      return Socket.startConnect(proxyHost, proxyPort!);
+    }
+    if (addresses.any(_fakeIp) &&
+        (usable.isEmpty || addresses.any((a) => !_fakeIp(a) && !publicAddress(a)))) {
+      const error = HttpException('当前线路只取得虚拟或非公开地址，请检查代理的 Fake-IP 设置。');
+      if (fast && addresses.every(_fakeIp)) throw UnsentConnectionException(error);
+      throw error;
+    }
     if (usable.isEmpty) throw const SocketException('没有可连接的公网地址。');
     if (proxyHost != null) return Socket.startConnect(proxyHost, proxyPort!);
-    final route = fast ? _routes[host] : null;
-    final clock = _clock();
+
+    final now = _clock();
     final prior = route?.previous;
-    if (prior != null && clock.difference(prior.$2) < const Duration(minutes: 5) && usable.remove(prior.$1))
-      usable.insert(0, prior.$1);
+    final warm =
+        prior != null && now.difference(prior.$2) < const Duration(minutes: 5) && usable.remove(prior.$1);
+    if (warm) usable.insert(0, prior.$1);
     final family = usable.indexWhere((address) => address.type != usable.first.type);
     if (family > 1) usable.insert(1, usable.removeAt(family));
-    final tcp = _raceSockets(usable, uri.port, (socket, latency) {
-      if (route == null) return;
-      route.previous = (socket.remoteAddress, _clock());
-      final family = socket.remoteAddress.type == InternetAddressType.IPv4 ? 'IPv4' : 'IPv6';
-      route.tcp = '上次直连  ·  ${usable.length} 个地址  ·  $family  ·  TCP $latency ms';
-    });
-    // HttpClient handles CONNECT tunnels itself. On a direct route its custom
-    // factory must negotiate TLS against the URL host, not the winning IP.
-    if (uri.scheme != 'https') return tcp;
+    final failed = route?.failedAddress;
+    final deprioritized = failed != null && now.isBefore(failed.$2) && usable.remove(failed.$1);
+    if (deprioritized) usable.add(failed.$1);
+
+    // Only one cold race per host. Other simultaneous cover connections
+    // stagger their second socket to avoid doubling a whole grid's burst.
+    final race = route != null && !warm && !deprioritized && !route.racing && usable.length > 1;
+    if (race) route.racing = true;
+    final timer = Stopwatch()..start();
+    InternetAddress? chosen;
+    var tcpMs = 0;
+    final tcp = _raceSockets(usable, uri.port, (address, latency) {
+      chosen = address;
+      tcpMs = latency;
+    }, parallel: race);
     var cancelled = false;
-    final secure = tcp.socket.then((socket) async {
-      final connection = await SecureSocket.secure(socket, host: host);
-      if (cancelled) {
-        connection.destroy();
-        throw const SocketException('TLS 连接已取消。');
+    Future<Socket> connect() async {
+      try {
+        final socket = await tcp.socket;
+        if (uri.scheme != 'https') return socket;
+        // HttpClient handles CONNECT itself. Direct TLS must use the URL host.
+        final secure = await SecureSocket.secure(socket, host: host);
+        if (cancelled) {
+          secure.destroy();
+          throw const SocketException('TLS 连接已取消。');
+        }
+        if (route != null) {
+          route.previous = (chosen!, _clock());
+          if (route.failedAddress?.$1 == chosen) route.failedAddress = null;
+          final family = chosen!.type == InternetAddressType.IPv4 ? 'IPv4' : 'IPv6';
+          route.connection =
+              '${usable.length} 个候选 · $family ${chosen!.address}\nTCP $tcpMs ms · TLS ${timer.elapsedMilliseconds - tcpMs} ms';
+        }
+        return secure;
+      } on Exception catch (error) {
+        if (fast && !cancelled) {
+          _answers.remove(host);
+          route?.previous = null;
+          route?.connection = null;
+          if (chosen != null) {
+            route?.failedAddress = (chosen!, _clock().add(const Duration(minutes: 1)));
+          } else if (error is SocketException || error is TimeoutException) {
+            throw UnsentConnectionException(error);
+          }
+        }
+        rethrow;
+      } finally {
+        if (race) route.racing = false;
       }
-      return connection;
-    });
-    return ConnectionTask.fromSocket(secure, () {
+    }
+
+    return ConnectionTask.fromSocket(connect(), () {
       cancelled = true;
       tcp.cancel();
+      if (race) route.racing = false;
     });
   }
 
@@ -609,8 +815,14 @@ final class CatalogWeb {
     if (_disposed) return;
     _disposed = true;
     cancelCovers();
-    _system.close(force: true);
-    _direct.close(force: true);
+    for (final pool in [..._clients.values, ..._retiring]) {
+      pool.client.close(force: true);
+    }
+    _clients.clear();
+    _retiring.clear();
+    _windows.clear();
+    _dns.clear();
+    _answers.clear();
     _memory.clear();
     _memorySize = 0;
   }
@@ -652,7 +864,14 @@ final class _CoverFlight {
   bool get priority => width >= 900;
 }
 
+final class _Pool {
+  _Pool(this.client);
+  final HttpClient client;
+  int active = 0;
+}
+
 final class _Sample {
+  bool sampling = false;
   DateTime? when;
   double? milliseconds;
   bool failed = false;
@@ -666,30 +885,40 @@ final class _Sample {
 
 final class _RouteRead {
   final system = _Sample(), direct = _Sample();
-  bool preferDirect = false, sampling = false;
+  bool preferDirect = false, systemDirect = false, racing = false;
   DateTime? cooldown;
-  (InternetAddress, DateTime)? previous;
-  String? tcp;
+  (InternetAddress, DateTime)? previous, failedAddress;
+  String? connection;
 
   (bool, bool) begin(DateTime now) {
-    if (sampling) return (preferDirect, false);
-    sampling = true;
-    if (cooldown?.isAfter(now) == true) return (preferDirect, true);
-    if (system.due(now) &&
-        (!direct.due(now) ||
-            (system.when?.millisecondsSinceEpoch ?? 0) <= (direct.when?.millisecondsSinceEpoch ?? 0)))
-      return (false, true);
-    if (direct.due(now)) return (true, true);
-    return (preferDirect, true);
+    // The first two distinct requests in a burst can sample both routes.
+    // Never race two HTTP requests for the same resource.
+    final preferred = !systemDirect && preferDirect;
+    if (cooldown?.isAfter(now) == true) return (preferred, false);
+    final checkSystem = !system.sampling && system.due(now);
+    final checkDirect = !systemDirect && !direct.sampling && direct.due(now);
+    final bool bypass;
+    if (checkSystem || checkDirect) {
+      bypass =
+          checkDirect &&
+          (!checkSystem ||
+              (direct.when?.millisecondsSinceEpoch ?? 0) < (system.when?.millisecondsSinceEpoch ?? 0));
+    } else {
+      bypass = preferred;
+    }
+    final sample = bypass ? direct : system;
+    if (sample.sampling) return (bypass, false);
+    sample.sampling = true;
+    return (bypass, true);
   }
 
-  void end(bool bypass, DateTime now, {double? milliseconds, bool failed = false}) {
-    sampling = false;
+  void end(bool bypass, DateTime now, {double? milliseconds, bool failed = false, bool ownsSample = true}) {
+    final sample = bypass ? direct : system;
+    if (ownsSample) sample.sampling = false;
     if (milliseconds == null && !failed) {
       cooldown = now.add(const Duration(minutes: 1));
       return;
     }
-    final sample = bypass ? direct : system;
     sample.when = now;
     sample.failed = failed;
     sample.milliseconds = milliseconds == null
@@ -698,15 +927,16 @@ final class _RouteRead {
         ? milliseconds
         : (milliseconds + sample.milliseconds!) / 2;
     final a = system.milliseconds, b = direct.milliseconds;
-    preferDirect = system.failed ? !direct.failed : a != null && b != null && b + 20 < a;
+    preferDirect = !direct.failed && (system.failed || (b != null && (a == null || b + 20 < a)));
   }
 }
 
 ConnectionTask<Socket> _raceSockets(
   List<InternetAddress> addresses,
   int port,
-  void Function(Socket, int) winner,
-) {
+  void Function(InternetAddress, int) winner, {
+  required bool parallel,
+}) {
   final ready = Completer<Socket>();
   final pending = <ConnectionTask<Socket>>{};
   final clock = Stopwatch()..start();
@@ -739,7 +969,7 @@ ConnectionTask<Socket> _raceSockets(
       }
       pending.remove(task);
       socket.setOption(SocketOption.tcpNoDelay, true);
-      winner(socket, clock.elapsedMilliseconds);
+      winner(address, clock.elapsedMilliseconds);
       ready.complete(socket);
       schedule?.cancel();
       for (final remaining in pending) {
@@ -756,9 +986,15 @@ ConnectionTask<Socket> _raceSockets(
   }
 
   unawaited(attempt());
-  schedule = Timer(const Duration(milliseconds: 180), () {
-    unawaited(attempt());
-  });
+  if (addresses.length > 1) {
+    if (parallel) {
+      unawaited(attempt());
+    } else {
+      schedule = Timer(const Duration(milliseconds: 180), () {
+        unawaited(attempt());
+      });
+    }
+  }
   return ConnectionTask.fromSocket(ready.future, () {
     schedule?.cancel();
     if (!ready.isCompleted) ready.completeError(const SocketException('TCP 连接已取消。'));
@@ -766,121 +1002,4 @@ ConnectionTask<Socket> _raceSockets(
       task.cancel();
     }
   });
-}
-
-final class _IeProxy extends Struct {
-  @Int32()
-  external int autoDetect;
-  external Pointer<Utf16> configuration, server, bypass;
-}
-
-final class _AutoProxy extends Struct {
-  @Uint32()
-  external int flags;
-  @Uint32()
-  external int detection;
-  external Pointer<Utf16> url;
-  external Pointer<Void> reserved;
-  @Uint32()
-  external int unused;
-  @Int32()
-  external int logon;
-}
-
-final class _ProxyInfo extends Struct {
-  @Uint32()
-  external int type;
-  external Pointer<Utf16> server, bypass;
-}
-
-Future<String?> _windowsProxy(Uri uri) {
-  final environment = HttpClient.findProxyFromEnvironment(uri);
-  final hasEnvironment = Platform.environment.keys.any(
-    (key) => const {'http_proxy', 'https_proxy'}.contains(key.toLowerCase()),
-  );
-  if (hasEnvironment) return Future.value(environment);
-  final address = uri.toString();
-  return Isolate.run(() => _readWindowsProxy(address));
-}
-
-String? _readWindowsProxy(String address) {
-  final http = DynamicLibrary.open('winhttp.dll');
-  final kernel = DynamicLibrary.open('kernel32.dll');
-  final load = http.lookupFunction<Int32 Function(Pointer<_IeProxy>), int Function(Pointer<_IeProxy>)>(
-    'WinHttpGetIEProxyConfigForCurrentUser',
-  );
-  final open = http
-      .lookupFunction<
-        Pointer<Void> Function(Pointer<Utf16>, Uint32, Pointer<Utf16>, Pointer<Utf16>, Uint32),
-        Pointer<Void> Function(Pointer<Utf16>, int, Pointer<Utf16>, Pointer<Utf16>, int)
-      >('WinHttpOpen');
-  final resolve = http
-      .lookupFunction<
-        Int32 Function(Pointer<Void>, Pointer<Utf16>, Pointer<_AutoProxy>, Pointer<_ProxyInfo>),
-        int Function(Pointer<Void>, Pointer<Utf16>, Pointer<_AutoProxy>, Pointer<_ProxyInfo>)
-      >('WinHttpGetProxyForUrl');
-  final close = http.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
-    'WinHttpCloseHandle',
-  );
-  final free = kernel
-      .lookupFunction<Pointer<Void> Function(Pointer<Void>), Pointer<Void> Function(Pointer<Void>)>(
-        'GlobalFree',
-      );
-  final configuration = calloc<_IeProxy>();
-  final uri = Uri.parse(address);
-  String? text(Pointer<Utf16> value) => value == nullptr ? null : value.toDartString();
-  void release(Pointer<Utf16> value) {
-    if (value != nullptr) free(value.cast<Void>());
-  }
-
-  try {
-    if (load(configuration) == 0) return null;
-    final current = configuration.ref;
-    if (current.configuration != nullptr || current.autoDetect != 0) {
-      final handle = open(nullptr, 1, nullptr, nullptr, 0);
-      if (handle != nullptr) {
-        final options = calloc<_AutoProxy>(), found = calloc<_ProxyInfo>();
-        final input = address.toNativeUtf16();
-        try {
-          options.ref.flags = current.configuration != nullptr ? 2 : 1;
-          options.ref.detection = 3;
-          options.ref.url = current.configuration;
-          if (resolve(handle, input, options, found) != 0) {
-            if (found.ref.type == 1) return 'DIRECT';
-            final value = _proxyRule(uri, text(found.ref.server), text(found.ref.bypass));
-            if (value != null) return value;
-          }
-        } finally {
-          release(found.ref.server);
-          release(found.ref.bypass);
-          calloc.free(input);
-          calloc.free(options);
-          calloc.free(found);
-          close(handle);
-        }
-      }
-    }
-    return _proxyRule(uri, text(current.server), text(current.bypass));
-  } finally {
-    release(configuration.ref.configuration);
-    release(configuration.ref.server);
-    release(configuration.ref.bypass);
-    calloc.free(configuration);
-  }
-}
-
-String? _proxyRule(Uri uri, String? configuration, String? bypass) {
-  if (configuration == null || configuration.isEmpty) return null;
-  if ((bypass ?? '').split(RegExp(r'[;\s]+')).where((s) => s.isNotEmpty).any((value) {
-    final escaped = value.split('*').map(RegExp.escape).join('.*');
-    return RegExp('^$escaped\$', caseSensitive: false).hasMatch(uri.host);
-  }))
-    return 'DIRECT';
-  final configured = configuration.split(';').map((s) => s.trim()).where((s) => s.isNotEmpty);
-  final matching = configured.where((s) => s.startsWith('${uri.scheme}=')).firstOrNull;
-  final address = matching?.split('=').last ?? configured.where((s) => !s.contains('=')).firstOrNull;
-  if (address == null) return 'DIRECT';
-  final proxy = Uri.tryParse(address.contains('://') ? address : 'http://$address');
-  if (proxy == null || proxy.host.isEmpty || proxy.scheme != 'http') return 'DIRECT';
-  return 'PROXY ${proxy.host}:${proxy.hasPort ? proxy.port : 80}';
 }

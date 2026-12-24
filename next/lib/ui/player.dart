@@ -51,6 +51,9 @@ class PlayerViewState extends State<PlayerView> {
   String note = '';
   double? dragging;
   final _chrome = GlobalKey();
+  final _backButton = GlobalKey();
+  final _infoButton = GlobalKey(), _audioButton = GlobalKey(), _subtitleButton = GlobalKey();
+  final _speedButton = GlobalKey(), _qualityButton = GlobalKey();
 
   @override
   void initState() {
@@ -165,7 +168,15 @@ class PlayerViewState extends State<PlayerView> {
     }
   }
 
-  Future<void> _drawer(WidgetBuilder builder) => _overlay(() => sideSheet<void>(context, builder));
+  Future<void> _menu(GlobalKey button, WidgetBuilder builder, {double width = 430}) => _overlay(
+    () => anchoredPanel<void>(
+      context,
+      builder,
+      anchor: button,
+      width: width,
+      controlBar: button != _infoButton,
+    ),
+  );
 
   bool keyboard(KeyEvent event) {
     if (exiting || panel) return false;
@@ -233,6 +244,7 @@ class PlayerViewState extends State<PlayerView> {
         children: [
           const SizedBox(width: 12),
           IconButton(
+            key: _backButton,
             onPressed: widget.leave,
             tooltip: '返回片库',
             icon: const Icon(Icons.arrow_back_rounded, size: 27),
@@ -285,6 +297,7 @@ class PlayerViewState extends State<PlayerView> {
             ),
           ),
           TextButton.icon(
+            key: _infoButton,
             onPressed: _info,
             icon: const Icon(Icons.center_focus_weak_rounded, size: 21),
             label: Text(status.isEmpty ? '播放信息' : status),
@@ -314,6 +327,11 @@ class PlayerViewState extends State<PlayerView> {
     final enabled = session.ready;
     final playing = session.playing;
     final time = dragging ?? session.at;
+    final timeWidth = s.duration >= 36000
+        ? 86.0
+        : s.duration >= 3600
+        ? 74.0
+        : 54.0;
     return ColoredBox(
       color: context.ground,
       child: Padding(
@@ -322,13 +340,16 @@ class PlayerViewState extends State<PlayerView> {
           children: [
             Row(
               children: [
-                Text(
-                  clockText(time),
-                  style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.w600, fontSize: 15),
+                SizedBox(
+                  width: timeWidth,
+                  child: Text(
+                    clockText(time),
+                    style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.w600, fontSize: 15),
+                  ),
                 ),
                 const SizedBox(width: 15),
                 Expanded(
-                  child: _Timeline(
+                  child: PlayerTimeline(
                     position: time,
                     duration: s.duration,
                     buffer: s.position + s.buffer,
@@ -347,11 +368,14 @@ class PlayerViewState extends State<PlayerView> {
                   ),
                 ),
                 const SizedBox(width: 10),
-                TextButton(
-                  onPressed: () => setState(() => remaining = !remaining),
-                  child: Text(
-                    remaining ? '−${clockText(math.max(0, s.duration - time))}' : clockText(s.duration),
-                    style: TextStyle(color: context.muted, fontFamily: 'Segoe UI', fontSize: 15),
+                SizedBox(
+                  width: timeWidth + 25,
+                  child: TextButton(
+                    onPressed: () => setState(() => remaining = !remaining),
+                    child: Text(
+                      remaining ? '−${clockText(math.max(0, s.duration - time))}' : clockText(s.duration),
+                      style: TextStyle(color: context.muted, fontFamily: 'Segoe UI', fontSize: 15),
+                    ),
                   ),
                 ),
               ],
@@ -385,13 +409,15 @@ class PlayerViewState extends State<PlayerView> {
                         ),
                         const SizedBox(height: 20, child: VerticalDivider(width: 22)),
                         IconButton(
+                          key: _audioButton,
                           onPressed: enabled ? _audio : null,
                           tooltip: '音轨',
                           icon: const Icon(Icons.graphic_eq_rounded),
                         ),
                         IconButton(
+                          key: _subtitleButton,
                           onPressed: enabled ? _captionMenu : null,
-                          tooltip: '字幕与听译 · C',
+                          tooltip: '字幕与翻译 · C',
                           icon: Icon(
                             Icons.closed_caption_outlined,
                             size: 25,
@@ -444,6 +470,7 @@ class PlayerViewState extends State<PlayerView> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         TextButton(
+                          key: _qualityButton,
                           onPressed: _quality,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -453,7 +480,11 @@ class PlayerViewState extends State<PlayerView> {
                             ],
                           ),
                         ),
-                        TextButton(onPressed: enabled ? _speed : null, child: Text(rateText(session.speed))),
+                        TextButton(
+                          key: _speedButton,
+                          onPressed: enabled ? _speed : null,
+                          child: Text(rateText(session.speed)),
+                        ),
                         const SizedBox(height: 20, child: VerticalDivider(width: 18)),
                         IconButton(
                           onPressed: enabled ? session.screenshot : null,
@@ -558,20 +589,19 @@ class PlayerViewState extends State<PlayerView> {
         final narrow = size.width < 990;
         final scale = MediaQuery.devicePixelRatioOf(context);
         final filmVisible = session.ready && !session.finished && !exiting;
-        const header = 65.0, bottom = 110.0;
+        const header = 65.0, bottom = playerBarHeight;
         if (filmVisible) {
           // In a maximized window only the controls fit the work area. The
           // picture stays at the same scale when entering/exiting fullscreen.
           final view = Offset.zero & (size * scale);
           final frame = window.full ? view : window.monitorFrame ?? view;
           final bottomMask = (controls ? bottom * scale : 0) + frame.bottom - view.bottom;
-          final panelWidth = panel ? sheetWidth * scale : 0.0;
-          if (!frame.isEmpty) session.captions!.viewport(frame.width, frame.height, bottomMask, panelWidth);
+          if (!frame.isEmpty) session.captions!.viewport(frame.width, frame.height, bottomMask, 0);
           window.showVideo(
             frame,
             top: ((controls ? header * scale : 0) - frame.top).round(),
             bottom: bottomMask.round(),
-            right: (panelWidth + frame.right - view.right).round(),
+            right: (frame.right - view.right).round(),
           );
         } else {
           window.showVideo(Rect.zero);
@@ -597,7 +627,7 @@ class PlayerViewState extends State<PlayerView> {
                       session.toggle();
                     },
                     onDoubleTap: window.fullscreen,
-                    onSecondaryTap: _quality,
+                    onSecondaryTap: _quickMenu,
                   ),
                 ),
               if (!filmVisible) _status(),
@@ -620,8 +650,9 @@ String _stats(Map<String, dynamic> data) => [
   '已收 ${readableBytes(data['received'])}   ·   ${readableBytes(data['rate'])}/s   ·   已校验 ${data['verifiedPieces']} 片',
 ].join('\n');
 
-class _Timeline extends StatefulWidget {
-  const _Timeline({
+class PlayerTimeline extends StatefulWidget {
+  const PlayerTimeline({
+    super.key,
     required this.enabled,
     required this.position,
     required this.buffer,
@@ -634,10 +665,10 @@ class _Timeline extends StatefulWidget {
   final void Function(double?) change;
   final ValueChanged<double> jump;
   @override
-  State<_Timeline> createState() => _TimelineState();
+  State<PlayerTimeline> createState() => _TimelineState();
 }
 
-class _TimelineState extends State<_Timeline> {
+class _TimelineState extends State<PlayerTimeline> {
   double? hover;
   int? pointer;
   @override
@@ -645,12 +676,12 @@ class _TimelineState extends State<_Timeline> {
     height: 38,
     child: LayoutBuilder(
       builder: (context, box) {
-        final width = box.maxWidth - 12;
-        double at(double x) => ((x - 6) / width).clamp(0, 1) * widget.duration;
+        final width = math.max(0.0, box.maxWidth - 12);
+        double at(double x) => width == 0 ? 0 : ((x - 6) / width).clamp(0, 1) * widget.duration;
         double fraction(double v) => widget.duration <= 0 ? 0 : (v / widget.duration).clamp(0, 1).toDouble();
         final ratio = fraction(widget.position);
         final x = width * ratio;
-        final y = hover == null ? 16.5 : 24.0;
+        const y = 16.5;
         return MouseRegion(
           cursor: widget.enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
           onHover: (event) {
@@ -660,29 +691,37 @@ class _TimelineState extends State<_Timeline> {
           child: Listener(
             behavior: HitTestBehavior.opaque,
             onPointerDown: (event) {
-              if (!widget.enabled || event.buttons != kPrimaryButton) return;
+              if (!widget.enabled || pointer != null || event.buttons != kPrimaryButton) return;
               pointer = event.pointer;
               widget.change(at(event.localPosition.dx));
             },
             onPointerMove: (event) {
-              if (pointer == event.pointer) {
+              if (widget.enabled && pointer == event.pointer) {
                 setState(() => hover = event.localPosition.dx);
                 widget.change(at(event.localPosition.dx));
               }
             },
             onPointerCancel: (event) {
-              pointer = null;
-              widget.change(null);
+              if (pointer == event.pointer) {
+                pointer = null;
+                widget.change(null);
+              }
             },
             onPointerUp: (event) {
               if (pointer == event.pointer) {
                 pointer = null;
-                widget.jump(at(event.localPosition.dx));
+                if (widget.enabled) {
+                  widget.jump(at(event.localPosition.dx));
+                } else {
+                  widget.change(null);
+                }
               }
             },
             child: Stack(
+              clipBehavior: Clip.none,
               children: [
                 Positioned(
+                  key: const ValueKey('player-timeline-track'),
                   left: 6,
                   top: y,
                   width: width,
@@ -709,6 +748,7 @@ class _TimelineState extends State<_Timeline> {
                   ),
                 ),
                 Positioned(
+                  key: const ValueKey('player-timeline-thumb'),
                   left: x + 4,
                   top: y - 6,
                   child: Container(
@@ -719,13 +759,14 @@ class _TimelineState extends State<_Timeline> {
                 ),
                 if (hover != null)
                   Positioned(
-                    left: (hover! - 34).clamp(0, width - 55).toDouble(),
+                    key: const ValueKey('player-timeline-preview'),
+                    left: (hover! - 34).clamp(0, math.max(0, box.maxWidth - 68)).toDouble(),
                     top: 0,
                     width: 68,
                     child: Text(
                       clockText(at(hover!)),
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontFamily: 'Segoe UI', fontSize: 13),
+                      style: const TextStyle(fontFamily: 'Segoe UI', fontSize: 12, height: 1),
                     ),
                   ),
               ],

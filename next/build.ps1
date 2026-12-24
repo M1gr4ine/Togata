@@ -60,9 +60,9 @@ try {
         Copy-Item "$runner/icudtl.dat",'build/win/windows/app.so' $data
         Copy-Item 'build/win/flutter_assets' -Destination $data -Recurse -Force
         $mpv = Join-Path $root 'native/win-x64/libmpv-2.dll'
-        if (!$Offline) { & "$root/tools/engine-prepare.ps1" -WithFfmpeg }
+        if (!$Offline) { & "$root/tools/engine-prepare.ps1" }
         if ((Get-FileHash $mpv).Hash -ne 'F31F0AE14866A4E10D07804F23A95859FB29732C3498DA2244B3EE33CE686A04') {
-            throw 'Run tools/engine-prepare.ps1 -WithFfmpeg to restore the pinned libmpv.'
+            throw 'Run tools/engine-prepare.ps1 to restore the pinned libmpv.'
         }
         Copy-Item $mpv $destination
         Copy-Item "$root/content","$root/native/win-x64/licenses" -Destination $destination -Recurse -Force
@@ -71,10 +71,6 @@ try {
         Copy-Item -LiteralPath '使用说明.md' -Destination $destination
     }
     if (!$ClientOnly) {
-        if (!$Offline) {
-            Run python @('-B',"$root/tools/translation-prepare.py")
-            Run python @('-B',"$root/tools/whisper-prepare.py")
-        }
         $target = Join-Path $root 'artifacts/win3-stream'
         if ($Offline) { $env:CARGO_NET_OFFLINE='true' }
         Run './windows/stream.cmd' @($target)
@@ -85,14 +81,15 @@ try {
             '-p:DebugType=embedded','-p:DebugSymbols=false','--nologo','-o',$runtime)
         if ($Offline) { $flags += @('--source',$env:NUGET_PACKAGES,'-p:NuGetAudit=false') }
         Run 'dotnet' $flags
-        $ffmpeg = Join-Path $root '.tools/engine/ffmpeg/ffmpeg.exe'
-        if ((Get-FileHash $ffmpeg).Hash -ne '483792A20FFF2DDFE3B33901F64E7ADE188AAC612863E1D0345593395FBC62CB') {
-            throw 'Unexpected FFmpeg build.'
-        }
-        Copy-Item $ffmpeg $runtime
+        $licenses = Join-Path $destination 'licenses'
+        New-Item -Force -ItemType Directory "$licenses/dotnet" | Out-Null
+        $config = Get-Content -Raw "$runtime/Togata.Media.runtimeconfig.json" | ConvertFrom-Json
+        $framework = $config.runtimeOptions.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App'
+        $pack = Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64/$($framework.version)"
+        Copy-Item "$pack/LICENSE.TXT","$pack/THIRD-PARTY-NOTICES.TXT" "$licenses/dotnet"
+        Run 'python' @('tool/rust_notices.py',"$licenses/Rust-THIRD-PARTY-NOTICES.txt")
         foreach ($file in @('Togata.exe','libmpv-2.dll','data/app.so','flutter_windows.dll',
-                'togata-stream.exe','media/Togata.Media.exe','media/ffmpeg.exe',
-                'media/speech/ggml-small-q5_1.bin','media/translation/enzh/config.txt')) {
+                'togata-stream.exe','media/Togata.Media.exe','media/MonoTorrent.dll')) {
             if (!(Test-Path -LiteralPath (Join-Path $destination $file))) { throw "Missing $file" }
         }
     }
