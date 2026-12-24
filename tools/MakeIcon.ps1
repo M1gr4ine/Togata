@@ -1,4 +1,4 @@
-param([string]$Source = (Join-Path $PSScriptRoot '..\next\resources\Eri.png'))
+param([string]$Source = (Join-Path $PSScriptRoot '..\resources\Eri.png'))
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing.Common
 $Source = (Resolve-Path -LiteralPath $Source).Path

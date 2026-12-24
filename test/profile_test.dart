@@ -1,0 +1,298 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:togata/catalog/catalog.dart';
+import 'package:togata/desk.dart';
+import 'package:togata/environment.dart';
+import 'package:togata/profile.dart';
+
+void main() {
+  late Directory sandbox;
+  late Paths data;
+  setUp(() async {
+    final root = Directory(p.normalize(p.absolute('.', '_work', 'win3', 'portable')));
+    await root.create(recursive: true);
+    sandbox = await root.createTemp('profile-');
+    data = Paths(Directory.current.path, sandbox.path);
+  });
+  tearDown(() async => sandbox.delete(recursive: true));
+
+  Film movie(int number) => Film(
+    id: 'film:$number',
+    title: '样片 $number',
+    year: 2024,
+    indexed: true,
+    origin: 'Community',
+    durationSeconds: 5400,
+  );
+
+  test('便携启动在 exe 同级落盘；绝对路径参数覆盖绑定而不更改绑定', () async {
+    final install = await Directory(p.join(sandbox.path, '电影 程序')).create();
+    final exe = p.join(install.path, 'Togata.exe');
+    final portable = Paths.fromArgs([], executable: exe);
+    expect(portable.profile, p.join(install.path, 'userdata'));
+    final active = await Profile.open(portable);
+    active.toggle(movie(0));
+    await active.save();
+    await active.close();
+
+    final empty = p.join(sandbox.path, '指定 资料');
+    final link = File(p.join(install.path, 'userdata.path'));
+    await link.writeAsString('找不到的目录');
+    expect(() => Paths.fromArgs([], executable: exe), throwsA(isA<FileSystemException>()));
+    expect(() => Paths.fromArgs(['--profile'], executable: exe), throwsFormatException);
+    expect(() => Paths.fromArgs(['--profile', '相对目录'], executable: exe), throwsFormatException);
+    final custom = Paths.fromArgs(['--profile', empty], executable: exe);
+    final separate = await Profile.open(custom);
+    expect(separate.watchlist, isEmpty);
+    await separate.close();
+    expect(await link.readAsString(), '找不到的目录');
+
+    await link.writeAsString('\uFEFFuserdata\r\n');
+    final restored = await Profile.open(Paths.fromArgs([], executable: exe));
+    expect(restored.saved(movie(0)), isTrue);
+    await restored.close();
+  });
+
+  test('目标不可写时不切到另一份资料，提示如何改位置', () async {
+    final install = await Directory(p.join(sandbox.path, '目录冲突')).create();
+    await File(p.join(install.path, 'userdata')).writeAsString('existing file');
+    final paths = Paths.fromArgs([], executable: p.join(install.path, 'Togata.exe'));
+    await expectLater(
+      Profile.open(paths),
+      throwsA(isA<FileSystemException>().having((error) => error.message, 'message', contains('--profile'))),
+    );
+    expect(await File(paths.profile).readAsString(), 'existing file');
+  });
+
+  test('仅发现可导入且不是当前目录的 Next 测试版资料', () async {
+    final appData = await Directory(p.join(sandbox.path, '模拟 AppData')).create();
+    final old = await Directory(p.join(appData.path, 'Togata-Next')).create();
+    final previous = Paths(data.installation, old.path);
+    expect(Profile.previousNext(data, appData.path), isNull);
+    final library = await File(previous.library).writeAsString('{"appearance":"editorial-light"}');
+    expect(Profile.previousNext(previous, appData.path), isNull);
+    final found = Profile.previousNext(data, appData.path)!;
+    expect(found.profile, old.path);
+    final current = Profile(data);
+    await current.importSettings(Profile.read(found));
+    expect(Profile.read(data).light, isTrue);
+    expect(await library.readAsString(), '{"appearance":"editorial-light"}');
+  });
+
+  test('同目录互斥；保存途中收到更新，重开仍能看到最后的观看位置和收藏', () async {
+    final active = await Profile.open(data);
+    await expectLater(Profile.open(data), throwsStateError);
+    final a = movie(0);
+    active.toggle(a);
+    active.record(a, 12, 5400);
+    final writing = active.save();
+    for (int i = 1; i <= 305; i++) {
+      active.record(movie(i), 22, 5400);
+    }
+    active.record(a, 3000, 5400);
+    active.toggle(movie(2));
+    active.query('小城之春');
+    active.query('小城之春');
+    await Future.wait([writing, active.save()]);
+    await active.close();
+
+    final restored = await Profile.open(data);
+    try {
+      expect(restored.history.length, 300);
+      expect(restored.saved(a), isTrue);
+      expect(restored.saved(movie(2)), isTrue);
+      expect(restored.last(a)?.resume, 3000);
+      expect(restored.last(movie(1)), isNull);
+      expect(restored.remaining(a), 2400);
+      expect(restored.queries, ['小城之春']);
+      expect(restored.toggle(a), isFalse);
+      expect(restored.saved(a), isFalse);
+      restored.remember = false;
+      expect(restored.record(a, 3010, 5400), isFalse);
+      restored.clearRecords();
+      expect(restored.last(a), isNull);
+      expect(restored.queries, isEmpty);
+      expect(restored.saved(movie(2)), isTrue);
+    } finally {
+      await restored.close();
+    }
+  });
+
+  test('网络规则写入失败后还原，重开保留单站选择和独立 HLS 模式', () async {
+    final profile = await Profile.open(data);
+    final desk = FilmDesk(data, profile);
+    try {
+      final blocked = await Directory(data.library).create();
+      final rules = {'group:海报': 1, 'image.tmdb.org': 0, CatalogWeb.hlsRule: 2};
+      await expectLater(desk.saveNetworkRules(rules), throwsA(isA<FileSystemException>()));
+      expect(profile.networkRules, isEmpty);
+      await blocked.delete();
+      await desk.saveNetworkRules(rules);
+      expect(Profile.read(data).networkRules, rules);
+      expect(desk.net.mode('image.tmdb.org'), 'system');
+      expect(desk.net.mode('images.metahub.space'), 'auto');
+      expect(desk.net.mediaMode(MovieSource(url: 'https://media.example.org/list.m3u8')), 'direct');
+      expect(desk.streams.active, isFalse);
+    } finally {
+      await desk.shutdown();
+    }
+  });
+
+  test('添加片源失败不改选择，成功后重开生效，移除时停用并刷新索引', () async {
+    final paths = Paths(p.normalize(p.absolute('.')), sandbox.path, offlineCovers: true);
+    final profile = await Profile.open(paths);
+    final desk = FilmDesk(paths, profile);
+    try {
+      await desk.load();
+      final source = importRules('[{"name":"测试片源","api":"https://vod.example.org/api/"}]').single;
+      final unavailable = await Directory(paths.library).create();
+      final before = desk.index.epoch;
+      await expectLater(desk.saveSources({source.id}, false, [source]), throwsA(isA<FileSystemException>()));
+      expect(profile.custom, isEmpty);
+      expect(profile.selectedSites, isNull);
+      expect(desk.index.epoch, before);
+      await unavailable.delete();
+
+      await desk.saveSources({source.id}, false, [source]);
+      final restored = Profile.read(paths);
+      expect(restored.custom.single.url, source.url);
+      expect(restored.enabled, {source.id});
+      final enabled = desk.index.epoch;
+      expect(enabled, greaterThan(before));
+      await desk.saveSources({}, false, []);
+      expect(desk.index.epoch, greaterThan(enabled));
+      expect(desk.enabled, isEmpty);
+      expect(Profile.read(paths).custom, isEmpty);
+    } finally {
+      await desk.shutdown();
+    }
+  });
+
+  test('清空观看进度只移除续播点，保留想看、搜索词和留影；隐私页可一次清空', () async {
+    final a = movie(1);
+    final profile = Profile(data)
+      ..record(a, 75, 5400)
+      ..toggle(a)
+      ..query('小城之春')
+      ..mark(Frame.capture(a, 72, 5400));
+    expect(profile.last(a)?.resume, 75);
+    profile.clearProgress();
+    await profile.save();
+    final saved = Profile.read(data);
+    expect(saved.last(a), isNull);
+    expect(saved.queries, ['小城之春']);
+    expect(saved.frames.single.position, 72);
+    expect(saved.saved(a), isTrue);
+    saved.clearRecords();
+    expect(saved.queries, isEmpty);
+    expect(saved.frames, isEmpty);
+    expect(saved.saved(a), isTrue);
+  });
+
+  test('2.0 数字来源、本机路径、同名留影中断续导：不覆盖旧文件、不重复导入', () async {
+    final previous = Paths(data.installation, p.join(data.profile, 'old'));
+    await Directory(previous.frames).create(recursive: true);
+    await Directory(data.frames).create(recursive: true);
+    final path = p.join(previous.profile, 'Movie.mp4');
+    await File(path).writeAsBytes([1]);
+    final imported = importMovie(path);
+    final legacy = {
+      'id': imported.id,
+      'title': 'Movie',
+      'origin': 3,
+      'durationSeconds': 0,
+      'sources': [
+        {'label': '本地文件', 'url': path, 'height': 1080, 'width': 1920, 'measured': true},
+      ],
+    };
+    final shot = Frame.capture(imported, 12, 120);
+    final other = Frame(
+      'Togata-20240930-101010-123.png',
+      imported.id,
+      imported.identity,
+      'Movie',
+      0,
+      42,
+      120,
+      DateTime.utc(2024),
+    );
+    await shot.file(previous).writeAsBytes([12, 13, 14]);
+    await shot.file(data).writeAsBytes([12, 13, 14]);
+    await other.file(previous).writeAsBytes([42, 43, 44]);
+    await other.file(data).writeAsBytes([45, 46, 47]);
+    final oldJson = jsonEncode({
+      'selectedSites': [],
+      'quality': 4,
+      'qualityPicked': true,
+      'volume': 32,
+      'networkRules': {'one': 1},
+      'imports': [legacy],
+      'watchlist': [legacy],
+      'history': [
+        {'movie': legacy, 'position': 12, 'duration': 120, 'updated': '2020-01-02T00:00:00Z'},
+      ],
+      'frames': [shot, other],
+      'queries': ['电影'],
+    });
+    await File(previous.library).writeAsString(oldJson);
+    final old = Profile.read(previous);
+    expect(old.watchlist.single.personal, isTrue);
+    expect(old.watchlist.single.sources.single.url, path);
+    final current = Profile(data);
+    current.record(imported, 36, 120);
+    expect(await current.mergeLibrary(old), 1);
+    expect(await current.mergeLibrary(old), 1);
+    expect(current.tier, 1080);
+    expect(current.watchlist.length, 1);
+    expect(current.imports.length, 1);
+    expect(current.frames.single.name, shot.name);
+    expect(current.last(imported)?.resume, 36);
+    expect(await other.file(data).readAsBytes(), [45, 46, 47]);
+    expect(await File(previous.library).readAsString(), oldJson);
+    await current.importSettings(old);
+    final restored = Profile.read(data);
+    expect(restored.tier, 2160);
+    expect(restored.locked, isTrue);
+    expect(restored.volume, 32);
+    expect(restored.networkRules, {'one': 1});
+    expect(restored.frames.single.find(restored.watchlist)?.id, imported.id);
+  });
+
+  test('BT 旧核验文件只读一次；用户撤销的指纹不会在下次启动被复活', () async {
+    final measurement = BtMeasurement.fromJson({'fingerprint': 'abc', 'checkedAt': '2026-12-10T00:00:00Z'});
+    await File(p.join(data.profile, 'bt-verified.json')).writeAsString(jsonEncode([measurement]));
+    await File(data.library).writeAsString('{}');
+    final current = Profile.read(data);
+    expect(current.measurements.single.fingerprint, 'abc');
+    current.measurements.clear();
+    current.blocked.add('abc');
+    await current.save();
+    final restored = Profile.read(data);
+    expect(restored.measurements, isEmpty);
+    expect(restored.blocked, {'abc'});
+  });
+
+  test('按剩余时长抽片，一轮内不重复，跨轮不连抽同一部', () {
+    final profile = Profile(data);
+    for (final id in [1, 2, 3]) {
+      profile.toggle(movie(id));
+    }
+    profile.record(movie(1), 5000, 5400);
+    profile.record(movie(2), 4900, 5400);
+    final draw = WatchlistDraw(Random(47));
+    String pick() {
+      final result = draw.next(profile, 10, (_) => true);
+      expect(result.count, 2);
+      return result.film!.id;
+    }
+
+    final first = pick(), second = pick();
+    expect({first, second}, {'film:1', 'film:2'});
+    expect(pick(), isNot(second));
+    expect(draw.next(profile, 5, (_) => true).film, isNull);
+  });
+}

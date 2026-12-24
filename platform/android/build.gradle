@@ -1,0 +1,48 @@
+plugins {
+    id 'com.android.application' version '8.9.1'
+}
+
+def sdk = file(System.getenv('FLUTTER_ROOT'))
+def engine = new File(sdk, 'bin/cache/engine.stamp').text.trim()
+def engineVersion = "1.0.0-${engine}"
+def generated = file('../../build/mobile')
+layout.buildDirectory = file('../../build/android-host')
+android {
+    namespace 'app.togata.next'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.togata'
+        minSdk 26
+        targetSdk 35
+        versionCode 25
+        versionName '3.0.0'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    sourceSets {
+        main {
+            assets.srcDir new File(generated, 'assets')
+            jniLibs.srcDir new File(generated, 'jni')
+            res.srcDir new File(generated, 'res')
+        }
+    }
+    buildTypes {
+        release {
+            // The release is signed with the original project identity after packaging.
+            minifyEnabled false
+        }
+    }
+    androidResources { noCompress 'mp4', 'bin' }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+// The pinned Android Guava JAR already contains ListenableFuture.
+configurations.configureEach {
+    exclude group: 'com.google.guava', module: 'listenablefuture'
+}
+dependencies {
+    implementation "io.flutter:flutter_embedding_release:$engineVersion"
+    implementation 'androidx.core:core:1.15.0'
+    implementation fileTree(dir: new File(generated, 'media'), include: ['*.aar', '*.jar'])
+}

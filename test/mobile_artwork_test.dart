@@ -1,0 +1,216 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:togata/catalog/catalog.dart';
+import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/widgets.dart';
+import 'package:togata/environment.dart';
+import 'package:togata/profile.dart';
+import 'package:togata/ui/theme.dart';
+
+class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
+  _DetailLibrary(this.real);
+  final MobileLibrary real;
+  String? openedTitle;
+
+  @override
+  Profile get profile => real.profile;
+  @override
+  Paths get paths => real.paths;
+  @override
+  CatalogWeb get net => real.net;
+  @override
+  bool get coversEnabled => real.coversEnabled;
+  @override
+  int get coverRouteRevision => real.coverRouteRevision;
+  @override
+  List<String> coverCandidates(Film film) => real.coverCandidates(film);
+  @override
+  String? playableUrl(Film film, MovieSource source) => real.playableUrl(film, source);
+  @override
+  String? internalUrl(Film film, MovieSource source) => real.internalUrl(film, source);
+  @override
+  Future<void> toggle(Film film) async {
+    profile.toggle(film);
+    notifyListeners();
+  }
+
+  @override
+  Future<bool> openVideo(Film film, MovieSource source) async {
+    openedTitle = film.title;
+    return true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('app.togata/mobile-artwork-test');
+  late Directory directory;
+  late MobileLibrary library;
+  final calls = <MethodCall>[];
+
+  Film film(String id, {String poster = 'images/charge-poster.jpg', String backdrop = 'images/charge.jpg'}) =>
+      Film(
+        id: id,
+        title: '很长的电影名称用于检查手机海报和详情',
+        originalTitle: 'A Long Film Title',
+        year: 2022,
+        durationSeconds: 263,
+        genres: const ['科幻'],
+        description: '这是影片的简介。' * 20,
+        origin: 'Studio',
+        poster: poster,
+        backdrop: backdrop,
+        sources: [
+          MovieSource(
+            url: 'videos/dailydweebs.mp4',
+            label: '随附影片',
+            width: 1920,
+            height: 1080,
+            measured: true,
+          ),
+        ],
+      );
+
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('togata-mobile-art-');
+    calls.clear();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call);
+      return call.method == 'openVideo';
+    });
+    library = await MobileLibrary.open(p.absolute('content'), directory.path, channel: channel);
+  });
+
+  tearDown(() async {
+    await library.shutdown();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+    await directory.delete(recursive: true);
+  });
+
+  ImageProvider source(WidgetTester tester) => tester.widget<Image>(find.byType(Image).last).image;
+
+  testWidgets('离线本地图按宽度解码，横图优先背景且换片不串图', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var current = film('one', poster: 'https://example.org/private.jpg');
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: Scaffold(
+          body: Center(
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return SizedBox(width: 150, height: 95, child: MobileCover(library, current, wide: true));
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(library.coversEnabled, isFalse);
+    final first = source(tester) as ResizeImage;
+    expect(first.width, 192);
+    expect((first.imageProvider as FileImage).file.path, endsWith(p.join('images', 'charge.jpg')));
+    update(() => current = film('two', poster: 'images/big-buck-bunny-poster.jpg', backdrop: ''));
+    await tester.pump();
+    await tester.pump();
+    final second = source(tester) as ResizeImage;
+    expect(
+      (second.imageProvider as FileImage).file.path,
+      endsWith(p.join('images', 'big-buck-bunny-poster.jpg')),
+    );
+    expect(tester.takeException(), isNull);
+    expect(calls, isEmpty);
+  });
+
+  testWidgets('竖幅和横幅海报固定文案区域，显示实测与 BT 标称画质', (tester) async {
+    final movie = film('normal');
+    library.profile.record(movie, 8, 263);
+    final listing = BtListing(
+      title: 'BT 测试',
+      originalTitle: 'Test',
+      year: 2022,
+      imdb: 'tt1234567',
+      url: 'https://rutor.info/torrent/123/test',
+      quality: '2160p',
+      provider: 'Rutor',
+    );
+    final bt = BtTitle(title: 'BT 测试', originalTitle: 'Test', year: 2022, listings: [listing]);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: Scaffold(
+          body: Center(
+            child: MediaQuery(
+              data: const MediaQueryData(size: Size(390, 844), textScaler: TextScaler.linear(2)),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(width: 105, height: 210, child: MobilePoster(library, movie, () {})),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 200,
+                    height: 155,
+                    child: MobilePoster(library, bt.film, () {}, wide: true, bt: bt),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('1080p'), findsOneWidget);
+    expect(find.text('标称 4K'), findsOneWidget);
+    expect(find.textContaining('4 分钟'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final size in [const Size(320, 640), const Size(390, 844), const Size(844, 390)]) {
+    testWidgets('详情在 $size 大字体可滚动，收藏和播放保留', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final movie = film('detail');
+      final detailLibrary = _DetailLibrary(library);
+      addTearDown(detailLibrary.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.8)),
+            child: child!,
+          ),
+          home: MobileDetail(detailLibrary, movie),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('加入想看'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加入想看'));
+      await tester.pumpAndSettle();
+      expect(library.profile.saved(movie), isTrue);
+      await tester.ensureVisible(find.text('系统播放器'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('系统播放器'));
+      await tester.pumpAndSettle();
+      expect(detailLibrary.openedTitle, movie.title);
+      expect(tester.takeException(), isNull);
+    });
+  }
+}

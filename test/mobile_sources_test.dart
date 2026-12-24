@@ -1,0 +1,213 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:togata/catalog/catalog.dart';
+import 'package:togata/environment.dart';
+import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/sources.dart';
+import 'package:togata/mobile/widgets.dart';
+import 'package:togata/profile.dart';
+import 'package:togata/ui/theme.dart';
+
+class _FixtureLibrary extends ChangeNotifier implements MobileLibrary {
+  _FixtureLibrary(this.real, this.catalog);
+  final MobileLibrary real;
+  @override
+  final Catalog catalog;
+  @override
+  Profile get profile => real.profile;
+  @override
+  Paths get paths => real.paths;
+  @override
+  CatalogWeb get net => real.net;
+  @override
+  Set<String> get enabled => real.enabled;
+  @override
+  bool get coversEnabled => false;
+  @override
+  int get coverRouteRevision => 0;
+  @override
+  List<String> coverCandidates(Film film) => [];
+  @override
+  String? playableUrl(Film film, MovieSource source) => real.playableUrl(film, source);
+  @override
+  String? internalUrl(Film film, MovieSource source) => real.internalUrl(film, source);
+  @override
+  Future<BtCatalog> torrents() => catalog.loadBt();
+  @override
+  Future<void> setSources(Set<String> values) async {
+    profile.selectedSites = values.toSet();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory work;
+  late MobileLibrary library;
+  late _FixtureLibrary fixture;
+  int fetches = 0;
+  final mediaCalls = <MethodCall>[];
+  const media = MethodChannel('app.togata/media');
+
+  setUp(() async {
+    work = await Directory.systemTemp.createTemp('togata-mobile-sources-');
+    library = await MobileLibrary.open(p.absolute('content'), work.path);
+    library.profile.selectedSites = null;
+    library.profile.online = true;
+    fetches = 0;
+    mediaCalls.clear();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(media, (
+      call,
+    ) async {
+      mediaCalls.add(call);
+      return null;
+    });
+    final catalog = await Catalog.open(
+      p.absolute('content'),
+      fetch: (uri, maxBytes) async {
+        fetches++;
+        return Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'data': {
+                'movies': [
+                  {
+                    'title': 'Fixture Film',
+                    'year': 2024,
+                    'imdb_code': 'tt1234567',
+                    'runtime': 100,
+                    'torrents': [
+                      {'quality': '1080p', 'hash': 'A' * 40, 'seeds': 7, 'size': '1 GB'},
+                    ],
+                  },
+                ],
+              },
+            }),
+          ),
+        );
+      },
+      rememberOnline: false,
+    );
+    fixture = _FixtureLibrary(library, catalog);
+  });
+
+  tearDown(() async {
+    fixture.dispose();
+    await library.shutdown();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(media, null);
+    await work.delete(recursive: true);
+  });
+
+  testWidgets('片源选择默认不联网，取消不保存，推荐仅在确认后生效', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) =>
+                TextButton(onPressed: () => chooseMobileSources(context, fixture), child: const Text('打开')),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(fetches, 0);
+    expect(
+      tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile)).every((item) => item.value == false),
+      isTrue,
+    );
+    await tester.tap(find.text('推荐'));
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(library.profile.selectedSites, isNull);
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('推荐'));
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(library.profile.selectedSites, containsAll(fixture.catalog.recommended));
+    expect(fetches, 0);
+    expect(mediaCalls, isEmpty);
+  });
+
+  testWidgets('无已选片源时查找只提示勾选，不发出请求', (tester) async {
+    final film = Film(id: 'fixture', title: '无线路影片', year: 2024, indexed: true);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查找播放线路'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('请先勾选片源，再查找线路。'));
+    expect(find.text('请先勾选片源，再查找线路。'), findsOneWidget);
+    expect(fetches, 0);
+    expect(mediaCalls, isEmpty);
+  });
+
+  testWidgets('随附充能保留内置播放和系统播放器入口', (tester) async {
+    final film = library.catalog.installedFilms.firstWhere((item) => item.id == 'charge');
+    expect(
+      film.sources.any((source) => !source.verified && fixture.internalUrl(film, source) != null),
+      isTrue,
+    );
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    expect(find.text('播放'), findsOneWidget);
+    expect(find.text('系统播放器'), findsOneWidget);
+    expect(fetches, 0);
+    expect(mediaCalls, isEmpty);
+  });
+
+  testWidgets('BT 版本仅主动查找，确认前取消不启动播放器', (tester) async {
+    final listing = BtListing(
+      title: 'Fixture Film',
+      originalTitle: 'Fixture Film',
+      year: 2024,
+      imdb: 'tt1234567',
+      url: 'https://movies-api.accel.li/api/v2/list_movies.json?query_term=tt1234567',
+      quality: '1080p',
+      provider: 'YTS',
+      durationSeconds: 6000,
+    );
+    final title = BtTitle(
+      title: 'Fixture Film',
+      originalTitle: 'Fixture Film',
+      year: 2024,
+      listings: [listing],
+    );
+    await tester.runAsync(() => fixture.torrents());
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobileDetail(fixture, title.film, torrent: title),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(fetches, 0);
+    await tester.ensureVisible(find.text('查看 BT 版本'));
+    await tester.tap(find.text('查看 BT 版本'));
+    await tester.pumpAndSettle();
+    expect(fetches, 1);
+    expect(find.text('YTS'), findsOneWidget);
+    await tester.ensureVisible(find.text('俄站'));
+    await tester.tap(find.text('俄站'));
+    await tester.pumpAndSettle();
+    expect(find.text('该来源没有可用版本。'), findsOneWidget);
+    await tester.tap(find.text('YTS'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.textContaining('Fixture Film (2024)'));
+    await tester.tap(find.textContaining('Fixture Film (2024)'));
+    await tester.pumpAndSettle();
+    expect(find.text('确认 BT 播放'), findsOneWidget);
+    expect(find.textContaining('其他节点可看到你的 IP'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(mediaCalls, isEmpty);
+  });
+}

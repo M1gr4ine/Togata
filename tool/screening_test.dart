@@ -1,0 +1,598 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:togata/catalog/catalog.dart';
+import 'package:togata/desk.dart';
+import 'package:togata/desktop.dart';
+import 'package:togata/environment.dart';
+import 'package:togata/player/captions.dart';
+import 'package:togata/player/screening.dart';
+import 'package:togata/player/ticket.dart';
+import 'package:togata/player/translation.dart';
+import 'package:togata/profile.dart';
+import 'package:togata/worker.dart';
+
+// Keep the real libmpv event queue, pause, track and decoder paths, but
+// disable presentation. The separate window benchmark uses a real HWND.
+class _Headless implements Desktop {
+  @override
+  Uint8List protect(Uint8List bytes, {required bool decrypt}) => Uint8List.fromList(bytes);
+  @override
+  int get video => 0;
+  @override
+  int get budget => 256;
+  @override
+  void keepAwake(bool on) {}
+  @override
+  void showVideo(Rect pixels, {int top = 0, int bottom = 0, int right = 0}) {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// Deliver verified results in a controlled order and substitute only the
+// upstream URL. The actual two encodes and the playback session stay real.
+class _Sources extends FilmDesk {
+  _Sources(super.paths, super.profile);
+  final arrivals = StreamController<OnlineUpdate>();
+  final routesFound = <MovieSource>[];
+  final attempts = <String>[];
+  @override
+  Film current(Film film) => film.personal ? film : film.copyWith(sources: routesFound, indexed: false);
+  @override
+  Stream<OnlineUpdate> resolve(Film film, int tier) => arrivals.stream;
+  @override
+  WorkerCall request(String op, MovieSource source, int tier) {
+    attempts.add(source.label);
+    final result = source.label == '离线'
+        ? Future<Message>.error(const WorkerProblem('站点离线'))
+        : Future<Message>.value({
+            'stream': source.label,
+            'url': p.join(paths.profile, '样片-${source.width}x${source.height}.mp4'),
+            'measured': true,
+            'seconds': 9,
+            'codec': 'h264',
+            'width': source.width,
+            'height': source.height,
+            'latencyMs': 3,
+            'resets': 0,
+            'kbps': 0,
+            'tiers': [],
+            'measuredTiers': [],
+            'masterRevision': '',
+            'subtitles': [],
+          });
+    return WorkerCall(attempts.length, result, () async {});
+  }
+}
+
+void main() {
+  final install = p.normalize(p.absolute('outputs', 'Togata'));
+  late Directory work;
+  late _Sources desk;
+  late List<MovieSource> sources;
+  late List<String> notices;
+  late Screening session;
+  setUp(() async {
+    final root = Directory(p.absolute('.', '_work', 'win3'));
+    await root.create(recursive: true);
+    work = await root.createTemp('switch-');
+    final data = Paths(install, work.path, offlineCovers: true);
+    final profile = await Profile.open(data);
+    desk = _Sources(data, profile);
+    notices = [];
+    sources = [];
+    for (final size in ['1280x720', '1920x1080']) {
+      final path = p.join(work.path, '样片-$size.mp4');
+      final ffmpeg =
+          Platform.environment['TOGATA_TEST_FFMPEG'] ??
+          p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
+      final result = await Process.run(ffmpeg, [
+        '-nostdin',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=blue:r=24:s=$size',
+        '-an',
+        '-t',
+        '9',
+        '-threads',
+        '3',
+        '-g',
+        '24',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        path,
+      ]);
+      expect(result.exitCode, 0, reason: result.stderr);
+      sources.add(importMovie(path).sources.single);
+    }
+  });
+  tearDown(() async {
+    await session.finish();
+    session.dispose();
+    await desk.shutdown();
+    await work.delete(recursive: true);
+  });
+
+  Future<void> waitFor(bool Function() test, String what) async {
+    final elapsed = Stopwatch()..start();
+    while (!test()) {
+      if (session.error.isNotEmpty || elapsed.elapsed > const Duration(seconds: 6)) {
+        final state = session.state;
+        fail(
+          '$what: ${session.error} $notices pos=${state.position} delay=${state.delay} '
+          'sub=${state.selected('sub')?.label} progress=${session.progress}',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 35));
+    }
+  }
+
+  Future<({ApiProfile profile, List<List<String>> inputs})> translationStub({
+    Future<void>? release,
+    int statusCode = HttpStatus.ok,
+    bool enabled = false,
+  }) async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final inputs = <List<String>>[];
+    server.listen((request) async {
+      expect(request.method, 'POST');
+      expect(request.uri.path, '/v1/chat/completions');
+      expect(request.headers.value(HttpHeaders.authorizationHeader), 'Bearer test-key');
+      final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, dynamic>;
+      final messages = body['messages'] as List;
+      final payload = jsonDecode(messages.last['content'] as String) as Map<String, dynamic>;
+      final lines = (payload['lines'] as List).cast<Map<String, dynamic>>();
+      inputs.add(lines.map((line) => line['text'] as String).toList());
+      if (release != null) await release;
+      if (statusCode != HttpStatus.ok) {
+        request.response.statusCode = statusCode;
+        await request.response.close();
+        return;
+      }
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode({
+                  'translations': [
+                    for (final line in lines) {'id': line['id'], 'text': '测试译文'},
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final profile = ApiProfile(
+      name: '回环测试',
+      endpoint: 'http://127.0.0.1:${server.port}',
+      model: 'test',
+      key: 'test-key',
+      enabled: enabled,
+    );
+    return (profile: profile, inputs: inputs);
+  }
+
+  test('首条源失效后等待后续结果，3 秒内补到同版的首选画质可升级', () async {
+    final movie = Film(id: 'check:1', title: '换线回归', year: 2026, indexed: true, durationSeconds: 9);
+    session = Screening(desk, _Headless(), Ticket(movie), notices.add);
+    desk.profile.selectedSites = {'fixture'};
+    await desk.load();
+    void publish(String name, int width, int height) {
+      desk.routesFound.add(
+        MovieSource(
+          label: name,
+          url: 'https://fixture.invalid/$width-$name.mp4',
+          width: width,
+          height: height,
+          measured: true,
+          verified: true,
+          durationSeconds: 9,
+        ),
+      );
+      desk.arrivals.add(OnlineUpdate(name, film: desk.current(movie), done: true));
+    }
+
+    final playing = session.start();
+    await waitFor(() => desk.arrivals.hasListener, '查找线路');
+    publish('离线', 1280, 720);
+    await waitFor(() => desk.attempts.isNotEmpty, '第一次连接');
+    publish('待机线路', 1280, 720);
+    await playing;
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.state.height, 720);
+    publish('首选线路', 1920, 1080);
+    await waitFor(() => session.ready && session.state.height == 1080, '升级画质');
+    await desk.arrivals.close();
+    expect(desk.attempts, ['离线', '待机线路', '首选线路']);
+  });
+
+  test('HTTP 直链拒绝压缩传输并保留暂停定位能力', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final bytes = await File(sources.first.url).readAsBytes();
+    final encodings = <String?>[];
+    server.listen((req) async {
+      encodings.add(req.headers.value(HttpHeaders.acceptEncodingHeader));
+      final range = req.headers.value(HttpHeaders.rangeHeader);
+      final start = int.tryParse(RegExp(r'^bytes=(\d+)-').firstMatch(range ?? '')?[1] ?? '') ?? 0;
+      final out = req.response;
+      out.headers.contentType = ContentType('video', 'mp4');
+      out.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+      if (range != null) {
+        out.statusCode = HttpStatus.partialContent;
+        out.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-${bytes.length - 1}/${bytes.length}');
+      }
+      out.contentLength = bytes.length - start;
+      out.add(Uint8List.sublistView(bytes, start));
+      await out.close();
+    });
+    final film = importMovie('http://127.0.0.1:${server.port}/direct.mp4');
+    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    expect(encodings, isNotEmpty);
+    expect(encodings, everyElement('identity'));
+    await session.seek(5);
+    await waitFor(() => !session.seeking && (session.at - 5).abs() < .05, '直连定位');
+    expect(session.state.paused, isTrue);
+  });
+
+  test('HLS 首选字幕失败后使用下一轨；更换默认服务立即撤下旧自动 API，保留手选服务', () async {
+    final film = importMovie(sources.first.url);
+    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    final ai = session.captions!;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final base = Uri.parse('http://127.0.0.1:${server.port}/sample/video.m3u8');
+    final requested = <String>[];
+    server.listen((req) async {
+      requested.add(req.uri.path);
+      if (req.uri.path.endsWith('0.vtt')) {
+        req.response.statusCode = 404;
+      } else {
+        req.response.write('WEBVTT\n\n00:00:00.000 --> 00:00:08.400\nFixture captions\n');
+      }
+      await req.response.close();
+    });
+    final old = ApiProfile(
+      name: 'A',
+      endpoint: 'https://one.example.org',
+      model: 'sample',
+      key: 'fixture-a',
+      enabled: true,
+    );
+    final other = ApiProfile(
+      name: 'B',
+      endpoint: 'https://two.example.org',
+      model: 'sample',
+      key: 'fixture-b',
+    );
+    final profiles = [old, other];
+    await ai.vault.save(profiles, old.id);
+    await ai.clear();
+    await ai.begin(
+      session.state,
+      [
+        Caption(url: base.resolve('0.vtt').toString(), label: '简中', language: 'zh-Hans'),
+        Caption(url: base.resolve('1.vtt').toString(), label: 'English', language: 'en'),
+      ],
+      movie: film.identity,
+      route: film.id,
+      hls: base,
+    );
+    await waitFor(() => session.state.selected('sub')?.language == 'en', '回落到英语文字字幕');
+    expect(requested, ['/sample/0.vtt', '/sample/1.vtt']);
+    expect(notices.single, contains('简中'));
+    expect(ai.mode, CaptionMode.text);
+    expect(ai.api?.id, old.id);
+    await ai.manageApi(() => ai.vault.save(profiles, other.id));
+    expect(ai.api, isNull);
+    await ai.changeApi(old);
+    await ai.manageApi(() => ai.vault.save(profiles, other.id));
+    expect(ai.api?.id, old.id);
+    await ai.manageApi(() => ai.vault.save([other], other.id));
+    expect(ai.api, isNull);
+  });
+
+  test('真实 libmpv 读取外挂英文字幕，模拟 API 预译并恢复原文', () async {
+    final caption = File(p.join(work.path, 'fixture-en.srt'));
+    await caption.writeAsString(
+      '1\n00:00:00,000 --> 00:00:04,000\nHello, this is a local test.\n\n'
+      '2\n00:00:04,000 --> 00:00:08,400\nThe next sentence.\n',
+    );
+    final film = importMovie(sources.first.url);
+    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    final ai = session.captions!;
+    await ai.add(caption.path);
+    await waitFor(() => session.state.selected('sub')?.title == 'fixture-en.srt', '选择外挂英文字幕');
+    final engine = await session.engine;
+    final cues = await engine.call('cues', 0.0) as List;
+    expect(cues.map((cue) => cue['text']), contains('Hello, this is a local test.'));
+
+    final (:profile, :inputs) = await translationStub();
+    await ai.changeApi(profile);
+    await ai.select(session.state.selected('sub'), translate: true);
+    expect(inputs, isEmpty);
+    await session.toggle();
+    await waitFor(() => ai.status.startsWith('已预译'), '模拟 API 预译');
+    expect(inputs, isNotEmpty);
+    expect(inputs.first, contains('Hello, this is a local test.'));
+    await waitFor(() => session.at > .2, '播放器推进');
+    await waitFor(() => ai.mode == CaptionMode.text, '预译模式');
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
+    await ai.changeApi(null);
+    expect(ai.mode, CaptionMode.original);
+    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    expect(await engine.call('get', 'sid'), session.state.selected('sub')?.id);
+    expect(notices.where((notice) => notice.contains('失败')), isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('慢速预译时隐藏原字幕，跳转空档仍隐藏，关闭后恢复', () async {
+    final caption = File(p.join(work.path, 'slow-en.srt'));
+    await caption.writeAsString(
+      '1\n00:00:00,000 --> 00:00:03,000\nSlow first line.\n\n'
+      '2\n00:00:05,000 --> 00:00:08,400\nSecond line.\n',
+    );
+    final film = importMovie(sources.first.url);
+    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    final ai = session.captions!;
+    await ai.add(caption.path);
+    await waitFor(() => session.state.selected('sub')?.title == 'slow-en.srt', '选择外挂字幕');
+    final engine = await session.engine;
+    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    final (:profile, :inputs) = await translationStub(release: release.future);
+    await ai.changeApi(profile);
+    await ai.select(session.state.selected('sub'), translate: true);
+    expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '预译一经启用就隐藏原文');
+    final hiddenCues = await engine.call('cues', 0.0) as List;
+    expect(hiddenCues.map((cue) => cue['text']), contains('Slow first line.'));
+    await session.toggle();
+    await waitFor(() => inputs.isNotEmpty, '等待慢速模拟 API 收到首条字幕');
+    expect(inputs.first, contains('Slow first line.'));
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(ai.status.startsWith('已预译'), isFalse);
+    expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '等待首个译文时隐藏原文');
+    release.complete();
+    await waitFor(() => ai.status.startsWith('已预译'), '慢速预译完成');
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
+    await session.seek(4);
+    await waitFor(() => !session.seeking && session.at >= 4, '跳转到字幕空档');
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '字幕空档不能显示原文');
+    await session.seek(1);
+    await waitFor(() => !session.seeking && session.at >= 1 && session.at < 3, '跳回首条字幕');
+    expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '跳转后仍处于预译模式');
+    await ai.changeApi(null);
+    expect(ai.mode, CaptionMode.original);
+    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    expect(await engine.call('get', 'sid'), session.state.selected('sub')?.id);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('预译 API 失败后恢复原字幕可见性', () async {
+    final caption = File(p.join(work.path, 'failure-en.srt'));
+    await caption.writeAsString('1\n00:00:00,000 --> 00:00:08,400\nFailure fixture.\n');
+    final film = importMovie(sources.first.url);
+    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    final ai = session.captions!;
+    await ai.add(caption.path);
+    await waitFor(() => session.state.selected('sub')?.title == 'failure-en.srt', '选择失败测试字幕');
+    final engine = await session.engine;
+    final (:profile, :inputs) = await translationStub(statusCode: HttpStatus.internalServerError);
+    await ai.changeApi(profile);
+    await ai.select(session.state.selected('sub'), translate: true);
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
+    await session.toggle();
+    await waitFor(() => ai.mode == CaptionMode.original && ai.status.contains('失败'), '预译失败回退');
+    expect(inputs.first, contains('Failure fixture.'));
+    await waitFor(() => notices.any((notice) => notice.contains('失败')), '失败提示');
+    // The failure handler updates mode before its asynchronous native reset completes.
+    final elapsed = Stopwatch()..start();
+    while (await engine.call('get', 'sub-visibility') != true) {
+      if (elapsed.elapsed > const Duration(seconds: 3)) fail('预译失败后原字幕未恢复');
+      await Future<void>.delayed(const Duration(milliseconds: 35));
+    }
+    expect(await engine.call('get', 'sid'), session.state.selected('sub')?.id);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  for (final codec in ['srt', 'ass']) {
+    test('真实 libmpv 无中文字幕时自动预译内封英文 $codec 文字轨', () async {
+      final caption = File(p.join(work.path, 'auto-embedded-track.srt'));
+      await caption.writeAsString('1\n00:00:00,000 --> 00:00:08,400\nAutomatic embedded subtitle.\n');
+      final video = p.join(work.path, 'auto-embedded-video.mkv');
+      final ffmpeg =
+          Platform.environment['TOGATA_TEST_FFMPEG'] ??
+          p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
+      final result = await Process.run(ffmpeg, [
+        '-nostdin',
+        '-loglevel',
+        'error',
+        '-i',
+        sources.first.url,
+        '-i',
+        caption.path,
+        '-map',
+        '0:v:0',
+        '-map',
+        '1:0',
+        '-c:v',
+        'copy',
+        '-c:s',
+        codec,
+        '-metadata:s:s:0',
+        'language=eng',
+        video,
+      ]);
+      expect(result.exitCode, 0, reason: result.stderr);
+      await caption.delete();
+
+      final (:profile, :inputs) = await translationStub(enabled: true);
+      final headless = _Headless();
+      await Vault(desk.paths, headless.protect).save([profile], profile.id);
+      desk.profile.showChineseSubtitles = true;
+      desk.profile.translateCaptions = true;
+      final film = importMovie(video);
+      session = Screening(desk, headless, Ticket(film, paused: true), notices.add);
+      await session.start();
+      expect(session.ready, isTrue, reason: session.error);
+      final ai = session.captions!;
+      await waitFor(
+        () => session.state.selected('sub') != null && ai.mode == CaptionMode.text,
+        '自动选择并预译内封英文字幕',
+      );
+      final track = session.state.selected('sub')!;
+      expect(track.external, isFalse);
+      expect(track.language, 'eng');
+      expect(track.codec, codec == 'srt' ? 'subrip' : codec);
+      expect(ai.api?.id, profile.id);
+      expect(ai.mode, CaptionMode.text);
+      expect(inputs, isEmpty, reason: '暂停时不请求翻译');
+
+      final engine = await session.engine;
+      expect(await engine.call('get', 'sub-visibility'), isFalse);
+      await session.toggle();
+      await waitFor(() => ai.status.startsWith('已预译'), '自动预译内封字幕');
+      expect(inputs, isNotEmpty);
+      expect(inputs.first, contains('Automatic embedded subtitle.'));
+      expect(ai.mode, CaptionMode.text);
+      expect(notices.where((notice) => notice.contains('失败')), isEmpty);
+    }, timeout: const Timeout(Duration(minutes: 1)));
+  }
+
+  test('真实 libmpv 手动预译内封英文文字轨并恢复原文', () async {
+    final caption = File(p.join(work.path, 'embedded-track.srt'));
+    await caption.writeAsString('1\n00:00:00,000 --> 00:00:08,400\nEmbedded subtitle fixture.\n');
+    final video = p.join(work.path, 'embedded-video.mkv');
+    final ffmpeg =
+        Platform.environment['TOGATA_TEST_FFMPEG'] ??
+        p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
+    final result = await Process.run(ffmpeg, [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-i',
+      sources.first.url,
+      '-i',
+      caption.path,
+      '-map',
+      '0:v:0',
+      '-map',
+      '1:0',
+      '-c:v',
+      'copy',
+      '-c:s',
+      'srt',
+      '-metadata:s:s:0',
+      'language=eng',
+      video,
+    ]);
+    expect(result.exitCode, 0, reason: result.stderr);
+    // The playback test can now read the subtitle only from the container.
+    await caption.delete();
+    final film = importMovie(video);
+    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    await waitFor(() => session.state.selected('sub') != null, '选择内封文字轨');
+    final track = session.state.selected('sub')!;
+    expect(track.external, isFalse);
+    expect(track.language, 'eng');
+    final engine = await session.engine;
+    final cues = await engine.call('cues', 0.0) as List;
+    expect(cues.map((cue) => cue['text']), contains('Embedded subtitle fixture.'));
+    final (:profile, :inputs) = await translationStub();
+    final ai = session.captions!;
+    await ai.changeApi(profile);
+    await ai.select(track, translate: true);
+    expect(inputs, isEmpty);
+    await session.toggle();
+    await waitFor(() => ai.status.startsWith('已预译'), '内封字幕预译');
+    expect(inputs.first, contains('Embedded subtitle fixture.'));
+    await waitFor(() => session.at > .2, '播放器推进');
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
+    await ai.changeApi(null);
+    expect(ai.mode, CaptionMode.original);
+    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    expect(await engine.call('get', 'sid'), track.id);
+    expect(notices.where((notice) => notice.contains('失败')), isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('同片跨画质保留进度、暂停、倍速和手选字幕；关字幕后换回仍关闭', () async {
+    final film = importMovie(sources.first.url).copyWith(sources: sources);
+    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+    Future<void> switchTo(MovieSource route) async {
+      await session.play(
+        Ticket(
+          film,
+          route: route,
+          position: session.at,
+          previousDuration: session.state.duration,
+          paused: session.state.paused,
+        ),
+      );
+      expect(session.ready, isTrue, reason: session.error);
+      expect(session.state.paused, isTrue);
+      expect(session.at, closeTo(3.5, .05));
+      expect(session.state.speed, 1.5);
+    }
+
+    final caption = File(p.join(work.path, '我的字幕.srt'));
+    await caption.writeAsString('1\n00:00:00,000 --> 00:00:08,400\n测试换线\n');
+    await File(p.setExtension(sources.first.url, '.zh-Hans.srt')).writeAsString(await caption.readAsString());
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.state.height, 720);
+    await waitFor(() => session.state.selected('sub')?.title.contains('zh-Hans') == true, '同名简中');
+    await session.captions!.add(caption.path);
+    await session.captions!.delay(.5);
+    await session.rate(1.5);
+    await session.seek(3.5);
+    await waitFor(() => !session.seeking && session.state.delay == .5, '字幕延迟和定位');
+    await switchTo(sources.last);
+    expect(session.state.height, 1080);
+    await waitFor(
+      () => session.state.selected('sub')?.title == '我的字幕.srt' && session.state.delay == .5,
+      '换线',
+    );
+    session.captions!.viewport(1318, 826, 110, 490);
+    final backend = await session.engine;
+    expect(await backend.call('get', 'sub-align-x'), 'left');
+    session.captions!.viewport(1318, 826, 0, 0);
+    expect(await backend.call('get', 'sub-align-x'), 'center');
+    await session.captions!.select(null);
+    await switchTo(sources.first);
+    await waitFor(
+      () => session.state.delay == .5 && session.state.tracks.where((t) => t.type == 'sub').length == 2,
+      '回切',
+    );
+    expect(session.state.selected('sub'), isNull);
+    expect(notices, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+}

@@ -1,7 +1,0 @@
-.dart_tool/
-.flutter-plugins-dependencies
-build/
-assets/Eri.png
-assets/SmileySans-Oblique.ttf
-**/target/
-windows/flutter/

@@ -1,0 +1,66 @@
+{
+  "media3-common-1.4.1.aar": {
+    "sha256": "973e5e7b0ecf8e6c8cd825cab35145b84c56020af7c3ec52815e595ef71baa16",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-common/1.4.1/media3-common-1.4.1.aar"
+  },
+  "media3-container-1.4.1.aar": {
+    "sha256": "65b6d22c96dfb5ce76754b08f5b004ee0dbdbe60793c5eab9f95c1f54f95f4b0",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-container/1.4.1/media3-container-1.4.1.aar"
+  },
+  "media3-extractor-1.4.1.aar": {
+    "sha256": "1f51e4633e1e6137f0a4b80552afc399e269208b700352f96543d4513be6bf28",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-extractor/1.4.1/media3-extractor-1.4.1.aar"
+  },
+  "media3-datasource-1.4.1.aar": {
+    "sha256": "1c0bb41ee88a6bfaf24720bbfe2d29a033abad21c30e0921efbdce6c1fa28842",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource/1.4.1/media3-datasource-1.4.1.aar"
+  },
+  "media3-decoder-1.4.1.aar": {
+    "sha256": "f7d97c5a39dca3c3c21bc8a70145d931d8633ed0dae89198c370e7b7e3c3f183",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-decoder/1.4.1/media3-decoder-1.4.1.aar"
+  },
+  "media3-database-1.4.1.aar": {
+    "sha256": "2170ae6448cd499fc570dafa81e5687ad813995b7c2b7ff6801acaaa9a88bb4a",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-database/1.4.1/media3-database-1.4.1.aar"
+  },
+  "media3-exoplayer-1.4.1.aar": {
+    "sha256": "66cd0f99209191660823d32c8fc329e383a8a7ff33e0d676632387361abcba70",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer/1.4.1/media3-exoplayer-1.4.1.aar"
+  },
+  "media3-exoplayer-hls-1.4.1.aar": {
+    "sha256": "43546b6b2ef0c2816f5d3af181c2179a5c1bddb9df85b7b84b3428cd37c887de",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-hls/1.4.1/media3-exoplayer-hls-1.4.1.aar"
+  },
+  "media3-datasource-okhttp-1.4.1.aar": {
+    "sha256": "a1fefe3ac8b55086119eafe5631ffdaad492fce559a04f08c5915efcae5233fa",
+    "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource-okhttp/1.4.1/media3-datasource-okhttp-1.4.1.aar"
+  },
+  "guava-33.2.0-android.jar": {
+    "sha256": "a94e79a7d53745c2be4510e9c4fbb9f7397b8f10a6502b2a46ead816c6b577e7",
+    "url": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.2.0-android/guava-33.2.0-android.jar"
+  },
+  "failureaccess-1.0.2.jar": {
+    "sha256": "8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064",
+    "url": "https://repo.maven.apache.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar"
+  },
+  "okhttp-4.12.0.jar": {
+    "sha256": "b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0",
+    "url": "https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar"
+  },
+  "okio-jvm-3.6.0.jar": {
+    "sha256": "67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412",
+    "url": "https://repo.maven.apache.org/maven2/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar"
+  },
+  "libtorrent4j-2.1.0-39.jar": {
+    "sha256": "f3cc58c318c7bcb680c9e20fd69695dd149602f33ccd953f932790dc771a4e35",
+    "url": "https://repo.maven.apache.org/maven2/org/libtorrent4j/libtorrent4j/2.1.0-39/libtorrent4j-2.1.0-39.jar"
+  },
+  "libtorrent4j-android-arm64-2.1.0-39.jar": {
+    "sha256": "59aa4c32c0dc62c95e24c2e3fdf805624625a1f8214e2442fae492e381ecbbdc",
+    "url": "https://repo.maven.apache.org/maven2/org/libtorrent4j/libtorrent4j-android-arm64/2.1.0-39/libtorrent4j-android-arm64-2.1.0-39.jar"
+  },
+  "libtorrent4j-android-x86_64-2.1.0-39.jar": {
+    "sha256": "07ed97a0cbffbd8573a838e42549aa139b04d00ae2769eeef1a6a5402aba0cf3",
+    "url": "https://repo.maven.apache.org/maven2/org/libtorrent4j/libtorrent4j-android-x86_64/2.1.0-39/libtorrent4j-android-x86_64-2.1.0-39.jar"
+  }
+}

@@ -1,0 +1,428 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+
+import '../catalog/catalog.dart';
+import '../ui/artwork.dart' show Wordmark;
+import '../ui/theme.dart';
+import 'browser.dart';
+import 'discovery.dart';
+import 'library.dart';
+import 'player.dart';
+import 'sources.dart';
+import 'translation.dart';
+import 'widgets.dart';
+
+class MobileApp extends StatelessWidget {
+  const MobileApp({required this.library, super.key});
+  final MobileLibrary library;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: library,
+    child: _MobileHome(library),
+    builder: (context, child) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Togata',
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: magazineTheme(library.profile.light),
+      home: child,
+    ),
+  );
+}
+
+class _MobileHome extends StatefulWidget {
+  const _MobileHome(this.library);
+  final MobileLibrary library;
+  @override
+  State<_MobileHome> createState() => _MobileHomeState();
+}
+
+class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderStateMixin {
+  MobileLibrary get library => widget.library;
+  final discovery = ScrollController();
+  final saved = ScrollController();
+  final settingsScroll = ScrollController();
+  final browser = GlobalKey<MobileBrowserState>();
+  late final entrance = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 190),
+    value: 1,
+  );
+  int tab = 0;
+  int returnTab = 0;
+  final visited = {0};
+  static const destinations = [
+    ('发现', Icons.explore_outlined, Icons.explore),
+    ('片库', Icons.video_library_outlined, Icons.video_library),
+    ('想看', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
+    ('我的', Icons.person_outline_rounded, Icons.person_rounded),
+  ];
+
+  @override
+  void dispose() {
+    discovery.dispose();
+    saved.dispose();
+    settingsScroll.dispose();
+    entrance.dispose();
+    super.dispose();
+  }
+
+  void _select(int next, {bool search = false}) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (next == tab) {
+      if (tab == 1) {
+        browser.currentState?.toTop(focus: search);
+      } else {
+        scrollToStart(switch (tab) {
+          0 => discovery,
+          2 => saved,
+          _ => settingsScroll,
+        });
+      }
+      return;
+    }
+    returnTab = search ? tab : 0;
+    setState(() {
+      visited.add(next);
+      tab = next;
+    });
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      entrance.forward(from: 0);
+    } else {
+      entrance.value = 1;
+    }
+    if (search)
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && tab == 1) browser.currentState?.toTop(focus: true);
+      });
+  }
+
+  void _detail(Film film, {BtTitle? torrent}) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => MobileDetail(library, film, torrent: torrent)));
+  }
+
+  Future<void> _action(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('保存失败：$e')));
+    }
+  }
+
+  Widget _masthead() => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 2, 8, 2),
+    child: Row(
+      children: [
+        Semantics(
+          label: 'Togata',
+          child: CustomPaint(painter: Wordmark(context.ink), size: const Size(84, 28)),
+        ),
+        const Spacer(),
+        IconButton(
+          tooltip: '搜索片库',
+          onPressed: () => _select(1, search: true),
+          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+          icon: const Icon(Icons.search_rounded, size: 25),
+        ),
+        IconButton(
+          tooltip: '个人设置',
+          onPressed: () => _select(3),
+          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+          icon: CircleAvatar(
+            radius: 16,
+            backgroundColor: paper,
+            foregroundImage: const AssetImage('assets/Eri.png'),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _navigation(bool rail) => Material(
+    color: context.ground,
+    child: Flex(
+      direction: rail ? Axis.vertical : Axis.horizontal,
+      children: [
+        for (final (i, item) in destinations.indexed)
+          Expanded(
+            child: Semantics(
+              selected: tab == i,
+              button: true,
+              child: InkWell(
+                onTap: () => _select(i),
+                child: Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOut,
+                          width: 46,
+                          height: 29,
+                          decoration: BoxDecoration(
+                            color: i == tab ? context.accent.withValues(alpha: .13) : Colors.transparent,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Icon(
+                            i == tab ? item.$3 : item.$2,
+                            size: 22,
+                            color: i == tab ? context.accent : context.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          item.$1,
+                          style: TextStyle(
+                            color: i == tab ? context.accent : context.muted,
+                            fontSize: 12,
+                            fontWeight: i == tab ? FontWeight.w600 : FontWeight.normal,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _body(int index) => switch (index) {
+    0 => MobileDiscovery(
+      library: library,
+      onFilm: _detail,
+      onLibrary: () => _select(1),
+      controller: discovery,
+    ),
+    1 => MobileBrowser(key: browser, library: library, onFilm: _detail),
+    2 => _saved(),
+    _ => _settings(),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final rail = size.width >= 720 || size.width >= 560 && size.width > size.height;
+    final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final appear = entrance.drive(CurveTween(curve: Curves.easeOutCubic));
+    return PopScope(
+      canPop: tab == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || tab == 0) return;
+        if (tab == 1 && (browser.currentState?.handleBack() ?? false)) return;
+        _select(returnTab);
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: (context.night ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
+          statusBarColor: Colors.transparent,
+          systemNavigationBarColor: context.ground,
+          systemNavigationBarIconBrightness: context.night ? Brightness.light : Brightness.dark,
+        ),
+        child: Scaffold(
+          body: SafeArea(
+            child: Row(
+              children: [
+                if (rail && !typing) ...[
+                  SizedBox(width: 72, child: _navigation(true)),
+                  const VerticalDivider(width: 1),
+                ],
+                Expanded(
+                  key: const ValueKey('mobile-content'),
+                  child: Column(
+                    children: [
+                      if (tab != 1) _masthead(),
+                      Expanded(
+                        key: const ValueKey('mobile-tabs'),
+                        child: FadeTransition(
+                          opacity: appear.drive(Tween(begin: .55, end: 1.0)),
+                          child: SlideTransition(
+                            position: appear.drive(Tween(begin: const Offset(0, .012), end: Offset.zero)),
+                            child: IndexedStack(
+                              index: tab,
+                              sizing: StackFit.expand,
+                              children: [
+                                for (var i = 0; i < destinations.length; i++)
+                                  TickerMode(
+                                    enabled: i == tab,
+                                    child: ExcludeFocus(
+                                      excluding: i != tab,
+                                      child: visited.contains(i) ? _body(i) : const SizedBox.shrink(),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (!rail && !typing) ...[
+                        const Divider(height: 1),
+                        SizedBox(height: 62, child: _navigation(false)),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _saved() => ListenableBuilder(
+    listenable: library,
+    builder: (context, _) {
+      final items = library.profile.watchlist;
+      return CustomScrollView(
+        controller: saved,
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+              child: Row(
+                children: [
+                  Expanded(child: Text('想看', style: headline(26))),
+                  Text('${items.length} 部电影', style: TextStyle(color: context.muted)),
+                ],
+              ),
+            ),
+          ),
+          if (items.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.bookmark_border_rounded, color: context.muted, size: 34),
+                    const SizedBox(height: 14),
+                    const Text('把想看的电影收在这里'),
+                    const SizedBox(height: 14),
+                    FilledButton(onPressed: () => _select(1), child: const Text('浏览片库')),
+                  ],
+                ),
+              ),
+            )
+          else
+            MobileFilmGrid(library: library, films: items, onFilm: _detail),
+        ],
+      );
+    },
+  );
+
+  Widget _settings() => ListenableBuilder(
+    listenable: library,
+    builder: (context, _) => ListView(
+      controller: settingsScroll,
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+      children: [
+        Text('我的', style: headline(26)),
+        const SizedBox(height: 18),
+        ActionRow(
+          '在线片源',
+          detail: library.enabled.isEmpty ? '选择用于检索及核验的片源' : '已启用 ${library.enabled.length} 个片源',
+          icon: Icons.public,
+          onTap: () => chooseMobileSources(context, library),
+        ),
+        ActionRow(
+          '字幕翻译 API',
+          detail: '随附和外挂文字字幕 · 按进度预译',
+          icon: Icons.translate,
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(builder: (_) => MobileTranslationSettings(library)),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('浅色外观'),
+          value: library.profile.light,
+          onChanged: (v) => _action(() => library.setLight(v)),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('在线海报'),
+          subtitle: const Text('允许加载片库中的在线封面，可能产生网络流量。'),
+          value: library.coversEnabled,
+          onChanged: (v) => _action(() => library.setCovers(v)),
+        ),
+        if (library.coversEnabled) ...[
+          const SizedBox(height: 8),
+          Text('海报线路', style: headline(18)),
+          const SizedBox(height: 8),
+          SegmentedButton<int>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(value: 0, label: Text('默认')),
+              ButtonSegment(value: 1, label: Text('自动择优')),
+              ButtonSegment(value: 2, label: Text('直连')),
+            ],
+            selected: {library.coverRoute},
+            onSelectionChanged: (selection) => _action(() => library.setCoverRoute(selection.single)),
+          ),
+          const SizedBox(height: 8),
+          Text('自动择优和直连可能让海报站点看到你的直连出口 IP。', style: TextStyle(color: context.muted, fontSize: 12)),
+        ],
+        const Divider(height: 32),
+        Row(
+          children: [
+            Expanded(child: Text('观看历史', style: headline(23))),
+            if (library.profile.history.isNotEmpty)
+              TextButton(
+                onPressed: () async {
+                  final clear = await showDialog<bool>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: const Text('清空观看历史？'),
+                      content: const Text('同时清除内置播放器保存的续播位置。'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+                        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('清空')),
+                      ],
+                    ),
+                  );
+                  if (clear == true && mounted) await _action(library.clearProgress);
+                },
+                child: const Text('清空'),
+              ),
+          ],
+        ),
+        if (library.profile.history.isEmpty)
+          const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Text('暂无观看记录')),
+        for (final view in library.profile.history)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(view.film.title),
+            subtitle: Text(view.finished ? '已看完' : '上次看到 ${mobileTime((view.position * 1000).round())}'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _detail(view.film),
+          ),
+        if (library.opened.isNotEmpty)
+          Row(
+            children: [
+              Expanded(child: Text('外部播放记录', style: headline(20))),
+              TextButton(onPressed: () => _action(library.clearOpened), child: const Text('清空')),
+            ],
+          ),
+        for (final film in library.opened)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(film.title),
+            subtitle: Text(film.year > 0 ? '${film.year}' : '已打开'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _detail(film),
+          ),
+        const SizedBox(height: 20),
+        Text('Togata 3.0.0 · Android', style: TextStyle(color: context.muted, fontSize: 12)),
+      ],
+    ),
+  );
+}

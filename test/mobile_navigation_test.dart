@@ -1,0 +1,212 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:togata/catalog/catalog.dart';
+import 'package:togata/mobile/app.dart';
+import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/widgets.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory folder;
+  late MobileLibrary library;
+  late BtCatalog bt;
+  setUpAll(() async {
+    folder = await Directory.systemTemp.createTemp('togata-navigation-');
+    library = await MobileLibrary.open(p.absolute('content'), folder.path);
+    bt = await library.torrents();
+  });
+  tearDownAll(() async {
+    await library.shutdown();
+    await folder.delete(recursive: true);
+  });
+
+  Future<void> launch(WidgetTester tester, {Size size = const Size(390, 844)}) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MobileApp(library: library));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.tap(finder.hitTestable().first);
+    await tester.pumpAndSettle();
+  }
+
+  Finder list(bool bt) => find.byKey(PageStorageKey('mobile-library-$bt'));
+  double offset(WidgetTester tester, bool bt) => tester.widget<CustomScrollView>(list(bt)).controller!.offset;
+  final field = find.byType(TextField);
+  final movies = find.byType(MobilePoster);
+
+  testWidgets('竖滑与横滑各自生效，来回切库及离开片库保留两份独立位置和筛选', (tester) async {
+    await launch(tester);
+    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('类型'));
+    await tap(tester, find.text('喜剧'));
+    final comedy = library.browse(scope: '典藏', genre: '喜剧');
+    expect(find.text('${comedy.length} 部电影'), findsOneWidget);
+    await tap(tester, find.byTooltip('下一页'));
+    final page = '2 / ${(comedy.length / 36).ceil()}';
+    expect(find.text(page), findsWidgets);
+    await tester.drag(list(false), const Offset(-4, -330));
+    await tester.pumpAndSettle();
+    final y = offset(tester, false);
+    expect(y, greaterThan(200));
+    await tester.drag(list(false), const Offset(-320, -6));
+    await tester.pumpAndSettle();
+    expect(find.text('${bt.titles.length} 部电影'), findsOneWidget);
+    expect(find.text('喜剧'), findsNothing);
+    expect(find.byTooltip('下一页'), findsNothing);
+    expect(movies.evaluate().length, lessThan(40));
+    for (var i = 0; i < 4; i++) {
+      await tester.drag(list(true), const Offset(0, -560));
+      await tester.pumpAndSettle();
+    }
+    final btY = offset(tester, true);
+    expect(btY, greaterThan(1500));
+    await tap(tester, find.text('想看'));
+    await tap(tester, find.text('片库'));
+    expect(offset(tester, true), closeTo(btY, 1));
+    await tester.drag(list(true), const Offset(316, 0));
+    await tester.pumpAndSettle();
+    expect(offset(tester, false), closeTo(y, 1));
+    await tap(tester, find.text('片库'));
+    expect(offset(tester, false), 0);
+    expect(find.text(page), findsWidgets);
+    await tap(tester, find.text('喜剧'));
+    await tap(tester, find.widgetWithText(ChoiceChip, '喜剧'));
+    expect(find.text(page), findsWidgets);
+    await tap(tester, find.text('重置'));
+    expect(find.textContaining('1 / '), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('长目录转屏后保留画面中原先的电影，滑动时不重建仍可见的海报', (tester) async {
+    await launch(tester);
+    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('BT 片库'));
+    final scroll = tester.widget<CustomScrollView>(list(true)).controller!;
+    scroll.jumpTo(210320);
+    await tester.pumpAndSettle();
+    final first = tester.widget<MobilePoster>(movies.hitTestable().first);
+    final sameFilm = find.byWidgetPredicate((w) => w is MobilePoster && w.film.id == first.film.id);
+    scroll.jumpTo(scroll.offset + 4);
+    await tester.pumpAndSettle();
+    expect(tester.widget<MobilePoster>(sameFilm), same(first));
+    tester.view.physicalSize = const Size(840, 390);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(sameFilm).overlaps(tester.getRect(list(true))), isTrue);
+    expect(movies.evaluate().length, lessThan(45));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('首页搜索聚焦，输入防抖、清除、系统返回和横滑切库互不覆盖', (tester) async {
+    await launch(tester);
+    await tap(tester, find.byTooltip('搜索片库'));
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    await tester.enterText(field, '找不到的电影XYZ');
+    await tester.pump(const Duration(milliseconds: 70));
+    await tap(tester, find.byTooltip('清除搜索'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('没有找到符合条件的电影'), findsNothing);
+    await tester.enterText(field, '无结果ABCDEFG');
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('没有找到符合条件的电影'), findsOneWidget);
+    await tap(tester, find.text('BT 片库'));
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.enterText(field, 'Dune Part Two 2024');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<MobilePoster>(movies.first).film.id,
+      bt.browse(const BtFilter(query: 'Dune Part Two 2024')).first.film.id,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, '无结果ABCDEFG');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('没有找到符合条件的电影'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('本期放映'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('筛选横滑不切库，详情返回后仍在原处，宽屏侧栏与窄屏底栏保留页码', (tester) async {
+    await launch(tester, size: const Size(320, 640));
+    await tap(tester, find.text('片库'));
+    await tester.drag(find.text('类型'), const Offset(-225, 0));
+    await tester.pumpAndSettle();
+    expect(list(false), findsOneWidget);
+    await tap(tester, find.text('排序'));
+    await tap(tester, find.text('较新上映'));
+    final first = library.browse(scope: '典藏', sort: CatalogSort.newest).first;
+    expect(tester.widget<MobilePoster>(movies.first).film.id, first.id);
+    await tap(tester, find.byTooltip('下一页'));
+    await tester.drag(list(false), const Offset(0, -290));
+    await tester.pumpAndSettle();
+    final before = offset(tester, false);
+    await tap(tester, movies);
+    expect(find.byType(MobileDetail), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(offset(tester, false), closeTo(before, 1));
+    tester.view.physicalSize = const Size(800, 360);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('片库')).dx, lessThan(75));
+    await tap(tester, find.text('片库'));
+    expect(find.textContaining('2 / '), findsWidgets);
+    tester.view.physicalSize = const Size(320, 640);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('片库')).dy, greaterThan(580));
+    await tap(tester, find.textContaining('2 / '));
+    final pageInput = find.byKey(const ValueKey('page-input'));
+    await tester.enterText(pageInput, '999');
+    await tap(tester, find.text('跳转'));
+    expect(find.text('页码超出范围'), findsOneWidget);
+    await tap(tester, find.text('最后一页'));
+    final next = find.widgetWithIcon(IconButton, Icons.chevron_right);
+    expect(tester.widget<IconButton>(next.first).onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('窄屏放大字号、横屏键盘和系统安全区域不挡搜索与筛选', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.view.resetPadding);
+    tester.view.padding = const FakeViewPadding(top: 32, bottom: 24);
+    await launch(tester, size: const Size(320, 600));
+    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('类型'));
+    await tap(tester, find.text('剧情'));
+    expect(find.text('重置'), findsOneWidget);
+    await tap(tester, find.text('BT 片库'));
+    expect(find.text('重置'), findsNothing);
+    await tap(tester, find.text('普通片库'));
+    await tap(tester, find.byTooltip('搜索片库'));
+    tester.view.physicalSize = const Size(720, 320);
+    tester.view.padding = const FakeViewPadding(left: 30, top: 24);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 186);
+    await tester.pumpAndSettle();
+    final normalInput = find.descendant(of: list(false), matching: field).hitTestable();
+    expect(tester.widget<TextField>(normalInput).focusNode!.hasFocus, isTrue);
+    await tester.enterText(normalInput, '喜剧');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(normalInput).controller!.text, '喜剧');
+    await tap(tester, find.text('我的'));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -220));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+}

@@ -1,0 +1,12 @@
+Togata 安卓版
+
+BT 原生组件 libtorrent4j、libtorrent 及相关许可见 BT-LICENSES.txt。
+以下组件使用 Apache License 2.0。版本、校验值见 assets/media.lock.json。
+AndroidX 和 Media3 来自 Android Open Source Project，https://github.com/androidx/media
+Guava 和 FailureAccess 来自 Google，https://github.com/google/guava
+OkHttp 和 Okio 来自 Square，https://github.com/square/okhttp 和 https://github.com/square/okio
+Kotlin 标准库来自 JetBrains，https://github.com/JetBrains/kotlin
+
+OkHttp 的 publicsuffixes.gz 由 Public Suffix List 编译，原始列表 https://publicsuffix.org/list/public_suffix_list.dat，适用 Mozilla Public License 2.0，https://mozilla.org/MPL/2.0/。
+
+影片署名与许可另列如下。
