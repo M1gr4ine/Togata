@@ -1,0 +1,886 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:ffi/ffi.dart';
+import 'package:path/path.dart' as p;
+
+import 'models.dart';
+
+typedef WebResponse = ({int status, Map<String, String> headers, Uint8List bytes});
+typedef WebTransport = Future<WebResponse> Function(Uri uri, bool direct, int limit);
+
+final class CatalogHttpException extends HttpException {
+  const CatalogHttpException(this.statusCode, String message, {super.uri}) : super(message);
+  final int statusCode;
+}
+
+final _localNames = RegExp(
+  r'(?:^localhost$|\.(?:localhost|local|internal|home|lan|arpa|onion)$)',
+  caseSensitive: false,
+);
+
+bool publicAddress(InternetAddress address) {
+  final bytes = address.rawAddress;
+  if (bytes.length == 16) {
+    final mapped = bytes.take(10).every((byte) => byte == 0) && bytes[10] == 255 && bytes[11] == 255;
+    if (mapped) return publicAddress(InternetAddress.fromRawAddress(Uint8List.fromList(bytes.sublist(12))));
+    return bytes[0] & 0xe0 == 0x20 &&
+        !(bytes[0] == 0x20 &&
+            bytes[1] == 1 &&
+            (bytes[2] == 0 && bytes[3] == 2 || bytes[2] == 13 && bytes[3] == 184));
+  }
+  final a = bytes[0], b = bytes[1];
+  return a > 0 &&
+      a < 224 &&
+      a != 10 &&
+      a != 127 &&
+      !(a == 169 && b == 254 ||
+          a == 172 && b >= 16 && b <= 31 ||
+          a == 192 && (b == 0 || b == 168) ||
+          a == 100 && b >= 64 && b <= 127 ||
+          a == 198 && (b == 18 || b == 19));
+}
+
+bool publicOrigin(Uri uri) {
+  if (webUri(uri.toString()) == null ||
+      uri.hasFragment ||
+      (uri.scheme == 'https' ? uri.port != 443 : uri.port != 80))
+    return false;
+  final host = uri.host.replaceFirst(RegExp(r'\.$'), '');
+  final address = InternetAddress.tryParse(host);
+  return address != null
+      ? publicAddress(address)
+      : host.contains('.') &&
+            !_localNames.hasMatch(host) &&
+            !RegExp(r'^(?:[0-9.]+|0x[0-9a-f]+)$', caseSensitive: false).hasMatch(host);
+}
+
+final class CatalogWeb {
+  CatalogWeb(
+    this.rules,
+    String cacheDirectory, {
+    WebTransport? transport,
+    Future<List<InternetAddress>> Function(String) lookup = InternetAddress.lookup,
+    DateTime Function()? clock,
+    int memoryBytes = 88 * 1024 * 1024,
+    int diskBytes = 96 * 1024 * 1024,
+  }) : _directory = Directory(cacheDirectory),
+       _clock = clock ?? DateTime.now,
+       _lookup = lookup,
+       _override = transport,
+       _memoryLimit = memoryBytes,
+       _diskLimit = diskBytes {
+    _system = _client()..findProxy = (uri) => _proxyByUri[uri] ?? HttpClient.findProxyFromEnvironment(uri);
+    _direct = _client()..findProxy = (_) => 'DIRECT';
+    _system.connectionFactory = (uri, proxyHost, proxyPort) => _connect(uri, proxyHost, proxyPort, false);
+    _direct.connectionFactory = (uri, proxyHost, proxyPort) => _connect(uri, null, null, true);
+  }
+
+  final Map<String, int> rules;
+  final Directory _directory;
+  final DateTime Function() _clock;
+  final Future<List<InternetAddress>> Function(String) _lookup;
+  final WebTransport? _override;
+  final int _memoryLimit, _diskLimit;
+  late final HttpClient _system, _direct;
+  final _routes = <String, _RouteRead>{};
+  final _dns = <String, Future<List<InternetAddress>>>{};
+  final _proxyByUri = <Uri, String>{};
+  final _approved = <String>{};
+  final _memory = LinkedHashMap<String, _CoverEntry>();
+  final _flights = <String, _CoverFlight>{};
+  final _disk = LinkedHashMap<String, int>();
+  Future<void> _fileOperations = Future.value();
+  bool _diskReady = false, _disposed = false;
+  int _memorySize = 0, _diskSize = 0, _activeCovers = 0, _order = 0, _generation = 0;
+
+  static const _coverLimit = 6 * 1024 * 1024;
+  static const _formatHeader = 40;
+  static const _groups = <String, List<String>>{
+    '普通片源': [
+      'api.ffzyapi.com',
+      'www.mdzyapi.com',
+      'api.yyzy-tv.vip',
+      '360zyzz.com',
+      'cj.rycjapi.com',
+      'api.dyttcj.com',
+      'api.ukuapi88.com',
+      'suoniapi.com',
+      'caiji.shandianzy.vip',
+      'cj.yayazy.net',
+      'caiji.mgzyapi.com',
+      'archive.org',
+    ],
+    'BT 目录': ['movies-api.accel.li', 'rutor.info', 'nnmclub.to', 'yts.pw'],
+    '海报': ['image.tmdb.org', 'images.metahub.space', 'snzypic.vip', 'shandianpic.vip', 'pic.yayazy.info'],
+  };
+
+  Map<String, List<String>> get groups => _groups;
+
+  static HttpClient _client() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 6)
+    ..idleTimeout = const Duration(minutes: 5)
+    ..maxConnectionsPerHost = 8
+    ..userAgent = 'Togata/3.0';
+
+  String mode(String host) {
+    final key = host.toLowerCase();
+    final group = groups.entries.where((group) => group.value.contains(key)).firstOrNull;
+    if (group == null) return 'system';
+    return switch (rules[key] ?? rules['group:${group.key}']) {
+      1 => 'auto',
+      2 => 'direct',
+      _ => 'system',
+    };
+  }
+
+  String reading(String host) {
+    final routeMode = mode(host);
+    final route = _routes[host.toLowerCase()];
+    if (routeMode == 'system') return '跟随系统';
+    final tcp = route?.tcp;
+    if (routeMode == 'direct') return tcp ?? '下次建立直连时优选地址';
+    final system = route?.system.label ?? '待测', direct = route?.direct.label ?? '待测';
+    return '系统 $system  ·  直连 $direct  ·  当前优先${route?.preferDirect == true ? '直连' : '系统'}${tcp == null ? '' : '\n$tcp'}';
+  }
+
+  Future<Uint8List> fetch(Uri uri, int maxBytes) async => (await _fetch(uri, maxBytes)).response.bytes;
+
+  Future<({Uri uri, WebResponse response})> _fetch(Uri uri, int limit, {bool cover = false}) async {
+    if (_disposed) throw StateError('网络客户端已经关闭。');
+    if (limit <= 0) throw RangeError.value(limit, 'maxBytes');
+    final deadline = Stopwatch()..start();
+    final maxTime = Duration(seconds: cover ? 8 : 20);
+    for (var hop = 0; hop < 5; hop++) {
+      if (!publicOrigin(uri)) throw HttpException('在线片源不允许访问本机、私网或非标准端口。', uri: uri);
+      final left = maxTime - deadline.elapsed;
+      if (left <= Duration.zero) throw TimeoutException('请求超时');
+      final response = await _request(uri, limit, left);
+      final location = response.headers['location'];
+      if (response.status >= 300 && response.status < 400 && location != null && uri.host != 'yts.pw') {
+        final target = uri.resolve(location);
+        if (uri.scheme == 'https' && target.scheme != 'https') throw HttpException('不安全的跳转。', uri: uri);
+        uri = target;
+        continue;
+      }
+      if (response.status < 200 || response.status >= 300) {
+        throw CatalogHttpException(
+          response.status,
+          response.status == 429 ? '站点暂时限流，请稍后重试。' : '请求失败 (HTTP ${response.status})',
+          uri: uri,
+        );
+      }
+      if (response.bytes.length > limit) throw const FormatException('文件超出允许的大小。');
+      return (uri: uri, response: response);
+    }
+    throw HttpException('资源跳转次数过多。', uri: uri);
+  }
+
+  Future<WebResponse> _request(Uri uri, int limit, Duration timeout) async {
+    final routeMode = uri.scheme == 'https' ? mode(uri.host) : 'system';
+    final route = routeMode == 'system' ? null : _routes.putIfAbsent(uri.host, _RouteRead.new);
+    final (direct, sample) = routeMode == 'auto' ? route!.begin(_clock()) : (routeMode == 'direct', false);
+    final timer = Stopwatch()..start();
+    HttpClientRequest? request;
+    var timedOut = false;
+    var headersObserved = false;
+    void sampled(int status) {
+      headersObserved = true;
+      if (sample)
+        route!.end(
+          direct,
+          _clock(),
+          milliseconds: status >= 200 && status < 300 ? timer.elapsedMicroseconds / 1000 : null,
+        );
+    }
+
+    Future<WebResponse> send() async {
+      final transport = _override;
+      if (transport != null) {
+        final response = await transport(uri, direct, limit);
+        if (!timedOut) sampled(response.status);
+        return (
+          status: response.status,
+          bytes: response.bytes,
+          headers: {for (final entry in response.headers.entries) entry.key.toLowerCase(): entry.value},
+        );
+      }
+      if (!direct && Platform.isWindows) {
+        final proxy = await _windowsProxy(uri);
+        if (timedOut) throw TimeoutException('请求超时');
+        if (proxy != null) _proxyByUri[uri] = proxy;
+      }
+      try {
+        final outgoing = await (direct ? _direct : _system).getUrl(uri);
+        request = outgoing;
+        if (timedOut) {
+          outgoing.abort();
+          throw TimeoutException('请求超时');
+        }
+        outgoing.followRedirects = false;
+        final response = await outgoing.close();
+        if (!timedOut) sampled(response.statusCode);
+        final headers = <String, String>{};
+        response.headers.forEach((name, values) {
+          headers[name.toLowerCase()] = values.join(', ');
+        });
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          await response.listen((_) {}).cancel();
+          return (status: response.statusCode, headers: headers, bytes: Uint8List(0));
+        }
+        if (response.contentLength > limit) {
+          await response.listen((_) {}).cancel();
+          throw const FormatException('文件超出允许的大小。');
+        }
+        final output = BytesBuilder(copy: false);
+        await for (final chunk in response) {
+          if (timedOut) throw TimeoutException('请求超时');
+          if (output.length + chunk.length > limit) throw const FormatException('文件超出允许的大小。');
+          output.add(chunk);
+        }
+        return (status: response.statusCode, headers: headers, bytes: output.takeBytes());
+      } finally {
+        _proxyByUri.remove(uri);
+      }
+    }
+
+    try {
+      return await send().timeout(
+        timeout,
+        onTimeout: () {
+          timedOut = true;
+          request?.abort();
+          throw TimeoutException('请求超时');
+        },
+      );
+    } on Exception catch (error) {
+      if (sample && !headersObserved)
+        route!.end(direct, _clock(), failed: error is SocketException || error is TimeoutException);
+      rethrow;
+    }
+  }
+
+  Future<ConnectionTask<Socket>> _connect(Uri uri, String? proxyHost, int? proxyPort, bool fast) async {
+    final host = uri.host;
+    final addresses = await _dns.putIfAbsent(host, () {
+      final address = InternetAddress.tryParse(host);
+      final lookup = address == null ? _lookup(host) : Future.value([address]);
+      return lookup.whenComplete(() {
+        _dns.remove(host);
+      });
+    });
+    final usable = addresses.where(publicAddress).toSet().toList();
+    if (usable.isEmpty) throw const SocketException('没有可连接的公网地址。');
+    if (proxyHost != null) return Socket.startConnect(proxyHost, proxyPort!);
+    final route = fast ? _routes[host] : null;
+    final clock = _clock();
+    final prior = route?.previous;
+    if (prior != null && clock.difference(prior.$2) < const Duration(minutes: 5) && usable.remove(prior.$1))
+      usable.insert(0, prior.$1);
+    final family = usable.indexWhere((address) => address.type != usable.first.type);
+    if (family > 1) usable.insert(1, usable.removeAt(family));
+    final tcp = _raceSockets(usable, uri.port, (socket, latency) {
+      if (route == null) return;
+      route.previous = (socket.remoteAddress, _clock());
+      final family = socket.remoteAddress.type == InternetAddressType.IPv4 ? 'IPv4' : 'IPv6';
+      route.tcp = '上次直连  ·  ${usable.length} 个地址  ·  $family  ·  TCP $latency ms';
+    });
+    // HttpClient handles CONNECT tunnels itself. On a direct route its custom
+    // factory must negotiate TLS against the URL host, not the winning IP.
+    if (uri.scheme != 'https') return tcp;
+    var cancelled = false;
+    final secure = tcp.socket.then((socket) async {
+      final connection = await SecureSocket.secure(socket, host: host);
+      if (cancelled) {
+        connection.destroy();
+        throw const SocketException('TLS 连接已取消。');
+      }
+      return connection;
+    });
+    return ConnectionTask.fromSocket(secure, () {
+      cancelled = true;
+      tcp.cancel();
+    });
+  }
+
+  void approveCovers(Iterable<String> urls) {
+    for (final url in urls) {
+      if (_tmdb.hasMatch(url)) {
+        _approved.add(url);
+        if (url.contains('/w1280/')) _approved.add(url.replaceFirst('/w1280/', '/w300/'));
+      } else if (_siteCover.hasMatch(url)) {
+        _approved.add(url);
+      }
+    }
+  }
+
+  Future<Uint8List> cover(String url, {int width = 400}) async =>
+      Uint8List.fromList(await coverView(url, width: width));
+
+  // MemoryImage keys use buffer identity. Keep one immutable view per response
+  // so a tab switch can reuse the decoded image in the very first frame.
+  FutureOr<Uint8List> coverView(String url, {int width = 400}) {
+    if (_disposed) return Future.error(StateError('网络客户端已经关闭。'));
+    final existing = _memory.remove(url);
+    if (existing != null) {
+      if (existing.expires.isAfter(_clock())) {
+        _memory[url] = existing;
+        _touchDisk(_coverKey(url));
+        return existing.bytes;
+      }
+      _memorySize -= existing.bytes.length;
+    }
+    final pending = _flights[url];
+    if (pending != null) {
+      pending.width = math.max(pending.width, width);
+      pending.order = ++_order;
+      _pump();
+      return pending.result.future;
+    }
+    final waiting = _flights.values.where((job) => !job.running).toList();
+    if (waiting.length >= 64) {
+      final old = waiting.where((job) => width >= 900 || !job.priority).toList()
+        ..sort(
+          (a, b) => a.priority == b.priority
+              ? a.order - b.order
+              : a.priority
+              ? 1
+              : -1,
+        );
+      if (old.isEmpty) return Future.error(const HttpException('封面加载队列已满。'));
+      _flights.remove(old.first.url);
+      old.first.result.completeError(const HttpException('旧封面请求已被新页面替换。'));
+    }
+    final job = _CoverFlight(url, width, ++_order, _generation);
+    _flights[url] = job;
+    _pump();
+    return job.result.future;
+  }
+
+  void _pump() {
+    while (!_disposed && _activeCovers < 5) {
+      final ready = _flights.values.where((job) => !job.running).toList()
+        ..sort(
+          (a, b) => a.priority == b.priority
+              ? b.order - a.order
+              : a.priority
+              ? -1
+              : 1,
+        );
+      if (ready.isEmpty || _activeCovers == 4 && !ready.first.priority) return;
+      final job = ready.first;
+      job.running = true;
+      _activeCovers++;
+      unawaited(_loadCover(job));
+    }
+  }
+
+  Future<void> _loadCover(_CoverFlight job) async {
+    final eligible = _approved.contains(job.url) || _metahub.hasMatch(job.url);
+    try {
+      final cached = eligible ? await _diskRead(job.url) : null;
+      if (job.generation != _generation) return;
+      if (cached != null) {
+        _remember(job.url, cached);
+        job.result.complete(cached.bytes);
+        return;
+      }
+      final fetched = await _fetch(Uri.parse(job.url), _coverLimit, cover: true);
+      if (job.generation != _generation) return;
+      final data = fetched.response.bytes.asUnmodifiableView();
+      if (!_isImage(data)) throw const FormatException('封面不是可识别的图片。');
+      final policy = fetched.response.headers['cache-control']?.toLowerCase() ?? '';
+      final blocked = RegExp(r'(?:^|,|\s)(?:no-store|no-cache)(?:[=,\s]|$)').hasMatch(policy);
+      final now = _clock();
+      if (!blocked) {
+        var expires = now.add(eligible ? const Duration(days: 7) : const Duration(minutes: 15));
+        final maxAge = int.tryParse(RegExp(r'(?:^|,|\s)max-age\s*=\s*"?(\d+)').firstMatch(policy)?[1] ?? '');
+        final age = int.tryParse(fetched.response.headers['age'] ?? '') ?? 0;
+        if (maxAge != null) {
+          final valid = now.add(Duration(seconds: (maxAge - age).clamp(0, 604800)));
+          if (valid.isBefore(expires)) expires = valid;
+        }
+        final expiry = fetched.response.headers['expires'];
+        if (expiry != null) {
+          try {
+            final valid = HttpDate.parse(expiry);
+            if (valid.isBefore(expires)) expires = valid;
+          } on FormatException {
+            // Invalid HTTP expiry headers do not override a valid Cache-Control limit.
+          }
+        }
+        if (expires.isAfter(now)) {
+          final entry = _CoverEntry(data, expires);
+          _remember(job.url, entry);
+          if (eligible &&
+              !RegExp(r'(?:^|,|\s)private(?:[=,\s]|$)').hasMatch(policy) &&
+              fetched.uri.toString() == job.url) {
+            await _diskWrite(job.url, entry, job.generation);
+          }
+        }
+      }
+      if (job.generation == _generation) job.result.complete(data);
+    } catch (error, stack) {
+      if (!job.result.isCompleted) job.result.completeError(error, stack);
+    } finally {
+      if (identical(_flights[job.url], job)) _flights.remove(job.url);
+      _activeCovers--;
+      _pump();
+    }
+  }
+
+  void _remember(String url, _CoverEntry entry) {
+    if (entry.bytes.length > _memoryLimit) return;
+    _memorySize -= _memory.remove(url)?.bytes.length ?? 0;
+    while (_memory.isNotEmpty && (_memory.length >= 256 || _memorySize + entry.bytes.length > _memoryLimit)) {
+      _memorySize -= _memory.remove(_memory.keys.first)!.bytes.length;
+    }
+    _memory[url] = entry;
+    _memorySize += entry.bytes.length;
+  }
+
+  String _coverKey(String url) => '${sha256.convert(utf8.encode(url))}.poster';
+
+  Future<T> _diskQueue<T>(Future<T> Function() action) {
+    final next = _fileOperations.then((_) => action());
+    _fileOperations = next.then((_) {}, onError: (Object _, StackTrace _) {});
+    return next;
+  }
+
+  Future<void> _initializeDisk() async {
+    if (_diskReady) return;
+    final type = await FileSystemEntity.type(_directory.path, followLinks: false);
+    if (type == FileSystemEntityType.link) throw const FileSystemException('封面目录不能是链接。');
+    await _directory.create(recursive: true);
+    final saved = <(String, FileStat)>[];
+    await for (final file in _directory.list(followLinks: false)) {
+      if (file is! File) continue;
+      final name = p.basename(file.path);
+      if (!_coverFilename.hasMatch(name)) continue;
+      final stat = await file.stat();
+      if (name.endsWith('.part') ||
+          stat.size <= _formatHeader ||
+          stat.size > _formatHeader + _coverLimit ||
+          !stat.modified.isAfter(_clock().subtract(const Duration(days: 7)))) {
+        await file.delete();
+      } else {
+        saved.add((name, stat));
+      }
+    }
+    saved.sort((a, b) => a.$2.accessed.compareTo(b.$2.accessed));
+    _disk.clear();
+    _diskSize = 0;
+    for (final (name, stat) in saved) {
+      _disk[name] = stat.size;
+      _diskSize += stat.size;
+    }
+    await _makeRoom(0);
+    _diskReady = true;
+  }
+
+  void _touchDisk(String key) {
+    if (!_disk.containsKey(key)) return;
+    unawaited(
+      _diskQueue(() async {
+        final size = _disk.remove(key);
+        if (size == null) return;
+        _disk[key] = size;
+        try {
+          await File(p.join(_directory.path, key)).setLastAccessed(_clock());
+        } on FileSystemException {
+          /* Disk recency is best-effort; memory remains usable. */
+        }
+      }),
+    );
+  }
+
+  Future<void> _eraseDisk(String key) async {
+    final size = _disk.remove(key);
+    if (size == null) return;
+    _diskSize -= size;
+    final path = p.join(_directory.path, key);
+    if (await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.file)
+      await File(path).delete();
+  }
+
+  Future<void> _makeRoom(int want) async {
+    while (_disk.isNotEmpty && _diskSize + want > _diskLimit) {
+      await _eraseDisk(_disk.keys.first);
+    }
+  }
+
+  Future<_CoverEntry?> _diskRead(String url) => _diskQueue(() async {
+    try {
+      await _initializeDisk();
+      final key = _coverKey(url), path = p.join(_directory.path, _coverKey(url));
+      final expected = _disk[key];
+      if (expected == null) return null;
+      if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.file) {
+        await _eraseDisk(key);
+        return null;
+      }
+      final file = File(path);
+      if (await file.length() != expected) {
+        await _eraseDisk(key);
+        return null;
+      }
+      final raw = await file.readAsBytes();
+      final now = _clock();
+      final expires = DateTime.fromMillisecondsSinceEpoch(
+        ByteData.sublistView(raw, 0, 8).getInt64(0, Endian.little),
+      );
+      final bytes = Uint8List.sublistView(raw, _formatHeader);
+      final checksum = Hmac(sha256, utf8.encode(url)).convert(bytes).bytes;
+      if (expires.isAfter(now) &&
+          !expires.isAfter(now.add(const Duration(days: 7))) &&
+          _isImage(bytes) &&
+          List.generate(32, (i) => raw[i + 8] == checksum[i]).every((value) => value)) {
+        _disk.remove(key);
+        _disk[key] = expected;
+        await file.setLastAccessed(now);
+        return _CoverEntry(bytes.asUnmodifiableView(), expires);
+      }
+      await _eraseDisk(key);
+    } on FileSystemException {
+      return null;
+    } on RangeError {
+      // A malformed persisted timer or checksum is an invalid cache entry.
+      await _eraseDisk(_coverKey(url));
+    }
+    return null;
+  });
+
+  Future<void> _diskWrite(String url, _CoverEntry entry, int generation) => _diskQueue(() async {
+    final size = _formatHeader + entry.bytes.length;
+    if (size > _diskLimit || generation != _generation) return;
+    try {
+      await _initializeDisk();
+      final key = _coverKey(url);
+      await _eraseDisk(key);
+      await _makeRoom(size);
+      final data = Uint8List(size);
+      ByteData.sublistView(data, 0, 8).setInt64(0, entry.expires.millisecondsSinceEpoch, Endian.little);
+      data.setAll(8, Hmac(sha256, utf8.encode(url)).convert(entry.bytes).bytes);
+      data.setAll(_formatHeader, entry.bytes);
+      final temp = File(p.join(_directory.path, '$key.part'));
+      await temp.writeAsBytes(data, flush: true);
+      try {
+        if (generation == _generation) {
+          await temp.rename(p.join(_directory.path, key));
+          _disk[key] = size;
+          _diskSize += size;
+        }
+      } finally {
+        if (await temp.exists()) await temp.delete();
+      }
+    } on FileSystemException {
+      // Offline or read-only cache folders never prevent displaying fresh bytes.
+    }
+  });
+
+  void cancelCovers() {
+    _generation++;
+    for (final job in _flights.values) {
+      if (!job.result.isCompleted) job.result.completeError(const HttpException('封面请求已取消。'));
+    }
+    _flights.clear();
+  }
+
+  Future<void> clearCovers() {
+    cancelCovers();
+    _memory.clear();
+    _memorySize = 0;
+    return _diskQueue(() async {
+      await _initializeDisk();
+      for (final key in _disk.keys.toList()) {
+        await _eraseDisk(key);
+      }
+    });
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    cancelCovers();
+    _system.close(force: true);
+    _direct.close(force: true);
+    _memory.clear();
+    _memorySize = 0;
+  }
+}
+
+final _tmdb = RegExp(r'^https://image\.tmdb\.org/t/p/(?:w342|w1280)/[a-zA-Z0-9]{1,40}\.jpg$');
+final _metahub = RegExp(r'^https://images\.metahub\.space/poster/medium/tt[0-9]{7,10}/img$');
+final _siteCover = RegExp(
+  r'^https://(?:snzypic\.vip|shandianpic\.vip|pic\.yayazy\.info)/upload/vod/[0-9]{8}-[0-9]{1,3}/[a-f0-9]{32}\.jpg$',
+);
+final _coverFilename = RegExp(r'^[a-f0-9]{64}\.poster(?:\.part)?$');
+
+bool _isImage(Uint8List data) {
+  if (data.length < 12) return false;
+  bool bytesAt(int offset, List<int> signature) =>
+      signature.indexed.every((pair) => data[offset + pair.$1] == pair.$2);
+  return bytesAt(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
+      bytesAt(0, [0xff, 0xd8, 0xff]) ||
+      bytesAt(0, [0x47, 0x49, 0x46, 0x38]) ||
+      bytesAt(0, [0x52, 0x49, 0x46, 0x46]) && bytesAt(8, [0x57, 0x45, 0x42, 0x50]) ||
+      bytesAt(4, [0x66, 0x74, 0x79, 0x70]) &&
+          (bytesAt(8, [0x61, 0x76, 0x69, 0x66]) || bytesAt(8, [0x61, 0x76, 0x69, 0x73])) ||
+      bytesAt(0, [0x42, 0x4d]);
+}
+
+final class _CoverEntry {
+  const _CoverEntry(this.bytes, this.expires);
+  final Uint8List bytes;
+  final DateTime expires;
+}
+
+final class _CoverFlight {
+  _CoverFlight(this.url, this.width, this.order, this.generation);
+  final String url;
+  int width, order;
+  final int generation;
+  final result = Completer<Uint8List>();
+  bool running = false;
+  bool get priority => width >= 900;
+}
+
+final class _Sample {
+  DateTime? when;
+  double? milliseconds;
+  bool failed = false;
+  String get label => failed
+      ? '连接失败'
+      : milliseconds == null
+      ? '待测'
+      : '${milliseconds!.round()} ms';
+  bool due(DateTime now) => when == null || now.difference(when!) >= Duration(seconds: failed ? 60 : 300);
+}
+
+final class _RouteRead {
+  final system = _Sample(), direct = _Sample();
+  bool preferDirect = false, sampling = false;
+  DateTime? cooldown;
+  (InternetAddress, DateTime)? previous;
+  String? tcp;
+
+  (bool, bool) begin(DateTime now) {
+    if (sampling) return (preferDirect, false);
+    sampling = true;
+    if (cooldown?.isAfter(now) == true) return (preferDirect, true);
+    if (system.due(now) &&
+        (!direct.due(now) ||
+            (system.when?.millisecondsSinceEpoch ?? 0) <= (direct.when?.millisecondsSinceEpoch ?? 0)))
+      return (false, true);
+    if (direct.due(now)) return (true, true);
+    return (preferDirect, true);
+  }
+
+  void end(bool bypass, DateTime now, {double? milliseconds, bool failed = false}) {
+    sampling = false;
+    if (milliseconds == null && !failed) {
+      cooldown = now.add(const Duration(minutes: 1));
+      return;
+    }
+    final sample = bypass ? direct : system;
+    sample.when = now;
+    sample.failed = failed;
+    sample.milliseconds = milliseconds == null
+        ? null
+        : sample.milliseconds == null
+        ? milliseconds
+        : (milliseconds + sample.milliseconds!) / 2;
+    final a = system.milliseconds, b = direct.milliseconds;
+    preferDirect = system.failed ? !direct.failed : a != null && b != null && b + 20 < a;
+  }
+}
+
+ConnectionTask<Socket> _raceSockets(
+  List<InternetAddress> addresses,
+  int port,
+  void Function(Socket, int) winner,
+) {
+  final ready = Completer<Socket>();
+  final pending = <ConnectionTask<Socket>>{};
+  final clock = Stopwatch()..start();
+  Timer? schedule;
+  var next = 0, active = 0;
+  void fail() {
+    if (active == 0 && next >= addresses.length && !ready.isCompleted)
+      ready.completeError(const SocketException('无法连接该站点。'));
+  }
+
+  Future<void> attempt() async {
+    if (ready.isCompleted || active >= 2 || next >= addresses.length) return;
+    final address = addresses[next++];
+    active++;
+    ConnectionTask<Socket>? task;
+    try {
+      task = await Socket.startConnect(address, port);
+      pending.add(task);
+      if (ready.isCompleted) task.cancel();
+      final socket = await task.socket.timeout(
+        const Duration(milliseconds: 1800),
+        onTimeout: () {
+          task!.cancel();
+          throw TimeoutException('TCP 连接超时');
+        },
+      );
+      if (ready.isCompleted) {
+        socket.destroy();
+        return;
+      }
+      pending.remove(task);
+      socket.setOption(SocketOption.tcpNoDelay, true);
+      winner(socket, clock.elapsedMilliseconds);
+      ready.complete(socket);
+      schedule?.cancel();
+      for (final remaining in pending) {
+        remaining.cancel();
+      }
+    } on Exception {
+      // A failed TCP candidate leaves other DNS answers eligible within the same request.
+    } finally {
+      if (task != null) pending.remove(task);
+      active--;
+      if (!ready.isCompleted && next < addresses.length) unawaited(attempt());
+      fail();
+    }
+  }
+
+  unawaited(attempt());
+  schedule = Timer(const Duration(milliseconds: 180), () {
+    unawaited(attempt());
+  });
+  return ConnectionTask.fromSocket(ready.future, () {
+    schedule?.cancel();
+    if (!ready.isCompleted) ready.completeError(const SocketException('TCP 连接已取消。'));
+    for (final task in pending) {
+      task.cancel();
+    }
+  });
+}
+
+final class _IeProxy extends Struct {
+  @Int32()
+  external int autoDetect;
+  external Pointer<Utf16> configuration, server, bypass;
+}
+
+final class _AutoProxy extends Struct {
+  @Uint32()
+  external int flags;
+  @Uint32()
+  external int detection;
+  external Pointer<Utf16> url;
+  external Pointer<Void> reserved;
+  @Uint32()
+  external int unused;
+  @Int32()
+  external int logon;
+}
+
+final class _ProxyInfo extends Struct {
+  @Uint32()
+  external int type;
+  external Pointer<Utf16> server, bypass;
+}
+
+Future<String?> _windowsProxy(Uri uri) {
+  final environment = HttpClient.findProxyFromEnvironment(uri);
+  final hasEnvironment = Platform.environment.keys.any(
+    (key) => const {'http_proxy', 'https_proxy'}.contains(key.toLowerCase()),
+  );
+  if (hasEnvironment) return Future.value(environment);
+  final address = uri.toString();
+  return Isolate.run(() => _readWindowsProxy(address));
+}
+
+String? _readWindowsProxy(String address) {
+  final http = DynamicLibrary.open('winhttp.dll');
+  final kernel = DynamicLibrary.open('kernel32.dll');
+  final load = http.lookupFunction<Int32 Function(Pointer<_IeProxy>), int Function(Pointer<_IeProxy>)>(
+    'WinHttpGetIEProxyConfigForCurrentUser',
+  );
+  final open = http
+      .lookupFunction<
+        Pointer<Void> Function(Pointer<Utf16>, Uint32, Pointer<Utf16>, Pointer<Utf16>, Uint32),
+        Pointer<Void> Function(Pointer<Utf16>, int, Pointer<Utf16>, Pointer<Utf16>, int)
+      >('WinHttpOpen');
+  final resolve = http
+      .lookupFunction<
+        Int32 Function(Pointer<Void>, Pointer<Utf16>, Pointer<_AutoProxy>, Pointer<_ProxyInfo>),
+        int Function(Pointer<Void>, Pointer<Utf16>, Pointer<_AutoProxy>, Pointer<_ProxyInfo>)
+      >('WinHttpGetProxyForUrl');
+  final close = http.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+    'WinHttpCloseHandle',
+  );
+  final free = kernel
+      .lookupFunction<Pointer<Void> Function(Pointer<Void>), Pointer<Void> Function(Pointer<Void>)>(
+        'GlobalFree',
+      );
+  final configuration = calloc<_IeProxy>();
+  final uri = Uri.parse(address);
+  String? text(Pointer<Utf16> value) => value == nullptr ? null : value.toDartString();
+  void release(Pointer<Utf16> value) {
+    if (value != nullptr) free(value.cast<Void>());
+  }
+
+  try {
+    if (load(configuration) == 0) return null;
+    final current = configuration.ref;
+    if (current.configuration != nullptr || current.autoDetect != 0) {
+      final handle = open(nullptr, 1, nullptr, nullptr, 0);
+      if (handle != nullptr) {
+        final options = calloc<_AutoProxy>(), found = calloc<_ProxyInfo>();
+        final input = address.toNativeUtf16();
+        try {
+          options.ref.flags = current.configuration != nullptr ? 2 : 1;
+          options.ref.detection = 3;
+          options.ref.url = current.configuration;
+          if (resolve(handle, input, options, found) != 0) {
+            if (found.ref.type == 1) return 'DIRECT';
+            final value = _proxyRule(uri, text(found.ref.server), text(found.ref.bypass));
+            if (value != null) return value;
+          }
+        } finally {
+          release(found.ref.server);
+          release(found.ref.bypass);
+          calloc.free(input);
+          calloc.free(options);
+          calloc.free(found);
+          close(handle);
+        }
+      }
+    }
+    return _proxyRule(uri, text(current.server), text(current.bypass));
+  } finally {
+    release(configuration.ref.configuration);
+    release(configuration.ref.server);
+    release(configuration.ref.bypass);
+    calloc.free(configuration);
+  }
+}
+
+String? _proxyRule(Uri uri, String? configuration, String? bypass) {
+  if (configuration == null || configuration.isEmpty) return null;
+  if ((bypass ?? '').split(RegExp(r'[;\s]+')).where((s) => s.isNotEmpty).any((value) {
+    final escaped = value.split('*').map(RegExp.escape).join('.*');
+    return RegExp('^$escaped\$', caseSensitive: false).hasMatch(uri.host);
+  }))
+    return 'DIRECT';
+  final configured = configuration.split(';').map((s) => s.trim()).where((s) => s.isNotEmpty);
+  final matching = configured.where((s) => s.startsWith('${uri.scheme}=')).firstOrNull;
+  final address = matching?.split('=').last ?? configured.where((s) => !s.contains('=')).firstOrNull;
+  if (address == null) return 'DIRECT';
+  final proxy = Uri.tryParse(address.contains('://') ? address : 'http://$address');
+  if (proxy == null || proxy.host.isEmpty || proxy.scheme != 'http') return 'DIRECT';
+  return 'PROXY ${proxy.host}:${proxy.hasPort ? proxy.port : 80}';
+}

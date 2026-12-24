@@ -1,0 +1,18 @@
+The portable build places a separate, replaceable ffmpeg.exe next to
+Togata.Media.exe. Togata starts it as a subprocess for local audio pre-read;
+no FFmpeg library is linked into Togata.Media.
+
+FFmpeg N-130238-gbd505dec2, copyright the FFmpeg developers.
+The supplied binary was built with --enable-gpl --enable-version3 and reports
+GNU GPL version 3 or later. See FFmpeg-COPYING.GPLv3.txt.
+
+Archive: ffmpeg-x86_64-git-bd505dec2.7z
+Archive SHA-256: 1a8828184687eec8ee401dee65a416a9bd549dfc13733c9d900bc7560bf0d018
+Binary SHA-256: 483792a20fff2ddfe3b33901f64e7ade188aac612863e1d0345593395fbc62cb
+Binary release: https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-12-18-af46702b05
+Build tree: https://github.com/zhongfly/mpv-winbuild/tree/4b2acbd735cb8ed6501fdcd910e152a84221163f
+FFmpeg source revision: https://github.com/FFmpeg/FFmpeg/tree/bd505dec2
+
+The upstream executable also includes third-party codecs and other components.
+The source and build links identify the upstream inputs for this local build;
+they are not a substitute for corresponding source when distributing a binary.

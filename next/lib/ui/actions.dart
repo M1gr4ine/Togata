@@ -1,0 +1,698 @@
+part of 'studio.dart';
+
+extension StudioActions on StudioState {
+  Future<void> addFiles(List<String> files) async {
+    try {
+      final movies = files.where(isMoviePath).take(2000).toSet().map(importMovie).toList();
+      if (movies.isEmpty) throw const FormatException('请选择本机电影文件。');
+      await _addMovies(movies);
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  Future<void> _addMovies(List<Film> list) async {
+    final ids = list.map((movie) => movie.id).toSet();
+    prefs.imports.removeWhere((f) => ids.contains(f.id));
+    prefs.imports.insertAll(0, list);
+    await prefs.save();
+    if (watching != null) await _leave();
+    if (!mounted || quitting) return;
+    _channel('本机');
+    tell('已导入 ${list.length} 部影片');
+  }
+
+  Future<void> open(String raw) async {
+    final text = raw.trim();
+    final value = RegExp(r'^"(.+)"$').firstMatch(text)?[1] ?? text;
+    try {
+      final ext = p.extension(value).toLowerCase();
+      if (looksLikeBtInput(value)) {
+        await _versions(null, query: value);
+        return;
+      }
+      if (isLocalPath(value) && {'.srt', '.ass', '.ssa', '.vtt'}.contains(ext)) {
+        final player = playerKey.currentState;
+        if (player == null) {
+          tell('先播放影片，再拖入字幕。');
+        } else {
+          _popSheets();
+          await player.addSubtitle(value);
+        }
+        return;
+      }
+      if (value.startsWith('[') ||
+          value.startsWith('{') ||
+          value.startsWith('#EXT') ||
+          value.contains('\n') ||
+          isLocalPath(value) && {'.m3u', '.json', '.m3u8', '.txt'}.contains(ext)) {
+        String text = value;
+        if (isLocalPath(value)) {
+          final file = File(value);
+          if (await file.length() > 4000000) throw const FormatException('片单文件超过 4 MB。');
+          text = await file.readAsString();
+        }
+        final json = text.trimLeft().startsWith('{') || text.trimLeft().startsWith('[')
+            ? jsonDecode(text)
+            : null;
+        if (json is JsonMap ||
+            json is List &&
+                json.any(
+                  (row) =>
+                      row is JsonMap &&
+                      (row.containsKey('api') || row.containsKey('name') && !row.containsKey('title')),
+                )) {
+          final rules = importRules(text);
+          if (rules.isEmpty) throw const FormatException('没有可用的 HTTPS 片源。');
+          if (!desk.loaded) await desk.load();
+          final known = {
+            for (final r in [...desk.catalog.rules, ...prefs.custom]) r.id,
+          };
+          final added = rules.where((r) => known.add(r.id)).toList();
+          if (added.isEmpty) throw const FormatException('这些片源已经在列表里了。');
+          await _sites(additions: added);
+          return;
+        }
+        final list = importPlaylist(text, basePath: isLocalPath(value) ? p.dirname(value) : null);
+        if (list.isEmpty) throw const FormatException('没找到可以播放的视频。请检查片单里的地址。');
+        await _addMovies(list);
+        return;
+      }
+      final movie = importMovie(value);
+      await _play(Ticket(movie));
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  Future<void> _play(Ticket ticket) async {
+    try {
+      final movie = ticket.film;
+      if (!ticket.torrent && movie.id.startsWith('bt-')) {
+        if (movie.id.startsWith('bt-file:')) {
+          desktop.pick();
+          return;
+        }
+        if (movie.id.startsWith('bt-magnet:')) {
+          await _versions(movie, query: 'magnet:?xt=urn:btih:${movie.id.substring(10)}');
+          return;
+        }
+        await desk.torrents();
+        if (!mounted) return;
+        if (desk.editions(movie).isEmpty) {
+          await _versions(movie, title: desk.bookmark(movie), position: ticket.position);
+          return;
+        }
+      }
+      if (!ticket.torrent && ticket.route == null && !movie.personal) {
+        final grade = ticket.tier ?? prefs.filterTier;
+        final direct = desk.routes(desk.current(movie), tier: ticket.tier);
+        final editions = desk.editions(movie).where((e) => grade == 0 || e.route.tier == grade).toList();
+        final preferred = grade == 0 ? prefs.tier : grade;
+        if (editions.isNotEmpty &&
+            (direct.isEmpty ||
+                editions.any((e) => e.route.tier == preferred) &&
+                    !direct.any((r) => r.tier == preferred || r.local))) {
+          final chosen = editions.where((e) => e.route.tier == preferred).firstOrNull ?? editions.first;
+          if (!mounted) return;
+          final allow = await confirmEdition(context, desk, chosen);
+          if (!allow) return;
+          ticket = Ticket(
+            movie,
+            edition: chosen,
+            position: ticket.position,
+            previousDuration: ticket.previousDuration,
+          );
+        } else if (direct.isEmpty && movie.indexed && desk.enabled.isEmpty) {
+          await _sites();
+          if (!mounted || desk.enabled.isEmpty) return;
+        }
+      }
+      if (!mounted || quitting) return;
+      final player = playerKey.currentState;
+      if (player != null) {
+        _popSheets();
+        await player.replace(ticket);
+      } else {
+        _start(ticket);
+      }
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  Future<void> _versions(Film? film, {BtTitle? title, String query = '', double? position}) async {
+    final ticket = await chooseTorrent(
+      context,
+      desk,
+      film,
+      title: title,
+      query: query,
+      filter: inBt ? torrents!.bt : const BtFilter(),
+      position: position,
+    );
+    if (ticket != null && mounted) await _play(ticket);
+  }
+
+  void _toggle(Film film) {
+    final now = prefs.toggle(film);
+    save();
+    change(_refresh);
+    tell(now ? '已加入想看' : '已移出想看');
+  }
+
+  Future<void> _detail(Film film) async {
+    final ticket = await sideSheet<Ticket>(
+      context,
+      (ctx) => _Details(
+        desk,
+        film,
+        filter: inBt ? torrents!.bt : const BtFilter(),
+        toggle: () => _toggle(film),
+        setSites: _sites,
+      ),
+    );
+    if (ticket != null && mounted) await _play(ticket);
+  }
+
+  Future<void> _sites({List<SourceRule> additions = const []}) async {
+    final epoch = desk.index.epoch;
+    await showSites(context, desk, additions: additions);
+    if (!mounted) return;
+    _refreshSources(epoch);
+  }
+
+  void _refreshSources(int epoch) {
+    final changed = desk.index.epoch != epoch;
+    if (changed) {
+      _cancelBrowsing();
+      if (mode == PageMode.home) normal.scope = _defaultChannel;
+      normal.page = 1;
+      online = [];
+      notice = problem = '';
+    }
+    change(_refresh);
+    if (mode == PageMode.home) _prepareHero();
+    if (!changed) return;
+    _surveyCustomSites();
+    if (mode == PageMode.library && normal.scope == '在线') _feed();
+    if (searching && submittedEpoch != null && search.text.trim() == term) _requestSearch();
+  }
+
+  Future<void> _settings() async {
+    final epoch = desk.index.epoch;
+    final selection = await sideSheet<String>(
+      context,
+      (ctx) => Settings(desk, desktop, onAppearance: _appearance, quit: quit),
+    );
+    if (!mounted) return;
+    _refreshSources(epoch);
+    switch (selection) {
+      case 'sites':
+        await _sites();
+      case 'quality':
+        await _quality();
+      case 'history':
+        _move(PageMode.frames);
+      case 'random':
+        await _random();
+      case 'import':
+        await _import();
+    }
+  }
+
+  Future<void> _quality() async {
+    _sampling?.cancel();
+    await sideSheet<void>(context, (ctx) => QualityPanel(desk, browse: _byGrade));
+    if (!mounted) return;
+    if (prefs.locked && normal.scope == '精选') normal.scope = '典藏';
+    change(_refresh);
+  }
+
+  Future<void> _byGrade(int tier) async {
+    if (prefs.locked && prefs.tier != tier) {
+      prefs.tier = tier;
+      save();
+    }
+    final pool = desk.gradeShelves()[tier] ?? const <Film>[];
+    final film = await sideSheet<Film>(
+      context,
+      (ctx) => Panel(
+        '${qualityName(tier)} 片单 · ${pool.length} 部',
+        body: pool.isEmpty
+            ? const Center(child: Hint('没有实测达标的影片。'))
+            : ListView.builder(
+                padding: const EdgeInsets.symmetric(horizontal: 27),
+                itemCount: pool.length,
+                itemBuilder: (context, i) =>
+                    ActionRow(pool[i].title, detail: meta(pool[i]), onTap: () => Navigator.pop(ctx, pool[i])),
+              ),
+      ),
+    );
+    if (film != null && mounted) await _play(Ticket(film, tier: tier));
+  }
+
+  Future<void> _import() async {
+    String value = '';
+    final result = await sideSheet<String>(
+      context,
+      (ctx) => Panel.list('打开影片', [
+        ActionRow(
+          '从电脑选择',
+          icon: Icons.folder_open_rounded,
+          detail: '视频、M3U / JSON 片单、片源配置或 .torrent',
+          onTap: () => Navigator.pop(ctx, 'pick'),
+        ),
+        ActionRow(
+          '添加到片库',
+          icon: Icons.video_library_outlined,
+          detail: '可多选，文件保留在原位，也可以把多部影片一起拖入窗口。',
+          onTap: () => Navigator.pop(ctx, 'add'),
+        ),
+        const Section('粘贴地址'),
+        TextField(
+          autofocus: true,
+          minLines: 3,
+          maxLines: 7,
+          onChanged: (input) => value = input,
+          decoration: const InputDecoration(hintText: '视频直链、磁力、BT 详情链接或片单内容'),
+        ),
+        const Hint('普通直链可能随历史记录保存在本机。磁力链接和种子仅用于本次播放。'),
+        TextButton.icon(
+          onPressed: () => Navigator.pop(ctx, 'bt'),
+          icon: const Icon(Icons.video_library_outlined),
+          label: const Text('查找 BT 版本'),
+        ),
+      ], footer: FilledButton(onPressed: () => Navigator.pop(ctx, value.trim()), child: const Text('打开'))),
+    );
+    if (!mounted || result == null) return;
+    if (result == 'pick') {
+      desktop.pick();
+    } else if (result == 'add') {
+      desktop.pickMovies();
+    } else if (result == 'bt') {
+      await _versions(null, query: value.trim());
+    } else if (result.isNotEmpty) {
+      await open(result);
+    }
+  }
+
+  Future<void> _queries() async {
+    final term = await sideSheet<String>(
+      context,
+      (ctx) => Panel.list(
+        '最近搜索',
+        [
+          if (prefs.queries.isEmpty) const Hint('还没有搜索记录。'),
+          for (final q in prefs.queries)
+            ActionRow(q, icon: Icons.history_rounded, onTap: () => Navigator.pop(ctx, q)),
+        ],
+        footer: prefs.queries.isEmpty
+            ? null
+            : TextButton(
+                onPressed: () {
+                  prefs.queries.clear();
+                  save();
+                  Navigator.pop(ctx);
+                },
+                child: const Text('清除搜索记录'),
+              ),
+      ),
+    );
+    if (term != null && mounted) {
+      search.text = term;
+      _submit(term, immediate: true);
+    }
+  }
+
+  Future<void> _random() async {
+    int limit = 0;
+    var pick = draw.next(prefs, limit, _matchesGrade);
+    final film = await sideSheet<Film>(
+      context,
+      (ctx) => StatefulBuilder(
+        builder: (ctx, set) {
+          final selected = pick.film;
+          return Panel.list(
+            '随机放映',
+            [
+              Hint('从 ${pick.count} 部想看中抽取，按未看完的时长筛选。'),
+              Wrap(
+                spacing: 7,
+                runSpacing: 7,
+                children: [
+                  for (final n in [0, 60, 90, 120, 150])
+                    Pill(
+                      n == 0 ? '不限片长' : '$n 分钟内',
+                      n == limit,
+                      () => set(() {
+                        limit = n;
+                        pick = draw.next(prefs, limit, _matchesGrade);
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 25),
+              if (selected != null) ...[
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Artwork(desk, selected, wide: true, size: 600),
+                  ),
+                ),
+                Section(selected.title),
+                Hint(meta(selected)),
+                Text(
+                  selected.description,
+                  maxLines: 6,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(height: 1.7),
+                ),
+                if (pick.count > 1)
+                  TextButton.icon(
+                    onPressed: () => set(() => pick = draw.next(prefs, limit, _matchesGrade)),
+                    icon: const Icon(Icons.shuffle_rounded),
+                    label: const Text('再抽一部'),
+                  ),
+              ] else
+                Hint(prefs.watchlist.isEmpty ? '先把想看的影片收藏起来。' : '没有符合片长或当前画质的影片。'),
+            ],
+            footer: selected == null
+                ? null
+                : FilledButton(onPressed: () => Navigator.pop(ctx, selected), child: const Text('播放这一部')),
+          );
+        },
+      ),
+    );
+    if (film != null && mounted) await _play(Ticket(film));
+  }
+
+  void _removeHistory(Film film) {
+    change(() {
+      prefs.removeRecord(film);
+      _refresh();
+    });
+    save();
+  }
+
+  void _removeImport(Film film) {
+    change(() {
+      prefs.imports.removeWhere((v) => sameFilm(film, v));
+      _refresh();
+    });
+    save();
+  }
+
+  Future<void> _clearHistory() async {
+    final marks = frames;
+    final title = marks ? '清空留影标记？' : '清空观看记录？';
+    final detail = marks
+        ? '只移除 ${prefs.frames.length} 条留影标记，保留截图原件、观看进度和搜索记录。'
+        : '移除全部 ${prefs.history.length} 条观看进度，保留搜索记录和留影。未入库的影片需要重新导入才能从留影跳转。';
+    if (!await confirm(context, title, detail, '清空')) return;
+    change(() {
+      if (marks) {
+        prefs.frames.clear();
+      } else {
+        prefs.clearProgress();
+      }
+      _refresh();
+    });
+    save();
+  }
+
+  Widget _frameCard(Frame frame) {
+    final file = frame.file(desk.paths);
+    void jump() {
+      final film = frame.find([
+        ...prefs.history.map((v) => v.film),
+        ...prefs.imports,
+        ...prefs.watchlist,
+        ...desk.catalog.films,
+        ...desk.catalog.browse(
+          filter: const CatalogFilter(scope: '外网'),
+          enabled: desk.enabled,
+        ),
+      ]);
+      if (film == null) {
+        tell('影片不在当前片库。重新导入或启用原片源后再试。');
+      } else {
+        _play(Ticket(film, position: frame.position, previousDuration: frame.duration));
+      }
+    }
+
+    return InkWell(
+      onTap: jump,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Image.file(
+                  file,
+                  fit: BoxFit.cover,
+                  cacheWidth: 480,
+                  errorBuilder: (ctx, e, s) => const Center(child: Text('原图不在截图目录')),
+                ),
+                Positioned(
+                  right: 5,
+                  top: 5,
+                  child: IconButton(
+                    onPressed: () {
+                      change(() => prefs.frames.remove(frame));
+                      save();
+                      tell('已移出留影，保留截图原件');
+                    },
+                    icon: const Icon(Icons.close, size: 18, color: paper),
+                    tooltip: '移除时间标记',
+                    style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(frame.title, overflow: TextOverflow.ellipsis),
+          Text(
+            sentence([clockText(frame.position), briefDate(frame.taken)]),
+            style: TextStyle(color: context.muted, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Details extends StatefulWidget {
+  const _Details(this.desk, this.film, {required this.filter, required this.toggle, required this.setSites});
+  final FilmDesk desk;
+  final Film film;
+  final BtFilter filter;
+  final VoidCallback toggle;
+  final Future<void> Function() setSites;
+  @override
+  State<_Details> createState() => _DetailsState();
+}
+
+class _DetailsState extends State<_Details> {
+  late Film movie;
+  bool working = false;
+  String note = '';
+  BtTitle? title;
+  StreamSubscription<OnlineUpdate>? checks;
+  FilmDesk get desk => widget.desk;
+  @override
+  void initState() {
+    super.initState();
+    movie = widget.film.id.startsWith('bt-') ? widget.film : desk.current(widget.film);
+    if (movie.indexed && !movie.id.startsWith('bt-') && desk.enabled.isNotEmpty) _check();
+    if (!movie.personal)
+      desk.torrents().then(
+        (catalog) {
+          if (mounted)
+            setState(
+              () =>
+                  title = desk.bookmark(movie) ?? catalog.match(movie) ?? catalog.match(movie, upgrade: true),
+            );
+        },
+        onError: (Object e) {
+          if (mounted) setState(() => note = errorText(e));
+        },
+      );
+  }
+
+  void _check() {
+    working = true;
+    checks?.cancel();
+    final errors = <String>[];
+    checks = desk
+        .resolve(movie, 0)
+        .listen(
+          (event) {
+            if (event.issue != null) errors.add('${event.name}：${event.issue}');
+            if (event.film != null && mounted) setState(() => movie = desk.current(movie));
+          },
+          onError: (Object e) {
+            if (mounted) setState(() => note = errorText(e));
+          },
+          onDone: () {
+            if (!mounted) return;
+            setState(() {
+              working = false;
+              if (movie.indexed) note = errors.firstOrNull ?? '当前片源没有核实到匹配的正片。';
+            });
+          },
+        );
+  }
+
+  @override
+  void dispose() {
+    checks?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _bt({int? tier}) async {
+    final ticket = await chooseTorrent(
+      context,
+      desk,
+      movie,
+      title: title,
+      filter: BtFilter(
+        tier: tier ?? widget.filter.tier,
+        russian: widget.filter.russian,
+        upgrades: widget.filter.upgrades,
+      ),
+    );
+    if (mounted && ticket != null) Navigator.pop(context, ticket);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = desk.profile;
+    final saved = profile.saved(movie);
+    final routes = desk.routes(movie, all: true);
+    final verified = desk.editions(movie);
+    final btOnly = movie.id.startsWith('bt-') && verified.isEmpty && routes.isEmpty;
+    final lookup = btOnly && !movie.personal;
+    void play(Ticket ticket) => Navigator.pop(context, ticket);
+    return Panel.list(
+      '影片详情',
+      [
+        if (movie.backdrop.isNotEmpty || movie.poster.isNotEmpty)
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(7),
+              child: Artwork(desk, movie, wide: true, size: 540),
+            ),
+          ),
+        Section(
+          movie.title,
+          action: IconButton(
+            onPressed: () {
+              widget.toggle();
+              setState(() {});
+            },
+            tooltip: saved ? '移出想看' : '加入想看',
+            icon: Icon(saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded),
+          ),
+        ),
+        if (movie.originalTitle.isNotEmpty && movie.originalTitle != movie.title) Text(movie.originalTitle),
+        Hint(meta(movie)),
+        if (movie.director.isNotEmpty) Hint('导演  ${movie.director}'),
+        if (movie.description.isNotEmpty)
+          Text(movie.description, style: const TextStyle(fontSize: 14, height: 1.8)),
+        if (movie.credit.isNotEmpty) Hint(movie.credit),
+        if ((profile.last(movie)?.resume ?? 0) > 0)
+          TextButton.icon(
+            onPressed: () => play(Ticket(movie, position: 0)),
+            icon: const Icon(Icons.replay_rounded),
+            label: const Text('从头播放'),
+          ),
+        if (publicWeb(movie.website) case final site?)
+          TextButton.icon(
+            onPressed: () => Desktop.openWebsite(movie.website),
+            icon: const Icon(Icons.open_in_new, size: 16),
+            label: Text('影片官网 · ${site.host}'),
+          ),
+        if (!btOnly)
+          Section(
+            '播放版本',
+            action: working
+                ? const SizedBox.square(dimension: 17, child: CircularProgressIndicator(strokeWidth: 2))
+                : !movie.personal && !movie.id.startsWith('bt-') && desk.enabled.isNotEmpty
+                ? TextButton(onPressed: () => setState(_check), child: const Text('核对片源'))
+                : null,
+          ),
+        if (note.isNotEmpty) Hint(note, warning: true),
+        if (movie.indexed && !movie.id.startsWith('bt-') && desk.enabled.isEmpty)
+          ActionRow(
+            '选择片源',
+            onTap: () async {
+              await widget.setSites();
+              if (mounted && desk.enabled.isNotEmpty) setState(_check);
+            },
+          ),
+        if (!btOnly)
+          Wrap(
+            spacing: 6,
+            runSpacing: 5,
+            children: [
+              for (final grade in desk.grades(movie))
+                Pill(qualityName(grade), grade == profile.filterTier, () => play(Ticket(movie, tier: grade))),
+            ],
+          ),
+        if (!btOnly) const SizedBox(height: 7),
+        for (final source in routes)
+          ActionRow(
+            sourceName(source),
+            detail: sourceDetail(source),
+            onTap: () => play(Ticket(movie, route: source)),
+          ),
+        for (final edition in verified)
+          ActionRow(
+            sourceName(edition.route),
+            detail: sourceDetail(edition.route),
+            onTap: () async {
+              if (await confirmEdition(context, desk, edition) && mounted)
+                play(Ticket(movie, edition: edition));
+            },
+          ),
+        if (!movie.personal) ...[
+          Section('BT 片源', action: lookup ? Text(title?.providers.join(' / ') ?? '') : null),
+          if (title != null)
+            for (final tier in title!.tiers.where(
+              (n) =>
+                  n >= 1440 &&
+                  widget.filter.allows(title!, n) &&
+                  title!.includes(n, russian: widget.filter.russian) &&
+                  !verified.any((e) => e.route.tier == n),
+            ))
+              ActionRow(
+                '联网试播 ${qualityName(tier)}',
+                detail: '站点标称，开播后核验',
+                onTap: () => _bt(tier: tier),
+              ),
+          if (lookup)
+            const Hint('画质为站点标称。先选择版本，确认后才会连接 BT 节点。')
+          else
+            ActionRow('查找 BT 版本', detail: title?.providers.join(' / ') ?? '按原名和年份查找', onTap: _bt),
+        ],
+      ],
+      footer: FilledButton.icon(
+        onPressed: lookup ? _bt : () => play(Ticket(movie)),
+        icon: Icon(lookup ? Icons.video_library_outlined : Icons.play_arrow_rounded),
+        label: Text(
+          lookup
+              ? '查找 BT 版本'
+              : movie.id.startsWith('bt-file:')
+              ? '重新选择种子文件'
+              : actionLabel(profile.last(movie)),
+        ),
+      ),
+    );
+  }
+}

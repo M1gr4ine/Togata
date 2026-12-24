@@ -1,0 +1,586 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+
+import 'catalog/catalog.dart';
+import 'environment.dart';
+import 'grade_index.dart';
+
+const qualityModes = [0, 1080, 720, 1440, 2160];
+
+bool sameFilm(Film a, Film b) => a.id == b.id || a.identity == b.identity;
+
+class Viewed {
+  Viewed(this.film, this.position, this.duration, this.updated, this.finished);
+
+  final Film film;
+  final double position, duration;
+  final DateTime updated;
+  final bool finished;
+
+  double get resume => finished || position < 3 ? 0 : position;
+  double get fraction => finished
+      ? 1
+      : duration > 0
+      ? (position / duration).clamp(0, 1).toDouble()
+      : 0;
+
+  JsonMap toJson() => {
+    'movie': film,
+    'position': position,
+    'duration': duration,
+    'updated': updated.toUtc().toIso8601String(),
+    'finished': finished,
+  };
+}
+
+class WatchlistDraw {
+  WatchlistDraw([Random? random]) : _random = random ?? Random();
+  final Random _random;
+  final _seen = <String>{};
+  String? _previous;
+
+  ({Film? film, int count}) next(Profile profile, int minutes, bool Function(Film) eligible) {
+    final unique = <String>{};
+    final candidates = <Film>[];
+    for (final movie in profile.watchlist) {
+      if (!unique.add(movie.identity)) continue;
+      if (minutes > 0) {
+        final left = profile.remaining(movie);
+        if (left <= 0 || left > minutes * 60) continue;
+      }
+      if (eligible(movie)) candidates.add(movie);
+    }
+    final count = candidates.length;
+    if (count == 0) return (film: null, count: 0);
+    if (candidates.every((m) => _seen.contains(m.identity))) {
+      _seen.clear();
+      if (count > 1) candidates.removeWhere((m) => m.identity == _previous);
+    } else {
+      candidates.removeWhere((m) => _seen.contains(m.identity));
+    }
+    final movie = candidates[_random.nextInt(candidates.length)];
+    _seen.add(movie.identity);
+    _previous = movie.identity;
+    return (film: movie, count: count);
+  }
+}
+
+class Frame {
+  Frame(
+    this.name,
+    this.movieId,
+    this.identity,
+    this.title,
+    this.year,
+    this.position,
+    this.duration,
+    this.taken,
+  );
+
+  factory Frame.capture(Film film, double position, double duration) {
+    final now = DateTime.now();
+    final stamp = now
+        .toIso8601String()
+        .substring(0, 23)
+        .replaceAll('-', '')
+        .replaceAll(':', '')
+        .replaceFirst('T', '-')
+        .replaceFirst('.', '-');
+    return Frame('Togata-$stamp.png', film.id, film.identity, film.title, film.year, position, duration, now);
+  }
+
+  factory Frame.fromJson(JsonMap row) => Frame(
+    row['name'] as String,
+    row['movieId'] as String,
+    row['identity'] as String,
+    row['title'] as String,
+    jsonInt(row['year']),
+    (row['position'] as num).toDouble(),
+    (row['duration'] as num).toDouble(),
+    DateTime.parse(row['taken'] as String),
+  );
+
+  final String name, movieId, identity, title;
+  final int year;
+  final double position, duration;
+  final DateTime taken;
+
+  bool get valid =>
+      RegExp(r'^Togata-\d{8}-\d{6}-\d{3}\.png$').hasMatch(name) &&
+      movieId.isNotEmpty &&
+      title.isNotEmpty &&
+      identity.isNotEmpty &&
+      position >= 0 &&
+      duration >= 0;
+
+  File file(Paths paths) {
+    if (!valid) throw const FormatException('无效的留影记录。');
+    return File(p.join(paths.frames, name));
+  }
+
+  Film? find(Iterable<Film> films) => films
+      .where(
+        (movie) =>
+            (movie.id == movieId || movie.identity == identity) &&
+            (year == 0 || movie.year == year) &&
+            sameCut(duration.round(), movie.durationSeconds),
+      )
+      .firstOrNull;
+
+  JsonMap toJson() => {
+    'name': name,
+    'movieId': movieId,
+    'identity': identity,
+    'title': title,
+    'year': year,
+    'position': position,
+    'duration': duration,
+    'taken': taken.toUtc().toIso8601String(),
+  };
+}
+
+int _fileVersion = 0;
+
+Future<void> atomicWrite(String path, List<int> contents) async {
+  final pending = File('$path.$pid.${++_fileVersion}.tmp');
+  await pending.writeAsBytes(contents, flush: true);
+  await pending.rename(path);
+}
+
+class Profile {
+  Profile(this.paths);
+  final Paths paths;
+  final networkRules = <String, int>{};
+  bool qualityPicked = false, autoSpeech = false, directVerifiedBt = false;
+  bool translateCaptions = true,
+      warmup = true,
+      showChineseSubtitles = true,
+      useArchive = true,
+      online = true,
+      remember = true;
+  bool light = false, muted = false;
+  double volume = 50;
+  int tier = 1080;
+  bool get locked => qualityPicked && tier != 0;
+  int get filterTier => locked ? tier : 0;
+  Set<String>? selectedSites;
+  Set<String> get enabled => online ? selectedSites ?? const {} : const {};
+  bool get archive => selectedSites != null && useArchive;
+  final custom = <SourceRule>[];
+  final imports = <Film>[], _watchlist = <Film>[];
+  final _history = <Viewed>[];
+  late final watchlist = UnmodifiableListView(_watchlist);
+  late final history = UnmodifiableListView(_history);
+  final _savedIds = <String>{}, _savedIdentities = <String>{};
+  final _viewedIds = <String, int>{}, _viewedIdentities = <String, int>{};
+  final frames = <Frame>[];
+  final queries = <String>[];
+  final measurements = <BtMeasurement>[];
+  final blocked = <String>{};
+  final _catalog = <String, Film>{};
+  RandomAccessFile? _lock;
+
+  static Future<Profile> open(Paths paths, {bool upgrading = false}) async {
+    final RandomAccessFile lock;
+    try {
+      if (!paths.linkedProfile) Directory(paths.profile).createSync(recursive: true);
+      lock = File(p.join(paths.profile, 'library.lock')).openSync(mode: FileMode.append);
+    } on FileSystemException catch (e) {
+      throw FileSystemException(
+        '无法写入本机数据目录。请检查访问权限，或把程序解压到可写目录，也可用 --profile 指定可写的绝对路径。',
+        paths.profile,
+        e.osError,
+      );
+    }
+    try {
+      if (upgrading) {
+        await lock.lock(FileLock.blockingExclusive);
+      } else {
+        lock.lockSync(FileLock.exclusive);
+      }
+    } on FileSystemException catch (e) {
+      lock.closeSync();
+      if (e.osError?.errorCode == 33) throw StateError('这个资料目录已在使用。请先关闭另一个 Togata 窗口。');
+      rethrow;
+    }
+    try {
+      return read(paths).._lock = lock;
+    } catch (_) {
+      lock.closeSync();
+      rethrow;
+    }
+  }
+
+  static Profile read(Paths paths) {
+    final profile = Profile(paths);
+    final library = File(paths.library);
+    if (!library.existsSync()) return profile;
+    final data = jsonDecode(library.readAsStringSync()) as JsonMap;
+    profile._read(data);
+    final checked = File(p.join(paths.profile, 'bt-verified.json'));
+    final rows =
+        data['btChecks'] as List? ??
+        (checked.existsSync() ? jsonDecode(checked.readAsStringSync()) as List : const []);
+    profile.blocked.addAll(jsonStrings(data['btRevoked']));
+    profile.measurements.addAll(
+      rows.cast<JsonMap>().map(BtMeasurement.fromJson).where((m) => !profile.blocked.contains(m.fingerprint)),
+    );
+    return profile;
+  }
+
+  static Paths? previousNext(Paths current, String? localAppData) {
+    if (localAppData == null) return null;
+    final previous = Paths(current.installation, p.join(localAppData, 'Togata-Next'));
+    if (!File(previous.library).existsSync() && !File(previous.secrets).existsSync()) return null;
+    return previous.sameProfile(current) ? null : previous;
+  }
+
+  void _read(JsonMap data) {
+    bool flag(String name, bool initial) => data[name] as bool? ?? initial;
+    final quality = data['quality'] as int? ?? 1;
+    if (quality < 0 || quality >= qualityModes.length) throw const FormatException('无效的画质档位。');
+    tier = qualityModes[quality];
+    qualityPicked = flag('qualityPicked', false);
+    if (!qualityPicked && tier == 0) tier = 1080;
+    if (tier == 720) qualityPicked = true;
+    volume = (data['volume'] as num? ?? 50).clamp(0, 100).toDouble();
+    muted = flag('muted', false);
+    light = data['appearance'] == 'editorial-light';
+    remember = flag('remember', true);
+    autoSpeech = flag('autoSpeech', false);
+    directVerifiedBt = flag('directVerifiedBt', false);
+    translateCaptions = flag('translateCaptions', true);
+    warmup = flag('warmup', true);
+    showChineseSubtitles = flag('showChineseSubtitles', true);
+    useArchive = flag('useArchive', true);
+    online = flag('online', true);
+    if (data['selectedSites'] != null)
+      selectedSites = jsonStrings(data['selectedSites']).where((value) => value != archiveProviderId).toSet();
+    for (final entry in (data['networkRules'] as JsonMap? ?? {}).entries) {
+      final mode = entry.value as int;
+      if (mode < 0 || mode > 2) throw const FormatException('未知线路模式。');
+      networkRules[entry.key] = mode;
+    }
+    Iterable<JsonMap> rows(String name) => (data[name] as List? ?? []).cast<JsonMap>();
+    custom.addAll(importRules(jsonEncode(rows('custom').toList())));
+    Film decode(JsonMap row) {
+      final film = Film.fromJson(row);
+      if (film.id.isEmpty ||
+          film.title.isEmpty ||
+          !film.indexed && film.sources.isEmpty ||
+          film.sources.any((s) => s.url.isEmpty)) {
+        throw const FormatException('本机片库有无效的影片记录。');
+      }
+      return _portable(film);
+    }
+
+    imports.addAll(rows('imports').map(decode));
+    _watchlist.addAll(rows('watchlist').map(decode));
+    _indexSaved();
+    for (final row in rows('history').take(300)) {
+      _history.add(
+        Viewed(
+          decode(row['movie'] as JsonMap),
+          (row['position'] as num).toDouble(),
+          (row['duration'] as num).toDouble(),
+          DateTime.parse(row['updated'] as String),
+          row['finished'] == true,
+        ),
+      );
+    }
+    frames.addAll(rows('frames').map(Frame.fromJson).where((f) => f.valid).take(500));
+    queries.addAll(jsonStrings(data['queries']).where(isSearchTerm).take(12));
+  }
+
+  void bind(Catalog catalog) {
+    _catalog.addEntries(catalog.installedFilms.map((f) => MapEntry(f.id, f)));
+    for (var i = 0; i < watchlist.length; i++) {
+      _watchlist[i] = restore(watchlist[i]);
+    }
+    for (var i = 0; i < history.length; i++) {
+      final at = history[i];
+      _history[i] = Viewed(restore(at.film), at.position, at.duration, at.updated, at.finished);
+    }
+    _indexSaved();
+    _invalidateProgress();
+  }
+
+  Film restore(Film saved) {
+    final bundled = _catalog[saved.id];
+    if (bundled == null || saved.personal) return saved;
+    if (bundled.indexed || bundled.id.startsWith('recent:')) return bundled;
+    final retained = saved.sources.where(
+      (s) =>
+          s.verified &&
+          s.provider.isNotEmpty &&
+          s.provider != 'Studio' &&
+          s.provider != 'Classics' &&
+          publicWeb(s.url)?.scheme == 'https',
+    );
+    return mergeDuringPlayback(bundled, saved.copyWith(sources: retained.toList()));
+  }
+
+  // A session relay, a signed third-party URL or a magnet is not a library entry.
+  static Film _portable(Film f) {
+    if (f.origin == 'Community' || f.id.startsWith('bt-film:')) {
+      return f.copyWith(indexed: true, sources: [], website: '', subtitles: []);
+    }
+    return f.copyWith(sources: f.sources.where((s) => s.provider != 'BT').toList());
+  }
+
+  void _indexSaved() {
+    _savedIds
+      ..clear()
+      ..addAll(_watchlist.map((m) => m.id));
+    _savedIdentities
+      ..clear()
+      ..addAll(_watchlist.map((m) => m.identity));
+  }
+
+  void _invalidateProgress() {
+    _viewedIds.clear();
+    _viewedIdentities.clear();
+  }
+
+  Viewed? last(Film film) {
+    if (_history.isEmpty) return null;
+    if (_viewedIds.isEmpty) {
+      for (final (i, item) in _history.indexed) {
+        _viewedIds.putIfAbsent(item.film.id, () => i);
+        _viewedIdentities.putIfAbsent(item.film.identity, () => i);
+      }
+    }
+    final i = min(
+      _viewedIds[film.id] ?? _history.length,
+      _viewedIdentities[film.identity] ?? _history.length,
+    );
+    return i < _history.length ? _history[i] : null;
+  }
+
+  int remaining(Film film) {
+    final progress = last(film);
+    final duration = progress != null && progress.duration > 0 ? progress.duration : film.durationSeconds;
+    return duration <= 0 ? 0 : (duration - (progress?.resume ?? 0)).ceil().clamp(1, 86400);
+  }
+
+  void clearProgress() {
+    _history.clear();
+    _invalidateProgress();
+  }
+
+  void clearRecords() {
+    clearProgress();
+    queries.clear();
+    frames.clear();
+  }
+
+  void removeRecord(Film film) {
+    _history.removeWhere((v) => sameFilm(v.film, film));
+    _invalidateProgress();
+  }
+
+  bool saved(Film film) => _savedIds.contains(film.id) || _savedIdentities.contains(film.identity);
+
+  bool toggle(Film film) {
+    final had = saved(film);
+    if (had) {
+      _watchlist.removeWhere((v) => sameFilm(v, film));
+      _indexSaved();
+    } else {
+      _watchlist.insert(0, _portable(film));
+      _savedIds.add(film.id);
+      _savedIdentities.add(film.identity);
+    }
+    return !had;
+  }
+
+  bool record(Film film, double position, double duration, {bool finished = false}) {
+    if (!remember ||
+        !finished && position < 1 ||
+        position < 0 ||
+        duration < 0 ||
+        !duration.isFinite ||
+        !position.isFinite)
+      return false;
+    removeRecord(film);
+    _history.insert(
+      0,
+      Viewed(
+        _portable(film),
+        position,
+        duration,
+        DateTime.now(),
+        finished || duration > 60 && duration - position >= 0 && duration - position < 3,
+      ),
+    );
+    if (_history.length > 300) _history.length = 300;
+    return true;
+  }
+
+  void query(String term) {
+    if (!remember || !isSearchTerm(term)) return;
+    queries.removeWhere((v) => v.toLowerCase() == term.toLowerCase());
+    queries.insert(0, term);
+    if (queries.length > 12) queries.length = 12;
+  }
+
+  void mark(Frame frame) {
+    if (!remember || !frame.valid || frames.any((x) => x.name == frame.name)) return;
+    frames.insert(0, frame);
+    if (frames.length > 500) frames.length = 500;
+  }
+
+  void measure(BtMeasurement entry) {
+    measurements.removeWhere((m) => m.fingerprint == entry.fingerprint);
+    measurements.insert(0, entry);
+    if (measurements.length > 1000) measurements.length = 1000;
+  }
+
+  Future<void> importSettings(Profile old) {
+    tier = old.tier;
+    qualityPicked = old.qualityPicked;
+    autoSpeech = old.autoSpeech;
+    directVerifiedBt = old.directVerifiedBt;
+    translateCaptions = old.translateCaptions;
+    showChineseSubtitles = old.showChineseSubtitles;
+    remember = old.remember;
+    warmup = old.warmup;
+    light = old.light;
+    volume = old.volume;
+    muted = old.muted;
+    online = old.online;
+    useArchive = old.useArchive;
+    selectedSites = old.selectedSites?.toSet();
+    networkRules
+      ..clear()
+      ..addAll(old.networkRules);
+    custom
+      ..clear()
+      ..addAll(old.custom);
+    return save();
+  }
+
+  Future<int> mergeLibrary(Profile old) async {
+    final names = frames.map((frame) => frame.name).toSet();
+    final incoming = old.frames.where((frame) => names.add(frame.name));
+    final copies = <Frame>[];
+    var missing = 0;
+    for (final frame in incoming) {
+      final from = frame.file(old.paths);
+      final to = frame.file(paths);
+      if (await FileSystemEntity.type(from.path, followLinks: false) != FileSystemEntityType.file ||
+          await from.length() > 128 * 1024 * 1024) {
+        ++missing;
+        continue;
+      }
+      if (await to.exists()) {
+        // A previous attempt may have copied the PNG before writing the library.
+        if (await FileSystemEntity.type(to.path, followLinks: false) != FileSystemEntityType.file ||
+            await from.length() != await to.length() ||
+            await sha256.bind(from.openRead()).single != await sha256.bind(to.openRead()).single) {
+          ++missing;
+          continue;
+        }
+      } else {
+        await to.parent.create(recursive: true);
+        await atomicWrite(to.path, await from.readAsBytes());
+      }
+      copies.add(frame);
+    }
+    frames.addAll(copies);
+    frames.sort((a, b) => b.taken.compareTo(a.taken));
+    if (frames.length > 500) frames.length = 500;
+    for (final movie in old.watchlist) {
+      if (saved(movie)) continue;
+      _watchlist.add(movie);
+      _savedIds.add(movie.id);
+      _savedIdentities.add(movie.identity);
+    }
+    for (final movie in old.imports) {
+      if (!imports.any((f) => sameFilm(f, movie))) imports.add(movie);
+    }
+    final entries = [...history, ...old.history]..sort((a, b) => b.updated.compareTo(a.updated));
+    final ids = <String>{}, identities = <String>{};
+    _history
+      ..clear()
+      ..addAll(
+        entries.where((entry) => ids.add(entry.film.id) && identities.add(entry.film.identity)).take(300),
+      );
+    _invalidateProgress();
+    final terms = queries.map((term) => term.toLowerCase()).toSet();
+    queries.addAll(old.queries.where((term) => terms.add(term.toLowerCase())).take(12 - queries.length));
+    for (final item in old.measurements.reversed) {
+      if (blocked.contains(item.fingerprint)) continue;
+      final newer = measurements.any(
+        (v) => v.fingerprint == item.fingerprint && !v.checkedAt.isBefore(item.checkedAt),
+      );
+      if (!newer) measure(item);
+    }
+    await save();
+    return missing;
+  }
+
+  JsonMap toJson() => {
+    'quality': qualityModes.indexOf(tier),
+    'qualityPicked': qualityPicked,
+    'autoSpeech': autoSpeech,
+    'volume': volume,
+    'muted': muted,
+    'appearance': light ? 'editorial-light' : 'editorial',
+    'directVerifiedBt': directVerifiedBt,
+    'remember': remember,
+    'networkRules': networkRules,
+    'translateCaptions': translateCaptions,
+    'warmup': warmup,
+    'showChineseSubtitles': showChineseSubtitles,
+    'online': online,
+    'useArchive': useArchive,
+    'selectedSites': selectedSites?.toList(),
+    'custom': custom,
+    'watchlist': [for (final movie in watchlist) librarySnapshot(movie, bundled: _catalog[movie.id])],
+    'history': [
+      for (final entry in history)
+        {...entry.toJson(), 'movie': librarySnapshot(entry.film, bundled: _catalog[entry.film.id])},
+    ],
+    'frames': frames,
+    'queries': queries,
+    'imports': imports,
+    'btChecks': measurements,
+    'btRevoked': blocked.toList(),
+  };
+
+  bool _dirty = false;
+  Future<void>? _writer;
+  Future<void> save() {
+    _dirty = true;
+    return _writer ??= _flush();
+  }
+
+  Future<void> _flush() async {
+    try {
+      while (_dirty) {
+        _dirty = false;
+        final snapshot = toJson();
+        final bytes = await Isolate.run(() => utf8.encode(jsonEncode(snapshot)));
+        await atomicWrite(paths.library, bytes);
+      }
+    } finally {
+      _writer = null;
+    }
+  }
+
+  Future<void> settle() async => await _writer;
+
+  Future<void> close() async {
+    await settle();
+    await _lock?.close();
+    _lock = null;
+  }
+}

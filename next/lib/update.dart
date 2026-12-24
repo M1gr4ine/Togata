@@ -1,0 +1,736 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
+import 'package:ffi/ffi.dart';
+import 'package:path/path.dart' as p;
+
+import 'environment.dart';
+
+typedef UpdateResponse = ({int status, int? length, String? location, Stream<List<int>> body});
+typedef UpdateRequest = Future<UpdateResponse> Function(Uri uri);
+typedef UpdateLaunch = Future<void> Function(
+  String executable,
+  List<String> arguments,
+  String workingDirectory,
+);
+
+final class UpdateCancelled implements Exception {
+  const UpdateCancelled();
+  @override
+  String toString() => '更新操作已取消。';
+}
+
+final class WindowsUpdate {
+  WindowsUpdate(
+    this.paths, {
+    this.currentVersion = '3.0.0-dev.1',
+    UpdateRequest? request,
+    UpdateLaunch? start,
+    String Function(String executable)? readVersion,
+  }) : _requestOverride = request,
+       _start = start ?? _startDetached,
+       _readVersion = readVersion ?? _windowsVersion;
+
+  final Paths paths;
+  final String currentVersion;
+  final UpdateRequest? _requestOverride;
+  final UpdateLaunch _start;
+  final String Function(String executable) _readVersion;
+  _Release? _release;
+  String? _prepared;
+  _Operation? _active;
+
+  String get notes => _release?.notes ?? '';
+  int get downloadSize => _release?.size ?? 0;
+  String? get preparedDirectory => _prepared;
+
+  Future<String?> check() async {
+    final job = _begin(const Duration(seconds: 30));
+    _release = null;
+    try {
+      final body = await _read(job, _latest, 1024 * 1024, api: true);
+      final value = jsonDecode(utf8.decode(body));
+      if (value is! Map<String, dynamic> || value['draft'] is! bool || value['prerelease'] is! bool) {
+        throw const FormatException('发布信息格式无效。');
+      }
+      if (value['draft'] == true || value['prerelease'] == true) return null;
+      final tag = value['tag_name'];
+      if (tag is! String || !_stableTag.hasMatch(tag)) throw const FormatException('发布版本号无效。');
+      final version = tag.substring(1);
+      if (!_isNewer(version, currentVersion)) return null;
+      final assets = value['assets'];
+      if (assets is! List) throw const FormatException('缺少发布文件。');
+      Map<String, dynamic> asset(String name) {
+        final matches = assets
+            .whereType<Map<String, dynamic>>()
+            .where((row) => row['name'] == name)
+            .take(2)
+            .toList();
+        if (matches.length != 1 ||
+            matches.single['state'] != 'uploaded' ||
+            matches.single['browser_download_url'] != _assetUri(tag, name).toString()) {
+          throw const FormatException('发布文件缺失、重复或地址无效。');
+        }
+        return matches.single;
+      }
+
+      final zip = asset(_zipName), manifest = asset(_sumName);
+      final size = zip['size'], manifestSize = manifest['size'];
+      if (size is! int ||
+          size <= 0 ||
+          size > _maxTotal ||
+          manifestSize is! int ||
+          manifestSize <= 0 ||
+          manifestSize > 65536) {
+        throw const FormatException('发布文件大小无效。');
+      }
+      final bytes = await _read(job, _assetUri(tag, _sumName), 65536);
+      if (bytes.length != manifestSize) throw const FormatException('校验清单长度不符。');
+      final lines = const LineSplitter()
+          .convert(utf8.decode(bytes))
+          .where((line) => line.isNotEmpty)
+          .toList();
+      final parsed = lines.map(_sumLine.firstMatch).toList();
+      if (parsed.any((match) => match == null)) throw const FormatException('校验清单格式无效。');
+      final found = parsed.whereType<RegExpMatch>().where((match) => match[2] == _zipName).take(2).toList();
+      if (found.length != 1) throw const FormatException('Windows x64 更新包校验值缺失或重复。');
+      final checksum = found.single[1]!.toLowerCase();
+      final digest = zip['digest'];
+      if (digest != null && (digest is! String || digest.toLowerCase() != 'sha256:$checksum')) {
+        throw const FormatException('发布校验值不一致。');
+      }
+      job.guard();
+      _release = _Release(
+        version,
+        size,
+        checksum,
+        _assetUri(tag, _zipName),
+        value['body'] is String ? value['body'] as String : '',
+      );
+      return version;
+    } finally {
+      _end(job);
+    }
+  }
+
+  Future<String> download(void Function(int, int) onProgress) async {
+    final release = _release;
+    if (release == null) throw StateError('请先检查更新。');
+    final job = _begin(const Duration(minutes: 30));
+    _prepared = null;
+    Directory? temporary;
+    try {
+      final previous = p.normalize(p.absolute(paths.installation));
+      final parent = p.dirname(previous);
+      if (parent == previous || !await _regular(parent, FileSystemEntityType.directory)) {
+        throw const FileSystemException('更新需要可写且不是链接的上级目录。');
+      }
+      temporary = await Directory(parent).createTemp('.togata-update-');
+      job.marker = p.join(temporary.path, '.cancelled');
+      job.guard();
+      final archive = File(p.join(temporary.path, 'update.zip'));
+      final downloaded = await _open(job, release.url);
+      if (downloaded.length != null && downloaded.length != release.size) {
+        await downloaded.body.listen((_) {}).cancel();
+        throw const FormatException('更新包长度与发布信息不符。');
+      }
+      final output = await archive.open(mode: FileMode.write);
+      final digest = _LastDigest();
+      final verify = sha256.startChunkedConversion(digest);
+      var written = 0, lastSent = -100;
+      final elapsed = Stopwatch()..start();
+      try {
+        await for (final bytes in job.stream(downloaded.body)) {
+          written += bytes.length;
+          if (written > release.size) throw const FormatException('更新包超过声明大小。');
+          verify.add(bytes);
+          await output.writeFrom(bytes);
+          if (elapsed.elapsedMilliseconds - lastSent >= 100 && written < release.size) {
+            onProgress(written, release.size);
+            lastSent = elapsed.elapsedMilliseconds;
+          }
+        }
+        verify.close();
+        if (written != release.size || digest.value.toString() != release.checksum) {
+          throw const FormatException('更新包大小或 SHA-256 校验不符。');
+        }
+        await output.flush();
+      } finally {
+        await output.close();
+      }
+      onProgress(written, release.size);
+      job.guard();
+      final staging = p.join(temporary.path, 'installation'), marker = job.marker!, input = archive.path;
+      final inspect = _readVersion, expected = release.version;
+      await Isolate.run(
+        () => extractWindowsBundle(input, staging, expected, marker: marker, inspectVersion: inspect),
+      );
+      job.guard();
+      var destination = p.join(parent, 'Togata-${release.version}');
+      if (await FileSystemEntity.type(destination, followLinks: false) != FileSystemEntityType.notFound) {
+        destination = '$destination-${p.basename(temporary.path).substring('.togata-update-'.length)}';
+      }
+      if (await FileSystemEntity.type(destination, followLinks: false) != FileSystemEntityType.notFound) {
+        throw const FileSystemException('新版目录已存在，请重试。');
+      }
+      final profile = p.isWithin(parent, paths.profile)
+          ? p.relative(paths.profile, from: destination)
+          : paths.profile;
+      await File(p.join(staging, Paths.profileLinkName)).writeAsString(profile, flush: true);
+      job.guard();
+      await Directory(staging).rename(destination);
+      _prepared = destination;
+      return destination;
+    } finally {
+      job.marker = null;
+      try {
+        if (temporary != null && await temporary.exists()) await temporary.delete(recursive: true);
+      } finally {
+        _end(job);
+      }
+    }
+  }
+
+  void cancel() => _active?.cancel(const UpdateCancelled());
+
+  Future<void> launch() async {
+    final target = _prepared;
+    if (target == null) throw StateError('新版还没有准备好。');
+    final old = p.normalize(p.absolute(paths.installation));
+    final executable = p.join(target, 'Togata.exe');
+    if (p.dirname(target).toLowerCase() != p.dirname(old).toLowerCase() ||
+        target.toLowerCase() == old.toLowerCase() ||
+        !await _regular(target, FileSystemEntityType.directory) ||
+        !await _regular(executable, FileSystemEntityType.file) ||
+        !await _regular(p.join(target, 'data', 'app.so'), FileSystemEntityType.file)) {
+      throw const FileSystemException('新版文件已移动或不完整。');
+    }
+    final next = Paths.fromArgs([], executable: executable);
+    if (!next.linkedProfile || !next.sameProfile(paths)) {
+      throw const FileSystemException('新版未关联当前资料。请恢复新版的 userdata.path 后再重启。');
+    }
+    await _start(executable, ['--updated-from', p.basename(old)], target);
+  }
+
+  static Future<bool> redirectShortcut(
+    Paths paths,
+    String previousName, {
+    required String desktop,
+    required bool confirmed,
+  }) async {
+    if (!confirmed ||
+        !Platform.isWindows ||
+        desktop.isEmpty ||
+        previousName.isEmpty ||
+        !_cleanPath(previousName) ||
+        previousName.contains('/'))
+      return false;
+    final current = p.normalize(p.absolute(paths.installation));
+    final parent = p.dirname(current);
+    final previous = p.join(parent, previousName);
+    final from = p.join(previous, 'Togata.exe'),
+        to = p.join(current, 'Togata.exe'),
+        shortcut = p.join(desktop, 'Togata.lnk');
+    if (current.toLowerCase() == previous.toLowerCase() ||
+        !await _regular(current, FileSystemEntityType.directory) ||
+        !await _regular(previous, FileSystemEntityType.directory) ||
+        !await _regular(from, FileSystemEntityType.file) ||
+        !await _regular(to, FileSystemEntityType.file) ||
+        !await _regular(shortcut, FileSystemEntityType.file))
+      return false;
+    const script = r'''
+$ErrorActionPreference = 'Stop'
+$shell = New-Object -ComObject WScript.Shell
+$link = $shell.CreateShortcut($env:TOGATA_UPDATE_LINK)
+if (-not [String]::Equals($link.TargetPath, $env:TOGATA_UPDATE_FROM, 'OrdinalIgnoreCase')) { exit 2 }
+$link.TargetPath = $env:TOGATA_UPDATE_TO
+$link.WorkingDirectory = [IO.Path]::GetDirectoryName($env:TOGATA_UPDATE_TO)
+$link.IconLocation = $env:TOGATA_UPDATE_TO + ',0'
+$link.Save()
+$saved = $shell.CreateShortcut($env:TOGATA_UPDATE_LINK)
+if (-not [String]::Equals($saved.TargetPath, $env:TOGATA_UPDATE_TO, 'OrdinalIgnoreCase')) { exit 3 }
+''';
+    final encoded = base64Encode(script.codeUnits.expand((unit) => [unit & 255, unit >> 8]).toList());
+    final powershell = p.join(
+      Platform.environment['SystemRoot']!,
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    final result = await Process.run(
+      powershell,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      environment: {'TOGATA_UPDATE_LINK': shortcut, 'TOGATA_UPDATE_FROM': from, 'TOGATA_UPDATE_TO': to},
+    );
+    if (result.exitCode == 2) return false;
+    if (result.exitCode != 0) throw const FileSystemException('桌面快捷方式未能同步。');
+    return true;
+  }
+
+  _Operation _begin(Duration timeout) {
+    if (_active != null) throw StateError('已有更新操作在进行。');
+    return _active = _Operation(timeout);
+  }
+
+  void _end(_Operation job) {
+    job.close();
+    _active = null;
+  }
+
+  Future<Uint8List> _read(_Operation job, Uri uri, int limit, {bool api = false}) async {
+    final response = await _open(job, uri, api: api);
+    if ((response.length ?? 0) > limit) {
+      await response.body.listen((_) {}).cancel();
+      throw const FormatException('更新服务返回的内容过大。');
+    }
+    final data = BytesBuilder(copy: false);
+    await for (final bytes in job.stream(response.body)) {
+      if (data.length + bytes.length > limit) throw const FormatException('更新服务返回的内容过大。');
+      data.add(bytes);
+    }
+    return data.takeBytes();
+  }
+
+  Future<UpdateResponse> _open(_Operation job, Uri uri, {bool api = false}) async {
+    for (var hop = 0; hop <= 5; hop++) {
+      job.guard();
+      if (!_trusted(uri, api && hop == 0)) throw const FormatException('更新地址不是官方 HTTPS 发布源。');
+      final transport = _requestOverride;
+      final response = await job.wait(transport != null ? transport(uri) : job.get(uri));
+      if (const {301, 302, 303, 307, 308}.contains(response.status)) {
+        await response.body.listen((_) {}).cancel();
+        final location = response.location;
+        if (location == null) throw const FormatException('官方更新跳转缺少地址。');
+        uri = uri.resolve(location);
+        continue;
+      }
+      if (response.status != 200) {
+        await response.body.listen((_) {}).cancel();
+        throw HttpException('更新服务请求失败 (HTTP ${response.status})。');
+      }
+      return response;
+    }
+    throw const FormatException('更新服务跳转次数过多。');
+  }
+}
+
+const _zipName = 'Togata-Windows-x64.zip';
+const _sumName = 'SHA256SUMS.txt';
+const _repository = 'M1gr4ine/Togata';
+const _maxTotal = 2 * 1024 * 1024 * 1024;
+const _maxFile = 512 * 1024 * 1024;
+final _latest = Uri.parse('https://api.github.com/repos/$_repository/releases/latest');
+final _stableTag = RegExp(r'^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$');
+final _sumLine = RegExp(r'^([a-fA-F0-9]{64})  ([^\r\n]+)$');
+
+Uri _assetUri(String tag, String name) =>
+    Uri.parse('https://github.com/$_repository/releases/download/$tag/$name');
+
+bool _trusted(Uri uri, bool api) =>
+    uri.scheme == 'https' &&
+    uri.port == 443 &&
+    uri.userInfo.isEmpty &&
+    !uri.hasFragment &&
+    (api
+        ? uri == _latest
+        : const {
+            'github.com',
+            'release-assets.githubusercontent.com',
+            'objects.githubusercontent.com',
+          }.contains(uri.host));
+
+bool _isNewer(String next, String current) {
+  final incoming = next.split('.').map(int.parse).toList();
+  final installed = current.split(RegExp(r'[-+]')).first.split('.').map(int.parse).toList();
+  for (var i = 0; i < 3; i++) {
+    if (incoming[i] != installed[i]) return incoming[i] > installed[i];
+  }
+  return current.split('+').first.contains('-');
+}
+
+final class _LastDigest implements Sink<Digest> {
+  Digest? value;
+  @override
+  void add(Digest data) {
+    value = data;
+  }
+
+  @override
+  void close() {}
+}
+
+final class _Release {
+  const _Release(this.version, this.size, this.checksum, this.url, this.notes);
+  final String version, checksum, notes;
+  final int size;
+  final Uri url;
+}
+
+final class _Operation {
+  _Operation(Duration timeout) {
+    _deadline = Timer(timeout, () => cancel(TimeoutException('更新服务请求超时。')));
+  }
+
+  late final Timer _deadline;
+  final _done = Completer<Exception>();
+  HttpClient? _client;
+  Exception? _failure;
+  String? marker;
+
+  void guard() {
+    final failure = _failure;
+    if (failure != null) throw failure;
+  }
+
+  Future<T> wait<T>(Future<T> work) => Future.any([work, _done.future.then<T>((error) => throw error)]);
+
+  Stream<List<int>> stream(Stream<List<int>> feed) async* {
+    final reader = StreamIterator(feed);
+    try {
+      while (await wait(reader.moveNext())) {
+        guard();
+        yield reader.current;
+      }
+    } finally {
+      await reader.cancel();
+    }
+  }
+
+  Future<UpdateResponse> get(Uri uri) async {
+    final client = _client ??= HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..autoUncompress = false
+      ..userAgent = 'Togata-Updater/3.0';
+    final request = await client.getUrl(uri);
+    request.followRedirects = false;
+    request.headers.set(
+      HttpHeaders.acceptHeader,
+      uri == _latest ? 'application/vnd.github+json' : 'application/octet-stream',
+    );
+    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    final response = await request.close();
+    return (
+      status: response.statusCode,
+      length: response.contentLength < 0 ? null : response.contentLength,
+      location: response.headers.value(HttpHeaders.locationHeader),
+      body: response,
+    );
+  }
+
+  void cancel(Exception error) {
+    if (_done.isCompleted) return;
+    _failure = error;
+    _done.complete(error);
+    _client?.close(force: true);
+    final signal = marker;
+    if (signal != null) File(signal).createSync();
+  }
+
+  void close() {
+    _deadline.cancel();
+    _client?.close(force: true);
+  }
+}
+
+const windowsUpdateRequiredFiles = <String>{
+  'Togata.exe',
+  'flutter_windows.dll',
+  'libmpv-2.dll',
+  'togata-stream.exe',
+  'data/app.so',
+  'data/icudtl.dat',
+  'data/flutter_assets/AssetManifest.bin',
+  'data/flutter_assets/FontManifest.json',
+  'data/flutter_assets/assets/Eri.png',
+  'data/flutter_assets/assets/SmileySans-Oblique.ttf',
+  'content/CREDITS.md',
+  'content/CATALOG-CREDITS.md',
+  'content/classics.json',
+  'content/commons.json',
+  'content/discover.json',
+  'content/films.json',
+  'content/modern.json',
+  'content/site-index.json',
+  'content/sources.json',
+  'content/fonts/OFL.txt',
+  'content/stations/bt-features.json',
+  'content/stations/bt-international.json',
+  'content/stations/bt-qhd.json',
+  'content/stations/bt-russia.json',
+  'content/stations/bt-tags.json',
+  'content/stations/bt-upgrades.json',
+  'content/stations/bt-verified.json',
+  'content/stations/documentaries.json',
+  'content/stations/nasa.json',
+  'content/stations/quality.json',
+  'content/stations/recent-archive.json',
+  'content/stations/recent-docs.json',
+  'content/stations/recent-world.json',
+  'content/stations/world.json',
+  'licenses/Togata-MIT.txt',
+  'licenses/Flutter.txt',
+  'media/Togata.Media.exe',
+  'media/Togata.Media.dll',
+  'media/Togata.Media.deps.json',
+  'media/Togata.Media.runtimeconfig.json',
+  'media/ffmpeg.exe',
+  'media/hostfxr.dll',
+  'media/hostpolicy.dll',
+  'media/coreclr.dll',
+  'media/MonoTorrent.dll',
+  'media/speech/ggml-small-q5_1.bin',
+  'media/translation/enzh/config.txt',
+  'media/translation/enzh/lex.50.50.enzh.s2t.bin',
+  'media/translation/enzh/model.enzh.intgemm.alphas.bin',
+  'media/translation/enzh/srcvocab.enzh.spm',
+  'media/translation/enzh/trgvocab.enzh.spm',
+  'media/runtimes/win-x64/ggml-base-whisper.dll',
+  'media/runtimes/win-x64/ggml-cpu-whisper.dll',
+  'media/runtimes/win-x64/ggml-whisper.dll',
+  'media/runtimes/win-x64/whisper.dll',
+};
+
+final _device = RegExp(r'^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$', caseSensitive: false);
+final _unsafePath = RegExp(r'[\\\x00-\x1f\x7f:*?"<>|]');
+const _privatePathParts = {
+  '.git',
+  '.tools',
+  '.vs',
+  '.idea',
+  'obj',
+  '__pycache__',
+  'artifacts',
+  'outputs',
+  'logs',
+  'log',
+  'cache',
+  'profiles',
+  'profile',
+  'screenshots',
+  'captures',
+  Paths.portableProfileName,
+  Paths.profileLinkName,
+  'library.json',
+  'library.lock',
+  'translation-api.dat',
+  '.ssh',
+  '.env',
+};
+
+bool _cleanPath(String path) =>
+    path.isNotEmpty &&
+    path.length <= 240 &&
+    !_unsafePath.hasMatch(path) &&
+    path
+        .split('/')
+        .every(
+          (part) =>
+              part.isNotEmpty &&
+              part != '.' &&
+              part != '..' &&
+              !part.endsWith('.') &&
+              !part.endsWith(' ') &&
+              !_privatePathParts.contains(part.toLowerCase()) &&
+              !part.toLowerCase().startsWith('.env.') &&
+              !_device.hasMatch(part.split('.').first),
+        );
+
+bool _allowedFile(String name) {
+  if (windowsUpdateRequiredFiles.contains(name) || name == '使用说明.md') return true;
+  final extension = p.posix.extension(name).toLowerCase();
+  if (name.startsWith('content/'))
+    return const {
+      '.jpeg',
+      '.jpg',
+      '.png',
+      '.webp',
+      '.json',
+      '.vtt',
+      '.srt',
+      '.ass',
+      '.md',
+      '.txt',
+      '.ttf',
+      '.otf',
+      '.mp4',
+    }.contains(extension);
+  if (name.startsWith('data/flutter_assets/'))
+    return const {'.bin', '.json', '.txt', '.png', '.ttf', '.otf', '.frag'}.contains(extension) ||
+        name.endsWith('/NOTICES.Z');
+  if (name.startsWith('licenses/')) return const {'.txt', '.md', '.json'}.contains(extension);
+  if (name == 'media/createdump.exe') return true;
+  if (name.startsWith('media/'))
+    return const {'.dll', '.json', '.txt', '.bin', '.spm', '.md'}.contains(extension);
+  return false;
+}
+
+void extractWindowsBundle(
+  String archive,
+  String staging,
+  String expected, {
+  String? marker,
+  String Function(String) inspectVersion = _windowsVersion,
+}) {
+  void guard() {
+    if (marker != null && File(marker).existsSync()) throw const UpdateCancelled();
+  }
+
+  guard();
+  final input = InputFileStream(archive);
+  try {
+    final cd = ZipDirectory()..read(input, verify: true);
+    if (cd.filePosition < 0 || cd.fileHeaders.isEmpty || cd.fileHeaders.length > 10000)
+      throw const FormatException('更新包文件数无效。');
+    final entries = <String, ZipFileHeader>{};
+    final lowercase = <String>{}, folders = <String, String>{};
+    var total = 0;
+    for (final header in cd.fileHeaders) {
+      guard();
+      if (!header.filename.startsWith('Togata/')) throw const FormatException('更新包根目录不正确。');
+      final name = header.filename.substring(7);
+      final mode = (header.externalFileAttributes >> 16) & 0xf000;
+      final windowsFlags = header.externalFileAttributes & 0xffff;
+      if (!_cleanPath(name) || !_allowedFile(name) || !lowercase.add(name.toLowerCase())) {
+        throw FormatException('更新包路径无效、重复或超范围：$name');
+      }
+      if ((mode != 0 && mode != 0x8000) ||
+          windowsFlags & 0x410 != 0 ||
+          header.generalPurposeBitFlag & 1 != 0 ||
+          !const {0, 8}.contains(header.compressionMethod) ||
+          header.uncompressedSize <= 0 ||
+          header.uncompressedSize > _maxFile ||
+          header.diskNumberStart != 0 ||
+          header.compressedSize <= 0)
+        throw const FormatException('更新包包含不支持的文件。');
+      total += header.uncompressedSize;
+      if (total > _maxTotal) throw const FormatException('更新包解压后过大。');
+      entries[name] = header;
+      var offset = name.indexOf('/');
+      while (offset >= 0) {
+        final folder = name.substring(0, offset);
+        final key = folder.toLowerCase();
+        if (folders.putIfAbsent(key, () => folder) != folder) throw const FormatException('更新包存在目录大小写冲突。');
+        offset = name.indexOf('/', offset + 1);
+      }
+    }
+    if (folders.keys.any(lowercase.contains)) throw const FormatException('更新包存在文件和目录冲突。');
+    for (final name in windowsUpdateRequiredFiles) {
+      if (!entries.containsKey(name)) throw FormatException('更新包缺少必要文件：$name');
+    }
+    Directory(staging).createSync();
+    for (final entry in entries.entries) {
+      guard();
+      final target = p.normalize(p.join(staging, entry.key));
+      if (!p.isWithin(staging, target)) throw const FormatException('更新包路径越界。');
+      Directory(p.dirname(target)).createSync(recursive: true);
+      final source = entry.value.file!
+        ..verify = true
+        ..throwOnError = true;
+      final output = OutputFileStream(target);
+      try {
+        source.decompress(output);
+      } finally {
+        output.closeSync();
+      }
+      if (output.length != entry.value.uncompressedSize) throw const FormatException('更新包内部文件不完整。');
+    }
+    guard();
+    for (final name in [
+      'Togata.exe',
+      'togata-stream.exe',
+      'media/Togata.Media.exe',
+      'media/ffmpeg.exe',
+      'flutter_windows.dll',
+      'libmpv-2.dll',
+    ]) {
+      if (!_x64Pe(p.join(staging, name))) throw FormatException('更新包不是 Windows x64：$name');
+    }
+    if (inspectVersion(p.join(staging, 'Togata.exe')) != expected)
+      throw const FormatException('更新包内部版本与发布标签不符。');
+  } finally {
+    input.closeSync();
+  }
+}
+
+bool _x64Pe(String path) {
+  final file = File(path).openSync();
+  try {
+    final header = file.readSync(64);
+    if (header.length != 64 || header[0] != 0x4d || header[1] != 0x5a) return false;
+    final offset = ByteData.sublistView(header).getUint32(60, Endian.little);
+    if (offset < 64 || offset + 26 > file.lengthSync()) return false;
+    file.setPositionSync(offset);
+    final pe = ByteData.sublistView(file.readSync(26));
+    return pe.getUint32(0, Endian.little) == 0x4550 &&
+        pe.getUint16(4, Endian.little) == 0x8664 &&
+        pe.getUint16(24, Endian.little) == 0x20b;
+  } finally {
+    file.closeSync();
+  }
+}
+
+Future<bool> _regular(String path, FileSystemEntityType kind) async {
+  if (await FileSystemEntity.type(path, followLinks: false) != kind) return false;
+  if (!Platform.isWindows) return true;
+  final library = DynamicLibrary.open('kernel32.dll');
+  final attributes = library.lookupFunction<Uint32 Function(Pointer<Utf16>), int Function(Pointer<Utf16>)>(
+    'GetFileAttributesW',
+  );
+  final value = path.toNativeUtf16();
+  try {
+    final flags = attributes(value);
+    return flags != 0xffffffff && flags & 0x400 == 0;
+  } finally {
+    calloc.free(value);
+  }
+}
+
+String _windowsVersion(String executable) {
+  final lib = DynamicLibrary.open('version.dll');
+  final size = lib
+      .lookupFunction<
+        Uint32 Function(Pointer<Utf16>, Pointer<Uint32>),
+        int Function(Pointer<Utf16>, Pointer<Uint32>)
+      >('GetFileVersionInfoSizeW');
+  final read = lib
+      .lookupFunction<
+        Int32 Function(Pointer<Utf16>, Uint32, Uint32, Pointer<Void>),
+        int Function(Pointer<Utf16>, int, int, Pointer<Void>)
+      >('GetFileVersionInfoW');
+  final query = lib
+      .lookupFunction<
+        Int32 Function(Pointer<Void>, Pointer<Utf16>, Pointer<Pointer<Void>>, Pointer<Uint32>),
+        int Function(Pointer<Void>, Pointer<Utf16>, Pointer<Pointer<Void>>, Pointer<Uint32>)
+      >('VerQueryValueW');
+  return using((arena) {
+    final filename = executable.toNativeUtf16(allocator: arena);
+    final bytes = size(filename, arena<Uint32>());
+    if (bytes <= 0 || bytes > 1024 * 1024) throw const FormatException('更新包缺少有效的 Windows 版本资源。');
+    final memory = arena<Uint8>(bytes);
+    if (read(filename, 0, bytes, memory.cast()) == 0) throw const FormatException('无法读取更新包 Windows 版本资源。');
+    final result = arena<Pointer<Void>>(), length = arena<Uint32>();
+    bool field(String name) =>
+        query(memory.cast(), name.toNativeUtf16(allocator: arena), result, length) != 0;
+    if (!field(r'\VarFileInfo\Translation') || length.value < 4) throw const FormatException('更新包缺少版本语言信息。');
+    final translation = result.value.cast<Uint16>();
+    final language = translation[0].toRadixString(16).padLeft(4, '0'),
+        codePage = translation[1].toRadixString(16).padLeft(4, '0');
+    if (!field('\\StringFileInfo\\$language$codePage\\ProductVersion') ||
+        length.value < 2 ||
+        length.value > 128) {
+      throw const FormatException('更新包缺少产品版本号。');
+    }
+    return result.value.cast<Utf16>().toDartString(length: length.value - 1);
+  });
+}
+
+Future<void> _startDetached(String executable, List<String> arguments, String directory) async {
+  await Process.start(executable, arguments, workingDirectory: directory, mode: ProcessStartMode.detached);
+}

@@ -1,0 +1,306 @@
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use bytes::Bytes;
+use http::StatusCode;
+use url::Url;
+
+use crate::net::{Mode, Origin, Use};
+use crate::{Info, quality};
+
+const HEAD: usize = 4096;
+const CHUNK: u64 = 16 * 1024;
+
+pub async fn inspect(origin: &Origin, url: &Url, mode: Mode) -> Result<Info> {
+    let mut response = origin
+        .get(
+            url,
+            mode,
+            Some((0, Some(HEAD as u64 - 1))),
+            None,
+            Use::Probe,
+        )
+        .await?;
+    let total = if response.status == StatusCode::PARTIAL_CONTENT {
+        let range = response
+            .content_range()
+            .context("片源探测响应缺少有效的字节范围。")?;
+        ensure!(
+            range.from == 0
+                && range.to < HEAD as u64
+                && response.length().is_none_or(|length| length == range.len()),
+            "片源没有返回请求的视频头范围。"
+        );
+        Some(range.total)
+    } else {
+        response.length()
+    };
+    ensure!(
+        total.is_none_or(|length| length >= 512_000),
+        "文件太短，不是有效正片。"
+    );
+    let tag = response.etag();
+    let head = response.read(HEAD, true).await?;
+    if response.status == StatusCode::PARTIAL_CONTENT {
+        ensure!(
+            response
+                .content_range()
+                .is_some_and(|range| range.len() == head.len() as u64),
+            "视频头响应长度不符。"
+        );
+    }
+    ensure!(head.len() >= 48, "片源返回的视频头不完整。");
+    let mp4 = head.get(4..8) == Some(b"ftyp") && !matches!(&head[8..11], b"M4A" | b"M4B" | b"M4P");
+    let ebml = head.starts_with(b"\x1a\x45\xdf\xa3");
+    let avi = head.starts_with(b"RIFF") && head.get(8..12) == Some(b"AVI ");
+    ensure!(
+        mp4 || ebml || avi || head.starts_with(b"OggS"),
+        "片源没有返回已支持的视频容器。"
+    );
+    if !mp4 {
+        let mut info = if let (true, Some(total)) = (ebml, total) {
+            crate::file::webm_info(&head, total).unwrap_or_default()
+        } else {
+            Info::default()
+        };
+        assign_tier(&mut info);
+        return Ok(info);
+    }
+    let landed = response.url;
+    let mut reader = Reader {
+        origin,
+        url: landed,
+        mode,
+        tag,
+        length: total,
+        blocks: vec![(0, head)],
+        remaining: 3,
+        boxes: 512,
+    };
+    match tokio::time::timeout(Duration::from_secs(2), read_mp4(&mut reader)).await {
+        Ok(Ok(mut info)) => {
+            assign_tier(&mut info);
+            Ok(info)
+        }
+        Ok(Err(SampleError::Invalid)) => bail!("MP4 的视频索引损坏，或文件没有视频轨。"),
+        // The old client still accepts a valid container header when the
+        // server cannot supply the optional sparse reads for measurement.
+        Ok(Err(SampleError::Unavailable)) | Err(_) => Ok(Info::default()),
+    }
+}
+
+fn assign_tier(info: &mut Info) {
+    if info.width > 0 && info.height > 0 {
+        info.measured = true;
+        let tier = quality(info.width, info.height);
+        info.tiers = vec![tier];
+        info.measured_tiers = info.tiers.clone();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Atom {
+    name: [u8; 4],
+    data: u64,
+    end: u64,
+}
+
+struct Reader<'a> {
+    origin: &'a Origin,
+    url: Url,
+    mode: Mode,
+    tag: Option<String>,
+    length: Option<u64>,
+    blocks: Vec<(u64, Bytes)>,
+    remaining: u8,
+    boxes: u16,
+}
+
+enum SampleError {
+    Invalid,
+    Unavailable,
+}
+
+impl Reader<'_> {
+    async fn read(&mut self, from: u64, count: usize) -> std::result::Result<Bytes, SampleError> {
+        for (offset, bytes) in &self.blocks {
+            if let Some(at) = from
+                .checked_sub(*offset)
+                .and_then(|at| usize::try_from(at).ok())
+                && bytes.len().saturating_sub(at) >= count
+            {
+                return Ok(bytes.slice(at..at + count));
+            }
+        }
+        let Some(total) = self.length else {
+            return Err(SampleError::Unavailable);
+        };
+        if self.remaining == 0 {
+            return Err(SampleError::Unavailable);
+        }
+        self.remaining -= 1;
+        let size = total.saturating_sub(from).min(CHUNK);
+        if size < count as u64 {
+            return Err(SampleError::Invalid);
+        }
+        let end = from + size - 1;
+        let mut response = self
+            .origin
+            .get(
+                &self.url,
+                self.mode,
+                Some((from, Some(end))),
+                self.tag.as_deref(),
+                Use::Probe,
+            )
+            .await
+            .map_err(|_| SampleError::Unavailable)?;
+        if response.status != StatusCode::PARTIAL_CONTENT
+            || response.url != self.url
+            || response
+                .content_range()
+                .is_none_or(|range| range.from != from || range.to != end || range.total != total)
+            || response.length().is_some_and(|length| length != size)
+        {
+            return Err(SampleError::Unavailable);
+        }
+        let tag = response.etag();
+        if self.tag.is_some() && tag != self.tag {
+            return Err(SampleError::Unavailable);
+        }
+        if self.tag.is_none() {
+            self.tag = tag;
+        }
+        let data = response
+            .read(size as usize, false)
+            .await
+            .map_err(|_| SampleError::Unavailable)?;
+        if data.len() as u64 != size {
+            return Err(SampleError::Unavailable);
+        }
+        let sample = data.slice(..count);
+        self.blocks.push((from, data));
+        Ok(sample)
+    }
+
+    async fn atom(&mut self, at: u64, end: u64) -> std::result::Result<Option<Atom>, SampleError> {
+        if at == end {
+            return Ok(None);
+        }
+        if end.saturating_sub(at) < 8 || self.boxes == 0 {
+            return Err(SampleError::Invalid);
+        }
+        self.boxes -= 1;
+        let header = self.read(at, 8).await?;
+        let name = header[4..8].try_into().unwrap();
+        let first = u32::from_be_bytes(header[..4].try_into().unwrap());
+        let (size, prefix) = match first {
+            0 => (end - at, 8),
+            1 if end - at >= 16 => (
+                u64::from_be_bytes(self.read(at + 8, 8).await?[..].try_into().unwrap()),
+                16,
+            ),
+            1 => return Err(SampleError::Invalid),
+            length => (u64::from(length), 8),
+        };
+        if size < prefix || size > end - at {
+            return Err(SampleError::Invalid);
+        }
+        Ok(Some(Atom {
+            name,
+            data: at + prefix,
+            end: at + size,
+        }))
+    }
+
+    async fn find(
+        &mut self,
+        parent: Atom,
+        name: &[u8; 4],
+    ) -> std::result::Result<Option<Atom>, SampleError> {
+        let mut at = parent.data;
+        while let Some(child) = self.atom(at, parent.end).await? {
+            if child.name == *name {
+                return Ok(Some(child));
+            }
+            at = child.end;
+        }
+        Ok(None)
+    }
+
+    async fn child(
+        &mut self,
+        parent: Atom,
+        name: &[u8; 4],
+    ) -> std::result::Result<Atom, SampleError> {
+        self.find(parent, name).await?.ok_or(SampleError::Invalid)
+    }
+}
+
+async fn read_mp4(reader: &mut Reader<'_>) -> std::result::Result<Info, SampleError> {
+    let total = reader.length.unwrap_or(u64::MAX);
+    let root = Atom {
+        name: *b"root",
+        data: 0,
+        end: total,
+    };
+    let movie = reader.child(root, b"moov").await?;
+    let mut at = movie.data;
+    while let Some(track) = reader.atom(at, movie.end).await? {
+        at = track.end;
+        if track.name != *b"trak" {
+            continue;
+        }
+        let Some(media) = reader.find(track, b"mdia").await? else {
+            continue;
+        };
+        let Some(handler) = reader.find(media, b"hdlr").await? else {
+            continue;
+        };
+        if handler.end - handler.data < 12 {
+            return Err(SampleError::Invalid);
+        }
+        if reader.read(handler.data + 8, 4).await?.as_ref() != b"vide" {
+            continue;
+        }
+        let media_info = reader.child(media, b"minf").await?;
+        let table = reader.child(media_info, b"stbl").await?;
+        let desc = reader.child(table, b"stsd").await?;
+        if desc.end - desc.data < 8 {
+            return Err(SampleError::Invalid);
+        }
+        let fields = reader.read(desc.data, 8).await?;
+        if fields[..4] != [0; 4] || fields[4..] == [0; 4] {
+            return Err(SampleError::Invalid);
+        }
+        let sample = reader
+            .atom(desc.data + 8, desc.end)
+            .await?
+            .ok_or(SampleError::Invalid)?;
+        let codec = match &sample.name {
+            b"avc1" | b"avc3" => "H.264",
+            b"hvc1" | b"hev1" => "H.265",
+            b"av01" => "AV1",
+            b"vp09" => "VP9",
+            b"vp08" => "VP8",
+            b"mp4v" => "MPEG-4",
+            _ => return Ok(Info::default()),
+        };
+        if sample.end - sample.data < 78 {
+            return Err(SampleError::Invalid);
+        }
+        let fields = reader.read(sample.data + 24, 4).await?;
+        let width = u32::from(u16::from_be_bytes(fields[..2].try_into().unwrap()));
+        let height = u32::from(u16::from_be_bytes(fields[2..].try_into().unwrap()));
+        if !(16..=16384).contains(&width) || !(16..=16384).contains(&height) {
+            return Err(SampleError::Invalid);
+        }
+        return Ok(Info {
+            width,
+            height,
+            codec: codec.to_owned(),
+            ..Info::default()
+        });
+    }
+    Err(SampleError::Invalid)
+}

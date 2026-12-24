@@ -1,0 +1,29 @@
+import '../catalog/catalog.dart';
+
+/// Position is explicit only for a frame jump or a manual switch. Normal
+/// library activation reads the most recent progress at the time of opening.
+class Ticket {
+  const Ticket(
+    this.film, {
+    this.route,
+    this.edition,
+    this.bt,
+    this.listing,
+    this.tier,
+    this.position,
+    this.previousDuration,
+    this.paused = false,
+    this.reopened = false,
+  });
+
+  final Film film;
+  final MovieSource? route;
+  final BtEdition? edition;
+  final BtOption? bt;
+  final BtListing? listing;
+  final int? tier;
+  final double? position, previousDuration;
+  final bool paused, reopened;
+
+  bool get torrent => bt != null || edition != null;
+}

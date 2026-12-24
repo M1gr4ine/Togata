@@ -1,0 +1,385 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import 'catalog/catalog.dart';
+import 'environment.dart';
+import 'grade_index.dart';
+import 'profile.dart';
+import 'worker.dart';
+
+class FilmDesk {
+  FilmDesk(this.paths, this.profile)
+    : net = CatalogWeb(profile.networkRules, paths.cache),
+      streams = Worker(paths.exe('togata-stream.exe'), ['--catalog', paths.content]),
+      media = Worker(paths.exe('media/Togata.Media.exe'));
+
+  final Paths paths;
+  final Profile profile;
+  final CatalogWeb net;
+  final Worker streams, media;
+  late final Catalog catalog;
+  BtCatalog? bt;
+  BtVerifiedIndex? _checked;
+  Future<void>? _loading;
+  bool loaded = false;
+  final _releases = <String, BtOption>{};
+  final _warm = <String, (DateTime, int)>{};
+  late final index = GradeIndex(
+    activeSources: (film) => catalog.activeSources(film, enabled: enabled),
+    rememberEnabled: () => profile.remember,
+  );
+  WorkerCall? _warming;
+  (String, String, int)? _warmKey;
+  int _intent = 0;
+  StreamSubscription<OnlineUpdate>? _preparing;
+  Set<String>? _sites;
+  Set<String> _withArchive = const {};
+  Set<String> get enabled {
+    final active = profile.enabled;
+    if (!profile.archive) return active;
+    if (_sites != active) {
+      _sites = active;
+      _withArchive = {...active, archiveProviderId};
+    }
+    return _withArchive;
+  }
+
+  String get dll => paths.exe('libmpv-2.dll');
+
+  Future<void> load() => _loading ??= _load().whenComplete(() => _loading = null);
+
+  Future<void> _load() async {
+    if (loaded) return;
+    catalog = await Catalog.open(paths.content, fetch: net.fetch, probe: probe, rememberOnline: false);
+    index.reset(catalog.publicFilms(enabled));
+    net.approveCovers(catalog.bundledCoverUrls);
+    profile.bind(catalog);
+    loaded = true;
+    paths.log('catalog ready ${catalog.films.length} featured ${catalog.featured.length}');
+  }
+
+  Future<void> indexSites() async {
+    await catalog.indexSites(enabled: enabled);
+    invalidateBt();
+    net.approveCovers(catalog.bundledCoverUrls);
+    paths.log('site index ready');
+  }
+
+  Future<BtCatalog> torrents() async {
+    if (bt != null) return bt!;
+    if (!loaded) await load();
+    final titles = await catalog.loadBt();
+    if (bt == null) {
+      bt = titles;
+      paths.log('bt ready ${titles.titles.length}');
+    }
+    return titles;
+  }
+
+  void invalidateBt() => _checked = null;
+
+  BtVerifiedIndex? get checked => _checked ??= bt?.verifiedIndex(
+    additional: profile.measurements,
+    blocked: profile.blocked,
+    library: catalog
+        .publicFilms(enabled)
+        .followedBy(catalog.featured)
+        .followedBy(catalog.directoryCards(enabled: enabled)),
+  );
+
+  List<BtEdition> editions(Film film) => checked?.forFilm(film) ?? const [];
+
+  BtTitle? bookmark(Film movie) => checked?.titleFor(movie) ?? bt?.titleForBookmark(movie);
+
+  DateTime? get nextExpiry {
+    final online = index.nextExpiry, torrent = checked?.nextExpiryAt();
+    if (online == null) return torrent;
+    if (torrent == null || online.isBefore(torrent)) return online;
+    return torrent;
+  }
+
+  void revoke(BtMeasurement measurement) {
+    profile.blocked.add(measurement.fingerprint);
+    _releases.remove(measurement.fingerprint);
+    profile.measurements.removeWhere((m) => m.fingerprint == measurement.fingerprint);
+    invalidateBt();
+  }
+
+  Future<BtOption> option(BtEdition edition) async {
+    final fingerprint = edition.measurement.fingerprint;
+    final cached = _releases[fingerprint];
+    if (cached != null) return cached;
+    final listing = edition.listing;
+    final rows = await bt!.directory(listing.url, expected: listing);
+    final found = rows.where(edition.matches).firstOrNull;
+    if (found == null) {
+      revoke(edition.measurement);
+      await profile.save();
+      throw const WorkerProblem('目录里的版本已经改变，请重新选择。');
+    }
+    return found;
+  }
+
+  void note(BtMeasurement row, BtOption option) {
+    _releases[row.fingerprint] = option;
+    profile.blocked.remove(row.fingerprint);
+    profile.measure(row);
+    invalidateBt();
+  }
+
+  Future<Message> torrentRequest(BtOption option, {bool probe = false}) async {
+    final directory = option.provider != '本机' && option.provider != '磁力';
+    final request = <String, dynamic>{
+      'input': option.magnet,
+      'folder': p.join(paths.profile, 'bt'),
+      'probe': probe,
+      'directory': directory,
+    };
+    if (directory && option.hasManifest) {
+      try {
+        final bytes = await bt!.manifest(option);
+        if (bytes != null) request['metadata'] = base64Encode(bytes);
+      } on IOException catch (e) {
+        // When the directory is unreachable, MonoTorrent can retrieve metadata
+        // from the selected swarm. A malformed or mismatched manifest is fatal.
+        paths.log('bt manifest ${e.runtimeType}; using peer metadata');
+      } on TimeoutException {
+        paths.log('bt manifest timeout; using peer metadata');
+      }
+    }
+    return request;
+  }
+
+  List<int> grades(Film film) {
+    if (film.personal) return verifiedGrades(film);
+    final normal = catalog.grades(index.current(_directOnly(film)), enabled: enabled);
+    final sampled = index.sampledGrades(film);
+    final matches = film.durationSeconds >= 3600 ? editions(film) : const <BtEdition>[];
+    if (sampled.isEmpty && matches.isEmpty) return normal;
+    return {...normal, ...sampled, for (final e in matches) e.measurement.tier}.toList()
+      ..sort((a, b) => b - a);
+  }
+
+  List<MovieSource> routes(Film film, {int? tier, bool all = false}) {
+    if (film.personal) return film.sources;
+    final selected = tier ?? profile.tier;
+    return catalog.routes(
+      _directOnly(film),
+      preferredTier: selected,
+      locked: !all && (tier != null || profile.locked),
+      enabled: enabled,
+      warmPriority: (url) {
+        final value = _warm[url];
+        return value != null && value.$1.isAfter(DateTime.now()) ? value.$2 : 0;
+      },
+    );
+  }
+
+  Film _directOnly(Film film) => film.sources.any((s) => s.provider == 'BT')
+      ? film.copyWith(sources: film.sources.where((s) => s.provider != 'BT').toList())
+      : film;
+
+  Iterable<Film> get verified =>
+      mergeFilms([...index.recent(), ...index.sampledCards(), ...?checked?.activeFilms(withRoutes: true)]);
+
+  Map<int, List<Film>> gradeShelves() {
+    final candidates = mergeFilms([...catalog.publicFilms(enabled), ...catalog.featured, ...verified]);
+    final shelves = <int, List<Film>>{};
+    for (final film in candidates) {
+      for (final tier in grades(film)) {
+        (shelves[tier] ??= []).add(film);
+      }
+    }
+    return shelves;
+  }
+
+  Future<void> saveSources(Set<String> selected, bool archive, List<SourceRule> custom) async {
+    if (custom.length > siteLimit) throw const FormatException('最多保留 $siteLimit 个自定义片源，请先移除不使用的片源。');
+    if (selected.length > siteLimit) throw const FormatException('同时最多选择 $siteLimit 个片源。');
+    final changed =
+        archive != profile.archive ||
+        selected.length != profile.enabled.length ||
+        !profile.enabled.containsAll(selected);
+    if (changed) {
+      await cancelWarmup();
+      net.cancelCovers();
+      await catalog.prepareDirectory(selected);
+    }
+    final previous = (
+      sites: profile.selectedSites,
+      online: profile.online,
+      archive: profile.useArchive,
+      custom: profile.custom.toList(),
+    );
+    profile.selectedSites = selected;
+    profile.online = selected.isNotEmpty;
+    profile.useArchive = archive;
+    profile.custom
+      ..clear()
+      ..addAll(custom);
+    try {
+      await profile.save();
+    } catch (_) {
+      profile.selectedSites = previous.sites;
+      profile.online = previous.online;
+      profile.useArchive = previous.archive;
+      profile.custom
+        ..clear()
+        ..addAll(previous.custom);
+      rethrow;
+    }
+    if (changed) refreshSources();
+  }
+
+  void refreshSources() {
+    index.reset(catalog.publicFilms(enabled));
+    catalog.clearOnlineObservations();
+    _warm.clear();
+    invalidateBt();
+    net.approveCovers(catalog.bundledCoverUrls);
+  }
+
+  void clearOnline() {
+    index.clear();
+    catalog.clearOnlineObservations();
+    _warm.clear();
+  }
+
+  Film current(Film film) {
+    if (film.personal) return film;
+    film = _directOnly(film);
+    final playable = index.resolve(film, includeSession: true);
+    if (film.indexed || playable.indexed) return playable;
+    final extra = index.resolve(film.copyWith(indexed: true, sources: []), includeSession: true);
+    return mergeDuringPlayback(playable, extra);
+  }
+
+  void forget(String url) {
+    if (!loaded) return;
+    index.forget(url);
+    catalog.forget(url);
+    _warm.remove(url);
+  }
+
+  Stream<OnlineUpdate> resolve(Film film, int tier) {
+    final epoch = index.epoch;
+    return catalog
+        .resolve(
+          film.copyWith(indexed: true),
+          enabled: enabled,
+          useArchive: profile.archive,
+          custom: profile.custom,
+          targetHeight: tier,
+        )
+        .map((update) {
+          if (update.film != null) index.remember(update.film!, epoch: epoch);
+          return update;
+        });
+  }
+
+  WorkerCall request(String op, MovieSource source, int tier) {
+    final uri = Uri.parse(source.url);
+    return streams.begin(op, {
+      'url': source.url,
+      'kind': source.hls ? 'hls' : 'file',
+      'target': source.hls ? tier : 0,
+      'mode': net.mode(uri.host),
+    });
+  }
+
+  MovieSource measured(MovieSource initial, Message data) {
+    final hasVideo = data['measured'] == true && data['width'] > 0 && data['height'] > 0;
+    final duration = (data['seconds'] as num).round();
+    return initial.copyWith(
+      width: hasVideo ? data['width'] : null,
+      height: hasVideo ? data['height'] : null,
+      measured: hasVideo || initial.measured,
+      verified: true,
+      durationSeconds: duration > 0 ? duration : null,
+      codec: data['codec'] == '' ? null : data['codec'],
+      startupMs: data['latencyMs'],
+      discontinuities: data['resets'],
+      openingKbps: data['kbps'],
+      availableTiers: jsonInts(data['tiers']),
+      measuredTiers: jsonInts(data['measuredTiers']),
+      masterRevision: data['masterRevision'],
+    );
+  }
+
+  Future<MovieSource> probe(MovieSource source, int tier) async {
+    final epoch = index.epoch;
+    final data = await request('check', source, tier).result;
+    return index.observe(measured(source, data), targetHeight: tier, epoch: epoch);
+  }
+
+  (String, String, int) _key(MovieSource route, int tier) =>
+      (route.url, net.mode(Uri.parse(route.url).host), route.hls ? tier : 0);
+
+  Future<void> cancelWarmup({MovieSource? keep, int tier = 0}) async {
+    ++_intent;
+    final preserve = keep != null && !keep.local && _warmKey == _key(keep, tier);
+    final active = preserve ? null : _warming;
+    final probe = _preparing;
+    if (!preserve) {
+      _warming = null;
+      _warmKey = null;
+    }
+    _preparing = null;
+    await Future.wait([if (probe != null) probe.cancel(), if (active != null) active.cancel()]);
+  }
+
+  Future<void> warm(Film film) async {
+    final cancel = cancelWarmup();
+    final intent = _intent;
+    await cancel;
+    if (intent != _intent) return;
+    if (!profile.warmup || profile.selectedSites == null || film.personal) return;
+    final currentFilm = current(film);
+    if (currentFilm.indexed) {
+      if (enabled.isEmpty) return;
+      _preparing = resolve(currentFilm, profile.filterTier)
+          .where((update) => update.film != null)
+          .take(1)
+          .listen((event) {
+            if (intent == _intent) unawaited(_warmRoute(event.film!));
+          }, onError: (Object e) => paths.log('prepare ${e.runtimeType}'));
+    } else {
+      await _warmRoute(currentFilm);
+    }
+  }
+
+  Future<void> _warmRoute(Film film) async {
+    final route = routes(film).firstOrNull;
+    if (route == null || route.local || route.provider == 'BT' || route.url.isEmpty) return;
+    final value = _warm[route.url];
+    if (value != null && value.$1.isAfter(DateTime.now())) return;
+    final task = _warming = request('warm', route, route.targetHeight);
+    _warmKey = _key(route, route.targetHeight);
+    try {
+      await task.result;
+      _warm[route.url] = (DateTime.now().add(const Duration(seconds: 35)), 1);
+    } on WorkerProblem catch (e) {
+      if (e.code != 'cancelled' && e.code != 'not-applicable') {
+        _warm[route.url] = (DateTime.now().add(const Duration(seconds: 20)), -1);
+        paths.log('warm ${e.code}');
+      }
+    } finally {
+      if (task == _warming) {
+        _warming = null;
+        _warmKey = null;
+      }
+    }
+  }
+
+  Future<void> shutdown() async {
+    try {
+      await cancelWarmup();
+    } finally {
+      net.dispose();
+      await Future.wait([streams.dispose(), media.dispose(), profile.close()]);
+    }
+  }
+}

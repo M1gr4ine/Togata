@@ -1,0 +1,870 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui';
+
+import 'package:flutter/foundation.dart';
+
+import '../catalog/catalog.dart';
+import '../desk.dart';
+import '../desktop.dart';
+import '../profile.dart';
+import '../worker.dart';
+import 'bt_stats.dart';
+import 'captions.dart';
+import 'engine.dart';
+import 'ticket.dart';
+
+class Screening extends ChangeNotifier {
+  Screening(this.desk, this.window, this.ticket, this.message) : film = ticket.film {
+    _relayEvents = desk.streams.events.listen(_relayEvent);
+    _mediaEvents = desk.media.events.listen(_mediaEvent);
+    engine = Engine.create(desk.dll, window.video);
+  }
+
+  final FilmDesk desk;
+  final Desktop window;
+  final ValueChanged<String> message;
+  Profile get prefs => desk.profile;
+  late final Future<Engine> engine;
+  Engine? _engine;
+  CaptionSession? captions;
+  Ticket ticket;
+  Film film;
+  MovieSource? source;
+  Ticket? original;
+  BtOption? torrent;
+  PlaybackSnapshot state = const PlaybackSnapshot();
+  String progress = '', error = '';
+  bool ready = false, finished = false, seeking = false;
+  double? destination;
+  double speed = 1;
+  Message stats = {};
+  int _revision = 0, _generation = 0, _jump = 0;
+  bool _closed = false, _active = false;
+  Future<void>? _stopping;
+  BtStats? rates;
+  final _clock = Stopwatch()..start();
+  int _savedAt = 0;
+  int _lastUpdate = 0, _longestUpdateGap = 0;
+  int? _stallAt;
+  int get elapsed => _clock.elapsedMilliseconds;
+  String? _relay, _peer;
+  WorkerCall? _opening;
+  Timer? _timeout, _statTimer;
+  StreamSubscription<PlaybackEvent>? _playerEvents;
+  StreamSubscription<OnlineUpdate>? _results;
+  late final StreamSubscription<Message> _relayEvents, _mediaEvents;
+  Completer<void>? _resolved;
+  Object? _lookupIssue;
+  int _lookupDeadline = 0, _clicked = 0;
+  bool _announced = false;
+  bool choosing = false;
+  Completer<PlaybackSnapshot>? _started;
+  final _tried = <String>{};
+  bool get bt => ticket.torrent;
+  bool get playing => ready && !state.paused && !finished;
+  bool get audible => playing && !state.muted && state.volume > 0;
+  bool get canSeek => ready && state.duration > 0;
+  int get tier => videoTier(state.width, state.height);
+  double get at => destination ?? state.position;
+  bool _current(int request) => !_closed && _revision == request;
+
+  Future<void> start() async {
+    try {
+      final player = _engine = await engine;
+      if (_closed) {
+        await player.dispose();
+        return;
+      }
+      _playerEvents = player.events.listen(_event, onError: _fail);
+      captions = CaptionSession(desk, window, player, message);
+      await play(ticket);
+    } catch (e) {
+      _fail(e);
+    }
+  }
+
+  Future<void> play(Ticket request) async {
+    if (_closed) return;
+    final revision = ++_revision;
+    if (!bt && request.torrent && ready && sameFilm(film, request.film)) {
+      original = Ticket(
+        film,
+        route: source,
+        position: at,
+        previousDuration: state.duration,
+        paused: state.paused,
+      );
+    } else if (!request.torrent || !sameFilm(film, request.film)) {
+      original = null;
+    }
+    if (!sameFilm(film, request.film)) speed = 1;
+    _savePosition();
+    ready = finished = seeking = false;
+    error = '';
+    progress = request.torrent ? '准备 BT 版本' : '正在打开';
+    window.showVideo(Rect.zero);
+    _wake(false);
+    ticket = request;
+    film = desk.current(request.film);
+    source = null;
+    stats = {};
+    rates = null;
+    torrent = null;
+    destination = null;
+    state = const PlaybackSnapshot();
+    _tried.clear();
+    _clicked = elapsed;
+    _announced = false;
+    _lookupIssue = null;
+    notifyListeners();
+    try {
+      await _reset();
+      if (!_current(revision)) return;
+      if (bt) {
+        await desk.cancelWarmup();
+        if (!_current(revision)) return;
+        await _openBt(revision);
+      } else {
+        await _direct(revision, request);
+      }
+    } catch (e) {
+      if (_current(revision)) _fail(e);
+    }
+  }
+
+  Future<void> _reset() => _stopping ??= _release().whenComplete(() {
+    _stopping = null;
+  });
+
+  Future<void> _release() async {
+    _timeout?.cancel();
+    _statTimer?.cancel();
+    ++_generation;
+    ++_jump;
+    final resolve = _resolved;
+    _resolved = null;
+    if (resolve != null && !resolve.isCompleted) resolve.complete();
+    final starter = _started;
+    _started = null;
+    if (starter != null && !starter.isCompleted)
+      starter.completeError(const WorkerProblem('播放已取消。', 'cancelled'));
+    final result = _results;
+    _results = null;
+    final opening = _opening;
+    _opening = null;
+    final relay = _relay, peer = _peer;
+    _relay = _peer = null;
+    final stop = _active;
+    _active = false;
+    await Future.wait([
+      if (result != null) result.cancel(),
+      if (opening != null) opening.cancel(),
+      if (captions != null) captions!.clear(),
+      if (stop) _engine!.stop(),
+      if (relay != null && desk.streams.active) desk.streams.call('close', {'stream': relay}),
+      if (peer != null && desk.media.active) desk.media.call('btClose', {'stream': peer}),
+    ]);
+  }
+
+  void _lookup(int revision, int target) {
+    int count = 0;
+    _lookupDeadline = elapsed + 40000;
+    _resolved = Completer<void>();
+    _results = desk
+        .resolve(film, target)
+        .listen(
+          (change) {
+            if (!_current(revision)) return;
+            if (change.done) count++;
+            if (change.issue != null) _lookupIssue ??= WorkerProblem('${change.name}：${change.issue}');
+            if (change.film != null) {
+              film = desk.current(film);
+              // A later site can still provide a working route while the first one
+              // is opening. Keep the subscription until it finishes or we leave.
+              _resolved!.complete();
+              _resolved = Completer<void>();
+              if (ready) _considerUpgrade();
+            }
+            if (!ready && source == null) progress = '已核对 $count 站 · ${change.name}';
+            notifyListeners();
+          },
+          onError: (Object error) {
+            if (_current(revision)) _lookupIssue = error;
+          },
+          onDone: () {
+            if (!_current(revision)) return;
+            _resolved!.complete();
+            _resolved = null;
+          },
+        );
+  }
+
+  int _target(Ticket request) {
+    if (request.tier != null) return request.tier!;
+    final route = request.route;
+    if (route == null) return prefs.filterTier;
+    if (route.targetHeight > 0) return route.targetHeight;
+    return route.knownSize ? route.tier : 0;
+  }
+
+  Future<void> _direct(int revision, Ticket request, {Object? cause, bool direct = false}) async {
+    final requested = _target(request);
+    final explicit = request.route != null || request.tier != null;
+    final grade = requested > 0 || explicit ? requested : null;
+    var first = request.route;
+    Object? lastFailure = cause;
+    int duration = cause == null ? 0 : request.previousDuration!.round();
+    while (_current(revision)) {
+      final next =
+          first ??
+          desk
+              .routes(film, tier: grade)
+              .where((route) => !_tried.contains(route.url) && sameRendition(duration, route.durationSeconds))
+              .firstOrNull;
+      first = null;
+      if (next == null) {
+        if (_results == null) {
+          await desk.cancelWarmup();
+          if (!_current(revision)) return;
+          if (cause == null && request.route == null && !film.personal && desk.enabled.isNotEmpty) {
+            _lookup(revision, requested);
+          }
+        }
+        final pending = _resolved;
+        if (pending != null) {
+          progress = '正在核对片名、年份与片长';
+          notifyListeners();
+          await pending.future.timeout(
+            Duration(milliseconds: _lookupDeadline - elapsed),
+            onTimeout: () => throw const WorkerProblem('核对片源超时，请换源重试。'),
+          );
+          continue;
+        }
+        throw lastFailure ??
+            _lookupIssue ??
+            WorkerProblem(requested > 0 ? '没有实测为 ${qualityName(requested)} 的可用正片。' : '没有核实到可用正片，请更换片源。');
+      }
+      _tried.add(next.url);
+      try {
+        await _openSource(revision, next, requested, request, direct: direct);
+        if (_current(revision) && ready && _results != null) _considerUpgrade();
+        return;
+      } catch (e) {
+        if (!_current(revision)) return;
+        if (next.local || film.personal) rethrow;
+        lastFailure = e;
+        if (duration == 0) duration = next.durationSeconds;
+        direct = _relay != null && !next.hls && e is WorkerProblem && e.code == 'transport';
+        if (direct) {
+          first = next;
+          message('缓存连接中断，正在直连原片。');
+        } else {
+          desk.forget(next.url);
+        }
+        await _dropRoute();
+      }
+    }
+  }
+
+  void _considerUpgrade() {
+    if (_announced ||
+        ticket.route != null ||
+        ticket.tier != null ||
+        prefs.locked ||
+        source!.local ||
+        finished ||
+        bt)
+      return;
+    final best = desk
+        .routes(film)
+        .where(
+          (s) =>
+              s.knownSize &&
+              !_tried.contains(s.url) &&
+              sameRendition(state.duration.round(), s.durationSeconds),
+        )
+        .firstOrNull;
+    if (best == null) return;
+    final wanted = prefs.tier == 0 ? best.tier > tier : best.tier == prefs.tier && tier != prefs.tier;
+    if (!wanted) return;
+    _announced = true;
+    if (playing &&
+        !choosing &&
+        !seeking &&
+        elapsed - _clicked <= 3000 &&
+        matchingTimeline(state.duration.round(), best.durationSeconds)) {
+      _tried.remove(source!.url);
+      unawaited(_changeRoute(best, const WorkerProblem('新线路未能打开。')));
+    } else {
+      message('发现 ${best.quality} 同版线路，可在「画质」切换。');
+    }
+  }
+
+  void _transportFailed(WorkerProblem reason) {
+    final loading = _started;
+    if (loading != null && !loading.isCompleted) {
+      loading.completeError(reason);
+      return;
+    }
+    if (!ready || finished || bt || source!.local || film.personal) {
+      _fail(reason);
+      return;
+    }
+    final cached = _relay != null && !source!.hls;
+    if (!cached) desk.forget(source!.url);
+    unawaited(_changeRoute(cached ? source : null, reason, direct: cached));
+  }
+
+  Future<void> _changeRoute(MovieSource? next, Object reason, {bool direct = false}) async {
+    final revision = ++_revision;
+    final request = Ticket(
+      film,
+      route: next,
+      tier: _target(ticket),
+      position: at,
+      previousDuration: state.duration,
+      paused: state.paused,
+      reopened: seeking,
+    );
+    _savePosition();
+    ready = seeking = false;
+    destination = null;
+    progress = direct ? '缓存连接中断，正在直连原片' : '正在切换同版线路';
+    window.showVideo(Rect.zero);
+    _wake(false);
+    notifyListeners();
+    try {
+      await _reset();
+      if (!_current(revision)) return;
+      await _direct(revision, request, cause: reason, direct: direct);
+      if (_current(revision) && ready)
+        message(direct ? '已重新连接原片' : '已换到 ${source!.label} · ${source!.quality}');
+    } catch (e) {
+      if (_current(revision)) _fail(e);
+    }
+  }
+
+  Future<void> _dropRoute() async {
+    final stream = _relay;
+    _relay = null;
+    ++_generation;
+    final stop = _active;
+    _active = false;
+    await Future.wait([
+      if (stop) _engine!.stop(),
+      if (stream != null && desk.streams.active) desk.streams.call('close', {'stream': stream}),
+    ]);
+  }
+
+  Future<Message> _wait(WorkerCall task) async {
+    _opening = task;
+    try {
+      return await task.result;
+    } finally {
+      if (_opening == task) _opening = null;
+    }
+  }
+
+  Future<void> _openSource(
+    int revision,
+    MovieSource route,
+    int fixed,
+    Ticket request, {
+    bool direct = false,
+  }) async {
+    var url = route.url;
+    final requested = film.personal && !route.hls ? 0 : fixed;
+    final target = route.hls && requested != 0 ? requested : route.targetHeight;
+    source = route;
+    progress = _tried.length > 1 ? '切换线路 · ${route.label}' : '正在准备 · ${route.label}';
+    notifyListeners();
+    await desk.cancelWarmup(keep: route, tier: target);
+    if (!_current(revision)) return;
+    final external = <Caption>[];
+    if (route.local) {
+      if (!isLocalPath(url)) url = desk.paths.asset(url);
+    } else if (!direct && (route.hls || !film.personal)) {
+      try {
+        final data = await _wait(desk.request('open', route, target));
+        if (!_current(revision)) {
+          await desk.streams.call('close', {'stream': data['stream']});
+          return;
+        }
+        _relay = data['stream'];
+        url = data['url'];
+        source = desk.measured(route, data).copyWith(targetHeight: target);
+        if (route.hls &&
+            !film.personal &&
+            (!sameCut(film.durationSeconds, source!.durationSeconds) ||
+                !sameRendition(route.durationSeconds, source!.durationSeconds))) {
+          throw const WorkerProblem('这条线路的片长与片库不符。');
+        }
+        for (final row in (data['subtitles'] as List).cast<JsonMap>()) {
+          external.add(Caption.fromJson(row));
+        }
+      } on WorkerProblem catch (e) {
+        if (e.code != 'not-applicable' || route.hls) rethrow;
+      } finally {
+        if (_current(revision)) await desk.cancelWarmup();
+      }
+    }
+    if (!_current(revision)) return;
+    final played = await _load(url, request, requested);
+    if (!_current(revision)) return;
+    if (route.local) {
+      try {
+        external.addAll(await compute(adjacentCaptions, url));
+      } on FileSystemException catch (e) {
+        if (_current(revision)) message('不能浏览影片所在目录，请手动导入字幕：${e.message}');
+      }
+      if (!_current(revision)) return;
+    }
+    external.addAll(_bundledSubtitles());
+    final changed = source!.width != played.width || source!.height != played.height;
+    final updated = source!.copyWith(
+      width: played.width,
+      height: played.height,
+      codec: played.codec,
+      measured: true,
+      durationSeconds: played.duration.round(),
+      verified: true,
+      audioCodec: played.audio,
+      measuredTiers: changed ? const [] : null,
+      masterRevision: changed ? '' : null,
+    );
+    source = updated;
+    film = film.copyWith(sources: [updated, ...film.sources.where((s) => s.url != updated.url)]);
+    if (!film.personal) {
+      desk.index.observe(updated);
+      desk.index.remember(film);
+    }
+    _accept(played, external, local: route.local ? url : null, hls: route.hls ? Uri.parse(url) : null);
+  }
+
+  Iterable<Caption> _bundledSubtitles() sync* {
+    if (!desk.loaded || film.personal) return;
+    for (final sub in desk.catalog.suppliedCaptions(film)) {
+      if (sub.url.isEmpty) continue;
+      yield sub.copyWith(
+        url: webUri(sub.url) == null && !isLocalPath(sub.url) ? desk.paths.asset(sub.url) : sub.url,
+      );
+    }
+  }
+
+  Future<void> _openBt(int revision) async {
+    final version = ticket.edition;
+    final option = ticket.bt ?? await desk.option(version!);
+    if (!_current(revision)) return;
+    torrent = option;
+    final request = await desk.torrentRequest(option);
+    if (!_current(revision)) return;
+    progress = '查找节点 · ${option.provider}';
+    notifyListeners();
+    final reply = await _wait(desk.media.begin('btOpen', request));
+    if (!_current(revision)) {
+      await desk.media.call('btClose', {'stream': reply['stream']});
+      return;
+    }
+    final peer = _peer = reply['stream'];
+    rates = BtStats(reply['bytes']);
+    source = version?.route ?? MovieSource(label: option.name, provider: 'BT', bytes: reply['bytes']);
+    progress = '片头已放行，正在解码';
+    if (film.id.startsWith('bt-magnet:') && film.title == '磁力影片') {
+      film = film.copyWith(title: reply['name']);
+    }
+    notifyListeners();
+    _statTimer = Timer.periodic(const Duration(seconds: 1), (_) => _poll(peer, revision));
+    final played = await _load(reply['url'], ticket, 0, bytes: reply['bytes']);
+    if (!_current(revision)) return;
+    if (played.audio.isEmpty || played.codec.isEmpty || played.duration <= 0)
+      throw const WorkerProblem('BT 视频缺少音轨或完整时长。');
+    final listing = version?.listing ?? ticket.listing;
+    if (listing != null) {
+      final measured = BtMeasurement.observe(
+        listing,
+        option,
+        width: played.width,
+        height: played.height,
+        seconds: played.duration.toInt(),
+      );
+      if (version != null &&
+          (measured == null ||
+              measured.tier != version.measurement.tier ||
+              !sameCut(version.measurement.seconds, measured.seconds))) {
+        desk.revoke(version.measurement);
+        await prefs.save();
+        throw const WorkerProblem('BT 版本的实测结果已改变，请重新选择。');
+      }
+      if (measured != null) {
+        await desk.media.call('btKeep', {'stream': peer});
+        if (!_current(revision)) return;
+        desk.note(measured, option);
+        unawaited(prefs.save().catchError((Object e) => message('$e')));
+      }
+    }
+    source = source!.copyWith(
+      width: played.width,
+      height: played.height,
+      codec: played.codec,
+      audioCodec: played.audio,
+      durationSeconds: played.duration.toInt(),
+      bytes: reply['bytes'],
+      measured: true,
+    );
+    final match = matchingTimeline(film.durationSeconds, played.duration.round());
+    _accept(played, match ? _bundledSubtitles().toList() : []);
+  }
+
+  Future<void> _poll(String peer, int revision) async {
+    try {
+      final latest = await desk.media.call('btStats', {'stream': peer});
+      if (!_current(revision) || _peer != peer) return;
+      stats = latest;
+      rates!.sample(_clock.elapsedMilliseconds, latest['payload']);
+      if (latest['failure'] != null) {
+        final measurement =
+            ticket.edition?.measurement ??
+            prefs.measurements.where((m) => torrent != null && m.matches(torrent!)).firstOrNull;
+        if (measurement != null && latest['failure'].toString().contains('防护')) {
+          desk.revoke(measurement);
+          await prefs.save();
+        }
+        _fail(WorkerProblem(latest['failure']));
+      } else {
+        notifyListeners();
+      }
+    } catch (e) {
+      if (_current(revision) && _peer == peer) _fail(e);
+    }
+  }
+
+  Future<PlaybackSnapshot> _load(String url, Ticket request, int requested, {int bytes = 0}) async {
+    final view = prefs.remember ? prefs.last(film) : null;
+    final previous = request.previousDuration ?? (request.position == null ? view?.duration : null) ?? 0;
+    final wanted = resumeAt(
+      request.position ?? view?.resume ?? 0,
+      previous,
+      source!.durationSeconds,
+      saved: request.position == null,
+    );
+    final deferred = wanted > 0 && previous > 0 && source!.durationSeconds == 0;
+    final start = deferred ? 0.0 : wanted;
+    final generation = ++_generation;
+    final signal = _started = Completer<PlaybackSnapshot>();
+    final until = signal.future.timeout(
+      Duration(seconds: bytes > 0 ? 92 : 26),
+      onTimeout: () => throw const WorkerProblem('等待画面超时，请切换线路。', 'transport'),
+    );
+    _active = true;
+    try {
+      final loading = _engine!.load(
+        url,
+        generation: generation,
+        start: start,
+        pause: request.paused || deferred,
+        hls: source!.hls,
+        volume: prefs.volume,
+        muted: prefs.muted,
+        speed: speed,
+        transport: bytes > 0 ? desk.media : desk.streams,
+        stream: _peer ?? _relay,
+        torrentBytes: bytes,
+        budgetMiB: window.budget,
+      );
+      final loaded = await Future.wait<Object?>([loading, until], eagerError: true);
+      var decoded = loaded[1] as PlaybackSnapshot;
+      if (generation != _generation) throw const WorkerProblem('播放已取消。', 'cancelled');
+      if (decoded.width <= 0 || decoded.height <= 0) throw const WorkerProblem('没有可用的视频轨。');
+      if (bytes == 0 &&
+          film.origin == 'Community' &&
+          decoded.duration > 0 &&
+          (decoded.duration < 1200 ||
+              !sameCut(film.durationSeconds, decoded.duration.round()) ||
+              !sameCut(source!.durationSeconds, decoded.duration.round()))) {
+        throw const WorkerProblem('实际片长与正片不符，已跳过此线路。');
+      }
+      if (requested > 0 && videoTier(decoded.width, decoded.height) != requested) {
+        throw WorkerProblem('要求 ${qualityName(requested)}，实测 ${decoded.width} × ${decoded.height}，没有降档播放。');
+      }
+      final mismatch =
+          wanted > 0 && previous > 0 && !sameRendition(previous.round(), decoded.duration.round());
+      if (mismatch) message('版本片长不同，已从头播放。');
+      final correct = mismatch ? 0.0 : wanted;
+      if (correct != start) {
+        final settled = _engine!.events.firstWhere(
+          (e) => e.generation == generation && (e.name == 'seeked' || e.name == 'error' || e.name == 'ended'),
+        );
+        final result = await Future.wait<Object?>([
+          _engine!.seek(correct),
+          settled,
+        ], eagerError: true).timeout(Duration(seconds: bt ? 90 : 15));
+        final event = result[1] as PlaybackEvent;
+        if (event.name != 'seeked') throw const WorkerProblem('无法定位到上次观看的位置。');
+        decoded = event.state;
+      }
+      if (deferred && !request.paused && generation == _generation) await _engine!.set('pause', false);
+      if (request.reopened && (decoded.position - correct).abs() > 1)
+        throw const WorkerProblem('重开线路仍未到达目标位置。');
+      return decoded;
+    } catch (error) {
+      if (!signal.isCompleted) signal.completeError(error);
+      rethrow;
+    } finally {
+      if (_started == signal) _started = null;
+    }
+  }
+
+  void _accept(PlaybackSnapshot decoded, List<Caption> subtitles, {String? local, Uri? hls}) {
+    state = decoded;
+    _stallAt = null;
+    ready = true;
+    progress = error = '';
+    _savedAt = _clock.elapsedMilliseconds;
+    _lastUpdate = _savedAt;
+    _longestUpdateGap = 0;
+    _wake(!state.paused);
+    notifyListeners();
+    desk.paths.log('player started ${state.width}x${state.height} ${state.decoder} pos=${state.position}');
+    unawaited(
+      captions!
+          .begin(
+            state,
+            subtitles,
+            local: local,
+            language: film.language,
+            hls: hls,
+            movie: film.identity,
+            route: torrent == null ? source!.url : stableId(torrent!.magnet),
+          )
+          .catchError((Object e) => message('字幕：$e')),
+    );
+  }
+
+  void _mediaEvent(Message event) {
+    if (_closed || !bt) return;
+    if (event['event'] == 'disconnected') {
+      _fail(WorkerProblem(event['error']));
+    } else if (event['event'] == 'btProgress' && _opening?.id == event['request']) {
+      stats = event;
+      progress = switch (event['stage']) {
+        'metadata' => '等待种子清单',
+        'video' => '等待正片数据',
+        'decode' => '片头已到，等待出画',
+        _ => '正在连接 BT 节点',
+      };
+      notifyListeners();
+    }
+  }
+
+  void _relayEvent(Message event) {
+    if (_closed || _relay == null) return;
+    if (event['event'] == 'disconnected' || event['event'] == 'fault' && event['stream'] == _relay) {
+      _transportFailed(WorkerProblem(event['error'] ?? '流媒体中继中断。', 'transport'));
+    }
+  }
+
+  void _event(PlaybackEvent event) {
+    if (_closed || event.generation != _generation) return;
+    final next = event.state;
+    final signal = _started;
+    if (event.name == 'started' && signal != null && !signal.isCompleted) {
+      signal.complete(next);
+      return;
+    }
+    if (event.name == 'error' || event.name == 'ended' && !ready) {
+      _transportFailed(WorkerProblem(event.message.isEmpty ? '视频流提前结束。' : event.message, 'transport'));
+      return;
+    }
+    if (!ready || finished) return;
+    if (desk.paths.diagnostics) {
+      final now = elapsed;
+      _longestUpdateGap = math.max(_longestUpdateGap, now - _lastUpdate);
+      _lastUpdate = now;
+    }
+    if (event.name == 'ended') {
+      rates?.observe(elapsed, next, positioning: true);
+      _savePosition(end: true);
+      finished = true;
+      _wake(false);
+      unawaited(captions!.clear());
+      notifyListeners();
+      return;
+    }
+    if (event.name == 'seeked') {
+      _timeout?.cancel();
+      seeking = false;
+      destination = null;
+      desk.paths.log('seeked pos=${next.position} ms=${event.elapsedMs}');
+    }
+    if (state.paused != next.paused) _wake(!next.paused);
+    state = next;
+    if (next.buffering && !next.paused && !seeking) {
+      final since = _stallAt ??= elapsed;
+      if (elapsed - since > (bt ? 90000 : 16000)) {
+        _transportFailed(const WorkerProblem('长时间没有新画面。', 'transport'));
+        return;
+      }
+    } else {
+      _stallAt = null;
+    }
+    rates?.observe(_clock.elapsedMilliseconds, next, positioning: seeking);
+    if (!seeking) captions!.onState(next);
+    if (playing && _clock.elapsedMilliseconds - _savedAt >= 5000) _savePosition();
+    notifyListeners();
+  }
+
+  void _savePosition({bool end = false}) {
+    if (!ready || finished || seeking) return;
+    _savedAt = _clock.elapsedMilliseconds;
+    if (prefs.record(film, state.position, state.duration, finished: end)) {
+      unawaited(prefs.save().catchError((Object e) => message('未能保存进度：$e')));
+    }
+  }
+
+  void _fail(Object reason) {
+    if (_closed || error.isNotEmpty) return;
+    _savePosition();
+    final failed = source;
+    if (failed != null && !bt && !failed.local) desk.forget(failed.url);
+    ready = seeking = false;
+    error = reason.toString();
+    progress = '';
+    window.showVideo(Rect.zero);
+    _wake(false);
+    ++_revision;
+    unawaited(_reset().catchError((Object e) => message('关闭线路出错：$e')));
+    notifyListeners();
+  }
+
+  Future<void> toggle() async {
+    if (finished) {
+      await play(
+        Ticket(
+          film,
+          route: source,
+          bt: torrent,
+          listing: ticket.listing,
+          edition: ticket.edition,
+          position: 0,
+        ),
+      );
+    } else if (ready) {
+      await _engine!.set('pause', !state.paused);
+    }
+  }
+
+  Future<void> seek(double seconds) async {
+    if (!canSeek) return;
+    final jump = ++_jump;
+    final revision = _revision;
+    final target = seconds.clamp(0.0, math.max(0.0, state.duration - .05)).toDouble();
+    destination = target;
+    _timeout?.cancel();
+    _stallAt = null;
+    seeking = true;
+    notifyListeners();
+    try {
+      desk.paths.log('seek request pos=$target');
+      rates?.observe(_clock.elapsedMilliseconds, state, positioning: true);
+      await _engine!.seek(target, prepare: captions!.reset());
+      if (jump != _jump || !_current(revision) || !seeking) return;
+      _timeout = Timer(Duration(seconds: bt ? 90 : 15), () async {
+        if (!seeking || jump != _jump || !_current(revision)) return;
+        if (!bt && !source!.local) {
+          await play(
+            Ticket(
+              film,
+              route: source,
+              position: target,
+              previousDuration: state.duration,
+              paused: state.paused,
+              reopened: true,
+            ),
+          );
+        } else {
+          _fail(const WorkerProblem('定位超时，请切换线路。'));
+        }
+      });
+    } catch (e) {
+      if (jump == _jump && _current(revision)) _fail(e);
+    }
+  }
+
+  Future<void> volume(double value) async {
+    prefs.volume = value.clamp(0.0, 100.0);
+    await _engine!.set('volume', prefs.volume);
+    if (prefs.muted) await mute();
+  }
+
+  Future<void> mute() async {
+    prefs.muted = !prefs.muted;
+    await _engine!.set('mute', prefs.muted);
+  }
+
+  Future<void> rate(double value) async {
+    speed = value.clamp(.5, 3.0);
+    await _engine!.set('speed', speed);
+  }
+
+  Future<void> audio(int track) async {
+    await captions!.reset();
+    await _engine!.set('aid', track);
+  }
+
+  Future<void> screenshot() async {
+    if (!ready || finished || seeking) return;
+    final frame = Frame.capture(film, state.position, state.duration);
+    await Directory(desk.paths.frames).create(recursive: true);
+    final file = frame.file(desk.paths);
+    await _engine!.command(['screenshot-to-file', file.path, 'subtitles']);
+    if (!await file.exists() || await file.length() < 45) throw const FileSystemException('未生成截图。');
+    prefs.mark(frame);
+    await prefs.save();
+    message('原画已保存 · ${frame.name}');
+  }
+
+  bool _awake = false;
+  void _wake(bool on) {
+    if (_awake == on) return;
+    _awake = on;
+    window.keepAwake(on);
+  }
+
+  Future<void>? _ending;
+  Future<void> finish() {
+    if (_closed && _ending == null) return prefs.save();
+    return _ending ??= _finish().whenComplete(() {
+      _ending = null;
+    });
+  }
+
+  Future<void> _finish() async {
+    if (ready) {
+      desk.paths.log(
+        'exit playing=$playing finished=$finished pos=${state.position.toStringAsFixed(2)} drop=${state.dropped} '
+        'updateAgeMs=${elapsed - _lastUpdate} longestUpdateGapMs=$_longestUpdateGap',
+      );
+    }
+    _closed = true;
+    _savePosition();
+    _wake(false);
+    window.showVideo(Rect.zero);
+    try {
+      await Future.wait([
+        if (_playerEvents != null) _playerEvents!.cancel(),
+        _relayEvents.cancel(),
+        _mediaEvents.cancel(),
+        _reset(),
+        prefs.save(),
+      ]);
+    } finally {
+      try {
+        await captions?.dispose();
+      } finally {
+        if (_engine != null) await _engine!.dispose();
+      }
+    }
+  }
+}

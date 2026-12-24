@@ -1,0 +1,143 @@
+import 'dart:ffi';
+import 'dart:typed_data';
+import 'dart:ui';
+
+import 'package:ffi/ffi.dart';
+
+import 'catalog/catalog.dart' show publicWeb;
+
+typedef _WindowSignal = Void Function(Int32, Pointer<Utf16>);
+typedef _Bounds = Void Function(Int32, Int32, Int32, Int32, Int32, Int32, Int32);
+
+class Desktop {
+  Desktop(this.onOpen, this.onImport, this.onClose, this.onWindowChanged) {
+    _signal = NativeCallable<_WindowSignal>.listener(_event);
+    _subscribe(_signal.nativeFunction);
+  }
+
+  final void Function(String) onOpen;
+  final void Function(List<String>) onImport;
+  final void Function() onClose, onWindowChanged;
+  bool full = false, maximized = false;
+  Rect? monitorFrame;
+  final _host = DynamicLibrary.executable();
+  late final NativeCallable<_WindowSignal> _signal;
+  late final _subscribe = _host
+      .lookupFunction<
+        Void Function(Pointer<NativeFunction<_WindowSignal>>),
+        void Function(Pointer<NativeFunction<_WindowSignal>>)
+      >('listenWindow');
+  late final _command = _host.lookupFunction<Void Function(Int32), void Function(int)>('windowCommand');
+  static final _openWebsite = DynamicLibrary.executable()
+      .lookupFunction<Int32 Function(Pointer<Utf16>), int Function(Pointer<Utf16>)>('openWebsite');
+  late final _bounds = _host.lookupFunction<_Bounds, void Function(int, int, int, int, int, int, int)>(
+    'videoBounds',
+  );
+  late final _vault = _host
+      .lookupFunction<
+        Int32 Function(Int32, Pointer<Uint8>, Uint32, Pointer<Pointer<Uint8>>),
+        int Function(int, Pointer<Uint8>, int, Pointer<Pointer<Uint8>>)
+      >('protectSettings');
+  late final _free = DynamicLibrary.open('ole32.dll')
+      .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('CoTaskMemFree');
+  late final video = _host.lookupFunction<IntPtr Function(), int Function()>('videoWindow')();
+  late final budget = _host.lookupFunction<Int32 Function(), int Function()>('cacheBudget')();
+  late final _frame = _host.lookupFunction<Int32 Function(Pointer<Int32>), int Function(Pointer<Int32>)>(
+    'monitorFrame',
+  );
+
+  void _event(int event, Pointer<Utf16> argument) {
+    switch (event) {
+      case 1 || 10:
+        final file = argument.toDartString();
+        _free(argument.cast());
+        if (event == 10) {
+          onImport(file.split('\n'));
+        } else {
+          onOpen(file);
+        }
+      case 11:
+        throw StateError('无法打开选择窗口，请检查文件名或减少一次选择的数量。');
+      case 2:
+        onClose();
+      case 4 || 5:
+        full = event == 4;
+        onWindowChanged();
+      case 6 || 7:
+        maximized = event == 6;
+        monitorFrame = maximized
+            ? using((a) {
+                final rect = a<Int32>(4);
+                if (_frame(rect) == 0) throw StateError('无法获取显示器尺寸。');
+                return Rect.fromLTRB(
+                  rect[0].toDouble(),
+                  rect[1].toDouble(),
+                  rect[2].toDouble(),
+                  rect[3].toDouble(),
+                );
+              })
+            : null;
+        onWindowChanged();
+    }
+  }
+
+  void minimize() => _command(1);
+  void maximize() => _command(2);
+  void fullscreen() => _command(4);
+  void drag() => _command(5);
+  void pick({bool subtitle = false}) => _command(subtitle ? 7 : 6);
+  void pickMovies() => _command(10);
+  static void openWebsite(String url) {
+    final address = publicWeb(url);
+    if (address == null) throw const FormatException('只支持公开的 HTTP(S) 网页。');
+    final opened = using((a) => _openWebsite(address.toString().toNativeUtf16(allocator: a)));
+    if (opened == 0) throw StateError('无法用浏览器打开影片官网。');
+  }
+
+  String get desktopFolder => using((a) {
+    final folder = DynamicLibrary.open('shell32.dll')
+        .lookupFunction<
+          Int32 Function(IntPtr, Int32, IntPtr, Uint32, Pointer<Utf16>),
+          int Function(int, int, int, int, Pointer<Utf16>)
+        >('SHGetFolderPathW');
+    final buffer = a<Uint16>(260).cast<Utf16>();
+    if (folder(0, 16, 0, 0, buffer) != 0) throw StateError('无法读取桌面目录。');
+    return buffer.toDartString();
+  });
+  void keepAwake(bool on) => _command(on ? 8 : 9);
+  void close() {
+    _subscribe(nullptr);
+    _signal.close();
+    _command(3);
+  }
+
+  (Rect, int, int, int)? _last;
+  void showVideo(Rect pixels, {int top = 0, int bottom = 0, int right = 0}) {
+    final current = (pixels, top, bottom, right);
+    if (current == _last) return;
+    _last = current;
+    _bounds(
+      pixels.left.round(),
+      pixels.top.round(),
+      pixels.width.round(),
+      pixels.height.round(),
+      top,
+      bottom,
+      right,
+    );
+  }
+
+  Uint8List protect(Uint8List bytes, {required bool decrypt}) => using((a) {
+    final input = a<Uint8>(bytes.length);
+    final output = a<Pointer<Uint8>>();
+    final temp = input.asTypedList(bytes.length)..setAll(0, bytes);
+    final len = _vault(decrypt ? 1 : 0, input, bytes.length, output);
+    temp.fillRange(0, temp.length, 0);
+    if (len <= 0) throw StateError('Windows 无法处理本机的翻译配置，错误码 $len');
+    final result = output.value.asTypedList(len);
+    final copy = Uint8List.fromList(result);
+    result.fillRange(0, result.length, 0);
+    _free(output.value.cast());
+    return copy;
+  });
+}
