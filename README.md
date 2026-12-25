@@ -4,7 +4,7 @@
 
 <img src="resources/Eri.png" alt="绘梨" width="112" align="right">
 
-# Togata
+### Togata
 
 [![最新版](https://img.shields.io/github/v/release/M1gr4ine/Togata?style=flat-square&label=Release&color=e55635)](https://github.com/M1gr4ine/Togata/releases/latest)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-323b47?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)
@@ -14,13 +14,15 @@
 [![Dart](https://img.shields.io/badge/Dart-0175c2?style=flat-square&logo=dart&logoColor=white)](lib/)
 [![GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-825442?style=flat-square)](LICENSE)
 
+<br clear="right">
+
+---
+
 一款安静的电影播放器，支持 Windows x64 和 Android。翻开片库，挑好版本，剩下的时间留给银幕。
 
 你可以直接打开电脑里的电影，也可以翻着海报挑片，比较同一部电影的普通片源和 BT 版本。在 Windows 上，一张「留影」还能带你回到片中的那一秒。
 
 **[下载 Windows 版](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)**　·　**[下载 Android 版](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Android.apk)**　·　[使用说明](使用说明.md)　·　[版本与校验值](https://github.com/M1gr4ine/Togata/releases/latest)
-
-<br clear="right">
 
 [![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
 
