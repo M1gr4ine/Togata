@@ -69,7 +69,9 @@ Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组�
 | iOS 真机包 | `bash build-ios.sh device` | `outputs/Togata-iOS.ipa`，未签名，不能直接装到 iPhone。 |
 | macOS | 先 `brew install mpv ffmpeg`，再 `bash build-macos.sh`，用 `bash macos/smoke.sh` 检查出画 | `outputs/Togata.app`，本机架构、本地签名，运行时也需要匹配的 Homebrew libmpv。FFmpeg 命令只用于复测。 |
 
-[Apple builds](.github/workflows/apple.yml) 只有手动触发入口。选 `ios`、`macos` 或 `both`，通过测试后把未签名 IPA、Mac ZIP 放到本次运行的 Artifacts，不创建 Release。两端检查更新都跳到正式版发布页；发布时文件名为 `Togata-iOS.ipa` 和 `Togata-macOS.zip`，摘要沿用同一份 `SHA256SUMS.txt`。
+[Apple builds](.github/workflows/apple.yml) 只有手动触发入口。选 `ios`、`macos` 或 `both`，通过测试后把未签名 IPA、Mac ZIP 放到本次运行的 Artifacts，不创建 Release。ARM 构建机排队超时时，可以单选 `ios` 并勾选「iOS 改用 Intel Mac 构建机」。这只改变构建机和模拟器架构，真机包仍为 ARM64，macOS 任务不受影响。
+
+两端检查更新都跳到正式版发布页；发布时文件名为 `Togata-iOS.ipa` 和 `Togata-macOS.zip`，摘要沿用同一份 `SHA256SUMS.txt`。
 
 本地验证 BT 用 `TOGATA_TEST_FFMPEG="$(command -v ffmpeg)" cargo test --locked --lib --manifest-path apple/bt/Cargo.toml`。测试用随包 MP4 在本机做种，关闭 DHT 和公网 Tracker，检查磁力取清单、跨分片跳读、解码和退出断开。
 
