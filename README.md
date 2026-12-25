@@ -14,7 +14,9 @@
 [![Dart](https://img.shields.io/badge/Dart-0175c2?style=flat-square&logo=dart&logoColor=white)](lib/)
 [![GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-825442?style=flat-square)](LICENSE)
 
-一款安静的电影播放器。翻开片库，挑好片源，拉上窗帘就能入座。
+一款安静的电影播放器，支持 Windows x64 和 Android。翻开片库，挑好版本，剩下的时间留给银幕。
+
+你可以直接打开电脑里的电影，也可以翻着海报挑片，比较同一部电影的普通片源和 BT 版本。在 Windows 上，一张「留影」还能带你回到片中的那一秒。
 
 **[下载 Windows 版](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)**　·　**[下载 Android 版](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Android.apk)**　·　[使用说明](使用说明.md)　·　[版本与校验值](https://github.com/M1gr4ine/Togata/releases/latest)
 
@@ -24,35 +26,49 @@
 
 <sub>《搏击俱乐部》（1999） · 导演 大卫·芬奇 · <a href="https://stillslab.com/gallery/fight-club">片帧来源 StillsLab</a>。播放器界面与进度仅作演示，影片未随软件分发。</sub>
 
-## 放映指南
+## 开第一场
 
-### 找电影
+| 平台 | 怎么开始 |
+| --- | --- |
+| [Windows x64](使用说明.md#windows-x64) | 把整个 ZIP 解压到可写目录，双击 `Togata.exe`。不用另装播放器、SDK 或翻译模型。 |
+| [Android 8.0 及以上](使用说明.md#android) | 安装 `Togata-Android.apk`，支持 `arm64-v8a` 和 `x86_64` 设备。 |
 
-记得片名，直接搜。想随便逛逛，就按类型、年代或片长慢慢翻。普通片库和 BT 片库分别记住筛选条件和浏览位置。今晚看不完的片子，可以先放进「想看」。
+第一次打开 Windows 版，可以选「只用随附片库」。把你自己的《搏击俱乐部》视频文件拖进窗口，电影就开始了。
 
-### 在电脑上看
+看到上图里泰勒穿着红皮衣站在车厢里的那一幕，按 `S` 留一帧。只要开着「记住观看进度」，下次去「历史 → 我的留影」点这张图，就能回到这个镜头。
 
-把本地电影拖进窗口就能放映。播放时点「画质」，在普通片源和 BT 片源之间切换，再按 4K、1080p 等档位筛选。列表里标出了哪些是片源标称、哪些已经实测。选中具体线路后才会换源。
+一次拖进多部电影，或按 `Ctrl+O` 选「添加到片库」，Togata 只记下文件位置，不移动原片。`Ctrl+O` 也能打开链接、种子和 M3U、JSON、TXT 片单。随附片库里的远程影片仍需联网。
 
-按 `C` 切换字幕，按 `S` 留下喜欢的一帧。中途离场，下次打开可以接着看。
+<details>
+<summary>Windows 的资料存在哪儿？从 2.0 怎么升级？</summary>
 
-### 在手机上看
+片库、设置、截图和缓存默认放在 `Togata.exe` 旁的 `userdata` 目录。用过 `userdata.path` 或内置更新时，先到「片源与设置 → 存储与隐私」看一眼实际位置，清理旧程序时别把资料一起删了。
 
-在「发现」找一部电影，点海报看详情。片库左右滑动可以切换普通片库与 BT 片库。内置播放器能记住进度，也可以打开 SRT 或 WebVTT 字幕。在「我的」里配置翻译 API 后，随片和导入的文字字幕都能提前翻译。[手机操作指南](使用说明.md#android)
+2.0 的更新器无法安装 3.0。请手动下载 Windows 版，解压到新目录，保留旧资料。在「存储与隐私」点「从 Togata 2.0 导入」，片库与历史、放映设置、翻译 API 可以分开选。[迁移与更新说明](使用说明.md#数据与更新)
 
-### 字幕与网络
+</details>
 
-Windows 会优先选择完整中文字幕。只有外语文字字幕时，开启「自动选择字幕」和「文字字幕自动翻译」，再启用默认翻译 API，就能按进度提前翻译。服务商会收到播放位置附近的字幕片段，可能计费。
+## 字幕与预译
 
-在「片源与设置」里可按站点选择跟随系统、自动择优或直连，不会改变系统代理。
+**Windows**　按 `C` 选字幕，也可以把 SRT、VTT、ASS 或 SSA 文件拖进窗口。自动选轨会优先找完整中文字幕。想看外语片时，在「片源与设置 → 放映 → 字幕翻译 API」启用默认服务，再打开「自动选择字幕」和「文字字幕自动翻译」。找不到中文时，播放器会按进度预译标明外语的内封、随片或外挂文字字幕。
 
-> 使用 BT 时，其他节点可能看到你的 IP，已收到的分片也可能被分享。请只播放和分享你有权使用的内容。
+**Android**　在「我的 → 字幕翻译 API」启用服务并设为当前。播放时点「字幕」，选好随片字幕或导入 UTF-8 编码的 SRT、WebVTT 文件，再点「提前预译」。内封文字轨只能显示原文。
+
+两端都只把当前进度附近的字幕文字发给你选的服务商，服务商可能计费。翻译失败时会恢复原文。3.0 不做语音听译。
+
+## 联网与隐私
+
+在 Windows 的「片源与设置 → 片源」里可以选择或导入在线片源。向实时站点搜片时，对方会收到片名。
+
+如果只有海报加载慢，可以单独给海报开「自动择优」，让播放线路继续跟随系统。各站也可以单独设为直连，不会改动系统代理。[网络加速与线路读数](使用说明.md#网络加速)
+
+> 使用 BT 时，其他节点可能看到你的 IP，你的设备也可能上传已收到的分片。请只播放和分享你有权使用的内容。
 
 ## 参与开发
 
-Flutter 和 Dart 负责界面与片库。Windows 用 libmpv 放映，Rust 负责媒体中继，独立的 .NET 服务负责 BT 传输。Android 使用 Media3 和 libtorrent4j。
+两个平台共用根目录的 Flutter 工程和 Dart 片库代码。Windows 用 libmpv 放映，[Rust 媒体中继](stream/README.md)负责探测和预读，[独立的 .NET 服务](media/README.md)用 MonoTorrent 处理 BT。Android 用 Media3 播放，BT 传输交给 libtorrent4j。
 
-[构建与测试](BUILDING.md)　·　[更新记录](CHANGELOG.md)　·　[路线图](ROADMAP.md)
+[构建与测试](BUILDING.md)　·　[开发约定](AGENTS.md)　·　[更新记录](CHANGELOG.md)　·　[路线图](ROADMAP.md)
 
 ## 片尾致谢
 
