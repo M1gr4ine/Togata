@@ -3,7 +3,11 @@ package app.togata.next;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import androidx.annotation.NonNull;
 import androidx.core.content.FileProvider;
 import io.flutter.embedding.android.FlutterActivity;
@@ -12,7 +16,9 @@ import io.flutter.plugin.common.MethodChannel;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
@@ -20,17 +26,25 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/** Hosts the Android catalog channel and owns the player for this Flutter engine. */
 public final class MainActivity extends FlutterActivity {
     // Serialize catalog installation across activity recreations. Dart reads ordinary files.
     private static final ExecutorService assets = Executors.newSingleThreadExecutor();
     private MethodChannel channel;
     private MobilePlayer mobilePlayer;
+    private final ConnectivityManager.NetworkCallback networkChanges = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) {
+            MobilePlayer.discardIdleConnections();
+            if (channel != null) channel.invokeMethod("networkAvailable", null);
+        }
+    };
 
     @Override public void configureFlutterEngine(@NonNull FlutterEngine engine) {
         super.configureFlutterEngine(engine);
         mobilePlayer = new MobilePlayer(this, engine);
         SecretVault.register(engine.getDartExecutor().getBinaryMessenger(), getApplicationContext());
         MobileExtras.register(this, engine.getDartExecutor().getBinaryMessenger());
+        MobileDns dns = new MobileDns(this);
         channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "app.togata/mobile");
         channel.setMethodCallHandler((call, result) -> {
             switch (call.method) {
@@ -47,13 +61,23 @@ public final class MainActivity extends FlutterActivity {
                 case "openVideo":
                     result.success(openVideo(call.argument("url"), call.argument("title")));
                     break;
+                case "vpnRoutes":
+                    try {
+                        result.success(dns.vpnRoutes(InetAddress.getByAddress(call.arguments())));
+                    } catch (UnknownHostException e) {
+                        result.error("address", "无效的网络地址。", null);
+                    }
+                    break;
                 default:
                     result.notImplemented();
             }
         });
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(
+            networkChanges, new Handler(Looper.getMainLooper()));
     }
 
     @Override public void cleanUpFlutterEngine(@NonNull FlutterEngine engine) {
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkChanges);
         MobileExtras.detach(this);
         if (mobilePlayer != null) {
             mobilePlayer.dispose();

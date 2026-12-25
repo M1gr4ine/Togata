@@ -74,12 +74,14 @@ final class CatalogWeb {
     String cacheDirectory, {
     WebTransport? transport,
     Future<List<InternetAddress>> Function(String) lookup = InternetAddress.lookup,
+    Future<bool> Function(InternetAddress)? vpnRoutes,
     DateTime Function()? clock,
     int memoryBytes = 88 * 1024 * 1024,
     int diskBytes = 96 * 1024 * 1024,
   }) : _directory = Directory(cacheDirectory),
        _clock = clock ?? DateTime.now,
        _lookup = lookup,
+       _vpnRoutes = vpnRoutes,
        _override = transport,
        _memoryLimit = memoryBytes,
        _diskLimit = diskBytes;
@@ -88,6 +90,7 @@ final class CatalogWeb {
   final Directory _directory;
   final DateTime Function() _clock;
   final Future<List<InternetAddress>> Function(String) _lookup;
+  final Future<bool> Function(InternetAddress)? _vpnRoutes;
   final WebTransport? _override;
   final int _memoryLimit, _diskLimit;
   final _windows = WindowsProxy();
@@ -147,15 +150,16 @@ final class CatalogWeb {
     };
   }
 
-  // A local HTTPS tunnel can resolve a bundled host itself. Never connect a
-  // socket to the synthetic address or extend this trust to unknown hosts.
-  static bool canTunnelFakeIp(Uri uri, String? proxyHost, List<InternetAddress> answers) =>
-      (proxyHost == '127.0.0.1' || proxyHost == '::1') &&
+  static bool _bundledFakeIp(Uri uri, List<InternetAddress> answers) =>
       uri.scheme == 'https' &&
       publicOrigin(uri) &&
       _groupFor.containsKey(uri.host) &&
       answers.isNotEmpty &&
       answers.every(_fakeIp);
+
+  // A local CONNECT proxy resolves the name itself, unlike a VPN's virtual interface.
+  static bool canTunnelFakeIp(Uri uri, String? proxyHost, List<InternetAddress> answers) =>
+      (proxyHost == '127.0.0.1' || proxyHost == '::1') && _bundledFakeIp(uri, answers);
 
   // Separate proxy endpoints, but share one real DIRECT pool when Windows
   // and the explicit direct route resolve to exactly the same transport.
@@ -426,8 +430,9 @@ final class CatalogWeb {
 
   Future<ConnectionTask<Socket>> _connect(Uri uri, String? proxyHost, int? proxyPort) async {
     final host = uri.host;
-    final fast = proxyHost == null && uri.scheme == 'https' && mode(host) != 'system';
-    final route = fast ? _routes[host] : null;
+    final routeMode = mode(host);
+    final fast = proxyHost == null && uri.scheme == 'https' && routeMode != 'system';
+    final directRoute = fast ? _routes[host] : null;
     final List<InternetAddress> addresses;
     try {
       addresses = await _resolve(host, reuse: fast);
@@ -437,8 +442,14 @@ final class CatalogWeb {
       }
       rethrow;
     }
-    if (_disposed || route != null && route != _routes[host]) throw const HttpException('线路已切换。');
     final usable = addresses.where(publicAddress).toSet().toList();
+    final vpnRoutes = _vpnRoutes;
+    if (vpnRoutes != null && proxyHost == null && routeMode != 'direct' && _bundledFakeIp(uri, addresses)) {
+      for (final address in addresses.toSet()) {
+        if (await vpnRoutes(address)) usable.add(address);
+      }
+    }
+    if (_disposed || directRoute != null && directRoute != _routes[host]) throw const HttpException('线路已切换。');
     if (proxyHost != null && usable.isEmpty && canTunnelFakeIp(uri, proxyHost, addresses)) {
       return Socket.startConnect(proxyHost, proxyPort!);
     }
@@ -451,6 +462,8 @@ final class CatalogWeb {
     if (usable.isEmpty) throw const SocketException('没有可连接的公网地址。');
     if (proxyHost != null) return Socket.startConnect(proxyHost, proxyPort!);
 
+    // A VPN mapping is not a reusable direct-route measurement.
+    final route = _fakeIp(usable.first) ? null : directRoute;
     final now = _clock();
     final prior = route?.previous;
     final warm =

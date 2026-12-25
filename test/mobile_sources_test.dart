@@ -53,6 +53,7 @@ void main() {
   late MobileLibrary library;
   late _FixtureLibrary fixture;
   int fetches = 0;
+  HttpException? failure;
   final mediaCalls = <MethodCall>[];
   const media = MethodChannel('app.togata/media');
 
@@ -62,6 +63,7 @@ void main() {
     library.profile.selectedSites = null;
     library.profile.online = true;
     fetches = 0;
+    failure = null;
     mediaCalls.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(media, (
       call,
@@ -73,6 +75,7 @@ void main() {
       p.absolute('content'),
       fetch: (uri, maxBytes) async {
         fetches++;
+        if (failure != null) throw failure!;
         return Uint8List.fromList(
           utf8.encode(
             jsonEncode({
@@ -161,6 +164,28 @@ void main() {
     expect(find.text('播放'), findsOneWidget);
     expect(find.text('系统播放器'), findsOneWidget);
     expect(fetches, 0);
+    expect(mediaCalls, isEmpty);
+  });
+
+  testWidgets('普通片源和 BT 目录都连接失败时保留原因，不提示换片源', (tester) async {
+    failure = const HttpException('请检查代理的 Fake-IP 设置。');
+    final rule = fixture.catalog.rules.firstWhere((rule) => !rule.isStation && !rule.directoryOnly);
+    await fixture.setSources({rule.id});
+    final film = fixture.catalog.installedFilms.firstWhere(
+      (film) => film.title == '星际穿越' && film.year == 2014,
+    );
+    await tester.runAsync(() => fixture.torrents());
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查找播放线路'));
+    await tester.pumpAndSettle();
+    expect(find.text('${rule.name}：请检查代理的 Fake-IP 设置。'), findsOneWidget);
+    expect(find.textContaining('请更换片源'), findsNothing);
+    await tester.ensureVisible(find.text('查看 BT 版本'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看 BT 版本'));
+    await tester.pumpAndSettle();
+    expect(find.text('BT 版本查找失败：请检查代理的 Fake-IP 设置。'), findsOneWidget);
     expect(mediaCalls, isEmpty);
   });
 

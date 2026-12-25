@@ -17,6 +17,22 @@ final _png = base64Decode(
 WebResponse _image({String? policy}) =>
     (status: 200, headers: {if (policy != null) 'cache-control': policy}, bytes: _png);
 
+// A TUN VPN has no HTTP proxy, even on a test host configured with one.
+class _TunClient implements HttpClient {
+  @override
+  Future<ConnectionTask<Socket>> Function(Uri, String?, int?)? connectionFactory;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    final connection = await connectionFactory!(url, null, null);
+    (await connection.socket).destroy();
+    throw StateError('The fixture must stop at TCP connect.');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
 void main() {
   late Directory temporary;
   late String cache;
@@ -97,6 +113,70 @@ void main() {
     for (final other in ['127.0.0.1', '10.0.1.2', '169.254.169.254', '::1', '2001:2:1::1', '8.8.8.8']) {
       expect(CatalogWeb.canTunnelFakeIp(origin, proxy, [...fake, InternetAddress(other)]), isFalse);
     }
+  });
+
+  test('Android VPN routes only synthetic DNS answers for bundled HTTPS sources, BT and covers', () async {
+    final fake = InternetAddress('198.18.0.7');
+    final v6 = InternetAddress('2001:2::33');
+    var answers = [v6, fake];
+    var connected = true;
+    final checked = <InternetAddress>[], sockets = <InternetAddress>[];
+    final rules = <String, int>{};
+    final client = CatalogWeb(
+      rules,
+      cache,
+      lookup: (_) async => answers,
+      vpnRoutes: (address) async {
+        checked.add(address);
+        return connected && address == fake;
+      },
+    );
+    clients.add(client);
+    Future<void> request(String url, Matcher error) async {
+      await expectLater(client.fetch(Uri.parse(url), 256), throwsA(error));
+    }
+
+    await HttpOverrides.runZoned(
+      () => IOOverrides.runZoned(
+        () async {
+          const api = 'https://api.ffzyapi.com/api.php/provide/vod';
+          const bt = 'https://movies-api.accel.li/api/v2/list_movies.json';
+          await request(api, isA<SocketException>());
+          await request(bt, isA<SocketException>());
+          expect(sockets, [fake, fake]);
+          expect(checked, [v6, fake, v6, fake]);
+
+          connected = false;
+          await request(bt, isA<HttpException>());
+          expect(checked.length, 6, reason: 'VPN permissions cannot survive a network change');
+          connected = true;
+          await request('https://api.ffzyapi.com.example/resource', isA<HttpException>());
+          await request('http://api.ffzyapi.com/resource', isA<HttpException>());
+          rules['group:普通片源'] = 2;
+          await request(api, isA<HttpException>());
+          answers = [fake, InternetAddress('10.0.0.1')];
+          await request(bt, isA<HttpException>());
+          expect(checked.length, 6);
+          expect(sockets, [fake, fake]);
+
+          answers = [fake];
+          await expectLater(client.cover(_approved), throwsA(isA<SocketException>()));
+          await expectLater(client.cover(_metahub), throwsA(isA<SocketException>()));
+          expect(checked.length, 8);
+          expect(sockets, [fake, fake, fake, fake]);
+          rules['group:海报'] = 2;
+          client.resetConnections();
+          await expectLater(client.cover(_metahub), throwsA(isA<HttpException>()));
+          expect(checked.length, 8);
+          expect(sockets, [fake, fake, fake, fake]);
+        },
+        socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) async {
+          sockets.add(host as InternetAddress);
+          throw const SocketException('offline');
+        },
+      ),
+      createHttpClient: (_) => _TunClient(),
+    );
   });
 
   test('direct HTTPS negotiates TLS with the original poster host before sending a request', () async {

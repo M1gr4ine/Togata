@@ -48,7 +48,6 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-import okhttp3.Dns;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -93,7 +92,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
                 || h.endsWith(".arpa") || h.endsWith(".onion")) return false;
             if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
             if (h.contains(":") || h.matches("[0-9.]+")) {
-                try { return publicIp(InetAddress.getByName(h)); }
+                try { return MobileDns.publicIp(InetAddress.getByName(h)); }
                 catch (UnknownHostException e) { return false; }
             }
             return h.contains(".") && !h.matches("(?i)^0x[0-9a-f]+$");
@@ -102,43 +101,20 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
         }
     }
 
-    private static boolean publicIp(InetAddress address) {
-        byte[] b = address.getAddress();
-        if (b.length == 16) {
-            boolean mapped = true;
-            for (int i = 0; i < 10; i++) mapped &= b[i] == 0;
-            if (mapped && (b[10] & 255) == 255 && (b[11] & 255) == 255) {
-                try { return publicIp(InetAddress.getByAddress(new byte[]{b[12], b[13], b[14], b[15]})); }
-                catch (UnknownHostException e) { return false; }
-            }
-            return (b[0] & 0xe0) == 0x20
-                && !((b[0] & 255) == 0x20 && (b[1] & 255) == 1
-                    && ((b[2] == 0 && b[3] == 2) || ((b[2] & 255) == 13 && (b[3] & 255) == 184)));
-        }
-        if (b.length != 4) return false;
-        int a = b[0] & 255, c = b[1] & 255;
-        return a > 0 && a < 224 && a != 10 && a != 127
-            && !(a == 169 && c == 254 || a == 172 && c >= 16 && c <= 31
-                || a == 192 && (c == 0 || c == 168) || a == 100 && c >= 64 && c <= 127
-                || a == 198 && (c == 18 || c == 19));
+    static void discardIdleConnections() {
+        OkHttpClient client = sharedNetwork;
+        if (client != null) client.connectionPool().evictAll();
     }
 
-    /** Shared HTTPS client with no proxy, public-address DNS, and guarded redirects. */
-    public static OkHttpClient secureClient() {
+    /** Probes and playback must use the same DNS and redirect checks. */
+    public static OkHttpClient secureClient(Context context) {
         OkHttpClient client = sharedNetwork;
         if (client != null) return client;
         synchronized (MobilePlayer.class) {
             if (sharedNetwork != null) return sharedNetwork;
-            Dns guardedDns = host -> {
-                List<InetAddress> found = Dns.SYSTEM.lookup(host);
-                if (found.isEmpty()) throw new UnknownHostException("No public address");
-                for (InetAddress address : found)
-                    if (!publicIp(address)) throw new UnknownHostException("Non-public destination");
-                return found;
-            };
             sharedNetwork = new OkHttpClient.Builder()
                 .proxy(Proxy.NO_PROXY)
-                .dns(guardedDns)
+                .dns(new MobileDns(context))
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(25, TimeUnit.SECONDS)
                 .followRedirects(false)
@@ -345,7 +321,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
             } else if (input.local) {
                 source = new FileDataSource.Factory();
             } else {
-                source = new OkHttpDataSource.Factory(secureClient()).setUserAgent("Togata/3.0");
+                source = new OkHttpDataSource.Factory(secureClient(context)).setUserAgent("Togata/3.0");
             }
             MediaItem.Builder item = new MediaItem.Builder().setUri(input.uri);
             if (input.hls) item.setMimeType(MimeTypes.APPLICATION_M3U8);

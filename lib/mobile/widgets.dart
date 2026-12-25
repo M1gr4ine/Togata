@@ -212,33 +212,36 @@ class _MobileCoverState extends State<MobileCover> {
   @override
   Widget build(BuildContext context) => RepaintBoundary(
     child: LayoutBuilder(
-      builder: (context, box) {
-        _configure(box.maxWidth, MediaQuery.devicePixelRatioOf(context));
-        final revision = generation, index = current;
-        return FutureBuilder<ImageProvider>(
-          key: ValueKey((revision, index)),
-          future: pending,
-          builder: (context, value) {
-            if (value.hasError) {
-              _advance(revision, index);
-              return _empty(context);
-            }
-            if (!value.hasData) return _empty(context);
-            return Image(
-              image: value.requireData,
-              fit: BoxFit.cover,
-              width: double.infinity,
-              height: double.infinity,
-              filterQuality: FilterQuality.low,
-              excludeFromSemantics: true,
-              errorBuilder: (_, _, _) {
+      builder: (context, box) => ListenableBuilder(
+        listenable: widget.library,
+        builder: (context, _) {
+          _configure(box.maxWidth, MediaQuery.devicePixelRatioOf(context));
+          final revision = generation, index = current;
+          return FutureBuilder<ImageProvider>(
+            key: ValueKey((revision, index)),
+            future: pending,
+            builder: (context, value) {
+              if (value.hasError) {
                 _advance(revision, index);
                 return _empty(context);
-              },
-            );
-          },
-        );
-      },
+              }
+              if (!value.hasData) return _empty(context);
+              return Image(
+                image: value.requireData,
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity,
+                filterQuality: FilterQuality.low,
+                excludeFromSemantics: true,
+                errorBuilder: (_, _, _) {
+                  _advance(revision, index);
+                  return _empty(context);
+                },
+              );
+            },
+          );
+        },
+      ),
     ),
   );
 }
@@ -324,9 +327,11 @@ class _MobileDetailState extends State<MobileDetail> {
     final updates = film.indexed
         ? library.catalog.resolve(film, enabled: active)
         : library.catalog.searchOnline(film.title, exact: film, enabled: active);
+    String? failure;
     _search = updates.listen(
       (update) {
         if (!mounted || current != revision) return;
+        if (update.issue != null) failure ??= '${update.name}：${update.issue}';
         final items = update.film?.sources ?? const <MovieSource>[];
         setState(() {
           for (final source in items) {
@@ -339,19 +344,13 @@ class _MobileDetailState extends State<MobileDetail> {
         });
       },
       onError: (Object _) {
-        if (mounted && current == revision)
-          setState(() {
-            looking = false;
-            sourceStatus = '查找失败，请稍后重试。';
-          });
+        failure ??= '查找失败，请稍后重试。';
       },
       onDone: () {
         if (mounted && current == revision)
           setState(() {
             looking = false;
-            if (sourceStatus != '查找失败，请稍后重试。') {
-              sourceStatus = found.isEmpty ? '没有找到可播放线路，请更换片源重试。' : '已找到 ${found.length} 条可播放线路';
-            }
+            if (found.isEmpty) sourceStatus = failure ?? '没有找到可播放线路，请更换片源重试。';
           });
       },
     );
@@ -380,8 +379,17 @@ class _MobileDetailState extends State<MobileDetail> {
           options = next.where((option) => cleanMagnet(option.magnet) != null).toList();
           btStatus = options.isEmpty ? '没有找到可播放的 BT 版本。' : '';
         });
-    } catch (_) {
-      if (mounted && current == btRevision) setState(() => btStatus = 'BT 版本查找失败，请稍后重试。');
+    } on Exception catch (error) {
+      if (mounted && current == btRevision) {
+        final reason = switch (error) {
+          TimeoutException() => '连接超时，请检查网络后重试。',
+          FileSystemException() => '无法读取本机 BT 目录。',
+          HttpException() => error.message,
+          SocketException() || TlsException() => '连不上目录站，请检查网络或 VPN 线路。',
+          _ => '请稍后重试。',
+        };
+        setState(() => btStatus = 'BT 版本查找失败：$reason');
+      }
     } finally {
       if (mounted && current == btRevision) setState(() => btLooking = false);
     }

@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+/** Activity-scoped media probes, subtitle selection and profile import. */
 final class MobileExtras {
     private static final int CAPTION = 4643;
     private static final Handler UI = new Handler(Looper.getMainLooper());
@@ -164,7 +165,7 @@ final class MobileExtras {
         final String url;
         final boolean hls;
         final MethodChannel.Result result;
-        final Runnable deadline = this::cancel;
+        final Runnable deadline = () -> complete(null, "视频核验超时，请检查网络或 VPN 线路。");
         ExoPlayer player;
         boolean done;
         Probe(Activity activity, ArrayDeque<Probe> queue, String url, boolean hls, MethodChannel.Result result) {
@@ -174,7 +175,7 @@ final class MobileExtras {
             if (done || player != null) return;
             if (activity.isFinishing() || activity.isDestroyed()) { cancel(); return; }
             try {
-                OkHttpDataSource.Factory source = new OkHttpDataSource.Factory(MobilePlayer.secureClient())
+                OkHttpDataSource.Factory source = new OkHttpDataSource.Factory(MobilePlayer.secureClient(activity))
                     .setUserAgent("Togata/3.0");
                 player = new ExoPlayer.Builder(activity.getApplicationContext())
                     .setMediaSourceFactory(new DefaultMediaSourceFactory(source)).build();
@@ -200,11 +201,18 @@ final class MobileExtras {
             Map<String,Object> info = new HashMap<>();
             info.put("width", video.width); info.put("height", video.height);
             info.put("duration", duration / 1000); info.put("codec", video.sampleMimeType);
-            complete(info);
+            complete(info, null);
         }
-        public void onPlayerError(PlaybackException error) { cancel(); }
-        void cancel() { complete(null); }
-        void complete(Map<String,Object> info) {
+        public void onPlayerError(PlaybackException error) {
+            if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
+                complete(null, "连不上视频服务器，请检查网络或 VPN 线路。");
+            } else {
+                cancel();
+            }
+        }
+        void cancel() { complete(null, "无法核验视频尺寸和时长。"); }
+        void complete(Map<String,Object> info, String problem) {
             if (done) return;
             done = true;
             UI.removeCallbacks(deadline);
@@ -213,7 +221,7 @@ final class MobileExtras {
                 player.removeListener(this);
                 player.release();
             }
-            if (info == null) result.error("probe", "无法核验视频尺寸和时长。", null);
+            if (problem != null) result.error("probe", problem, null);
             else result.success(info);
             UI.post(() -> {
                 int count = 0;

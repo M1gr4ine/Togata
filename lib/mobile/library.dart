@@ -31,7 +31,11 @@ class MobileLibrary extends ChangeNotifier {
     }
     final paths = Paths(p.dirname(root), p.normalize(profilePath));
     final profile = await Profile.open(paths);
-    final net = CatalogWeb(profile.networkRules, paths.cache);
+    final net = CatalogWeb(
+      profile.networkRules,
+      paths.cache,
+      vpnRoutes: (address) async => await channel.invokeMethod<bool>('vpnRoutes', address.rawAddress) == true,
+    );
     try {
       final catalog = await Catalog.open(
         paths.content,
@@ -103,11 +107,15 @@ class MobileLibrary extends ChangeNotifier {
     for (final host in net.groups['海报'] ?? const <String>[]) {
       rules.remove(host);
     }
+    resetNetwork();
+    await profile.save();
+  }
+
+  void resetNetwork() {
     net.cancelCovers();
     net.resetConnections();
     _coverRouteRevision++;
     notifyListeners();
-    await profile.save();
   }
 
   List<String> coverCandidates(Film film) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -12,7 +13,9 @@ import 'package:togata/profile.dart';
 import 'package:togata/ui/theme.dart';
 
 class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
-  _DetailLibrary(this.real);
+  _DetailLibrary(this.real, {CatalogWeb? net}) : net = net ?? real.net {
+    real.addListener(notifyListeners);
+  }
   final MobileLibrary real;
   String? openedTitle;
 
@@ -21,7 +24,7 @@ class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
   @override
   Paths get paths => real.paths;
   @override
-  CatalogWeb get net => real.net;
+  final CatalogWeb net;
   @override
   bool get coversEnabled => real.coversEnabled;
   @override
@@ -42,6 +45,12 @@ class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
   Future<bool> openVideo(Film film, MovieSource source) async {
     openedTitle = film.title;
     return true;
+  }
+
+  @override
+  void dispose() {
+    real.removeListener(notifyListeners);
+    super.dispose();
   }
 
   @override
@@ -177,6 +186,81 @@ void main() {
     expect(find.text('标称 4K'), findsOneWidget);
     expect(find.textContaining('4 分钟'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('已打开的 BT 海报跟随在线开关和线路，无需重新进入片库', (tester) async {
+    final title = BtTitle(
+      title: 'BT 海报',
+      originalTitle: 'Test',
+      year: 2022,
+      listings: [
+        BtListing(
+          title: 'BT 海报',
+          originalTitle: 'Test',
+          year: 2022,
+          imdb: 'tt1234567',
+          url: 'https://rutor.info/torrent/123/test',
+          quality: '2160p',
+          provider: 'Rutor',
+        ),
+      ],
+    );
+    final requests = <(Uri, bool)>[];
+    late Completer<void> requested;
+    final net = (await tester.runAsync(() async {
+      final bytes = await File(library.paths.asset('images/charge-poster.jpg')).readAsBytes();
+      return CatalogWeb(
+        library.profile.networkRules,
+        library.paths.cache,
+        transport: (uri, direct, _) async {
+          requests.add((uri, direct));
+          requested.complete();
+          if (requests.length == 1) throw const SocketException('offline');
+          return (status: 200, headers: {'cache-control': 'no-store'}, bytes: bytes);
+        },
+      );
+    }))!;
+    addTearDown(net.dispose);
+    final artworkLibrary = _DetailLibrary(library, net: net);
+    addTearDown(artworkLibrary.dispose);
+
+    Future<void> changeAndLoad(Future<void> Function() change) async {
+      await tester.runAsync(() async {
+        requested = Completer<void>();
+        await change();
+        await tester.pump();
+        await requested.future.timeout(const Duration(seconds: 3));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: Scaffold(
+          body: Center(child: SizedBox(width: 150, height: 210, child: MobileCover(artworkLibrary, title.film))),
+        ),
+      ),
+    );
+    expect(find.byType(Image), findsNothing);
+    expect(requests, isEmpty);
+
+    final url = Uri.parse('https://images.metahub.space/poster/medium/tt1234567/img');
+    await changeAndLoad(() => library.setCovers(true));
+    expect(requests, [(url, false)]);
+    expect(find.byType(Image), findsNothing);
+
+    await changeAndLoad(() async => library.resetNetwork());
+    expect(requests, [(url, false), (url, false)]);
+    expect((source(tester) as ResizeImage).imageProvider, isA<MemoryImage>());
+
+    await changeAndLoad(() => library.setCoverRoute(2));
+    expect(requests, [(url, false), (url, false), (url, true)]);
+
+    await tester.runAsync(() => library.setCovers(false));
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

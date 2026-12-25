@@ -90,6 +90,17 @@ void main() {
     expect(calls.length, 2);
   });
 
+  test('保留播放器核验失败的网络提示', () async {
+    const message = '连不上视频服务器，请检查网络或 VPN 线路。';
+    messenger.setMockMethodCallHandler(mobileMedia, (call) async {
+      throw PlatformException(code: 'probe', message: message);
+    });
+    await expectLater(
+      probeMobileSource(MovieSource(url: 'https://example.org/origin.m3u8'), 0),
+      throwsA(isA<FormatException>().having((error) => error.message, 'message', message)),
+    );
+  });
+
   test('重开资料保留已选片源、想看和真实进度，结束后下次从头播放', () async {
     final selected = {archiveProviderId, library.catalog.rules.first.id};
     await library.setSources(selected);

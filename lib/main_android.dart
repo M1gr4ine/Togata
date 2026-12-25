@@ -24,7 +24,16 @@ class _StartState extends State<_Start> {
     if (paths == null || paths['content'] is! String || paths['profile'] is! String) {
       throw const FormatException('无法取得手机片库和资料目录。');
     }
-    return MobileLibrary.open(paths['content'] as String, paths['profile'] as String, channel: channel);
+    final library = await MobileLibrary.open(
+      paths['content'] as String,
+      paths['profile'] as String,
+      channel: channel,
+    );
+    channel.setMethodCallHandler((call) async {
+      if (call.method != 'networkAvailable') throw MissingPluginException();
+      library.resetNetwork();
+    });
+    return library;
   }
 
   @override

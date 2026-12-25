@@ -15,7 +15,8 @@ Future<MovieSource> probeMobileSource(MovieSource source, int target) async {
     map = await mobileMedia
         .invokeMapMethod<String, dynamic>('probe', {'url': source.url, 'hls': source.hls})
         .timeout(const Duration(seconds: 48));
-  } on PlatformException {
+  } on PlatformException catch (error) {
+    if (error.code == 'probe') throw FormatException(error.message!);
     throw const FormatException('线路暂时无法核验。');
   }
   final width = map?['width'] as int? ?? 0;

@@ -369,7 +369,7 @@ class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderState
             onSelectionChanged: (selection) => _action(() => library.setCoverRoute(selection.single)),
           ),
           const SizedBox(height: 8),
-          Text('自动择优和直连可能让海报站点看到你的直连出口 IP。', style: TextStyle(color: context.muted, fontSize: 12)),
+          Text('开 VPN 时建议选「默认」。自动择优和直连可能让海报站点看到你的直连出口 IP。', style: TextStyle(color: context.muted, fontSize: 12)),
         ],
         const Divider(height: 32),
         Row(

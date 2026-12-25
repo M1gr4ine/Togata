@@ -44,12 +44,14 @@ with TemporaryDirectory(prefix='bt-fixture-', dir=Path(__file__).parent) as temp
     cp = os.pathsep.join(map(str, [folder, jar, android, *framework_jars, *app_jars]))
     subprocess.run(['javac', '-encoding', 'UTF-8', '--release', '8', '-proc:none', '-cp', cp, '-d', str(folder),
                     str(sources / 'BtStream.java'), str(sources / 'BtDataSource.java'), str(test),
-                    str(data_test)], check=True)
+                    str(data_test), str(sources / 'MobileDns.java'), str(test.with_name('MobileDnsChecks.java'))],
+                   check=True)
     subprocess.run(['java', '-Dfile.encoding=UTF-8', '-Dlibtorrent4j.jni.path=' + str(library),
                     '-cp', cp, 'app.togata.next.BtNativeChecks', str(folder)],
                    cwd=folder, check=True, timeout=140)
     subprocess.run(['java', '-Dfile.encoding=UTF-8', '-Dlibtorrent4j.jni.path=' + str(library),
                     '-Drobolectric.offline=true', '-Drobolectric.dependency.dir=' + str(framework / 'sdk'),
                     '-Djava.awt.headless=true', '-Dbt.fixture=' + str(folder), '-cp', cp,
-                    'org.junit.runner.JUnitCore', 'app.togata.next.BtDataSourceChecks'],
+                    'org.junit.runner.JUnitCore', 'app.togata.next.BtDataSourceChecks',
+                    'app.togata.next.MobileDnsChecks'],
                    cwd=folder, check=True, timeout=140)
