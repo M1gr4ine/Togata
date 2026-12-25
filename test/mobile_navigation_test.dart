@@ -42,12 +42,38 @@ void main() {
   final field = find.byType(TextField);
   final movies = find.byType(MobilePoster);
 
+  testWidgets('普通片库默认覆盖精选，勾选后加入片源目录，取消后不再展示该目录', (tester) async {
+    await launch(tester);
+    await tap(tester, find.text('片库'));
+    final base = library.browse();
+    expect(base.length, greaterThan(library.browse(scope: '典藏').length));
+    expect(find.text('${base.length} 部电影'), findsOneWidget);
+    expect(library.browse(query: 'Interstellar 2014').single.title, '星际穿越');
+    final selected = library.catalog.recommended;
+    await tester.runAsync(() async {
+      await library.catalog.prepareDirectory(selected);
+      await library.setSources(selected);
+    });
+    await tester.pumpAndSettle();
+    final all = library.browse();
+    expect(all.length, greaterThan(base.length));
+    expect(all.map((film) => film.identity).toSet(), hasLength(all.length));
+    expect(find.text('${all.length} 部电影'), findsOneWidget);
+    await tap(tester, find.text('全部'));
+    await tap(tester, find.text('片源目录'));
+    final directory = library.catalog.directoryCards(enabled: selected);
+    expect(find.text('${directory.length} 部电影'), findsOneWidget);
+    await tester.runAsync(() => library.setSources({}));
+    await tester.pumpAndSettle();
+    expect(find.text('没有找到符合条件的电影'), findsOneWidget);
+  });
+
   testWidgets('竖滑与横滑各自生效，来回切库及离开片库保留两份独立位置和筛选', (tester) async {
     await launch(tester);
     await tap(tester, find.text('片库'));
     await tap(tester, find.text('类型'));
     await tap(tester, find.text('喜剧'));
-    final comedy = library.browse(scope: '典藏', genre: '喜剧');
+    final comedy = library.browse(scope: '全部', genre: '喜剧');
     expect(find.text('${comedy.length} 部电影'), findsOneWidget);
     await tap(tester, find.byTooltip('下一页'));
     final page = '2 / ${(comedy.length / 36).ceil()}';
@@ -148,7 +174,7 @@ void main() {
     expect(list(false), findsOneWidget);
     await tap(tester, find.text('排序'));
     await tap(tester, find.text('较新上映'));
-    final first = library.browse(scope: '典藏', sort: CatalogSort.newest).first;
+    final first = library.browse(scope: '全部', sort: CatalogSort.newest).first;
     expect(tester.widget<MobilePoster>(movies.first).film.id, first.id);
     await tap(tester, find.byTooltip('下一页'));
     await tester.drag(list(false), const Offset(0, -290));

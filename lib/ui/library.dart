@@ -6,9 +6,10 @@ const _regions = options.regions;
 const _years = options.years;
 const _tiers = options.tiers;
 const _order = options.order;
+const _defaultChannel = '全部';
 
 class _Filters {
-  String scope = '全部',
+  String scope = _defaultChannel,
       genre = _genres.first,
       area = _regions.first,
       period = _years.first,
@@ -53,20 +54,15 @@ extension _Library on StudioState {
       .enabledRules(desk.enabled, custom: prefs.custom)
       .any((rule) => !rule.isStation && !rule.directoryOnly);
   bool get _hasDirectory => desk.catalog.directoryCards(enabled: desk.enabled).isNotEmpty;
-  String get _defaultChannel => prefs.locked
-      ? '典藏'
-      : _hasLive
-      ? '精选'
-      : _hasDirectory
-      ? '片源目录'
-      : '典藏';
 
   List<String> get _channels => [
+    _defaultChannel,
     if (_hasLive || _hasDirectory) '精选',
     if (_hasLive && !prefs.locked) '在线',
     if (_hasDirectory) '片源目录',
     '外网',
     '典藏',
+    '随附片库',
     if (desk.verified.isNotEmpty || prefs.locked && prefs.remember && desk.enabled.isNotEmpty) '已核实',
     '本机',
   ];
@@ -74,12 +70,7 @@ extension _Library on StudioState {
   List<Film> _ordinary(_Filters f) {
     final active = desk.enabled;
     final scope = f.scope;
-    final additions = switch (scope) {
-      '在线' => online,
-      '本机' => prefs.imports,
-      '精选' => desk.checked?.activeFilms(withRoutes: true) ?? const <Film>[],
-      _ => desk.verified,
-    };
+    final shared = scope == _defaultChannel || scope == '随附片库';
     final filter = CatalogFilter(
       scope: scope == '本机' ? '个人' : scope,
       genre: f.genre,
@@ -90,8 +81,15 @@ extension _Library on StudioState {
       externalHost: f.host,
       externalKind: f.kind,
       subtitle: f.subtitle,
-      tier: scope == '典藏' ? prefs.filterTier : 0,
+      tier: shared || scope == '典藏' ? prefs.filterTier : 0,
     );
+    if (shared) return desk.catalog.browse(filter: filter, enabled: active);
+    final additions = switch (scope) {
+      '在线' => online,
+      '本机' => prefs.imports,
+      '精选' => desk.checked?.activeFilms(withRoutes: true) ?? const <Film>[],
+      _ => desk.verified,
+    };
     final pool = desk.catalog.browse(
       filter: filter,
       additions: additions,

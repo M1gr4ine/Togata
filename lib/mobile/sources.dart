@@ -19,7 +19,7 @@ class _SourceChoices extends StatefulWidget {
 }
 
 class _SourceChoicesState extends State<_SourceChoices> {
-  late final List<SourceRule> rules = widget.library.catalog.rules.where((rule) => !rule.isStation).toList();
+  late final List<SourceRule> rules = widget.library.catalog.rules;
   late Set<String> selected = {
     ...widget.library.enabled,
     if (widget.library.profile.online &&
@@ -83,7 +83,7 @@ class _SourceChoicesState extends State<_SourceChoices> {
                 CheckboxListTile(
                   value: selected.contains(rule.id),
                   title: Text(rule.name),
-                  subtitle: Text(Uri.tryParse(rule.url)?.host ?? ''),
+                  subtitle: Text(rule.isStation ? '外网片库 · ${Uri.parse(rule.url).host}' : Uri.parse(rule.url).host),
                   onChanged: saving
                       ? null
                       : (checked) => setState(() {

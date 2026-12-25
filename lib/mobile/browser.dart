@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
     show RenderSliverGrid, SliverConstraints, SliverGeometry, SliverGridRegularTileLayout;
@@ -10,6 +11,7 @@ import '../catalog/browse_options.dart' as options;
 import '../catalog/catalog.dart';
 import '../ui/theme.dart';
 import 'library.dart';
+import 'sources.dart';
 import 'widgets.dart';
 
 typedef OpenMovie = void Function(Film movie, {BtTitle? torrent});
@@ -127,7 +129,7 @@ class _LibraryPage extends StatefulWidget {
   State<_LibraryPage> createState() => _LibraryPageState();
 }
 
-const _regular = ['典藏', '精选', '随附片库', '外网'];
+const _regular = ['全部', '精选', '片源目录', '典藏', '随附片库', '外网'];
 const _minutes = ['不限时长', '60 分钟内', '90 分钟内', '120 分钟内', '150 分钟内'];
 
 class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClientMixin {
@@ -139,6 +141,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   String query = '';
   int page = 1;
   List<Film> films = const [];
+  Set<String> sources = const {};
   List<BtTitle> titles = const [];
   BtCatalog? btCatalog;
   bool failed = false;
@@ -165,16 +168,38 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
       _loadBt();
     } else {
       _refresh();
+      widget.library.addListener(_syncDirectory);
+      _syncDirectory();
     }
   }
 
   @override
   void dispose() {
+    if (!bt) widget.library.removeListener(_syncDirectory);
     debounce?.cancel();
     input.dispose();
     focus.dispose();
     scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _syncDirectory() async {
+    final selected = widget.library.enabled;
+    if (setEquals(sources, selected)) return;
+    sources = selected;
+    if (selected.isNotEmpty) {
+      try {
+        await widget.library.catalog.prepareDirectory(selected);
+      } on Exception {
+        if (!mounted || selected != sources) return;
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机片源目录加载失败。')));
+      }
+    }
+    if (!mounted || selected != sources) return;
+    setState(() {
+      _refresh();
+      page = page.clamp(1, math.max(1, pages));
+    });
   }
 
   Future<void> _loadBt() async {
@@ -353,6 +378,12 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             },
             child: const Text('重置'),
           ),
+        if (!bt)
+          IconButton(
+            tooltip: '选择片源',
+            onPressed: () => chooseMobileSources(context, widget.library),
+            icon: const Icon(Icons.dns_outlined, size: 20),
+          ),
       ],
     ),
   );
@@ -453,13 +484,13 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     return Column(
       children: [
         Text('没有找到符合条件的电影', style: TextStyle(color: context.muted)),
-        if (!bt && query.isNotEmpty && filters['范围'] != '精选')
+        if (!bt && query.isNotEmpty && filters.containsKey('范围'))
           TextButton(
             onPressed: () {
-              filters['范围'] = '精选';
+              filters.remove('范围');
               _update();
             },
-            child: const Text('在精选中搜索'),
+            child: const Text('在全部片目中搜索'),
           ),
         if (filters.isNotEmpty || query.isNotEmpty)
           TextButton(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -6,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:togata/catalog/catalog.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
+import 'package:togata/mobile/library.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/ui/artwork.dart';
 import 'package:togata/ui/studio.dart';
@@ -27,6 +30,24 @@ class _StudioProfile extends Profile {
   @override
   Future<void> save() async {
     savedThemes.add(light);
+  }
+}
+
+class _DelayedDirectoryDesk extends FilmDesk {
+  _DelayedDirectoryDesk(super.paths, super.profile);
+
+  final _directoryReady = Completer<void>();
+  final _btReady = Completer<BtCatalog>();
+
+  @override
+  Future<void> indexSites() => _directoryReady.future;
+
+  @override
+  Future<BtCatalog> torrents() => _btReady.future;
+
+  Future<void> loadDirectory() async {
+    await super.indexSites();
+    _directoryReady.complete();
   }
 }
 
@@ -220,6 +241,85 @@ Future<void> _hoverPoster(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('普通片库在目录加载完成后直接刷新，与手机端按同样的片源和筛选计数', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1318, 826);
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-counts-');
+    final data = Paths(p.normalize(p.absolute('.')), p.join(folder.path, 'desktop'), offlineCovers: true);
+    final profile = _StudioProfile(data)..warmup = false;
+    final desk = _DelayedDirectoryDesk(data, profile);
+    final key = GlobalKey<StudioState>();
+    final theme = ValueNotifier(false);
+    late MobileLibrary mobile;
+    await tester.runAsync(() async {
+      await desk.load();
+      mobile = await MobileLibrary.open(data.content, p.join(folder.path, 'android'));
+    });
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder.hitTestable().first);
+      await tester.pumpAndSettle();
+    }
+
+    void expectMatches(List<Film> expected) {
+      expect(
+        key.currentState!.movies.map((film) => film.identity),
+        orderedEquals(expected.map((film) => film.identity)),
+      );
+      expect(find.text('${expected.length} 部电影'), findsOneWidget);
+    }
+
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tap(find.text('只用随附片库'));
+      await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
+      expectMatches(mobile.browse(scope: '随附片库'));
+      await tap(find.byTooltip('范围'));
+      await tap(find.text('全部'));
+      expect(key.currentState!.normal.scope, '全部');
+      expectMatches(mobile.browse());
+      final before = key.currentState!.movies.length;
+      await tester.runAsync(() async {
+        profile.selectedSites = desk.catalog.recommended;
+        profile.online = true;
+        await mobile.catalog.prepareDirectory(profile.selectedSites);
+        await mobile.setSources(profile.selectedSites!);
+        await desk.loadDirectory();
+      });
+      await tester.pumpAndSettle();
+      final all = mobile.browse();
+      expect(all.length, greaterThan(before));
+      expectMatches(all);
+
+      await tap(find.byTooltip('类型'));
+      await tap(find.text('喜剧'));
+      final comedy = mobile.browse(genre: '喜剧');
+      expect(comedy.length, lessThan(all.length));
+      expectMatches(comedy);
+
+      await tap(find.byTooltip('画质'));
+      await tap(find.text('1080p'));
+      expect(profile.filterTier, 1080);
+      final hdComedy = mobile.browse(genre: '喜剧', tier: 1080);
+      expect(hdComedy.length, inExclusiveRange(0, comedy.length));
+      expectMatches(hdComedy);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(() async {
+        await mobile.shutdown();
+        await desk.shutdown();
+      });
+      folder.deleteSync(recursive: true);
+    }
+  });
+
   testWidgets('侧栏与片库动效可中断，搜索、位置和返回在最小窗口可用', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);
@@ -312,10 +412,10 @@ void main() {
       await step();
       expect(studio.focus[studio.heroIndex].id, isNot(first.id));
       await _switchTabs(tester);
-      expect(studio.normal.scope, '典藏');
+      expect(studio.normal.scope, '全部');
       await _hoverPoster(tester);
       final offlineCount = studio.movies.length;
-      expect(offlineCount, greaterThan(200));
+      expect(offlineCount, greaterThan(desk.catalog.featured.length));
       await _checkPages(tester, studio);
       final field = find.byType(TextField);
       profile.online = true;

@@ -16,8 +16,8 @@ import '../update.dart';
 import 'api.dart';
 import 'theme.dart';
 
-Future<void> showSites(BuildContext context, FilmDesk desk, {List<SourceRule> additions = const []}) =>
-    sideSheet<void>(context, (context) => _Sites(desk, additions));
+Future<bool?> showSites(BuildContext context, FilmDesk desk, {List<SourceRule> additions = const []}) =>
+    sideSheet<bool>(context, (context) => _Sites(desk, additions));
 
 class _Sites extends StatefulWidget {
   const _Sites(this.desk, this.additions);
@@ -56,7 +56,7 @@ class _SitesState extends State<_Sites> {
         ...prefs.custom,
         ...widget.additions.where((rule) => selected.contains(rule.id)),
       ]);
-      if (mounted) Navigator.pop(context);
+      if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted)
         setState(() {

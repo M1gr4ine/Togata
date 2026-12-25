@@ -182,7 +182,7 @@ class MobileLibrary extends ChangeNotifier {
             })
             .whenComplete(() => _loadingBt = null);
   List<Film> browse({
-    String scope = '精选',
+    String scope = '全部',
     String query = '',
     String genre = '',
     String region = '',

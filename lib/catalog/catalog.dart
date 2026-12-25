@@ -437,6 +437,7 @@ final class Catalog {
         )
         .map((entry) => entry.$1);
     final Iterable<Film> base = switch (filter.scope) {
+      '全部' => [..._filmPostings.candidates(key), ...stations, ..._directoryPostings(enabled).candidates(key)],
       '随附' || '随附片库' => _bundled,
       '精选' => _featuredPostings.candidates(key).followedBy(additions),
       '片源目录' => _directoryPostings(enabled).candidates(key),

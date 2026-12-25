@@ -100,7 +100,6 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     if (widget.direct case final movie?) {
       watching = Ticket(movie);
     } else {
-      normal.scope = _defaultChannel;
       _refresh();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -139,7 +138,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     try {
       await Future.wait([
         desk.indexSites().then((_) {
-          if (watching == null && (mode == PageMode.home || searching || normal.scope == '片源目录'))
+          if (watching == null && (mode == PageMode.home || searching || mode == PageMode.library))
             change(_refresh);
         }),
         desk.torrents(),
@@ -395,7 +394,6 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   Future<void> _leave() async {
     if (!desk.loaded) {
       await desk.load();
-      normal.scope = _defaultChannel;
     }
     await playerKey.currentState?.finish();
     if (!mounted || quitting) return;

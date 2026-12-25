@@ -177,8 +177,14 @@ extension StudioActions on StudioState {
 
   Future<void> _sites({List<SourceRule> additions = const []}) async {
     final epoch = desk.index.epoch;
-    await showSites(context, desk, additions: additions);
-    if (!mounted) return;
+    final saved = await showSites(context, desk, additions: additions);
+    if (!mounted || saved != true) return;
+    if (desk.enabled.isEmpty) {
+      normal.scope = '随附片库';
+      normal.page = 1;
+    } else if (normal.scope == '随附片库' && desk.index.epoch != epoch) {
+      normal.scope = _defaultChannel;
+    }
     _refreshSources(epoch);
   }
 
@@ -186,7 +192,6 @@ extension StudioActions on StudioState {
     final changed = desk.index.epoch != epoch;
     if (changed) {
       _cancelBrowsing();
-      if (mode == PageMode.home) normal.scope = _defaultChannel;
       normal.page = 1;
       online = [];
       notice = problem = '';
