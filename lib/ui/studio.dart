@@ -36,6 +36,7 @@ class Studio extends StatefulWidget {
     this.initial = const [],
     this.direct,
     this.previousName,
+    this.homeSeed,
     super.key,
   });
   final FilmDesk desk;
@@ -44,6 +45,7 @@ class Studio extends StatefulWidget {
   final List<String> initial;
   final Film? direct;
   final String? previousName;
+  final int? homeSeed;
   @override
   State<Studio> createState() => StudioState();
 }
@@ -58,6 +60,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   late final _TabMotion _railMotion, _libraryMotion;
   late final AnimationController _heroClock, _pageClock;
   int _heroDirection = 0, _pageDirection = 0;
+  late final _homeSeed = widget.homeSeed ?? math.Random().nextInt(1 << 32);
   final _frontScroll = ScrollController();
   final _listScroll = ScrollController();
   ScrollController get scroll => mode == PageMode.home ? _frontScroll : _listScroll;

@@ -16,9 +16,7 @@ extension _FrontPage on StudioState {
     final catalog = desk.catalog;
     final directory = catalog.directoryCards(enabled: desk.enabled);
     final ids = _hasLive ? null : directory.map((m) => m.identity).toSet();
-    final featured = ids == null
-        ? catalog.featured
-        : catalog.featured.where((f) => ids.contains(f.identity)).toList();
+    final featured = catalog.featured.where((f) => f.browseable && (ids == null || ids.contains(f.identity)));
     final public = catalog.publicFilms(desk.enabled).toList();
     final classics = public.where((f) => f.origin == 'Classics');
     final foreign = catalog.browse(
@@ -34,20 +32,20 @@ extension _FrontPage on StudioState {
     final eligible = prefs.locked ? _ordinary(_Filters()..scope = '典藏') : const <Film>[];
     final imports = prefs.imports.where(_matchesGrade);
     final suggestions = <Film>[];
+    final random = math.Random(_homeSeed);
     if (prefs.locked) {
-      suggestions.addAll([...eligible, ...imports]);
+      suggestions.addAll(eligible.followedBy(imports));
+      suggestions.shuffle(random);
       int score(Film f) =>
           (f.backdrop.isNotEmpty ? 4 : 0) + (f.hasAudio ? 2 : 0) + (f.subtitles.isNotEmpty ? 1 : 0);
       suggestions.sort((a, b) => score(b).compareTo(score(a)));
     } else {
-      if (live) {
-        for (final title in ['流浪地球2', '星际穿越', '花样年华', '千与千寻']) {
-          suggestions.addAll(featured.where((f) => f.title == title && f.backdrop.isNotEmpty));
-        }
-      }
-      suggestions.addAll(foreign);
-      suggestions.addAll(public.where((f) => f.hasAudio && f.subtitles.isNotEmpty));
-      suggestions.addAll(public);
+      void suggest(Iterable<Film> films) => suggestions.addAll(films.toList()..shuffle(random));
+      suggest(featured.where((f) => f.backdrop.isNotEmpty));
+      suggest(public.where((f) => f.backdrop.isNotEmpty));
+      suggest(foreign);
+      suggest(public.where((f) => f.hasAudio && f.subtitles.isNotEmpty));
+      suggest(public);
     }
     final seen = <String>{};
     focus = suggestions
@@ -58,8 +56,20 @@ extension _FrontPage on StudioState {
         .toList();
     heroIndex = math.max(0, focus.indexWhere((f) => f.id == oldId));
     shelves = [];
-    void shelf(String name, Iterable<Film> pool, bool wide, VoidCallback action) {
-      final films = pool.where(_matchesGrade).take(wide ? 6 : 10).toList();
+    void shelf(
+      String name,
+      Iterable<Film> pool,
+      bool wide,
+      VoidCallback action, {
+      bool personal = false,
+      bool Function(Film)? prefer,
+    }) {
+      // 片源目录异步加载，独立洗牌才不会让后面的片架跟着换片。
+      final candidates = personal ? pool : (pool.toList()..shuffle(math.Random(_homeSeed ^ name.hashCode)));
+      final ordered = prefer == null
+          ? candidates
+          : candidates.where(prefer).followedBy(candidates.where((f) => !prefer(f)));
+      final films = ordered.where(_matchesGrade).take(wide ? 6 : 10).toList();
       if (films.isNotEmpty) shelves.add(_Shelf(name, films, wide, action));
     }
 
@@ -68,10 +78,12 @@ extension _FrontPage on StudioState {
       prefs.history.where((v) => v.resume > 0 && v.film.browseable).map((v) => v.film),
       true,
       () => _move(PageMode.history),
+      personal: true,
     );
     if (!prefs.locked) {
       if (live) {
-        final primary = featured.where((f) => f.id != focus[heroIndex].id);
+        final heroIds = focus.map((f) => f.identity).toSet();
+        final primary = featured.where((f) => !heroIds.contains(f.identity));
         shelf('本期片单', primary, false, () => _channel('精选'));
         shelf(
           '新片放映',
@@ -81,12 +93,12 @@ extension _FrontPage on StudioState {
         );
         shelf(
           '华语佳作',
-          primary.skip(8).where((f) => regionMatches(f.region, '华语')),
+          primary.where((f) => regionMatches(f.region, '华语')),
           false,
           () => _channel('精选', area: '华语'),
         );
       }
-      shelf('片源目录', directory, false, () => _channel('片源目录'));
+      shelf('片源目录', directory, false, () => _channel('片源目录'), prefer: (f) => f.poster.isNotEmpty);
     } else {
       shelf('已核实的在线影片', eligible.where((f) => f.origin == 'Community'), false, () => _channel('已核实'));
     }
@@ -111,13 +123,13 @@ extension _FrontPage on StudioState {
         true,
         () => _channel('典藏', category: '中篇'),
       );
-      shelf('本机与片单', imports, true, () => _channel('本机'));
+      shelf('本机与片单', imports, true, () => _channel('本机'), personal: true);
       return;
     }
     if (live) {
       shelf(
         '动画长片',
-        featured.skip(10).where((f) => f.genres.contains('动画')),
+        featured.where((f) => f.genres.contains('动画')),
         false,
         () => _channel('精选', genre: '动画'),
       );
@@ -130,12 +142,12 @@ extension _FrontPage on StudioState {
     );
     for (final grade in [2160, 1440]) {
       final matches = classics.where((f) => f.sources.any((s) => s.tier == grade));
-      bool voiced(Film film) => film.hasAudio && film.subtitles.isNotEmpty;
       shelf(
         grade == 2160 ? '4K 经典电影' : '2K 影厅',
-        matches.where(voiced).followedBy(matches.where((f) => !voiced(f))),
+        matches,
         true,
         () => _byGrade(grade),
+        prefer: (f) => f.hasAudio && f.subtitles.isNotEmpty,
       );
     }
     shelf(

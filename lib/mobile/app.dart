@@ -39,20 +39,16 @@ class _MobileHome extends StatefulWidget {
   State<_MobileHome> createState() => _MobileHomeState();
 }
 
-class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderStateMixin {
+class _MobileHomeState extends State<_MobileHome> {
   MobileLibrary get library => widget.library;
+  final pages = PageController();
   final discovery = ScrollController();
+  final refresh = GlobalKey<RefreshIndicatorState>();
   final saved = ScrollController();
   final settingsScroll = ScrollController();
   final browser = GlobalKey<MobileBrowserState>();
-  late final entrance = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 190),
-    value: 1,
-  );
   int tab = 0;
   int returnTab = 0;
-  final visited = {0};
   static const destinations = [
     ('发现', Icons.explore_outlined, Icons.explore),
     ('片库', Icons.video_library_outlined, Icons.video_library),
@@ -65,15 +61,17 @@ class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderState
     discovery.dispose();
     saved.dispose();
     settingsScroll.dispose();
-    entrance.dispose();
+    pages.dispose();
     super.dispose();
   }
 
-  void _select(int next, {bool search = false}) {
+  Future<void> _select(int next, {bool search = false}) async {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (next == tab) {
+    if (pages.page == next) {
       if (tab == 1) {
         browser.currentState?.toTop(focus: search);
+      } else if (tab == 0 && discovery.offset == 0) {
+        refresh.currentState?.show();
       } else {
         scrollToStart(switch (tab) {
           0 => discovery,
@@ -83,20 +81,29 @@ class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderState
       }
       return;
     }
-    returnTab = search ? tab : 0;
-    setState(() {
-      visited.add(next);
-      tab = next;
-    });
-    if (!MediaQuery.disableAnimationsOf(context)) {
-      entrance.forward(from: 0);
+    final previous = tab;
+    if ((pages.page! - next).abs() <= 1 && !MediaQuery.disableAnimationsOf(context)) {
+      await pages.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOutCubic,
+      );
     } else {
-      entrance.value = 1;
+      pages.jumpToPage(next);
     }
-    if (search)
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && tab == 1) browser.currentState?.toTop(focus: true);
-      });
+    if (search && mounted) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted && tab == 1) {
+        returnTab = previous;
+        browser.currentState?.toTop(focus: true);
+      }
+    }
+  }
+
+  void _pageChanged(int next) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    returnTab = 0;
+    setState(() => tab = next);
   }
 
   void _detail(Film film, {BtTitle? torrent}) {
@@ -151,6 +158,11 @@ class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderState
           Expanded(
             child: Semantics(
               selected: tab == i,
+              onTapHint: tab != i
+                  ? null
+                  : i == 0
+                  ? '回到顶部，在顶部时换一批推荐'
+                  : '回到顶部',
               button: true,
               child: InkWell(
                 onTap: () => _select(i),
@@ -161,7 +173,9 @@ class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderState
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : const Duration(milliseconds: 180),
                           curve: Curves.easeOut,
                           width: 46,
                           height: 29,
@@ -201,10 +215,16 @@ class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderState
       onFilm: _detail,
       onLibrary: () => _select(1),
       controller: discovery,
+      masthead: _masthead(),
+      refreshKey: refresh,
     ),
     1 => MobileBrowser(key: browser, library: library, onFilm: _detail),
-    2 => _saved(),
-    _ => _settings(),
+    _ => Column(
+      children: [
+        _masthead(),
+        Expanded(child: index == 2 ? _saved() : _settings()),
+      ],
+    ),
   };
 
   @override
@@ -212,7 +232,6 @@ class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderState
     final size = MediaQuery.sizeOf(context);
     final rail = size.width >= 720 || size.width >= 560 && size.width > size.height;
     final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final appear = entrance.drive(CurveTween(curve: Curves.easeOutCubic));
     return PopScope(
       canPop: tab == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -238,27 +257,24 @@ class _MobileHomeState extends State<_MobileHome> with SingleTickerProviderState
                   key: const ValueKey('mobile-content'),
                   child: Column(
                     children: [
-                      if (tab != 1) _masthead(),
                       Expanded(
-                        key: const ValueKey('mobile-tabs'),
-                        child: FadeTransition(
-                          opacity: appear.drive(Tween(begin: .55, end: 1.0)),
-                          child: SlideTransition(
-                            position: appear.drive(Tween(begin: const Offset(0, .012), end: Offset.zero)),
-                            child: IndexedStack(
-                              index: tab,
-                              sizing: StackFit.expand,
-                              children: [
-                                for (var i = 0; i < destinations.length; i++)
-                                  TickerMode(
-                                    enabled: i == tab,
-                                    child: ExcludeFocus(
-                                      excluding: i != tab,
-                                      child: visited.contains(i) ? _body(i) : const SizedBox.shrink(),
-                                    ),
-                                  ),
-                              ],
+                        child: PageView.custom(
+                          controller: pages,
+                          onPageChanged: _pageChanged,
+                          childrenDelegate: SliverChildBuilderDelegate(
+                            (context, i) => KeepAlive(
+                              keepAlive: true,
+                              child: RepaintBoundary(
+                                child: TickerMode(
+                                  enabled: i == tab,
+                                  child: ExcludeFocus(excluding: i != tab, child: _body(i)),
+                                ),
+                              ),
                             ),
+                            childCount: destinations.length,
+                            addAutomaticKeepAlives: false,
+                            addRepaintBoundaries: false,
+                            addSemanticIndexes: false,
                           ),
                         ),
                       ),

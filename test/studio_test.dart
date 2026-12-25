@@ -241,6 +241,84 @@ Future<void> _hoverPoster(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('首页按启动批次随机推荐，切换横幅、收藏和返回不换片，继续观看按历史排序', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1318, 826);
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-home-');
+    final data = Paths(p.normalize(p.absolute('.')), folder.path, offlineCovers: true);
+    final profile = _StudioProfile(data)..warmup = false;
+    final desk = _DelayedDirectoryDesk(data, profile);
+    final theme = ValueNotifier(false);
+    Future<StudioState> start(int seed) async {
+      final key = GlobalKey<StudioState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme, homeSeed: seed),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return key.currentState!;
+    }
+
+    Future<void> tap(String hint) async {
+      await tester.tap(find.byTooltip(hint).hitTestable().first);
+      await tester.pumpAndSettle();
+    }
+
+    List<String> ids(Iterable<Film> films) => films.map((f) => f.identity).toList();
+    Map<String, List<String>> shelves(StudioState studio) => {
+      for (final shelf in studio.shelves) shelf.name: ids(shelf.films),
+    };
+
+    try {
+      await tester.runAsync(desk.load);
+      profile.selectedSites = desk.catalog.recommended;
+      for (final film in desk.catalog.featured.take(8)) {
+        profile.record(film, 35, 5400);
+      }
+      final studio = await start(1);
+      final heroes = ids(studio.focus);
+      final rows = shelves(studio);
+      expect(heroes.toSet(), hasLength(5));
+      expect(studio.focus.every((f) => f.backdrop.isNotEmpty && f.browseable), isTrue);
+      expect(rows['继续观看'], ids(profile.history.take(6).map((v) => v.film)));
+      expect(rows['本期片单']!.toSet().intersection(heroes.toSet()), isEmpty);
+      await tap('下一部 · →');
+      await tap('加入想看');
+      expect(profile.watchlist.single.identity, heroes[1]);
+      await tap('想看');
+      await tap('发现');
+      expect(studio.heroIndex, 1);
+      expect(ids(studio.focus), heroes);
+      expect(shelves(studio), rows);
+      await tester.runAsync(desk.loadDirectory);
+      await tester.pumpAndSettle();
+      final indexed = shelves(studio);
+      expect(indexed.remove('片源目录'), isNotEmpty);
+      expect(indexed, rows);
+      expect(ids(studio.focus), heroes);
+
+      final next = await start(2);
+      expect(ids(next.focus), isNot(heroes));
+      final other = shelves(next);
+      expect(other['本期片单'], isNot(rows['本期片单']));
+      expect(other['海外馆藏'], isNot(rows['海外馆藏']));
+      expect(other['继续观看'], rows['继续观看']);
+
+      profile.qualityPicked = true;
+      await tap('发现');
+      expect(next.focus, isNotEmpty);
+      expect(next.focus.every((f) => desk.grades(f).contains(profile.tier)), isTrue);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  });
+
   testWidgets('普通片库在目录加载完成后直接刷新，与手机端按同样的片源和筛选计数', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);
@@ -349,7 +427,7 @@ void main() {
             themeAnimationDuration: const Duration(milliseconds: 160),
             home: child,
           ),
-          child: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+          child: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme, homeSeed: 1),
         ),
       );
       await step();

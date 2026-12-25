@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/gestures.dart' show Drag;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
     show RenderSliverGrid, SliverConstraints, SliverGeometry, SliverGridRegularTileLayout;
@@ -100,20 +101,12 @@ class MobileBrowserState extends State<MobileBrowser> with SingleTickerProviderS
         ),
       ),
       Expanded(
-        child: NotificationListener<ScrollStartNotification>(
-          onNotification: (notification) {
-            if (notification.depth == 0 && notification.dragDetails != null) {
-              FocusManager.instance.primaryFocus?.unfocus();
-            }
-            return false;
-          },
-          child: TabBarView(
-            controller: tabs,
-            children: [
-              for (var i = 0; i < pages.length; i++)
-                _LibraryPage(key: pages[i], library: widget.library, onFilm: widget.onFilm, bt: i == 1),
-            ],
-          ),
+        child: TabBarView(
+          controller: tabs,
+          children: [
+            for (var i = 0; i < pages.length; i++)
+              _LibraryPage(key: pages[i], library: widget.library, onFilm: widget.onFilm, bt: i == 1),
+          ],
         ),
       ),
     ],
@@ -133,6 +126,8 @@ const _regular = ['全部', '精选', '片源目录', '典藏', '随附片库', 
 const _minutes = ['不限时长', '60 分钟内', '90 分钟内', '120 分钟内', '150 分钟内'];
 
 class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClientMixin {
+  DragStartDetails? swipeStart;
+  Drag? swipe;
   final scroll = ScrollController();
   final input = TextEditingController();
   final focus = FocusNode();
@@ -176,11 +171,25 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   @override
   void dispose() {
     if (!bt) widget.library.removeListener(_syncDirectory);
+    swipe?.cancel();
     debounce?.cancel();
     input.dispose();
     focus.dispose();
     scroll.dispose();
     super.dispose();
+  }
+
+  void _swipe(DragUpdateDetails details) {
+    // Lock the gesture to one pager, including when a drag reverses midway.
+    final start = swipeStart;
+    if (start != null) {
+      swipeStart = null;
+      final inner = Scrollable.of(context, axis: Axis.horizontal);
+      final edge = details.delta.dx > 0 ? inner.position.extentBefore : inner.position.extentAfter;
+      final target = edge == 0 ? Scrollable.of(inner.context, axis: Axis.horizontal) : inner;
+      swipe = target.position.drag(start, () => swipe = null);
+    }
+    swipe?.update(details);
   }
 
   Future<void> _syncDirectory() async {
@@ -512,44 +521,54 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     final wide = visible.isNotEmpty && visible.every((film) => film.origin == 'Classics');
     final compact =
         MediaQuery.sizeOf(context).width >= 700 && MediaQuery.textScalerOf(context).scale(1) < 1.4;
-    return CustomScrollView(
-      key: PageStorageKey('mobile-library-$bt'),
-      controller: scroll,
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      slivers: [
-        SliverToBoxAdapter(
-          child: Row(
-            children: [
-              Expanded(child: _searchField()),
-              if (compact && count > 0) SizedBox(width: bt ? 284 : 260, child: _counter()),
-            ],
-          ),
-        ),
-        SliverToBoxAdapter(child: _filters()),
-        if (count > 0) ...[
-          if (!compact)
-            SliverToBoxAdapter(
-              child: Padding(padding: const EdgeInsets.fromLTRB(18, 0, 6, 8), child: _counter()),
-            ),
-          MobileFilmGrid(
-            library: widget.library,
-            films: visible,
-            titles: titles,
-            wide: wide,
-            onFilm: widget.onFilm,
-          ),
-          if (pages > 1)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: Center(child: _pagination()),
-              ),
-            ),
-        ] else
+    return GestureDetector(
+      excludeFromSemantics: true,
+      onHorizontalDragStart: (details) {
+        FocusManager.instance.primaryFocus?.unfocus();
+        swipeStart = details;
+      },
+      onHorizontalDragUpdate: _swipe,
+      onHorizontalDragEnd: (details) => swipe?.end(details),
+      onHorizontalDragCancel: () => swipe?.cancel(),
+      child: CustomScrollView(
+        key: PageStorageKey('mobile-library-$bt'),
+        controller: scroll,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
           SliverToBoxAdapter(
-            child: Padding(padding: const EdgeInsets.all(32), child: _message()),
+            child: Row(
+              children: [
+                Expanded(child: _searchField()),
+                if (compact && count > 0) SizedBox(width: bt ? 284 : 260, child: _counter()),
+              ],
+            ),
           ),
-      ],
+          SliverToBoxAdapter(child: _filters()),
+          if (count > 0) ...[
+            if (!compact)
+              SliverToBoxAdapter(
+                child: Padding(padding: const EdgeInsets.fromLTRB(18, 0, 6, 8), child: _counter()),
+              ),
+            MobileFilmGrid(
+              library: widget.library,
+              films: visible,
+              titles: titles,
+              wide: wide,
+              onFilm: widget.onFilm,
+            ),
+            if (pages > 1)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: Center(child: _pagination()),
+                ),
+              ),
+          ] else
+            SliverToBoxAdapter(
+              child: Padding(padding: const EdgeInsets.all(32), child: _message()),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -629,25 +648,32 @@ class _PosterGrid extends SliverGrid {
 class _AnchoredGrid extends RenderSliverGrid {
   _AnchoredGrid({required super.childManager, required super.gridDelegate});
   SliverGridRegularTileLayout? previous;
-  double header = 0;
+  double header = 0, offset = 0;
 
   @override
   void performLayout() {
-    // On rotation keep the first visible film in view, even deep in the BT catalog.
+    // Only the grid at the viewport's leading edge should anchor a rotation.
     final before = previous;
-    final newHeader = constraints.precedingScrollExtent;
-    final y = constraints.scrollOffset + newHeader - header;
+    // After rotation a taller preceding shelf can clamp the new scrollOffset to zero.
+    final headerShift = constraints.precedingScrollExtent - header;
+    final y = offset;
     final after = (gridDelegate as _PosterLayout).getLayout(constraints);
     previous = after;
-    header = newHeader;
+    header = constraints.precedingScrollExtent;
+    offset = constraints.scrollOffset;
     if (before != null &&
         y > 0 &&
-        constraints.scrollOffset > 0 &&
-        (before.crossAxisCount != after.crossAxisCount || before.mainAxisStride != after.mainAxisStride)) {
-      final row = y / before.mainAxisStride;
-      final first = row.floor() * before.crossAxisCount;
-      final target = (first ~/ after.crossAxisCount + row % 1) * after.mainAxisStride;
-      final correction = target - constraints.scrollOffset;
+        (before.crossAxisCount != after.crossAxisCount || before.mainAxisStride != after.mainAxisStride) &&
+        y < before.computeMaxScrollOffset(childManager.childCount)) {
+      // Anchor the first visible card centre. If only the bottom of this grid
+      // remains, track its last card so the next shelf stays in view.
+      final row = ((y - before.childMainAxisExtent / 2) / before.mainAxisStride).ceil();
+      final anchor = math.min(row * before.crossAxisCount, childManager.childCount - 1);
+      final oldTop = before.getGeometryForChildIndex(anchor).scrollOffset;
+      final newTop = after.getGeometryForChildIndex(anchor).scrollOffset;
+      final fraction = (y - oldTop) / before.childMainAxisExtent;
+      final target = math.max(0.0, newTop + fraction * after.childMainAxisExtent);
+      final correction = headerShift + target - y;
       if (correction.abs() > .01) {
         geometry = SliverGeometry(scrollOffsetCorrection: correction);
         return;

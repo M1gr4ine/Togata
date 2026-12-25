@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/mobile/app.dart';
+import 'package:togata/mobile/browser.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/widgets.dart';
 
@@ -41,6 +42,161 @@ void main() {
   double offset(WidgetTester tester, bool bt) => tester.widget<CustomScrollView>(list(bt)).controller!.offset;
   final field = find.byType(TextField);
   final movies = find.byType(MobilePoster);
+  final discovery = find.byKey(const PageStorageKey('mobile.discovery'));
+  final hero = find.byKey(const PageStorageKey('mobile.discovery.heroes'));
+  Film currentHero(WidgetTester tester) => tester
+      .widget<MobileCover>(find.descendant(of: hero, matching: find.byType(MobileCover)))
+      .film;
+
+  testWidgets('横滑主栏目跟手翻页，片库海报先切子页，边界滑回相邻栏目', (tester) async {
+    await launch(tester);
+    Future<void> swipe(double dx) async {
+      await tester.dragFrom(const Offset(195, 400), Offset(dx, 4));
+      await tester.pumpAndSettle();
+    }
+
+    final drag = await tester.startGesture(const Offset(300, 400));
+    await drag.moveBy(const Offset(-24, 0));
+    await drag.moveBy(const Offset(-100, 0));
+    await tester.pump();
+    expect(tester.getTopLeft(discovery).dx, inInclusiveRange(-125, -95));
+    await drag.moveBy(const Offset(-175, 0));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(list(false), findsOneWidget);
+    await swipe(300);
+    expect(discovery, findsOneWidget);
+    await swipe(-300);
+    await swipe(-300);
+    expect(list(true), findsOneWidget);
+    await swipe(-300);
+    expect(find.text('把想看的电影收在这里'), findsOneWidget);
+    await swipe(-300);
+    expect(find.text('在线片源'), findsOneWidget);
+    await swipe(300);
+    await swipe(300);
+    expect(list(true), findsOneWidget);
+    await swipe(300);
+    expect(list(false), findsOneWidget);
+    await swipe(300);
+    expect(discovery, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('横幅和指示区左右循环换图，网格切主栏目，点击大图进详情', (tester) async {
+    await launch(tester, size: const Size(360, 640));
+    final first = currentHero(tester);
+    await tap(tester, find.bySemanticsLabel(RegExp('推荐 2，')));
+    final second = currentHero(tester);
+    expect(second, isNot(first));
+    await tap(tester, hero);
+    expect(find.byType(MobileDetail), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    for (final size in [const Size(360, 640), const Size(640, 360)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(currentHero(tester), second);
+      final dx = Offset(tester.getSize(hero).width * .7, 0);
+      await tester.drag(hero, dx);
+      await tester.pumpAndSettle();
+      expect(currentHero(tester), first);
+      await tester.drag(hero, dx);
+      await tester.pumpAndSettle();
+      final last = currentHero(tester);
+      expect(last, isNot(anyOf(first, second)));
+      await tester.dragFrom(tester.getBottomRight(hero) - const Offset(42, 20), -dx);
+      await tester.pumpAndSettle();
+      expect(currentHero(tester), first);
+      await tester.dragFrom(tester.getTopRight(hero) + const Offset(-8, 30), -dx);
+      await tester.pumpAndSettle();
+      expect(currentHero(tester), second);
+    }
+    tester.view.physicalSize = const Size(360, 640);
+    await tester.pumpAndSettle();
+    await tester.drag(movies.hitTestable().first, const Offset(-260, 0));
+    await tester.pumpAndSettle();
+    expect(list(false), findsOneWidget);
+    await tap(tester, find.text('发现'));
+    expect(currentHero(tester), second);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('发现页竖刷收放顶栏，回顶后再点或下拉才换批', (tester) async {
+    final saved = library.catalog.spotlight.last;
+    library.profile.toggle(saved);
+    library.profile.record(saved, 30, 120);
+    addTearDown(() {
+      library.profile.toggle(saved);
+      library.profile.clearProgress();
+    });
+    await launch(tester);
+    final search = find.byTooltip('搜索片库').hitTestable();
+    final scroll = tester.widget<CustomScrollView>(discovery).controller!;
+    await tap(tester, find.bySemanticsLabel(RegExp('推荐 2，')));
+    final selected = currentHero(tester);
+    expect(scroll.offset, 0);
+    await tester.dragFrom(const Offset(315, 525), const Offset(-290, 2));
+    await tester.pumpAndSettle();
+    expect(list(false), findsOneWidget);
+    await tap(tester, find.text('发现'));
+    await tester.drag(hero, const Offset(4, -335));
+    await tester.pumpAndSettle();
+    expect(scroll.offset, greaterThan(250));
+    expect(search, findsNothing);
+    expect(find.text('继续观看').hitTestable(), findsOneWidget);
+    await tester.drag(discovery, const Offset(0, 85));
+    await tester.pumpAndSettle();
+    expect(scroll.offset, greaterThan(100));
+    expect(search, findsOneWidget);
+    final y = scroll.offset;
+    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('发现'));
+    expect(scroll.offset, closeTo(y, 1));
+    await tap(tester, find.text('发现'));
+    expect(scroll.offset, 0);
+    expect(currentHero(tester), selected);
+    final first = tester.widget<MobilePoster>(movies.hitTestable().first).film;
+    await tap(tester, find.text('发现'));
+    final refreshed = currentHero(tester);
+    expect(refreshed, isNot(selected));
+    expect(tester.widget<MobilePoster>(movies.hitTestable().first).film.id, isNot(first.id));
+    await tester.drag(hero, const Offset(5, 270));
+    await tester.pumpAndSettle();
+    expect(currentHero(tester), isNot(refreshed));
+    expect(search, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('发现页滑到后面的推荐再转屏，当前影片仍在视野里', (tester) async {
+    await launch(tester);
+    for (var i = 0; i < 4; i++) {
+      await tester.drag(discovery, const Offset(0, -480));
+      await tester.pumpAndSettle();
+    }
+    final first = tester.widget<MobilePoster>(movies.hitTestable().first).film;
+    tester.view.physicalSize = const Size(844, 390);
+    await tester.pumpAndSettle();
+    final matching = find.byWidgetPredicate((w) => w is MobilePoster && w.film.id == first.id);
+    expect(matching.hitTestable(), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('横屏刷到末组后转回竖屏，前面多出的网格行不会挤走当前影片', (tester) async {
+    await launch(tester, size: const Size(798, 402));
+    final scroll = tester.widget<CustomScrollView>(discovery).controller!;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final grids = find.descendant(of: discovery, matching: find.byType(MobileFilmGrid));
+    final grid = tester.widget<MobileFilmGrid>(grids.last);
+    final first = find.byWidgetPredicate((w) => w is MobilePoster && w.film.id == grid.films.first.id);
+    scroll.jumpTo(scroll.offset + tester.getTopLeft(first).dy + 20);
+    await tester.pumpAndSettle();
+    expect(first.hitTestable(), findsOneWidget);
+    tester.view.physicalSize = const Size(402, 798);
+    await tester.pumpAndSettle();
+    expect(first.hitTestable(), findsOneWidget);
+  });
 
   testWidgets('普通片库默认覆盖精选，勾选后加入片源目录，取消后不再展示该目录', (tester) async {
     await launch(tester);
@@ -162,7 +318,7 @@ void main() {
     expect(find.text('没有找到符合条件的电影'), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('本期放映'), findsOneWidget);
+    expect(hero.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

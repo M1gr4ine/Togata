@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/mobile/discovery.dart';
 import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/widgets.dart';
 import 'package:togata/ui/theme.dart';
 
 class _TestLibrary extends ChangeNotifier implements MobileLibrary {
@@ -21,7 +22,7 @@ class _TestLibrary extends ChangeNotifier implements MobileLibrary {
   @override
   List<Film> get opened => real.opened;
   @override
-  bool get coversEnabled => false;
+  bool coversEnabled = false;
   @override
   int get coverRouteRevision => 0;
   @override
@@ -44,6 +45,10 @@ void main() {
   late ScrollController controller;
   Film? chosen;
   var openedLibrary = 0;
+  final banner = find.byKey(const PageStorageKey('mobile.discovery.heroes'));
+  Film current(WidgetTester tester) => tester
+      .widget<MobileCover>(find.descendant(of: banner, matching: find.byType(MobileCover)))
+      .film;
 
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('togata-discovery-test-');
@@ -81,19 +86,55 @@ void main() {
     await tester.pumpWidget(page());
     await tester.pumpAndSettle();
     expect(find.text('浏览片库'), findsOneWidget);
-    expect(find.text('1 / 5'), findsOneWidget);
-    await tester.drag(find.byType(PageView), const Offset(-310, 0));
+    final first = current(tester);
+    await tester.drag(banner, const Offset(-310, 0));
     await tester.pumpAndSettle();
-    expect(find.text('2 / 5'), findsOneWidget);
+    final second = current(tester);
+    expect(second.id, isNot(first.id));
     expect(controller.offset, 0);
     await tester.tap(find.byTooltip('加入想看').hitTestable().first);
     await tester.pump();
-    expect(library.profile.saved(library.catalog.spotlight[1]), isTrue);
-    await tester.tap(find.widgetWithText(TextButton, '详情').hitTestable().first);
-    expect(chosen?.id, library.catalog.spotlight[1].id);
+    expect(library.profile.saved(second), isTrue);
+    expect(current(tester), second);
+    expect(chosen, isNull);
+    await tester.tap(banner);
+    expect(chosen, second);
     await tester.tap(find.text('浏览片库'));
     expect(openedLibrary, 1);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('开启在线片源和海报后首图仍在本地，连续换批不重复横幅及首屏精选', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    subject.coversEnabled = true;
+    library.profile.selectedSites = library.catalog.recommended;
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+
+    Future<Set<String>> readBatch() async {
+      expect(current(tester).backdrop, startsWith('images/'));
+      final films = <Film>[current(tester)];
+      for (var i = 1; i < 5; i++) {
+        await tester.drag(banner, const Offset(-290, 0));
+        await tester.pumpAndSettle();
+        films.add(current(tester));
+      }
+      final posters = tester.widgetList<MobilePoster>(find.byType(MobilePoster).hitTestable());
+      films.addAll(posters.take(4).map((w) => w.film));
+      expect(films.skip(1).every((film) => film.backdrop.startsWith('https://')), isTrue);
+      final identities = films.map((film) => film.identity).toSet();
+      expect(identities, hasLength(9));
+      return identities;
+    }
+
+    final initial = await readBatch();
+    await tester.drag(banner, const Offset(0, 290));
+    await tester.pumpAndSettle();
+    final next = await readBatch();
+    expect(next.intersection(initial), isEmpty);
   });
 
   testWidgets('返回发现页保留推荐位置与指示', (tester) async {
@@ -128,16 +169,16 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(PageView), const Offset(-310, 0));
+    await tester.drag(banner, const Offset(-310, 0));
     await tester.pumpAndSettle();
-    expect(find.text('2 / 5'), findsOneWidget);
+    final second = current(tester);
     redraw(() => visible = false);
     await tester.pumpAndSettle();
     redraw(() => visible = true);
     await tester.pumpAndSettle();
-    expect(find.text('2 / 5'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '详情').hitTestable().first);
-    expect(chosen?.id, library.catalog.spotlight[1].id);
+    expect(current(tester), second);
+    await tester.tap(banner);
+    expect(chosen, second);
   });
   testWidgets('片架横向滚动不改变纵向位置', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
