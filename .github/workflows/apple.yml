@@ -40,6 +40,13 @@ jobs:
           rustup default stable
           if [[ "${{ matrix.platform }}" == macos ]]; then
             brew install mpv ffmpeg
+          elif [[ "$RUNNER_ARCH" == X64 ]]; then
+            # Homebrew no longer bottles FFmpeg for Intel Macs. Only the BT test needs it.
+            echo 'imageio-ffmpeg==0.6.0 --hash=sha256:9d2baaf867088508d4a3458e61eeb30e945c4ad8016025545f66c4b5aaef0a61' > "$RUNNER_TEMP/ffmpeg.txt"
+            python3 -m pip install --require-hashes --only-binary=:all: --no-deps \
+              --target "$RUNNER_TEMP/decoder" -r "$RUNNER_TEMP/ffmpeg.txt"
+            ln -s "$RUNNER_TEMP"/decoder/imageio_ffmpeg/binaries/ffmpeg-* "$RUNNER_TEMP/decoder/ffmpeg"
+            echo "$RUNNER_TEMP/decoder" >> "$GITHUB_PATH"
           else
             brew install ffmpeg
           fi
