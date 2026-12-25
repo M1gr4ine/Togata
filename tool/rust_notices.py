@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 repo = Path(__file__).resolve().parents[1]
 bt = len(sys.argv) > 3 and sys.argv[3] == "bt"
-manifest = repo / ("platform/apple/bt" if bt else "stream") / "Cargo.toml"
+manifest = repo / ("apple/bt" if bt else "stream") / "Cargo.toml"
 output = Path(sys.argv[1])
 target = sys.argv[2] if len(sys.argv) > 2 else "x86_64-pc-windows-msvc"
 platform = "iOS" if "-apple-ios" in target else "macOS" if target.endswith("-apple-darwin") else "Windows"
@@ -38,7 +38,7 @@ license_name = re.compile(
     r"^(?:licen[cs]e|unlicense|copying|copyright|notices?)(?:[._-][\w-]+)*$", re.IGNORECASE
 )
 local_path = re.compile(r"[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]", re.IGNORECASE)
-apple_licenses = repo / "platform/apple/licenses"
+apple_licenses = repo / "apple/licenses"
 apple_notices = {}
 if bt:
     groups = json.loads((apple_licenses / "sources.json").read_text(encoding="utf-8"))

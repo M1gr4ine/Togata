@@ -45,7 +45,7 @@ jobs:
       - name: Local BT seed, seek, decode and disconnect
         run: |
           export TOGATA_TEST_FFMPEG="$(command -v ffmpeg)"
-          cargo test --locked --lib --manifest-path platform/apple/bt/Cargo.toml
+          cargo test --locked --lib --manifest-path apple/bt/Cargo.toml
       - name: Mobile layout, media relay and update tests
         if: matrix.platform == 'ios'
         run: flutter test --no-pub test/mobile_*_test.dart

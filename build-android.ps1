@@ -62,7 +62,7 @@ try {
     Copy-Item -LiteralPath 'resources/Eri.png' -Destination "$stage/res/drawable-nodpi/eri.png"
     Copy-Item -LiteralPath "$root/LICENSE" -Destination "$stage/assets/Togata-GPL-3.0.txt"
     Copy-Item -LiteralPath "$env:FLUTTER_ROOT/LICENSE" -Destination "$stage/assets/Flutter.txt"
-    $lock = 'platform/android/media.lock.json'
+    $lock = 'android/media.lock.json'
     Copy-Item -LiteralPath $lock -Destination "$stage/assets/media.lock.json"
     New-Item -ItemType Directory -Force -Path "$stage/media" | Out-Null
     $deps = Get-Content -Raw -LiteralPath $lock | ConvertFrom-Json -AsHashtable
@@ -108,7 +108,7 @@ try {
         } finally { $archive.Dispose() }
         if ($objcopy) { Invoke-BuildTool $objcopy @('--strip-unneeded', $native) }
     }
-    $options = @('-p','platform/android','--console','plain','--no-daemon','-Djava.net.useSystemProxies=true')
+    $options = @('-p','android','--console','plain','--no-daemon','-Djava.net.useSystemProxies=true')
     if ($Offline) { $options += '--offline' }
     Invoke-BuildTool $gradle ($options + 'assembleRelease')
     $unsigned = Get-ChildItem 'build/android-host/outputs/apk/release' -Filter '*-unsigned.apk' -File

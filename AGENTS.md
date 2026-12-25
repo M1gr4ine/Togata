@@ -1,16 +1,17 @@
 # Togata 开发约定
 
-Windows 和 Android 共用仓库根目录的 Flutter 工程。先看根目录的[使用说明](使用说明.md)了解用户操作，再用[构建与测试](BUILDING.md)核对工具链。`docs/使用说明.md` 是 2.0 的历史文档，[路线图](ROADMAP.md)里的计划不要写成已发布功能。
+四个平台共用根目录的 Flutter 工程。原生工程分别放在根目录的 `android/`、`ios/`、`macos/` 和 `windows/`，苹果两端共用的原生代码和依赖许可放在 `apple/`。先看根目录的[使用说明](使用说明.md)了解用户操作，再用[构建与测试](BUILDING.md)核对工具链。`docs/使用说明.md` 是 2.0 的历史文档，[路线图](ROADMAP.md)里的计划不要写成已发布功能。
 
 ## 从用户操作找代码
 
 | 要改的地方 | 从这里跟进去 |
 |---|---|
 | Windows 片库、筛选、想看 | `lib/main.dart` → `lib/ui/studio.dart`。页面和操作分在同目录的 `library.dart`、`actions.dart` 等 `part` 文件里。 |
-| Windows 放映、换线、字幕 | `lib/ui/player.dart` 和 `player_panels.dart` → `lib/player/screening.dart` → `engine.dart`、`mpv_api.dart`。窗口、拖放和视频子窗口在 `platform/windows/runner.cpp`。 |
+| Windows 放映、换线、字幕 | `lib/ui/player.dart` 和 `player_panels.dart` → `lib/player/screening.dart` → `engine.dart`、`mpv_api.dart`。窗口、拖放和视频子窗口在 `windows/runner.cpp`。 |
 | Windows 网络媒体与 BT | `lib/desk.dart` 选择服务，`lib/worker.dart` 收发消息。HLS 和部分远程单文件走 [Rust 中继](stream/README.md)，BT 走 [.NET 服务](media/README.md)。 |
-| Android | `lib/main_android.dart` → `lib/mobile/`。原生通道在 [MainActivity.java](platform/android/src/main/java/app/togata/next/MainActivity.java) 注册。播放沿 `app.togata/player` 查到 `MobilePlayer.java`，BT 再看 `BtStream.java`。 |
-| 两端共用的逻辑 | 片库和搜索在 `lib/catalog/`，观看记录在 `lib/profile.dart`。手机端也引用 `lib/ui/theme.dart`、`lib/player/subtitles.dart` 和 `lib/player/translation.dart`，改这些文件前先查两端调用。 |
+| Android | `lib/main_android.dart` → `lib/mobile/`。原生通道在 [MainActivity.java](android/src/main/java/app/togata/next/MainActivity.java) 注册。播放沿 `app.togata/player` 查到 `MobilePlayer.java`，BT 再看 `BtStream.java`。 |
+| iOS 和 macOS | Xcode 工程在 `ios` 和 `macos`，分别从 `lib/main_ios.dart` 和 `lib/main.dart` 启动。共用的 BT 代码在 `apple/bt`。 |
+| 各端共用的逻辑 | 片库和搜索在 `lib/catalog/`，观看记录在 `lib/profile.dart`。手机端也引用 `lib/ui/theme.dart`、`lib/player/subtitles.dart` 和 `lib/player/translation.dart`，改这些文件前先查桌面和手机两端调用。 |
 
 ## 改动时留意
 
@@ -23,7 +24,7 @@ Windows 和 Android 共用仓库根目录的 Flutter 工程。先看根目录的
 
 ## 按改动选验证
 
-在仓库根目录用 PowerShell 7。首次单跑 Dart 或 Flutter 测试时，先让对应 SDK 在 PATH 里可用，再准备资源和依赖。两个平台的构建脚本已包含这一步。
+在 Windows 上用 PowerShell 7 进入仓库根目录。首次单跑 Dart 或 Flutter 测试时，先让对应 SDK 在 PATH 里可用，再准备资源和依赖。各平台的构建脚本已包含这一步。
 
 ```powershell
 $env:PUB_CACHE = Join-Path $PWD '.tools/pub-cache'
@@ -38,13 +39,14 @@ flutter pub get --enforce-lockfile
 | Windows 播放 | 完整构建并备好测试用 FFmpeg 后，运行 `flutter test --no-pub --reporter expanded test tool/screening_test.dart`。该测试从 `outputs/Togata` 加载播放组件。 |
 | Rust 中继 | `cargo test --locked --manifest-path stream/Cargo.toml --target-dir artifacts/win3-stream`，再加 `--features fixture` 跑离线样片。不要把 fixture 构建打进发行包。 |
 | Windows BT | 用本次构建的服务运行 `./media/Test-Offline.ps1 -MediaFolder outputs/Togata/media`。 |
-| Android 原生 BT | `python platform/android/test/bt_native.py`。它另需 Robolectric、Media3 和原生测试依赖，见[复测](BUILDING.md#复测)。 |
+| Android 原生 BT | `python android/test/bt_native.py`。它另需 Robolectric、Media3 和原生测试依赖，见[复测](BUILDING.md#复测)。 |
 
 ## 构建和交付
 
 - Windows 用 `./build.ps1`，默认入口是 `outputs/Togata/Togata.exe`。已有完整目录时，`-ClientOnly` 更新客户端，`-SkipClient` 更新两个服务。需要便携包时再运行 `./package.ps1`。
-- Android 用 `./build-android.ps1`，生成 `outputs/Togata-Android.apk`。它会核对 `platform/android/media.lock.json` 并签名，签名文件留在本机。应用 ID 是 `app.togata`，Java 命名空间是 `app.togata.next`。
-- 两个构建脚本都支持 `-Offline`，前提是依赖已缓存。不要改 `build/`、`artifacts/` 或 `outputs/` 里的副本来修源码。临时文件放 `_work/<任务名>/`。
+- Android 用 `./build-android.ps1`，生成 `outputs/Togata-Android.apk`。它会核对 `android/media.lock.json` 并签名，签名文件留在本机。应用 ID 是 `app.togata`，Java 命名空间是 `app.togata.next`。
+- Windows 和 Android 构建脚本支持 `-Offline`，前提是依赖已缓存。不要改 `build/`、`artifacts/` 或 `outputs/` 里的副本来修源码。临时文件放 `_work/<任务名>/`。
+- 在 Mac 上用 `bash build-ios.sh simulator`、`bash build-ios.sh device` 或 `bash build-macos.sh`，见 [iOS 和 macOS](BUILDING.md#ios-和-macos)。
 - 保留工作区已有改动。交付时用中文说明改了什么、跑了哪些检查。区分离线测试、真机播放和公网验证。提交、推送、发布各自需要用户明确授权。
 
 ## Git 提交信息

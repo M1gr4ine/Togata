@@ -10,4 +10,4 @@ if not defined VCToolsInstallDir (
 set "fixture="
 if /I "%~2"=="fixture" set "fixture=--features fixture"
 set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static"
-cargo build --release --locked --target x86_64-pc-windows-msvc --manifest-path "%~dp0..\..\stream\Cargo.toml" --target-dir "%~1" %fixture%
+cargo build --release --locked --target x86_64-pc-windows-msvc --manifest-path "%~dp0..\stream\Cargo.toml" --target-dir "%~1" %fixture%

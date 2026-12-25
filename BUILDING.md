@@ -7,10 +7,10 @@
 | 目录 | 用途 |
 |---|---|
 | `lib/ui`、`lib/catalog` | Flutter Windows 界面、搜索与片库、片源、版本选择、设置。片库和 BT 索引分开加载。 |
-| `lib/mobile`、`platform/android` | Android 片库、Media3 播放器、原生 BT 传输及字幕接口。 |
+| `lib/mobile`、`android` | Android 片库、Media3 播放器、原生 BT 传输及字幕接口。 |
 | `ios`、`macos` | iOS 从 `lib/main_ios.dart` 进入同一套手机界面；macOS 从 `lib/main.dart` 进入同一套桌面界面。两端用 libmpv 输出 Flutter 纹理。 |
-| `platform/apple/bt`、`lib/apple` | 苹果两端的 BT 传输与 FFI。只将选中影片的本机 Range 地址交给播放器；分片写入临时文件，不按种子里的文件名解包。 |
-| `lib/player`、`platform/windows` | Dart 播放会话和 libmpv FFI；Win32 负责窗口、拖放、DPAPI 与 D3D 视频子窗口。视频不经过 Dart 逐帧拷贝。 |
+| `apple/bt`、`lib/apple` | 苹果两端的 BT 传输与 FFI。只将选中影片的本机 Range 地址交给播放器；分片写入临时文件，不按种子里的文件名解包。 |
+| `lib/player`、`windows` | Dart 播放会话和 libmpv FFI；Win32 负责窗口、拖放、DPAPI 与 D3D 视频子窗口。视频不经过 Dart 逐帧拷贝。 |
 | [stream](stream/README.md) | Rust 进程 `togata-stream.exe`：网络媒体探测、MP4 Range、HLS、字幕及预读。 |
 | [media](media/README.md) | 自包含 .NET 10 进程 `media/Togata.Media.exe` 按需启动，负责 MonoTorrent 传输和 AMSI 扫描。 |
 | `lib/profile.dart`、`lib/update.dart` | 独立资料目录、按项导入 2.0、更新校验与并排解包。 |
@@ -47,7 +47,7 @@ Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组�
 
 ## Android 构建
 
-在仓库根目录打开 PowerShell 7，准备 Flutter SDK、Java 17 或 21、Android SDK 35（含 Build Tools 35.0.0）与 Gradle 8.11.1。脚本优先使用 `.tools/flutter` 和 `.tools/next-android` 中已准备的工具、SDK 与 Gradle 缓存，也可使用配置好的环境工具。首次运行 `flutter precache --android`，再执行 `./build-android.ps1` 拉取依赖。安装 LLVM 或 Rust 工具链后，脚本会用 objcopy 去掉引擎调试符号以减小安装包。Android 播放依赖及 SHA-256 固定在 [media.lock.json](platform/android/media.lock.json)。
+在仓库根目录打开 PowerShell 7，准备 Flutter SDK、Java 17 或 21、Android SDK 35（含 Build Tools 35.0.0）与 Gradle 8.11.1。脚本优先使用 `.tools/flutter` 和 `.tools/next-android` 中已准备的工具、SDK 与 Gradle 缓存，也可使用配置好的环境工具。首次运行 `flutter precache --android`，再执行 `./build-android.ps1` 拉取依赖。安装 LLVM 或 Rust 工具链后，脚本会用 objcopy 去掉引擎调试符号以减小安装包。Android 播放依赖及 SHA-256 固定在 [media.lock.json](android/media.lock.json)。
 
 签名时，脚本从 `.tools/android/togata.p12` 和 `.tools/android/togata.pass` 读取本地 PKCS#12 密钥库和对应的口令文件。独立构建请用自己的签名，签名材料不要提交到仓库。缓存和签名文件就绪后执行以下命令。
 
@@ -57,7 +57,7 @@ Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组�
 
 安装包使用应用 ID `app.togata`，最低 Android 8.0，支持 arm64-v8a 和 x86_64。脚本通过 apksigner 检查签名，并核对应用 ID、版本、入口和两种 ABI 的本机库。依赖清单和许可证在 APK 的 `assets` 目录内。
 
-要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `platform/android/build.gradle` 和 `build-android.ps1` 的版本检查。GitHub Release 里同时上传 `Togata-Android.apk` 和 `SHA256SUMS.txt`。Windows 打包脚本只生成 ZIP 的校验行，发布前把 APK 的 SHA-256 也写进同一份清单，摘要与文件名之间留两个半角空格。
+要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `android/build.gradle` 和 `build-android.ps1` 的版本检查。GitHub Release 里同时上传 `Togata-Android.apk` 和 `SHA256SUMS.txt`。Windows 打包脚本只生成 ZIP 的校验行，发布前把 APK 的 SHA-256 也写进同一份清单，摘要与文件名之间留两个半角空格。
 
 ## iOS 和 macOS
 
@@ -71,7 +71,7 @@ Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组�
 
 [Apple builds](.github/workflows/apple.yml) 只有手动触发入口。选 `ios`、`macos` 或 `both`，通过测试后把未签名 IPA、Mac ZIP 放到本次运行的 Artifacts，不创建 Release。两端检查更新都跳到正式版发布页；发布时文件名为 `Togata-iOS.ipa` 和 `Togata-macOS.zip`，摘要沿用同一份 `SHA256SUMS.txt`。
 
-本地验证 BT 用 `TOGATA_TEST_FFMPEG="$(command -v ffmpeg)" cargo test --locked --lib --manifest-path platform/apple/bt/Cargo.toml`。测试用随包 MP4 在本机做种，关闭 DHT 和公网 Tracker，检查磁力取清单、跨分片跳读、解码和退出断开。
+本地验证 BT 用 `TOGATA_TEST_FFMPEG="$(command -v ffmpeg)" cargo test --locked --lib --manifest-path apple/bt/Cargo.toml`。测试用随包 MP4 在本机做种，关闭 DHT 和公网 Tracker，检查磁力取清单、跨分片跳读、解码和退出断开。
 
 ## 复测
 
@@ -86,7 +86,7 @@ cargo test --locked --features fixture --manifest-path stream/Cargo.toml --targe
 ./media/Test-Offline.ps1 -MediaFolder outputs/Togata/media
 ```
 
-Android 的离线 BT 回归另用 `python platform/android/test/bt_native.py`。它在 Windows 本机回环网络中验证 JNI 传输和 Media3 数据源，依赖预置的 Android 35 SDK、`.tools/android-framework/{jars,sdk}` 下的 Robolectric 测试环境，以及 `.tools/android` 中的 libtorrent4j 2.1.0-39 Windows 原生包和 Media3 1.4.1 的 common、datasource JAR。这些测试依赖不随 APK 构建脚本自动安装。
+Android 的离线 BT 回归另用 `python android/test/bt_native.py`。它在 Windows 本机回环网络中验证 JNI 传输和 Media3 数据源，依赖预置的 Android 35 SDK、`.tools/android-framework/{jars,sdk}` 下的 Robolectric 测试环境，以及 `.tools/android` 中的 libtorrent4j 2.1.0-39 Windows 原生包和 Media3 1.4.1 的 common、datasource JAR。这些测试依赖不随 APK 构建脚本自动安装。
 
 ## 历史对照
 

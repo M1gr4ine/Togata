@@ -6,13 +6,13 @@ import hashlib
 import os
 import subprocess
 
-root = Path(__file__).resolve().parents[3]
+root = Path(__file__).resolve().parents[2]
 tools = root / '.tools' / 'android'
 jar = tools / 'libtorrent4j-2.1.0-39.jar'
 native = tools / 'libtorrent4j-windows-2.1.0-39.jar'
 android = root / '.tools' / 'next-android' / 'sdk' / 'platforms' / 'android-35' / 'android.jar'
 media = [tools / 'media3-common-1.4.1.jar', tools / 'media3-datasource-1.4.1.jar']
-sources = root / 'platform' / 'android' / 'src' / 'main' / 'java' / 'app' / 'togata' / 'next'
+sources = root / 'android' / 'src' / 'main' / 'java' / 'app' / 'togata' / 'next'
 test = Path(__file__).with_name('BtNativeChecks.java')
 data_test = Path(__file__).with_name('BtDataSourceChecks.java')
 framework = root / '.tools' / 'android-framework'

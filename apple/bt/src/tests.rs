@@ -75,7 +75,7 @@ async fn range(url: &str, request: &str) -> Result<(String, Vec<u8>)> {
 async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     let seed = tempfile::tempdir()?;
     let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../content/videos/dailydweebs.mp4");
+        .join("../../content/videos/dailydweebs.mp4");
     let data = std::fs::read(sample)?;
     let film = seed.path().join("movie.mp4");
     std::fs::write(&film, &data)?;

@@ -12,7 +12,7 @@ case "$platform:$(uname -m)" in
   *) echo "不支持的 Apple 构建目标：$platform" >&2; exit 1 ;;
 esac
 
-manifest=platform/apple/bt/Cargo.toml
+manifest=apple/bt/Cargo.toml
 dest="artifacts/apple-bt/$platform"
 cache=artifacts/apple-bt/cargo
 mkdir -p "$dest"

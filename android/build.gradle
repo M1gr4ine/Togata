@@ -5,8 +5,8 @@ plugins {
 def sdk = file(System.getenv('FLUTTER_ROOT'))
 def engine = new File(sdk, 'bin/cache/engine.stamp').text.trim()
 def engineVersion = "1.0.0-${engine}"
-def generated = file('../../build/mobile')
-layout.buildDirectory = file('../../build/android-host')
+def generated = file('../build/mobile')
+layout.buildDirectory = file('../build/android-host')
 android {
     namespace 'app.togata.next'
     compileSdk 35
