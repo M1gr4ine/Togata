@@ -158,12 +158,16 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
                 if (speed != null && !Double.isFinite(speed.doubleValue()))
                     throw new IllegalArgumentException("无效的播放速度。");
                 OpenInput input = validate(address, hls);
+                if (input.magnet != null && !foreground) {
+                    result.error("background", "应用在后台，不能开始 BT 播放。", null);
+                    return;
+                }
                 closeCurrent();
                 Session session = new Session(input);
                 active = session;
                 try {
                     session.start(position == null ? 0 : Math.max(0, position.longValue()),
-                        speed == null ? 1 : speed.doubleValue());
+                        speed == null ? 1 : speed.doubleValue(), call.argument("metadata"));
                 } catch (RuntimeException e) {
                     active = null;
                     session.close();
@@ -311,11 +315,11 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
             player = built;
         }
 
-        void start(long position, double speed) {
+        void start(long position, double speed, byte[] metadata) {
             if (!Double.isFinite(speed)) throw new IllegalArgumentException("无效的播放速度。");
             DataSource.Factory source;
             if (input.magnet != null) {
-                bt = new BtStream(context.getCacheDir(), input.magnet);
+                bt = new BtStream(context.getCacheDir(), input.magnet, metadata, 0, new MobileDns(context));
                 BtStream stream = bt;
                 source = () -> new BtDataSource(stream);
             } else if (input.local) {

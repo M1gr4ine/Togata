@@ -5,6 +5,7 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.concurrent.*;
+import okhttp3.Dns;
 import org.libtorrent4j.*;
 import org.libtorrent4j.swig.*;
 
@@ -14,6 +15,11 @@ final class BtStream implements Closeable {
         Thread t=new Thread(r,"Togata-BT");t.setDaemon(true);return t;
     });
     private static final long RESERVE=256L<<20;
+    // Same directory trackers as Windows (media/Manifest.cs); never trust links in a listing.
+    private static final List<String> TRACKERS=Arrays.asList(
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce");
     private final File cache;
     private final String magnet;
     private final int loopbackPort;
@@ -23,11 +29,10 @@ final class BtStream implements Closeable {
     private int requested=-1,available=-1;
     private final CountDownLatch stopped=new CountDownLatch(1);
 
-    BtStream(File cache,String magnet){this(cache,magnet,0);}
     // An explicit local seed disables trackers, DHT, peer discovery and public listeners.
-    BtStream(File cache,String magnet,int loopbackPort){
+    BtStream(File cache,String magnet,byte[] metadata,int loopbackPort,Dns dns){
         this.cache=new File(cache,"bt-playback");this.magnet=magnet;this.loopbackPort=loopbackPort;
-        WORKER.execute(this::run);
+        WORKER.execute(()->run(metadata,dns));
     }
     @Override public synchronized void close(){closed=true;notifyAll();}
     boolean awaitStop(long seconds)throws InterruptedException{return stopped.await(seconds,TimeUnit.SECONDS);}
@@ -110,32 +115,58 @@ final class BtStream implements Closeable {
         p.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(),false);
         p.setBoolean(settings_pack.bool_types.ssrf_mitigation.swigValue(),true);
         p.listenInterfaces(local?"127.0.0.1:0":"0.0.0.0:0,[::]:0");
-        if(!local)p.setDhtBootstrapNodes("router.bittorrent.com:6881,router.utorrent.com:6881,dht.libtorrent.org:25401");
+        if(!local){
+            p.setDhtBootstrapNodes("router.bittorrent.com:6881,router.utorrent.com:6881,dht.libtorrent.org:25401");
+            p.setBoolean(settings_pack.bool_types.announce_to_all_trackers.swigValue(),true);
+        }
         return p;
     }
-    private void run(){
+    static AddTorrentParams prepare(String magnet,byte[] metadata,int loopbackPort)throws IOException{
+        AddTorrentParams params=AddTorrentParams.parseMagnetUri(magnet);
+        if(metadata!=null){
+            // Keep only the hash-bound file manifest. In particular, discard announce,
+            // nodes, URL seeds and HTTP seeds supplied by the remote server.
+            TorrentInfo info;
+            try{
+                Entry top=Entry.bdecode(metadata);
+                if(top.swig().type()!=entry.data_type.dictionary_t)throw new IOException("BT 清单格式异常");
+                Entry files=top.dictionary().get("info");
+                if(files==null)throw new IOException("BT 清单缺少文件信息");
+                info=new TorrentInfo(Entry.fromMap(Collections.singletonMap("info",files)).bencode());
+            }catch(IllegalArgumentException e){throw new IOException("BT 清单格式异常",e);}
+            if(!info.hasV1()||!info.infoHash().equals(params.getInfoHashes().getV1()))
+                throw new IOException("BT 清单与所选版本不匹配，请换个版本");
+            if(info.isPrivate())throw new IOException("不支持私有种子");
+            params.setTorrentInfo(info);
+        }
+        // No payload until the manifest has passed validation and priorities are installed.
+        params.setFlags(params.getFlags().and_(TorrentFlags.AUTO_MANAGED.or_(TorrentFlags.PAUSED).inv())
+            .or_(TorrentFlags.UPLOAD_MODE));
+        if(loopbackPort!=0){
+            params.setTrackers(Collections.emptyList());
+            params.setFlags(params.getFlags().or_(TorrentFlags.DISABLE_PEX).or_(TorrentFlags.DISABLE_DHT));
+            params.peers(Collections.singletonList(new TcpEndpoint("127.0.0.1",loopbackPort)));
+        }else params.setTrackers(TRACKERS);
+        return params;
+    }
+    private void run(byte[] metadata,Dns dns){
         session engine=null;
         try{
             check();
             clear(cache.toPath());
             if(!cache.mkdirs())throw new IOException("无法创建 BT 缓存");
             File folder=cache.getCanonicalFile();
-            boolean local=loopbackPort!=0;
-            engine=new session(new SessionParams(settings(local)).swig());
-            AddTorrentParams params=AddTorrentParams.parseMagnetUri(magnet);
+            AddTorrentParams params=prepare(magnet,metadata,loopbackPort);
+            Video prepared=metadata==null?null:select(folder,params.getTorrentInfo().files());
             params.setSavePath(folder.getPath());
-            // Metadata only until the entire manifest has been inspected and priorities installed.
-            params.setFlags(params.getFlags().and_(TorrentFlags.AUTO_MANAGED.or_(TorrentFlags.PAUSED).inv())
-                .or_(TorrentFlags.UPLOAD_MODE));
-            if(local){
-                params.setTrackers(Collections.emptyList());
-                params.setFlags(params.getFlags().or_(TorrentFlags.DISABLE_PEX).or_(TorrentFlags.DISABLE_DHT));
-                params.peers(Collections.singletonList(new TcpEndpoint("127.0.0.1",loopbackPort)));
-            }
+            check();
+            engine=new session(new SessionParams(settings(loopbackPort!=0)).swig());
             error_code ec=new error_code();
             TorrentHandle h=new TorrentHandle(engine.add_torrent(params.swig(),ec));
             if(ec.value()!=0||!h.isValid())throw new IOException("无法启动 BT 任务");
-            pump(h,folder);
+            try(BtPeerDiscovery discovery=new BtPeerDiscovery()){
+                pump(h,folder,prepared,engine,dns,discovery);
+            }
         }catch(IOException|RuntimeException|LinkageError e){
             synchronized(this){
                 if(!closed)error=e.getClass()==IOException.class&&e.getMessage()!=null?e.getMessage():"BT 引擎启动或读取失败";
@@ -186,8 +217,9 @@ final class BtStream implements Closeable {
         }
         return Sha1Hash.fromBytes(digest.digest()).equals(info.hashForPiece(piece));
     }
-    private void pump(TorrentHandle h,File folder)throws IOException{
-        long deadline=now()+90000,refresh=0;
+    private void pump(TorrentHandle h,File folder,Video prepared,session engine,Dns dns,
+                      BtPeerDiscovery discovery)throws IOException{
+        long started=now(),deadline=started+90000,refresh=0;
         int first=-1,end=-1;
         TorrentInfo info=null;
         BitSet verified=new BitSet();
@@ -201,17 +233,34 @@ final class BtStream implements Closeable {
                         &&status.state()!=TorrentStatus.State.CHECKING_RESUME_DATA){
                     info=h.torrentFile();
                     if(info==null||!info.hasV1())throw new IOException("BT 元数据不支持");
-                    Video main=select(folder,info.files());
+                    if(info.isPrivate())throw new IOException("不支持私有种子");
+                    Video main=prepared!=null?prepared:select(folder,info.files());
                     Priority[] priorities=new Priority[info.numPieces()];
                     Arrays.fill(priorities,Priority.IGNORE);
                     priorities[main.piece(0)]=Priority.TOP_PRIORITY;
                     h.prioritizePieces(priorities);
                     synchronized(this){video=main;requested=main.piece(0);notifyAll();}
                 }
-                stats=String.format(Locale.ROOT,"%s · %d 节点 · %.2f MiB/s",
-                    video==null?"读取 BT 文件清单":"BT",status.numPeers(),status.downloadPayloadRate()/1048576.0);
+                int peers=status.numPeers(),known=status.listPeers();
+                long elapsed=time-started;
+                // DHT and all three native trackers rely on UDP. Some VPNs carry only TCP.
+                if(loopbackPort==0&&!discovery.started()&&available<0&&status.downloadPayloadRate()==0
+                        &&elapsed>=(known==0?2000:8000)){
+                    int port=engine.listen_port();
+                    if(port>0)discovery.start(dns,h.infoHash().toHex(),port,status.total());
+                }
+                if(peers==0&&known>0)stats="发现 "+known+" 个节点 · 正在连接";
+                else if(peers==0&&discovery.unavailable())stats="HTTPS 查找失败 · 正在等待 BT 节点";
+                else if(peers==0&&discovery.pending())stats="正在通过 HTTPS 补充查找节点";
+                else if(peers==0&&elapsed>=8000)stats="还没有可用节点，可切换版本或继续等待";
+                else if(peers==0)stats=(video==null?"正在获取清单":"清单已就绪")+" · 正在连接节点";
+                else if(video==null)stats="正在获取 BT 清单 · 已连接 "+peers+" 个节点";
+                else if(status.totalPayloadDownload()==0)stats="已连接 "+peers+" 个节点 · 等待首个分片";
+                else stats=String.format(Locale.ROOT,"已连接 %d 个节点 · %.2f MiB/s",
+                    peers,status.downloadPayloadRate()/1048576.0);
                 refresh=time+(video==null?250:750);
             }
+            discovery.connect(h);
             int next;
             synchronized(this){next=requested;}
             if(next>=0&&next!=first){

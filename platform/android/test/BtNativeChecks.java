@@ -4,9 +4,16 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import okhttp3.Dns;
 import org.libtorrent4j.*;
 import org.libtorrent4j.swig.*;
 
+/**
+ * 标题：Android BT 传输回归
+ * 功能：使用回环节点验证目录清单、分片读取和会话清理，不连接公网。
+ * 作者：Togata contributors
+ * 创建日期：2026-12-25 02:20:08
+ */
 public final class BtNativeChecks {
     static void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     static void read(BtStream task,RandomAccessFile src,RandomAccessFile dest,long pos,int size)throws Exception{
@@ -41,26 +48,72 @@ public final class BtNativeChecks {
         System.out.println("PASS 20 GiB offsets, window limits, ambiguous videos and APK rejection");
     }
     interface Probe {void read(BtStream stream)throws Exception;}
+    static void compactPeers()throws Exception{
+        ByteArrayOutputStream body=new ByteArrayOutputStream();
+        body.write("d5:peers24:".getBytes("US-ASCII"));
+        body.write(new byte[]{
+            127,0,0,1,0,80,
+            (byte)198,18,0,1,0,80,
+            8,8,8,8,0,0,
+            9,9,9,9,0x1a,(byte)0xe1
+        });
+        body.write("6:peers618:".getBytes("US-ASCII"));
+        body.write(java.net.InetAddress.getByName("2606:4700:4700::1111").getAddress());
+        body.write(new byte[]{(byte)0xff,(byte)0xfe,'e'});
+        List<TcpEndpoint> peers=BtPeerDiscovery.peers(body.toByteArray());
+        require(peers.size()==2,"local, synthetic or zero-port peer accepted");
+        require(peers.get(0).address().toString().equals("9.9.9.9")&&peers.get(0).port()==6881,"IPv4 endpoint");
+        require(peers.get(1).port()==65534,"IPv6 endpoint");
+        for(String invalid:new String[]{"d5:peers5:abcdee","d14:failure reason4:faile","d5:peersi42ee"}){
+            try{BtPeerDiscovery.peers(invalid.getBytes("US-ASCII"));throw new AssertionError("bad tracker reply");}
+            catch(IOException expected){require(expected.getMessage().contains("BT"),"tracker error");}
+        }
+        System.out.println("PASS compact HTTPS peers, protected addresses and invalid tracker replies");
+    }
     public static void main(String[] args)throws Exception{
         check(new File(args[0]).getCanonicalFile(),null);
     }
     static void check(File root,Probe probe)throws Exception{
         File cache=new File(root,"bt-playback");
         manifests(root);
+        compactPeers();
         TorrentInfo info=new TorrentInfo(new File(root,"movie.torrent"));
         File seed=new File(root,"seed");
         String magnet="magnet:?xt=urn:btih:"+info.infoHash().toHex();
+        byte[] manifest=Files.readAllBytes(new File(root,"movie.torrent").toPath());
+        Map<String,Entry> extra=new HashMap<>();
+        extra.put("info",Entry.bdecode(manifest).dictionary().get("info"));
+        extra.put("announce",new Entry("https://invalid.test/announce"));
+        extra.put("url-list",new Entry("https://invalid.test/movie"));
+        byte[] listed=Entry.fromMap(extra).bencode();
+        AddTorrentParams remote=BtStream.prepare(magnet,listed,0);
+        require(remote.getTrackers().size()==3&&remote.getTrackers().stream().allMatch(t->t.startsWith("udp://")),
+            "missing or unexpected directory tracker");
+        require(remote.getTorrentInfo().infoHash().equals(info.infoHash()),"manifest hash");
+        require(BtStream.prepare(magnet,null,0).getTrackers().equals(remote.getTrackers()),"magnet tracker fallback");
+        require(BtStream.prepare(magnet,listed,1).getTrackers().isEmpty(),"fixture must be offline");
+        try{
+            BtStream.prepare("magnet:?xt=urn:btih:1111111111111111111111111111111111111111",listed,0);
+            throw new AssertionError("unrelated torrent accepted");
+        }catch(IOException expected){require(expected.getMessage().contains("不匹配"),"wrong version");}
+        System.out.println("PASS directory tracker selection and preflight identity check");
         session engine=new session(new SessionParams(BtStream.settings(true)).swig());
         try{
-            AddTorrentParams params=new AddTorrentParams();
-            params.setTorrentInfo(info);params.setSavePath(seed.getPath());
-            params.setFlags(params.getFlags().and_(TorrentFlags.PAUSED.or_(TorrentFlags.AUTO_MANAGED).inv()));
+            AddTorrentParams params=BtStream.prepare(magnet,listed,1);
+            params.setSavePath(seed.getPath());
+            params.setFlags(params.getFlags().and_(TorrentFlags.UPLOAD_MODE.inv()));
             error_code ec=new error_code();
             TorrentHandle h=new TorrentHandle(engine.add_torrent(params.swig(),ec));
             require(ec.value()==0,"cannot seed");
+            require(h.trackers().isEmpty()&&h.urlSeeds().isEmpty(),"server supplied tracker or web seed");
             for(int i=0;i<200&&(!h.status(true).isSeeding()||engine.listen_port()==0);i++)Thread.sleep(50);
             require(h.status(true).isSeeding()&&engine.listen_port()>0,"loopback seeder unavailable");
-            BtStream task=new BtStream(root,magnet,engine.listen_port());
+            BtStream ready=new BtStream(root,magnet,listed,1,Dns.SYSTEM);
+            try{
+                require(ready.open().offset==731,"manifest should open without a live peer");
+            }finally{ready.close();require(ready.awaitStop(8),"manifest cleanup");}
+            System.out.println("PASS manifest ready before any peer connects");
+            BtStream task=new BtStream(root,magnet,probe==null?listed:null,engine.listen_port(),Dns.SYSTEM);
             try{
                 BtStream.Video video=task.open();
                 require(video.offset==731,"multi-file offset");
@@ -96,7 +149,7 @@ public final class BtNativeChecks {
             }finally{
                 task.close();require(task.awaitStop(8)&&!cache.exists(),"shutdown or cleanup failed");
             }
-            BtStream cancel=new BtStream(root,magnet,1);
+            BtStream cancel=new BtStream(root,magnet,null,1,Dns.SYSTEM);
             try{
                 CompletableFuture<Boolean> pending=CompletableFuture.supplyAsync(()->{
                     try{cancel.open();return false;}catch(InterruptedIOException e){return true;}catch(IOException e){return false;}

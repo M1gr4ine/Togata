@@ -43,7 +43,8 @@ with TemporaryDirectory(prefix='bt-fixture-', dir=Path(__file__).parent) as temp
     (folder / 'movie.torrent').write_bytes(b'd4:info' + info + b'e')
     cp = os.pathsep.join(map(str, [folder, jar, android, *framework_jars, *app_jars]))
     subprocess.run(['javac', '-encoding', 'UTF-8', '--release', '8', '-proc:none', '-cp', cp, '-d', str(folder),
-                    str(sources / 'BtStream.java'), str(sources / 'BtDataSource.java'), str(test),
+                    str(sources / 'BtStream.java'), str(sources / 'BtPeerDiscovery.java'),
+                    str(sources / 'BtDataSource.java'), str(test),
                     str(data_test), str(sources / 'MobileDns.java'), str(test.with_name('MobileDnsChecks.java'))],
                    check=True)
     subprocess.run(['java', '-Dfile.encoding=UTF-8', '-Dlibtorrent4j.jni.path=' + str(library),
