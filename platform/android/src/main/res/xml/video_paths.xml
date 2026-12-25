@@ -1,3 +1,4 @@
 <paths>
     <files-path name="films" path="catalog/content/videos/"/>
+    <cache-path name="updates" path="updates/"/>
 </paths>

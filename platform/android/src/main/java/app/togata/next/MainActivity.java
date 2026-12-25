@@ -35,6 +35,7 @@ public final class MainActivity extends FlutterActivity {
     private static final ExecutorService assets = Executors.newSingleThreadExecutor();
     private MethodChannel channel;
     private MobilePlayer mobilePlayer;
+    private MobileUpdate mobileUpdate;
     private boolean playerFullscreen;
     private final ConnectivityManager.NetworkCallback networkChanges = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) {
@@ -46,6 +47,7 @@ public final class MainActivity extends FlutterActivity {
     @Override public void configureFlutterEngine(@NonNull FlutterEngine engine) {
         super.configureFlutterEngine(engine);
         mobilePlayer = new MobilePlayer(this, engine);
+        mobileUpdate = new MobileUpdate(this);
         SecretVault.register(engine.getDartExecutor().getBinaryMessenger(), getApplicationContext());
         MobileExtras.register(this, engine.getDartExecutor().getBinaryMessenger());
         MobileDns dns = new MobileDns(this);
@@ -64,6 +66,15 @@ public final class MainActivity extends FlutterActivity {
                     break;
                 case "openVideo":
                     result.success(openVideo(call.argument("url"), call.argument("title")));
+                    break;
+                case "updateInfo":
+                    mobileUpdate.info(result);
+                    break;
+                case "installUpdate":
+                    mobileUpdate.install(call.arguments, result);
+                    break;
+                case "openInstallSettings":
+                    mobileUpdate.openSettings(result);
                     break;
                 case "playerFullscreen":
                     playerFullscreen = Boolean.TRUE.equals(call.arguments);
@@ -88,6 +99,8 @@ public final class MainActivity extends FlutterActivity {
     @Override public void cleanUpFlutterEngine(@NonNull FlutterEngine engine) {
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkChanges);
         MobileExtras.detach(this);
+        mobileUpdate.detach();
+        mobileUpdate = null;
         if (mobilePlayer != null) {
             mobilePlayer.dispose();
             mobilePlayer = null;
@@ -139,6 +152,7 @@ public final class MainActivity extends FlutterActivity {
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (mobileUpdate != null && mobileUpdate.onActivityResult(requestCode)) return;
         if (MobileExtras.handle(this, requestCode, resultCode, data)) return;
         super.onActivityResult(requestCode, resultCode, data);
     }

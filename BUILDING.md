@@ -55,6 +55,8 @@ Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组�
 
 安装包使用应用 ID `app.togata`，最低 Android 8.0，支持 arm64-v8a 和 x86_64。脚本通过 apksigner 检查签名，并核对应用 ID、版本、入口和两种 ABI 的本机库。依赖清单和许可证在 APK 的 `assets` 目录内。
 
+要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `platform/android/build.gradle` 和 `build-android.ps1` 的版本检查。GitHub Release 里同时上传 `Togata-Android.apk` 和 `SHA256SUMS.txt`。Windows 打包脚本只生成 ZIP 的校验行，发布前把 APK 的 SHA-256 也写进同一份清单，摘要与文件名之间留两个半角空格。
+
 ## 复测
 
 以下命令从 Windows 完整构建的根目录执行。播放测试动态加载 Windows libmpv。用 `./tool/engine-prepare.ps1 -WithFfmpeg` 准备生成测试素材的 FFmpeg，或把 `TOGATA_TEST_FFMPEG` 指向已有的可执行文件。发行包不需要单独的 ffmpeg.exe。字幕测试使用模拟服务和本机回环，无需真实密钥。

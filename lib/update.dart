@@ -26,29 +26,19 @@ final class UpdateCancelled implements Exception {
   String toString() => '更新操作已取消。';
 }
 
-final class WindowsUpdate {
-  WindowsUpdate(
-    this.paths, {
-    this.currentVersion = '3.0.0',
-    UpdateRequest? request,
-    UpdateLaunch? start,
-    String Function(String executable)? readVersion,
-  }) : _requestOverride = request,
-       _start = start ?? _startDetached,
-       _readVersion = readVersion ?? _windowsVersion;
+sealed class _PackageUpdate {
+  _PackageUpdate(this._assetName, this._maxSize, this.currentVersion, this._requestOverride);
 
-  final Paths paths;
+  final String _assetName;
+  final int _maxSize;
   final String currentVersion;
   final UpdateRequest? _requestOverride;
-  final UpdateLaunch _start;
-  final String Function(String executable) _readVersion;
   _Release? _release;
-  String? _prepared;
   _Operation? _active;
 
   String get notes => _release?.notes ?? '';
   int get downloadSize => _release?.size ?? 0;
-  String? get preparedDirectory => _prepared;
+  _Release get _checked => _release ?? (throw StateError('请先检查更新。'));
 
   Future<String?> check() async {
     final job = _begin(const Duration(seconds: 30));
@@ -80,11 +70,11 @@ final class WindowsUpdate {
         return matches.single;
       }
 
-      final zip = asset(_zipName), manifest = asset(_sumName);
-      final size = zip['size'], manifestSize = manifest['size'];
+      final assetInfo = asset(_assetName), manifest = asset(_sumName);
+      final size = assetInfo['size'], manifestSize = manifest['size'];
       if (size is! int ||
           size <= 0 ||
-          size > _maxTotal ||
+          size > _maxSize ||
           manifestSize is! int ||
           manifestSize <= 0 ||
           manifestSize > 65536) {
@@ -98,10 +88,10 @@ final class WindowsUpdate {
           .toList();
       final parsed = lines.map(_sumLine.firstMatch).toList();
       if (parsed.any((match) => match == null)) throw const FormatException('校验清单格式无效。');
-      final found = parsed.whereType<RegExpMatch>().where((match) => match[2] == _zipName).take(2).toList();
-      if (found.length != 1) throw const FormatException('Windows x64 更新包校验值缺失或重复。');
+      final found = parsed.whereType<RegExpMatch>().where((match) => match[2] == _assetName).take(2).toList();
+      if (found.length != 1) throw FormatException('$_assetName 校验值缺失或重复。');
       final checksum = found.single[1]!.toLowerCase();
-      final digest = zip['digest'];
+      final digest = assetInfo['digest'];
       if (digest != null && (digest is! String || digest.toLowerCase() != 'sha256:$checksum')) {
         throw const FormatException('发布校验值不一致。');
       }
@@ -110,7 +100,7 @@ final class WindowsUpdate {
         version,
         size,
         checksum,
-        _assetUri(tag, _zipName),
+        _assetUri(tag, _assetName),
         value['body'] is String ? value['body'] as String : '',
       );
       return version;
@@ -119,9 +109,150 @@ final class WindowsUpdate {
     }
   }
 
+  Future<void> _receive(
+    _Operation job,
+    _Release release,
+    File archive,
+    void Function(int, int) onProgress,
+  ) async {
+    final downloaded = await _open(job, release.url);
+    if (downloaded.length != null && downloaded.length != release.size) {
+      await downloaded.body.listen((_) {}).cancel();
+      throw const FormatException('更新包长度与发布信息不符。');
+    }
+    final output = await archive.open(mode: FileMode.write);
+    final digest = _LastDigest();
+    final verify = sha256.startChunkedConversion(digest);
+    var written = 0, lastSent = -100;
+    final elapsed = Stopwatch()..start();
+    try {
+      await for (final bytes in job.stream(downloaded.body)) {
+        written += bytes.length;
+        if (written > release.size) throw const FormatException('更新包超过声明大小。');
+        verify.add(bytes);
+        await output.writeFrom(bytes);
+        if (elapsed.elapsedMilliseconds - lastSent >= 100 && written < release.size) {
+          onProgress(written, release.size);
+          lastSent = elapsed.elapsedMilliseconds;
+        }
+      }
+      verify.close();
+      if (written != release.size || digest.value.toString() != release.checksum) {
+        throw const FormatException('更新包大小或 SHA-256 校验不符。');
+      }
+      await output.flush();
+    } finally {
+      await output.close();
+    }
+    onProgress(written, release.size);
+    job.guard();
+  }
+
+  void cancel() => _active?.cancel(const UpdateCancelled());
+
+  _Operation _begin(Duration timeout) {
+    if (_active != null) throw StateError('已有更新操作在进行。');
+    return _active = _Operation(timeout);
+  }
+
+  void _end(_Operation job) {
+    job.close();
+    _active = null;
+  }
+
+  Future<Uint8List> _read(_Operation job, Uri uri, int limit, {bool api = false}) async {
+    final response = await _open(job, uri, api: api);
+    if ((response.length ?? 0) > limit) {
+      await response.body.listen((_) {}).cancel();
+      throw const FormatException('更新服务返回的内容过大。');
+    }
+    final data = BytesBuilder(copy: false);
+    await for (final bytes in job.stream(response.body)) {
+      if (data.length + bytes.length > limit) throw const FormatException('更新服务返回的内容过大。');
+      data.add(bytes);
+    }
+    return data.takeBytes();
+  }
+
+  Future<UpdateResponse> _open(_Operation job, Uri uri, {bool api = false}) async {
+    for (var hop = 0; hop <= 5; hop++) {
+      job.guard();
+      if (!_trusted(uri, api && hop == 0)) throw const FormatException('更新地址不是官方 HTTPS 发布源。');
+      final transport = _requestOverride;
+      final response = await job.wait(transport != null ? transport(uri) : job.get(uri));
+      if (const {301, 302, 303, 307, 308}.contains(response.status)) {
+        await response.body.listen((_) {}).cancel();
+        final location = response.location;
+        if (location == null) throw const FormatException('官方更新跳转缺少地址。');
+        uri = uri.resolve(location);
+        continue;
+      }
+      if (response.status != 200) {
+        await response.body.listen((_) {}).cancel();
+        throw HttpException('更新服务请求失败 (HTTP ${response.status})。');
+      }
+      return response;
+    }
+    throw const FormatException('更新服务跳转次数过多。');
+  }
+}
+
+final class AndroidUpdate extends _PackageUpdate {
+  AndroidUpdate(this.apk, {required String currentVersion, UpdateRequest? request})
+    : super('Togata-Android.apk', _maxFile, currentVersion, request);
+
+  final File apk;
+
+  // The system may have closed Togata while the user was in installation settings.
+  Future<bool> verifiedCache() async {
+    final release = _checked;
+    final job = _begin(const Duration(minutes: 2));
+    try {
+      if ((await apk.stat()).size != release.size) return false;
+      final digest = await sha256.bind(job.stream(apk.openRead())).single;
+      return digest.toString() == release.checksum;
+    } finally {
+      _end(job);
+    }
+  }
+
+  Future<void> download(void Function(int, int) onProgress) async {
+    final release = _checked;
+    final job = _begin(const Duration(minutes: 30));
+    final partial = File('${apk.path}.part');
+    try {
+      await apk.parent.create(recursive: true);
+      await _receive(job, release, partial, onProgress);
+      await partial.rename(apk.path);
+    } catch (_) {
+      if (await partial.exists()) await partial.delete();
+      rethrow;
+    } finally {
+      _end(job);
+    }
+  }
+}
+
+final class WindowsUpdate extends _PackageUpdate {
+  WindowsUpdate(
+    this.paths, {
+    String currentVersion = '3.0.0',
+    UpdateRequest? request,
+    UpdateLaunch? start,
+    String Function(String executable)? readVersion,
+  }) : _start = start ?? _startDetached,
+       _readVersion = readVersion ?? _windowsVersion,
+       super(_zipName, _maxTotal, currentVersion, request);
+
+  final Paths paths;
+  final UpdateLaunch _start;
+  final String Function(String executable) _readVersion;
+  String? _prepared;
+
+  String? get preparedDirectory => _prepared;
+
   Future<String> download(void Function(int, int) onProgress) async {
-    final release = _release;
-    if (release == null) throw StateError('请先检查更新。');
+    final release = _checked;
     final job = _begin(const Duration(minutes: 30));
     _prepared = null;
     Directory? temporary;
@@ -135,37 +266,7 @@ final class WindowsUpdate {
       job.marker = p.join(temporary.path, '.cancelled');
       job.guard();
       final archive = File(p.join(temporary.path, 'update.zip'));
-      final downloaded = await _open(job, release.url);
-      if (downloaded.length != null && downloaded.length != release.size) {
-        await downloaded.body.listen((_) {}).cancel();
-        throw const FormatException('更新包长度与发布信息不符。');
-      }
-      final output = await archive.open(mode: FileMode.write);
-      final digest = _LastDigest();
-      final verify = sha256.startChunkedConversion(digest);
-      var written = 0, lastSent = -100;
-      final elapsed = Stopwatch()..start();
-      try {
-        await for (final bytes in job.stream(downloaded.body)) {
-          written += bytes.length;
-          if (written > release.size) throw const FormatException('更新包超过声明大小。');
-          verify.add(bytes);
-          await output.writeFrom(bytes);
-          if (elapsed.elapsedMilliseconds - lastSent >= 100 && written < release.size) {
-            onProgress(written, release.size);
-            lastSent = elapsed.elapsedMilliseconds;
-          }
-        }
-        verify.close();
-        if (written != release.size || digest.value.toString() != release.checksum) {
-          throw const FormatException('更新包大小或 SHA-256 校验不符。');
-        }
-        await output.flush();
-      } finally {
-        await output.close();
-      }
-      onProgress(written, release.size);
-      job.guard();
+      await _receive(job, release, archive, onProgress);
       final staging = p.join(temporary.path, 'installation'), marker = job.marker!, input = archive.path;
       final inspect = _readVersion, expected = release.version;
       await Isolate.run(
@@ -196,8 +297,6 @@ final class WindowsUpdate {
       }
     }
   }
-
-  void cancel() => _active?.cancel(const UpdateCancelled());
 
   Future<void> launch() async {
     final target = _prepared;
@@ -272,52 +371,6 @@ if (-not [String]::Equals($saved.TargetPath, $env:TOGATA_UPDATE_TO, 'OrdinalIgno
     if (result.exitCode == 2) return false;
     if (result.exitCode != 0) throw const FileSystemException('桌面快捷方式未能同步。');
     return true;
-  }
-
-  _Operation _begin(Duration timeout) {
-    if (_active != null) throw StateError('已有更新操作在进行。');
-    return _active = _Operation(timeout);
-  }
-
-  void _end(_Operation job) {
-    job.close();
-    _active = null;
-  }
-
-  Future<Uint8List> _read(_Operation job, Uri uri, int limit, {bool api = false}) async {
-    final response = await _open(job, uri, api: api);
-    if ((response.length ?? 0) > limit) {
-      await response.body.listen((_) {}).cancel();
-      throw const FormatException('更新服务返回的内容过大。');
-    }
-    final data = BytesBuilder(copy: false);
-    await for (final bytes in job.stream(response.body)) {
-      if (data.length + bytes.length > limit) throw const FormatException('更新服务返回的内容过大。');
-      data.add(bytes);
-    }
-    return data.takeBytes();
-  }
-
-  Future<UpdateResponse> _open(_Operation job, Uri uri, {bool api = false}) async {
-    for (var hop = 0; hop <= 5; hop++) {
-      job.guard();
-      if (!_trusted(uri, api && hop == 0)) throw const FormatException('更新地址不是官方 HTTPS 发布源。');
-      final transport = _requestOverride;
-      final response = await job.wait(transport != null ? transport(uri) : job.get(uri));
-      if (const {301, 302, 303, 307, 308}.contains(response.status)) {
-        await response.body.listen((_) {}).cancel();
-        final location = response.location;
-        if (location == null) throw const FormatException('官方更新跳转缺少地址。');
-        uri = uri.resolve(location);
-        continue;
-      }
-      if (response.status != 200) {
-        await response.body.listen((_) {}).cancel();
-        throw HttpException('更新服务请求失败 (HTTP ${response.status})。');
-      }
-      return response;
-    }
-    throw const FormatException('更新服务跳转次数过多。');
   }
 }
 

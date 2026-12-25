@@ -10,6 +10,7 @@ import 'library.dart';
 import 'player.dart';
 import 'sources.dart';
 import 'translation.dart';
+import 'update.dart';
 import 'widgets.dart';
 
 class MobileApp extends StatelessWidget {
@@ -357,6 +358,16 @@ class _MobileHomeState extends State<_MobileHome> {
             MaterialPageRoute<void>(builder: (_) => MobileTranslationSettings(library)),
           ),
         ),
+        ActionRow(
+          '检查更新',
+          detail: 'Togata · Android 正式版',
+          icon: Icons.system_update_rounded,
+          onTap: () => showDialog<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => MobileUpdateDialog(library),
+          ),
+        ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('浅色外观'),
@@ -436,8 +447,6 @@ class _MobileHomeState extends State<_MobileHome> {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => _detail(film),
           ),
-        const SizedBox(height: 20),
-        Text('Togata 3.0.0 · Android', style: TextStyle(color: context.muted, fontSize: 12)),
       ],
     ),
   );
