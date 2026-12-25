@@ -10,7 +10,7 @@
 | `lib/mobile`、`platform/android` | Android 片库、Media3 播放器、原生 BT 传输及字幕接口。 |
 | `ios`、`macos` | iOS 从 `lib/main_ios.dart` 进入同一套手机界面；macOS 从 `lib/main.dart` 进入同一套桌面界面。两端用 libmpv 输出 Flutter 纹理。 |
 | `platform/apple/bt`、`lib/apple` | 苹果两端的 BT 传输与 FFI。只将选中影片的本机 Range 地址交给播放器；分片写入临时文件，不按种子里的文件名解包。 |
-| `lib/player`、`windows` | Dart 播放会话和 libmpv FFI；Win32 负责窗口、拖放、DPAPI 与 D3D 视频子窗口。视频不经过 Dart 逐帧拷贝。 |
+| `lib/player`、`platform/windows` | Dart 播放会话和 libmpv FFI；Win32 负责窗口、拖放、DPAPI 与 D3D 视频子窗口。视频不经过 Dart 逐帧拷贝。 |
 | [stream](stream/README.md) | Rust 进程 `togata-stream.exe`：网络媒体探测、MP4 Range、HLS、字幕及预读。 |
 | [media](media/README.md) | 自包含 .NET 10 进程 `media/Togata.Media.exe` 按需启动，负责 MonoTorrent 传输和 AMSI 扫描。 |
 | `lib/profile.dart`、`lib/update.dart` | 独立资料目录、按项导入 2.0、更新校验与并排解包。 |

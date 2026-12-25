@@ -49,11 +49,23 @@ try {
         $pub = @('--no-version-check','pub','get','--enforce-lockfile')
         if ($Offline) { $pub += '--offline' }
         Run $flutter $pub
-        Run $flutter @('--no-version-check','assemble','--output=build/win',
-            '-dTargetFile=lib/main.dart','-dTargetPlatform=windows-x64','-dBuildMode=release',
-            '-dDartObfuscation=false','-dTreeShakeIcons=true','release_bundle_windows-x64_assets')
-        Run './windows/compile.cmd' @($stage,$destination)
-        $runner = 'windows/flutter/ephemeral'
+        # Flutter hardcodes <project>/windows/flutter/ephemeral even with --output.
+        # Lend it the cached directory for assemble, leaving any existing project directory alone.
+        $windows = Join-Path $root 'windows'
+        $engineRoot = $windows
+        if (!(Test-Path -LiteralPath $windows)) {
+            $engineRoot = Join-Path $stage 'windows'
+            [IO.Directory]::CreateDirectory($engineRoot).MoveTo($windows)
+        }
+        try {
+            Run $flutter @('--no-version-check','assemble','--output=build/win',
+                '-dTargetFile=lib/main.dart','-dTargetPlatform=windows-x64','-dBuildMode=release',
+                '-dDartObfuscation=false','-dTreeShakeIcons=true','release_bundle_windows-x64_assets')
+        } finally {
+            if ($engineRoot -ne $windows) { [IO.Directory]::Move($windows, $engineRoot) }
+        }
+        Run './platform/windows/compile.cmd' @($stage,$destination)
+        $runner = Join-Path $engineRoot 'flutter/ephemeral'
         $data = Join-Path $destination 'data'
         New-Item -Force -Type Directory $data | Out-Null
         Copy-Item "$runner/flutter_windows.dll" $destination
@@ -73,7 +85,7 @@ try {
     if (!$ClientOnly) {
         $target = Join-Path $root 'artifacts/win3-stream'
         if ($Offline) { $env:CARGO_NET_OFFLINE='true' }
-        Run './windows/stream.cmd' @($target)
+        Run './platform/windows/stream.cmd' @($target)
         Copy-Item "$target/x86_64-pc-windows-msvc/release/togata-stream.exe" $destination
         $runtime = Join-Path $destination 'media'
         $flags = @('publish','media/Togata.Media.csproj','-c','Release','-r','win-x64',

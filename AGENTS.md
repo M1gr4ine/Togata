@@ -7,7 +7,7 @@ Windows 和 Android 共用仓库根目录的 Flutter 工程。先看根目录的
 | 要改的地方 | 从这里跟进去 |
 |---|---|
 | Windows 片库、筛选、想看 | `lib/main.dart` → `lib/ui/studio.dart`。页面和操作分在同目录的 `library.dart`、`actions.dart` 等 `part` 文件里。 |
-| Windows 放映、换线、字幕 | `lib/ui/player.dart` 和 `player_panels.dart` → `lib/player/screening.dart` → `engine.dart`、`mpv_api.dart`。窗口、拖放和视频子窗口在 `windows/runner.cpp`。 |
+| Windows 放映、换线、字幕 | `lib/ui/player.dart` 和 `player_panels.dart` → `lib/player/screening.dart` → `engine.dart`、`mpv_api.dart`。窗口、拖放和视频子窗口在 `platform/windows/runner.cpp`。 |
 | Windows 网络媒体与 BT | `lib/desk.dart` 选择服务，`lib/worker.dart` 收发消息。HLS 和部分远程单文件走 [Rust 中继](stream/README.md)，BT 走 [.NET 服务](media/README.md)。 |
 | Android | `lib/main_android.dart` → `lib/mobile/`。原生通道在 [MainActivity.java](platform/android/src/main/java/app/togata/next/MainActivity.java) 注册。播放沿 `app.togata/player` 查到 `MobilePlayer.java`，BT 再看 `BtStream.java`。 |
 | 两端共用的逻辑 | 片库和搜索在 `lib/catalog/`，观看记录在 `lib/profile.dart`。手机端也引用 `lib/ui/theme.dart`、`lib/player/subtitles.dart` 和 `lib/player/translation.dart`，改这些文件前先查两端调用。 |
