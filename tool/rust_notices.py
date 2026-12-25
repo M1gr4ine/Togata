@@ -10,47 +10,58 @@ import sys
 from urllib.parse import urlsplit
 
 repo = Path(__file__).resolve().parents[1]
-bt = len(sys.argv) > 3 and sys.argv[3] == "bt"
-manifest = repo / ("apple/bt" if bt else "stream") / "Cargo.toml"
+core = len(sys.argv) > 3 and sys.argv[3] == "core"
+manifest = repo / ("stream/core" if core else "stream") / "Cargo.toml"
 output = Path(sys.argv[1])
 target = sys.argv[2] if len(sys.argv) > 2 else "x86_64-pc-windows-msvc"
-platform = "iOS" if "-apple-ios" in target else "macOS" if target.endswith("-apple-darwin") else "Windows"
-command = [
-    "cargo", "metadata", "--offline", "--locked",
-    "--filter-platform", target, "--format-version", "1",
-    "--manifest-path", str(manifest),
-]
-data = json.loads(subprocess.check_output(command, cwd=repo))
-packages = {p["id"]: p for p in data["packages"]}
-nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
-reachable = set()
-pending = [data["resolve"]["root"]]
-while pending:
-    current = pending.pop()
-    if current in reachable:
-        continue
-    reachable.add(current)
-    for dep in nodes[current]["deps"]:
-        if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]):
-            pending.append(dep["pkg"])
+if "-apple-ios" in target:
+    platform = "iOS"
+elif target.endswith("-apple-darwin"):
+    platform = "macOS"
+elif target.endswith("-linux-android"):
+    platform = "Android"
+else:
+    platform = "Windows"
+# A universal Android build ships both native dependency graphs.
+targets = ["aarch64-linux-android", "x86_64-linux-android"] if platform == "Android" else [target]
+packages = {}
+for triple in targets:
+    command = [
+        "cargo", "metadata", "--offline", "--locked",
+        "--filter-platform", triple, "--format-version", "1",
+        "--manifest-path", str(manifest),
+    ]
+    data = json.loads(subprocess.check_output(command, cwd=repo))
+    nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
+    reachable = set()
+    pending = [data["resolve"]["root"]]
+    while pending:
+        current = pending.pop()
+        if current in reachable:
+            continue
+        reachable.add(current)
+        for dep in nodes[current]["deps"]:
+            if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]):
+                pending.append(dep["pkg"])
+    packages.update({p["id"]: p for p in data["packages"] if p["id"] in reachable and p["source"]})
 
 license_name = re.compile(
     r"^(?:licen[cs]e|unlicense|copying|copyright|notices?)(?:[._-][\w-]+)*$", re.IGNORECASE
 )
 local_path = re.compile(r"[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]", re.IGNORECASE)
-apple_licenses = repo / "apple/licenses"
-apple_notices = {}
-if bt:
-    groups = json.loads((apple_licenses / "sources.json").read_text(encoding="utf-8"))
-    apple_notices = {
+licenses = repo / "stream/licenses"
+supplements = {}
+if core:
+    groups = json.loads((licenses / "sources.json").read_text(encoding="utf-8"))
+    supplements = {
         crate: (revision, group)
         for group in groups
         for crate, revision in group["releases"].items()
     }
 out = [
-    f"Togata {platform} {'BT' if bt else 'stream'} - third-party notices",
+    f"Togata {platform} {'core' if core else 'stream'} - third-party notices",
     "Source: Cargo.lock and Cargo.toml metadata from the local crates.io cache.",
-    f"Target: {target}, default features, normal and build dependencies.",
+    f"Target: {', '.join(targets)}, default features, normal and build dependencies.",
     "Generated from Cargo metadata --offline --locked --filter-platform.",
     "The license expressions below describe the packages; individual source files",
     "may carry additional notices included in the upstream license texts.",
@@ -58,9 +69,13 @@ out = [
 ]
 warnings = []
 total_files = 0
-for package in sorted((packages[k] for k in reachable if packages[k]["source"]), key=lambda p: (p["name"], p["version"])):
+for package in sorted(packages.values(), key=lambda p: (p["name"], p["version"])):
     name = package["name"]
     version = package["version"]
+    if name == "rustls-platform-verifier-android":
+        media = json.loads((repo / "android/media.lock.json").read_text(encoding="utf-8"))
+        if f"rustls-platform-verifier-{version}.aar" not in media:
+            warnings.append(f"Android media.lock.json must include the verifier AAR for {version}")
     root = Path(package["manifest_path"]).parent.resolve()
     matches = set()
     for path in root.rglob("*"):
@@ -85,7 +100,7 @@ for package in sorted((packages[k] for k in reachable if packages[k]["source"]),
         for path in sorted(matches, key=lambda p: p.relative_to(root).as_posix().lower())
     ]
     # Older crates can publish without the license in their upstream workspace root.
-    if not notices and (supplement := apple_notices.get(f"{name} {version}")):
+    if not notices and (supplement := supplements.get(f"{name} {version}")):
         revision, group = supplement
         vcs = root / ".cargo_vcs_info.json"
         if not vcs.is_file() or json.loads(vcs.read_text(encoding="utf-8"))["git"]["sha1"] != revision:
@@ -94,8 +109,8 @@ for package in sorted((packages[k] for k in reachable if packages[k]["source"]),
             warnings.append(f"{name} {version}: upstream notice license does not match crate")
         else:
             for file in group["files"]:
-                path = (apple_licenses / file["name"]).resolve()
-                if not path.is_relative_to(apple_licenses.resolve()):
+                path = (licenses / file["name"]).resolve()
+                if not path.is_relative_to(licenses.resolve()):
                     warnings.append(f"{name} {version}: upstream notice path leaves licenses directory")
                     continue
                 notices.append((path, f"upstream/{file['name']}", file["url"].format(revision=revision), file["sha256"]))
@@ -132,7 +147,7 @@ for package in sorted((packages[k] for k in reachable if packages[k]["source"]),
         total_files += 1
 
 output.write_bytes(("\n".join(out) + "\n").encode("utf-8"))
-print(f"Packages: {len(reachable) - 1}")
+print(f"Packages: {len(packages)}")
 print(f"Notice files included: {total_files}")
 print(f"Output bytes: {output.stat().st_size}")
 print(f"Warnings: {len(warnings)}")

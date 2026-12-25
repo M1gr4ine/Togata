@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 import '../catalog/catalog.dart';
 import '../environment.dart';
 import '../profile.dart';
+import '../transport.dart';
+import '../worker.dart';
 import 'media.dart';
 
 class MobileLibrary extends ChangeNotifier {
@@ -16,6 +18,7 @@ class MobileLibrary extends ChangeNotifier {
     this.profile,
     this.catalog,
     this.net,
+    this.btCache,
     this.channel,
     this._opened,
     this._coversEnabled,
@@ -24,11 +27,14 @@ class MobileLibrary extends ChangeNotifier {
     String content,
     String profilePath, {
     MethodChannel channel = const MethodChannel('app.togata/mobile'),
+    String? btCache,
   }) async {
     final root = p.normalize(content);
+    final cache = btCache ?? p.join(profilePath, 'bt');
     if (!p.isAbsolute(root) || p.basename(root) != 'content' || !p.isAbsolute(profilePath)) {
       throw const FormatException('片库和资料目录必须是绝对路径，片库目录名需要是 content。');
     }
+    if (!p.isAbsolute(cache)) throw const FormatException('BT 缓存目录必须是绝对路径。');
     final paths = Paths(p.dirname(root), p.normalize(profilePath));
     final profile = await Profile.open(paths);
     final net = CatalogWeb(
@@ -77,7 +83,7 @@ class MobileLibrary extends ChangeNotifier {
           // Invalid optional settings fall back to offline covers.
         }
       }
-      return MobileLibrary._(paths, profile, catalog, net, channel, opened, coversEnabled);
+      return MobileLibrary._(paths, profile, catalog, net, cache, channel, opened, coversEnabled);
     } catch (_) {
       net.dispose();
       await profile.close();
@@ -89,7 +95,9 @@ class MobileLibrary extends ChangeNotifier {
   final Profile profile;
   final Catalog catalog;
   final CatalogWeb net;
+  final String btCache;
   final MethodChannel channel;
+  MediaTransport createBtTransfer() => RustBt();
   final List<Film> _opened;
   BtCatalog? _bt;
   Future<BtCatalog>? _loadingBt;

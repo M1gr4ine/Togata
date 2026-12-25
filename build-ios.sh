@@ -18,12 +18,12 @@ mkdir -p ios/Flutter/ephemeral
 echo "ARCHS[sdk=iphonesimulator*] = $(uname -m)" > ios/Flutter/ephemeral/Togata.xcconfig
 sips -z 1024 1024 resources/Eri.png \
   --out ios/Runner/Assets.xcassets/AppIcon.appiconset/Togata.png >/dev/null
-bash tool/build-apple-bt.sh "$platform"
-licenses=artifacts/apple-bt/ios/licenses
+bash tool/build-apple-core.sh "$platform"
+licenses=artifacts/apple-core/ios/licenses
 mkdir -p "$licenses"
 flutter_root=$(python3 -c 'import pathlib,shutil; print(pathlib.Path(shutil.which("flutter")).resolve().parents[1])')
 cp "$flutter_root/LICENSE" "$licenses/Flutter.txt"
-cp "artifacts/apple-bt/$platform/BT-NOTICES.txt" "$licenses/"
+cp "artifacts/apple-core/$platform/Core-NOTICES.txt" "$licenses/"
 cp native/win-x64/licenses/libmpv/{LGPL-2.1,FFmpeg-COPYING.LGPLv3,mpv-Copyright}.txt "$licenses/"
 cat > "$licenses/MPVKit.txt" <<'EOF'
 MPVKit 1.1.1 — MPVKit (non-GPL) product, libmpv and FFmpeg.
@@ -36,9 +36,9 @@ flutter build ios --no-pub --target lib/main_ios.dart "${flags[@]}"
 app="build/ios/$platform/Runner.app"
 test -s "$app/content/films.json"
 test -s "$app/content/videos/dailydweebs.mp4"
-test -s "$app/licenses/BT-NOTICES.txt"
+test -s "$app/licenses/Core-NOTICES.txt"
 exports=$(nm -gUj "$app/Runner")
-for symbol in apple_bt_command apple_bt_free; do
+for symbol in togata_core_command togata_core_free; do
   if ! grep -Fxq "_$symbol" <<< "$exports"; then
     echo "缺少 Dart FFI 所需符号：$symbol" >&2
     exit 1
@@ -50,7 +50,7 @@ if [[ "$platform" == iphonesimulator ]]; then
   exit 0
 fi
 mkdir -p outputs
-stage=$(mktemp -d artifacts/apple-bt/ios/package.XXXXXXXX)
+stage=$(mktemp -d artifacts/apple-core/ios/package.XXXXXXXX)
 mkdir "$stage/Payload"
 ditto "$app" "$stage/Payload/Runner.app"
 ditto -c -k --keepParent "$stage/Payload" "$stage/Togata-iOS.ipa"

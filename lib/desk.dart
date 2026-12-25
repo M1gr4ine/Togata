@@ -4,11 +4,11 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-import 'apple/bt.dart';
 import 'catalog/catalog.dart';
 import 'environment.dart';
 import 'grade_index.dart';
 import 'profile.dart';
+import 'transport.dart';
 import 'worker.dart';
 
 class FilmDesk {
@@ -18,13 +18,27 @@ class FilmDesk {
         '--catalog',
         paths.content,
       ]),
-      media = paths.macOS ? AppleBt() : Worker(paths.exe('media/Togata.Media.exe'));
+      _windowsBt = paths.macOS ? null : Worker(paths.exe('media/Togata.Media.exe'));
 
   final Paths paths;
   final Profile profile;
   final CatalogWeb net;
   final Worker streams;
-  final MediaTransport media;
+  final media = RustBt();
+  final Worker? _windowsBt;
+
+  // Windows probes count protocol bytes, not just verified pieces. Local
+  // torrent files can also require BEP 52, which librqbit does not handle.
+  MediaTransport btTransport(BtOption option, {bool probe = false}) {
+    if (_windowsBt == null) return media;
+    if (probe || option.fingerprint == null) return _windowsBt;
+    // A hybrid magnet requires verification of both identities.
+    final topics = Uri.parse(option.magnet).queryParametersAll.entries
+        .where((field) => field.key.toLowerCase() == 'xt')
+        .expand((field) => field.value);
+    return topics.any((topic) => topic.toLowerCase().startsWith('urn:btmh:')) ? _windowsBt : media;
+  }
+
   late final Catalog catalog;
   BtCatalog? bt;
   BtVerifiedIndex? _checked;
@@ -137,7 +151,7 @@ class FilmDesk {
   }
 
   Future<Message> torrentRequest(BtOption option, {bool probe = false}) async {
-    final directory = option.provider != '本机' && option.provider != '磁力';
+    final directory = option.fromDirectory;
     final request = <String, dynamic>{
       'input': option.magnet,
       'folder': p.join(paths.profile, 'bt'),
@@ -149,11 +163,20 @@ class FilmDesk {
         final bytes = await bt!.manifest(option);
         if (bytes != null) request['metadata'] = base64Encode(bytes);
       } on IOException catch (e) {
-        // When the directory is unreachable, MonoTorrent can retrieve metadata
-        // from the selected swarm. A malformed or mismatched manifest is fatal.
+        // Only network failures allow peer metadata. A mismatched manifest is fatal.
         paths.log('bt manifest ${e.runtimeType}; using peer metadata');
       } on TimeoutException {
         paths.log('bt manifest timeout; using peer metadata');
+      }
+    }
+    // A successful Windows probe can seed the Rust session. Never start the
+    // compatibility process just to check its in-memory cache.
+    final service = _windowsBt;
+    if (directory && !probe && service != null && service.active && btTransport(option) == media) {
+      final recent = await service.call('btRecent', {'input': option.magnet});
+      if (recent.isNotEmpty) {
+        request['metadata'] ??= recent['metadata'];
+        request['initialPeers'] = recent['initialPeers'];
       }
     }
     return request;
@@ -404,7 +427,12 @@ class FilmDesk {
       await cancelWarmup();
     } finally {
       net.dispose();
-      await Future.wait([streams.dispose(), media.dispose(), profile.close()]);
+      await Future.wait([
+        streams.dispose(),
+        media.dispose(),
+        if (_windowsBt != null) _windowsBt.dispose(),
+        profile.close(),
+      ]);
     }
   }
 }

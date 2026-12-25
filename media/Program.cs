@@ -137,6 +137,17 @@ internal static class Program
             token.ThrowIfCancellationRequested();
             switch (operation)
             {
+                case "btRecent":
+                {
+                    var magnet = Manifest.Magnet(RequiredText(request, "input"), directory: true);
+                    var recent = cache.Find(magnet.InfoHashes);
+                    if (recent is null) return new { };
+                    return new
+                    {
+                        recent.Metadata,
+                        initialPeers = recent.Peers.Select(peer => peer.ConnectionUri.Authority).ToArray()
+                    };
+                }
                 case "btOpen":
                 {
                     byte[]? metadata = request.TryGetProperty("metadata", out var raw) ? raw.GetBytesFromBase64() : null;

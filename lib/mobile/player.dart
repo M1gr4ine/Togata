@@ -6,11 +6,11 @@ import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../apple/bt.dart';
 import '../catalog/catalog.dart';
+import '../transport.dart';
 import '../ui/theme.dart';
 import '../worker.dart';
-import 'ios_relay.dart';
+import 'android_mpv.dart';
 import 'library.dart';
 import 'media.dart';
 import 'translation.dart';
@@ -66,12 +66,13 @@ class MobilePlayerPage extends StatefulWidget {
 
 class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBindingObserver {
   static const bridge = MethodChannel('app.togata/player');
+  static final android = Platform.isAndroid ? AndroidMpv() : null;
   late final captions = MobileCaptions(widget.library, widget.film);
   late int index = widget.index;
   MovieSource get route => widget.routes[index];
   int? texture;
-  IosMediaRelay? relay;
-  AppleBt? transfer;
+  RustRelay? relay;
+  MediaTransport? transfer;
   String? stream;
   Timer? ticker, hide, clearHint;
   int epoch = 0, position = 0, duration = 0, buffered = 0, savedAt = 0;
@@ -128,7 +129,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       if (texture != null) unawaited(_call('pause'));
       _save();
     }
-    if (state == AppLifecycleState.paused && Platform.isIOS && route.provider == 'BT') {
+    if (state == AppLifecycleState.paused && route.provider == 'BT') {
       ++epoch;
       ticker?.cancel();
       final id = texture;
@@ -158,6 +159,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   Future<void> _close(int id) async {
+    if (android case final player?) return player.close(id);
     try {
       await bridge.invokeMethod<void>('close', {'textureId': id});
     } on PlatformException {
@@ -244,40 +246,49 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         if (!mounted || epoch != revision) return;
       }
       var address = url;
-      if (Platform.isIOS && route.provider == 'BT') {
-        final bt = transfer = AppleBt();
+      var torrentBytes = 0;
+      if (route.provider == 'BT') {
+        final bt = transfer = widget.library.createBtTransfer();
         bt.events.listen((event) {
           if (!mounted || revision != epoch) return;
-          setState(() => stats = event['stage'] == 'metadata'
-              ? '正在获取 BT 清单'
-              : '正在等待片头 · ${event['peers']} 个节点');
+          final label = switch (event) {
+            {'stage': 'manifest'} => '正在核对 BT 清单',
+            {'peers': 0, 'discovery': 'https'} => '正在通过 HTTPS 补充查找节点',
+            {'peers': 0, 'discovery': 'unavailable'} => 'HTTPS 查找失败 · 正在等待 BT 节点',
+            {'peers': 0, 'discovery': 'empty'} => '没有可用节点，可切换版本或继续等待',
+            {'peers': 0, 'discovered': final int peers} when peers > 0 => '发现 $peers 个节点 · 正在连接',
+            {'stage': 'metadata', 'peers': final int peers} when peers > 0 => '正在获取 BT 清单 · 已连接 $peers 个节点',
+            {'stage': 'metadata'} => '正在获取 BT 清单',
+            _ => '正在等待片头 · ${event['peers']} 个节点',
+          };
+          setState(() => stats = label);
         });
         final opened = await bt.call('btOpen', {
           'input': url,
+          'folder': widget.library.btCache,
+          'directory': version?.fromDirectory ?? false,
           if (metadata != null) 'metadata': base64Encode(metadata),
         });
         if (!mounted || epoch != revision) return;
         stream = opened['stream'];
         address = opened['url'];
-      } else if (Platform.isIOS && publicWeb(url)?.scheme == 'https') {
-        final nextRelay = await IosMediaRelay.open(url, hls: route.hls);
-        if (!mounted || epoch != revision) {
-          nextRelay.close();
-          return;
-        }
-        relay = nextRelay;
+        if (android != null) torrentBytes = opened['bytes'] as int;
+      } else if ((Platform.isAndroid || Platform.isIOS) && publicWeb(url)?.scheme == 'https') {
+        final nextRelay = relay = RustRelay.open(url, hls: route.hls);
         address = nextRelay.uri.toString();
       }
-      final id = await bridge.invokeMethod<int>('open', {
+      final options = <String, Object>{
         'url': address,
         if (transfer != null) 'bt': true,
-        if (!Platform.isIOS && metadata != null) 'metadata': metadata,
         'positionMs': position,
         'speed': speed,
-        if (volume != null) 'volume': volume,
-        if (brightness != null) 'brightness': brightness,
+        if (volume != null) 'volume': volume!,
+        if (brightness != null) 'brightness': brightness!,
         'hls': route.hls,
-      });
+      };
+      final id = android == null
+          ? await bridge.invokeMethod<int>('open', options)
+          : await android!.open(options, transport: transfer, stream: stream, torrentBytes: torrentBytes);
       if (id == null) throw const FormatException();
       if (!mounted || epoch != revision) {
         await _close(id);
@@ -306,7 +317,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     busy = true;
     final revision = epoch;
     try {
-      final state = await bridge.invokeMapMethod<String, dynamic>('state', {'textureId': id});
+      final state = android == null
+          ? await bridge.invokeMapMethod<String, dynamic>('state', {'textureId': id})
+          : android!.state(id);
       if (!mounted || revision != epoch || state == null) return;
       if (transfer case final bt?) {
         if (state['interruptTicket'] case final int ticket) {
@@ -337,7 +350,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         if (error.isNotEmpty || ended || wasPlaying && !playing && !buffering) controls = true;
       });
       captions.update(position);
-      if (error.isNotEmpty && Platform.isIOS) {
+      if (error.isNotEmpty) {
         _failPlayback(error);
         return;
       }
@@ -360,7 +373,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   void _failPlayback(String message) {
     ticker?.cancel();
-    if (Platform.isIOS && texture != null) {
+    if (texture != null) {
       _save();
       unawaited(_close(texture!));
       texture = null;
@@ -377,12 +390,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final id = texture;
     if (id == null) return;
     try {
-      if (name == 'seek' && transfer != null) {
+      if (name == 'seek' && Platform.isIOS && transfer != null) {
         final arm = await transfer!.call('btSeekArm', {'stream': stream});
         if (!mounted || id != texture) return;
         if (arm['ticket'] case final int ticket) args = {...args, 'ticket': ticket};
       }
-      await bridge.invokeMethod<void>(name, {'textureId': id, ...args});
+      if (android case final player?) {
+        await player.control(id, name, args);
+      } else {
+        await bridge.invokeMethod<void>(name, {'textureId': id, ...args});
+      }
       if (mounted && id == texture) await _poll();
     } on WorkerProblem catch (e) {
       if (mounted && id == texture) _failPlayback(e.message);
@@ -402,7 +419,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   void _seek(int value) {
     if (duration < 1) return;
-    if (ended && Platform.isIOS && route.provider == 'BT') {
+    if (ended && route.provider == 'BT') {
       unawaited(_open(index, seekTo: value.clamp(0, duration)));
       return;
     }
@@ -417,7 +434,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   void _toggle() {
     _show();
-    if (ended && Platform.isIOS && route.provider == 'BT') {
+    if (ended && route.provider == 'BT') {
       unawaited(_open(index));
       return;
     }
@@ -432,11 +449,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   Future<void> _adjustLevel(bool screen, double delta) async {
     final id = texture;
+    if (id == null) return;
     try {
-      final level = (await bridge.invokeMethod<double>(screen ? 'brightness' : 'volume', {
-        'textureId': id,
-        'delta': delta,
-      }))!;
+      final level = !screen && android != null
+          ? await android!.adjustVolume(id, delta)
+          : (await bridge.invokeMethod<double>(screen ? 'brightness' : 'volume', {
+              'textureId': id,
+              'delta': delta,
+            }))!;
       if (!mounted || id != texture) return;
       setState(() {
         if (screen) {

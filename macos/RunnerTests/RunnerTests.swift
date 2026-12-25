@@ -8,7 +8,7 @@ struct RunnerTests {
     defer { dlclose(process) }
     for symbol in [
       "listenWindow", "windowCommand", "openWebsite", "protectSettings", "cacheBudget",
-      "videoWindow", "attachVideo", "detachVideo", "mpv_create", "apple_bt_command", "apple_bt_free"
+      "videoWindow", "attachVideo", "detachVideo", "mpv_create", "togata_core_command", "togata_core_free"
     ] {
       #expect(dlsym(process, symbol) != nil, "Missing FFI symbol: \(symbol)")
     }

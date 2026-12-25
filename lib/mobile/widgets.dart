@@ -274,7 +274,7 @@ class _MobileDetailState extends State<MobileDetail> {
     revision++;
     btRevision++;
     _search?.cancel();
-    if (looking) unawaited(mobileMedia.invokeMethod<void>('cancelProbe').catchError((Object _) {}));
+    if (looking) unawaited(cancelMobileProbes().catchError((Object _) {}));
     super.dispose();
   }
 
@@ -299,7 +299,7 @@ class _MobileDetailState extends State<MobileDetail> {
     await _search?.cancel();
     if (cancelProbe) {
       try {
-        await mobileMedia.invokeMethod<void>('cancelProbe');
+        await cancelMobileProbes();
       } catch (_) {}
     }
   }

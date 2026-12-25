@@ -548,6 +548,7 @@ const windowsUpdateRequiredFiles = <String>{
   'media/hostpolicy.dll',
   'media/coreclr.dll',
   'media/MonoTorrent.dll',
+  'media/togata_core.dll',
 };
 
 final _device = RegExp(r'^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$', caseSensitive: false);
@@ -699,6 +700,7 @@ void extractWindowsBundle(
       'Togata.exe',
       'togata-stream.exe',
       'media/Togata.Media.exe',
+      'media/togata_core.dll',
       'flutter_windows.dll',
       'libmpv-2.dll',
     ]) {

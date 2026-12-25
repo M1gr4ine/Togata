@@ -83,7 +83,10 @@ import UIKit
       try files.createDirectory(at: directory, withIntermediateDirectories: true)
       try directory.setResourceValues(excluded)
     }
-    return ["content": content.path, "profile": profile.path]
+    let caches = try files.url(for: .cachesDirectory, in: .userDomainMask,
+                              appropriateFor: nil, create: true)
+    return ["content": content.path, "profile": profile.path,
+            "btCache": caches.appendingPathComponent("bt-playback", isDirectory: true).path]
   }
 
   private static func openVideo(_ call: FlutterMethodCall, from controller: UIViewController?,

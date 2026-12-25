@@ -1,0 +1,48 @@
+{
+  "release": "2026-09-17",
+  "upstream": "https://github.com/mpv-android/mpv-android",
+  "recipeCommit": "fdf74f6830c47dbaa8a22ac79726e8303f1db5af",
+  "mpv": "v0.41.0-1049-g0b7ed670f",
+  "clientApi": "2.5",
+  "ffmpeg": "N-126627-g094a2f8a2a",
+  "minimumSdk": 23,
+  "elfPageBytes": 16384,
+  "abis": {
+    "arm64-v8a": {
+      "archive": {
+        "file": "app-default-arm64-v8a-release.apk",
+        "url": "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-arm64-v8a-release.apk",
+        "sha256": "0b0e0a534dd6b8d2b117f06952e0600064ad97702e48bff02543e3e32107803d"
+      },
+      "libraries": {
+        "libavcodec.so": "403df40505a0d43ec6fb160e08ec21785f0da3ce5bb802b536ce790038598a57",
+        "libavdevice.so": "4f4593ea81ae39ee71d71ed08d1e76c8c5961eb93f05fa21f7c625116da6b68b",
+        "libavfilter.so": "38aa94839ed4183b24165174d1de4ee2cda607973e25466e923170395b35b9b8",
+        "libavformat.so": "28812d328fcf7d1833c4df18bd46a67517ccb74d0dd8369f45d4b2aab2959d88",
+        "libavutil.so": "7089c47b942828b58d76ed88366eef87a8a4b0956821e4a4d6eb176198921771",
+        "libc++_shared.so": "b5d97c38a728afe28d341cda3369f512d35eaf9c680c1b0563cd6a63e395230f",
+        "libmpv.so": "03d2d02db0451cebf4da2648188df7b2502005c6409fad1841b1d2b91ca8a814",
+        "libswresample.so": "31c8d864c63d8f50632b654bffe8cb570100bfb98b2af6d0012faab2a1914759",
+        "libswscale.so": "702b612f848bbc58a7f60071778e6a2ca32b73e5d51b4c7885529e9ca7f3704d"
+      }
+    },
+    "x86_64": {
+      "archive": {
+        "file": "app-default-x86_64-release.apk",
+        "url": "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-x86_64-release.apk",
+        "sha256": "347cef5d0c2fe76ec95e19685597ad5d208e5309cc0642d51ae656b125ce1d07"
+      },
+      "libraries": {
+        "libavcodec.so": "79b444748d22ecf0541e3867a8e06888ba0f3d4684b2b5b069bdc79b282cc6b6",
+        "libavdevice.so": "eef390360374e2941a44a8e00d1f64f710c80faa3e58ed8f60884bf476eb73e8",
+        "libavfilter.so": "c566b75ef9f4af1268ce75ecf1da530bea890f742f9c17252d58485946962572",
+        "libavformat.so": "b3833dd4986c8b094cd2944bb172c5239af56dcf310aebf58db4d749de660e93",
+        "libavutil.so": "6bf80ed2d0faa682703818a3aa2bed98f09eb5b0c1b9cfd8ea7ee84f81f59684",
+        "libc++_shared.so": "39faf2d59346e65a18980f207794fab2f1faff8a8de3f087b8319a181fa16fbd",
+        "libmpv.so": "97f0621d8f6e236ed5491a89565c2ed526f5450074ec58df560ada5f5f1bc5f8",
+        "libswresample.so": "30d548d3391fbef2fe34ca1841c41b3009f21e092bd8b5b2c373ceb18f2812b4",
+        "libswscale.so": "08bae96ccfb332c319a2dd5bf90bae0d2ed0caaf5ed1c89322812a14baa0e1ab"
+      }
+    }
+  }
+}

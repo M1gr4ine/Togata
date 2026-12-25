@@ -7,9 +7,6 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
-import java.util.Arrays;
-import java.util.Collections;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -22,7 +19,7 @@ import static org.junit.Assert.*;
 
 /**
  * 标题：Android 片源网络回归
- * 功能：模拟 VPN 切换、分流排除和混合 DNS 应答。
+ * 功能：模拟 VPN 切换、IPv6 路由与分流排除。
  * 作者：Togata contributors
  * 创建日期：2026-12-25 09:41:16
  */
@@ -49,25 +46,19 @@ public class MobileDnsChecks {
         link.addRoute(route("198.19.0.0", 16, RouteInfo.RTN_THROW));
         connectivity.setLinkProperties(active, link);
 
-        InetAddress fake = InetAddress.getByName("198.18.0.42");
-        InetAddress v6 = InetAddress.getByName("2001:2::7");
-        InetAddress real = InetAddress.getByName("8.8.8.8");
-        assertFalse(MobileDns.publicIp(fake));
-        assertThrows(UnknownHostException.class, () -> dns.select(Collections.singletonList(fake)));
+        byte[] fake = InetAddress.getByName("198.18.0.42").getAddress();
+        byte[] v6 = InetAddress.getByName("2001:2::7").getAddress();
+        assertFalse(dns.vpnRoutes(fake));
         transports.addTransportType(NetworkCapabilities.TRANSPORT_VPN);
         connectivity.setNetworkCapabilities(active, caps);
-        assertEquals(Collections.singletonList(fake), dns.select(Arrays.asList(v6, fake)));
-        assertEquals(Collections.singletonList(real), dns.select(Arrays.asList(real, fake)));
-        assertFalse(dns.vpnRoutes(InetAddress.getByName("198.19.0.7")));
-        for (String blocked : Arrays.asList("127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "fc00::1")) {
-            InetAddress local = InetAddress.getByName(blocked);
-            assertThrows(UnknownHostException.class, () -> dns.select(Arrays.asList(fake, local)));
-        }
+        assertTrue(dns.vpnRoutes(fake));
+        assertFalse(dns.vpnRoutes(v6));
+        assertFalse(dns.vpnRoutes(InetAddress.getByName("198.19.0.7").getAddress()));
         link.addRoute(route("2001:2::", 48, RouteInfo.RTN_UNICAST));
         connectivity.setLinkProperties(active, link);
-        assertEquals(Collections.singletonList(v6), dns.select(Collections.singletonList(v6)));
+        assertTrue(dns.vpnRoutes(v6));
         transports.removeTransportType(NetworkCapabilities.TRANSPORT_VPN);
         connectivity.setNetworkCapabilities(active, caps);
-        assertThrows(UnknownHostException.class, () -> dns.select(Collections.singletonList(fake)));
+        assertFalse(dns.vpnRoutes(fake));
     }
 }

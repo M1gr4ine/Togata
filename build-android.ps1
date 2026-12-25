@@ -76,27 +76,17 @@ try {
         if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $deps[$name].sha256) {
             throw "Unexpected checksum: $name"
         }
-        if ($name -like 'libtorrent4j-android-*') { continue }
         Copy-Item -LiteralPath $file -Destination "$stage/media"
     }
-    # Use the exact release engines cached by Flutter. A build-tools-only SDK
-    # has no NDK strip task, so strip the engine's debug symbols here when possible.
-    $objcopy = (Get-Command llvm-objcopy.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-    if (!$objcopy -and (Get-Command rustc.exe -ErrorAction SilentlyContinue)) {
-        $candidate = Join-Path (Split-Path (rustc.exe --print target-libdir)) 'bin/rust-objcopy.exe'
-        if (Test-Path -LiteralPath $candidate) { $objcopy = $candidate }
-    }
+    $core = @('-NoProfile','-File',"$root/tool/build-android-core.ps1")
+    if ($Offline) { $core += '-Offline' }
+    Invoke-BuildTool pwsh $core
+    & "$root/tool/prepare-android-mpv.ps1" -Stage $stage -Offline:$Offline
+    $mpvLock = Get-Content -Raw -LiteralPath "$root/android/mpv.lock.json" | ConvertFrom-Json -AsHashtable
+    $ndk = if ($env:ANDROID_NDK_ROOT) { $env:ANDROID_NDK_ROOT } else { "$root/.tools/android-ndk-r30" }
+    $objcopy = "$ndk/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-objcopy.exe"
     $engines = @{'arm64-v8a'='android-arm64-release'; 'x86_64'='android-x64-release'}
     foreach ($abi in $engines.Keys) {
-        New-Item -ItemType Directory -Force -Path "$stage/jni/$abi" | Out-Null
-        $arch = if ($abi -eq 'arm64-v8a') { 'arm64' } else { 'x86_64' }
-        $torrentJar = "libtorrent4j-android-$arch-2.1.0-39.jar"
-        if (!$deps.Contains($torrentJar)) { throw "Missing checksum: $torrentJar" }
-        $archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $mediaCache $torrentJar))
-        try {
-            $so = $archive.GetEntry("lib/$abi/libtorrent4j.so")
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($so, "$stage/jni/$abi/libtorrent4j.so")
-        } finally { $archive.Dispose() }
         Copy-Item -LiteralPath "build/android-aot/$abi/app.so" -Destination "$stage/jni/$abi/libapp.so"
         $jar = "$env:FLUTTER_ROOT/bin/cache/artifacts/engine/$($engines[$abi])/flutter.jar"
         if (!(Test-Path -LiteralPath $jar)) { throw 'Run flutter precache --android before building.' }
@@ -106,7 +96,7 @@ try {
             $engine = $archive.GetEntry("lib/$abi/libflutter.so")
             [IO.Compression.ZipFileExtensions]::ExtractToFile($engine, $native)
         } finally { $archive.Dispose() }
-        if ($objcopy) { Invoke-BuildTool $objcopy @('--strip-unneeded', $native) }
+        Invoke-BuildTool $objcopy @('--strip-unneeded', $native)
     }
     $options = @('-p','android','--console','plain','--no-daemon','-Djava.net.useSystemProxies=true')
     if ($Offline) { $options += '--offline' }
@@ -126,10 +116,16 @@ try {
     }
     $zip = [IO.Compression.ZipFile]::OpenRead($apk.FullName)
     try {
-        foreach ($path in @('assets/content/films.json','assets/content/stations/bt-features.json',
+        foreach ($abi in $engines.Keys) {
+            foreach ($name in $mpvLock.abis[$abi].libraries.Keys) {
+                if (!$zip.GetEntry("lib/$abi/$name")) { throw "Missing $name ($abi) in APK." }
+            }
+        }
+        foreach ($path in @('assets/MPV-LICENSES.txt','assets/MPV-SOURCES.txt','assets/mpv.lock.json',
+            'assets/content/films.json','assets/content/stations/bt-features.json',
             'assets/content/videos/dailydweebs.mp4','assets/flutter_assets/AssetManifest.bin',
-            'assets/Togata-GPL-3.0.txt','assets/BT-LICENSES.txt','assets/NOTICES.txt',
-            'lib/arm64-v8a/libtorrent4j.so','lib/x86_64/libtorrent4j.so',
+            'assets/Togata-GPL-3.0.txt','assets/Rust-THIRD-PARTY-NOTICES.txt','assets/NOTICES.txt',
+            'lib/arm64-v8a/libtogata_core.so','lib/x86_64/libtogata_core.so',
             'lib/arm64-v8a/libapp.so','lib/arm64-v8a/libflutter.so',
             'lib/x86_64/libapp.so','lib/x86_64/libflutter.so')) {
             if (!$zip.GetEntry($path)) { throw "Missing $path in APK." }

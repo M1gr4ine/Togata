@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,6 +14,9 @@ import 'package:togata/mobile/sources.dart';
 import 'package:togata/mobile/widgets.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/ui/theme.dart';
+import 'package:togata/worker.dart';
+
+import 'support/mobile_bt.dart';
 
 class _FixtureLibrary extends ChangeNotifier implements MobileLibrary {
   _FixtureLibrary(this.real, this.catalog);
@@ -25,6 +29,11 @@ class _FixtureLibrary extends ChangeNotifier implements MobileLibrary {
   Paths get paths => real.paths;
   @override
   MethodChannel get channel => real.channel;
+  @override
+  String get btCache => real.btCache;
+  late MediaTransport Function() transfer;
+  @override
+  MediaTransport createBtTransfer() => transfer();
   @override
   CatalogWeb get net => real.net;
   @override
@@ -198,6 +207,32 @@ void main() {
     const player = MethodChannel('app.togata/player');
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final opens = <Map>[];
+    final requests = <Message>[];
+    final transfers = <MockMobileBt>[];
+    final waiting = Completer<Message>();
+    final loopback = 'http://127.0.0.1:40123/${'a' * 48}/video.mp4';
+    fixture.transfer = () {
+      final pending = transfers.length == 1;
+      final transfer = MockMobileBt(
+        (op, body) {
+          if (op == 'btOpen') {
+            requests.add(body);
+            if (pending) return waiting.future;
+            return {'stream': 'media', 'url': loopback};
+          }
+          expect(op, 'btStats');
+          return {'peers': 0, 'rate': 0};
+        },
+        events: pending
+            ? Stream.value({'stage': 'metadata', 'peers': 0, 'discovery': 'https'})
+            : const Stream.empty(),
+        onDispose: pending
+            ? () => waiting.completeError(const WorkerProblem('BT 播放已取消。', 'cancelled'))
+            : null,
+      );
+      transfers.add(transfer);
+      return transfer;
+    };
     messenger.setMockMethodCallHandler(fixture.channel, (call) async => null);
     addTearDown(() => messenger.setMockMethodCallHandler(fixture.channel, null));
     messenger.setMockMethodCallHandler(player, (call) async {
@@ -225,7 +260,15 @@ void main() {
       ),
     ));
     await tester.pump();
-    expect(opens.single['metadata'], orderedEquals(metadata));
+    expect(requests.single, {
+      'input': link,
+      'folder': library.btCache,
+      'directory': true,
+      'metadata': base64Encode(metadata),
+    });
+    expect(opens.single['url'], loopback);
+    expect(opens.single['bt'], isTrue);
+    expect(opens.single.containsKey('metadata'), isFalse);
     Future<void> switchTo(String name) async {
       await tester.tap(find.text('版本'));
       await tester.pump();
@@ -235,13 +278,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
     await switchTo('版本二');
-    expect(opens.last['url'], link);
-    expect(opens.last.containsKey('metadata'), isFalse);
+    expect(transfers.first.closed, isTrue);
+    expect(requests.last['input'], link);
+    expect(requests.last.containsKey('metadata'), isFalse);
+    expect(opens, hasLength(1));
+    expect(find.text('正在通过 HTTPS 补充查找节点'), findsOneWidget);
     expect(fetches, 1);
     failure = const HttpException('offline');
     await switchTo('版本一');
     expect(fetches, 2);
-    expect(opens, hasLength(3));
+    expect(transfers[1].closed, isTrue);
+    expect(opens, hasLength(2));
+    expect(requests, hasLength(3));
+    expect(requests.last.containsKey('metadata'), isFalse);
     expect(opens.last.containsKey('metadata'), isFalse);
     await tester.pumpWidget(const SizedBox());
   });

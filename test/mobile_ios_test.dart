@@ -78,7 +78,7 @@ Future<void> _launchIOS(WidgetTester tester, Object? Function(MethodCall) handle
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (call) async {
     if (call.method == 'paths') {
-      return {'content': p.absolute('content'), 'profile': profile.path};
+      return {'content': p.absolute('content'), 'profile': profile.path, 'btCache': p.join(profile.path, 'bt')};
     }
     return handleNativeCall(call);
   });

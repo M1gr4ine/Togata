@@ -1,0 +1,49 @@
+Togata Android playback engine — corresponding sources
+
+The native libraries named in mpv.lock.json are unmodified files extracted from
+the two mpv-android default APKs for the 2026-09-17 release. Togata does not
+include the upstream app, its libplayer.so JNI bridge, or its signing data.
+The archive and library SHA-256 values are listed in mpv.lock.json.
+
+Release and build/configuration scripts:
+  https://github.com/mpv-android/mpv-android/releases/tag/2026-09-17
+  https://github.com/mpv-android/mpv-android/tree/fdf74f6830c47dbaa8a22ac79726e8303f1db5af/buildscripts
+  https://github.com/mpv-android/mpv-android/archive/fdf74f6830c47dbaa8a22ac79726e8303f1db5af.tar.gz
+
+Exact source inputs listed by that release:
+  mpv 0b7ed670f7c353dd3dd4f8ae0fc788a181a15aa6
+    https://github.com/mpv-player/mpv/archive/0b7ed670f7c353dd3dd4f8ae0fc788a181a15aa6.tar.gz
+  FFmpeg 094a2f8a2a5e7fa64736e067de224ce28fdf5979
+    https://github.com/FFmpeg/FFmpeg/archive/094a2f8a2a5e7fa64736e067de224ce28fdf5979.tar.gz
+  dav1d 362bc1138228390a0a521ecf3af18b23c6afeb9e
+    https://github.com/videolan/dav1d/archive/362bc1138228390a0a521ecf3af18b23c6afeb9e.tar.gz
+  libass b2fe9d8770678a7b5271387d38c20657ebf3429a
+    https://github.com/libass/libass/archive/b2fe9d8770678a7b5271387d38c20657ebf3429a.tar.gz
+  libplacebo 3330a515d62139259c26239014f286e233bd3a5c
+    https://github.com/haasn/libplacebo/tree/3330a515d62139259c26239014f286e233bd3a5c
+    Use the submodule revisions recorded in that source tree for rebuilding.
+  Mbed TLS 3.6.7
+    https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+  libxml2 2.15.4
+    https://gitlab.gnome.org/GNOME/libxml2/-/archive/v2.15.4/libxml2-v2.15.4.tar.gz
+  Fontconfig 2.18.3
+    https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.18.3/fontconfig-2.18.3.tar.gz
+  FreeType 2.14.3
+    https://gitlab.freedesktop.org/freetype/freetype/-/tree/VER-2-14-3
+  FriBidi 1.0.16
+    https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz
+  HarfBuzz 14.4.0
+    https://github.com/harfbuzz/harfbuzz/releases/download/14.4.0/harfbuzz-14.4.0.tar.xz
+  libunibreak 8.0
+    https://github.com/adah1972/libunibreak/releases/download/libunibreak_8_0/libunibreak-8.0.tar.gz
+  Lua 5.2.4
+    https://www.lua.org/ftp/lua-5.2.4.tar.gz
+  curl 8.21.0
+    https://curl.se/download/curl-8.21.0.tar.gz
+  Android NDK r30 (30.0.16248370), including the C++ runtime
+    https://developer.android.com/ndk/downloads
+    https://android.googlesource.com/toolchain/llvm-project/
+
+This mpv-android configuration enables FFmpeg's GPL/version3 components. The
+corresponding license and component notices are in MPV-LICENSES.txt. The
+Togata build recipe that consumes these libraries is tool/prepare-android-mpv.ps1.

@@ -12,6 +12,9 @@ if ($ClientOnly -and $SkipClient) { throw 'Select at least one component.' }
 $root = $PSScriptRoot
 $stage = Join-Path $root 'artifacts/win3-runner'
 $destination = Join-Path $root "outputs/$Folder"
+if ($ClientOnly -and !(Test-Path -LiteralPath "$destination/media/togata_core.dll" -PathType Leaf)) {
+    throw 'Missing the shared transport library. Run a full build before using -ClientOnly.'
+}
 foreach ($path in @($stage,$destination)) {
     if ((Test-Path $path) -and ((Get-Item $path).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Refusing a linked output path $path"
@@ -81,6 +84,9 @@ try {
             '-p:DebugType=embedded','-p:DebugSymbols=false','--nologo','-o',$runtime)
         if ($Offline) { $flags += @('--source',$env:NUGET_PACKAGES,'-p:NuGetAudit=false') }
         Run 'dotnet' $flags
+        $core = Join-Path $root 'artifacts/windows-core'
+        Run './windows/stream.cmd' @($core,'core')
+        Copy-Item "$core/x86_64-pc-windows-msvc/release/togata_core.dll" $runtime
         $licenses = Join-Path $destination 'licenses'
         New-Item -Force -ItemType Directory "$licenses/dotnet" | Out-Null
         $config = Get-Content -Raw "$runtime/Togata.Media.runtimeconfig.json" | ConvertFrom-Json
@@ -88,8 +94,9 @@ try {
         $pack = Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64/$($framework.version)"
         Copy-Item "$pack/LICENSE.TXT","$pack/THIRD-PARTY-NOTICES.TXT" "$licenses/dotnet"
         Run 'python' @('tool/rust_notices.py',"$licenses/Rust-THIRD-PARTY-NOTICES.txt")
+        Run 'python' @('tool/rust_notices.py',"$licenses/Core-NOTICES.txt",'x86_64-pc-windows-msvc','core')
         foreach ($file in @('Togata.exe','libmpv-2.dll','data/app.so','flutter_windows.dll',
-                'togata-stream.exe','media/Togata.Media.exe','media/MonoTorrent.dll')) {
+                'togata-stream.exe','media/togata_core.dll','media/Togata.Media.exe','media/MonoTorrent.dll')) {
             if (!(Test-Path -LiteralPath (Join-Path $destination $file))) { throw "Missing $file" }
         }
     }

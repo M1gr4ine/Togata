@@ -41,7 +41,7 @@ for size in 16 32 64 128 256 512 1024; do
     --out "macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_$size.png" >/dev/null
 done
 
-bash tool/build-apple-bt.sh macos
+bash tool/build-apple-core.sh macos
 cargo fetch --locked --manifest-path stream/Cargo.toml
 cargo build --release --locked --manifest-path stream/Cargo.toml --target "$target" --target-dir artifacts/macos-stream
 python3 tool/rust_notices.py artifacts/macos-stream/Rust-THIRD-PARTY-NOTICES.txt "$target"
@@ -54,7 +54,7 @@ test -x "$app/Contents/MacOS/togata-stream"
 test -s "$app/Contents/Resources/content/films.json"
 exports=$(nm -gUj "$binary")
 for symbol in listenWindow windowCommand openWebsite protectSettings cacheBudget \
-              videoWindow attachVideo detachVideo apple_bt_command apple_bt_free; do
+              videoWindow attachVideo detachVideo togata_core_command togata_core_free; do
   if ! grep -Fxq "_$symbol" <<< "$exports"; then
     echo "缺少 Dart FFI 所需符号：$symbol" >&2
     exit 1

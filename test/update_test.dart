@@ -187,6 +187,7 @@ void main() {
     }
     for (final (archive, version) in [
       (_package(missing: 'libmpv-2.dll'), _version),
+      (_package(missing: 'media/togata_core.dll'), _version),
       (_package(missing: 'licenses/Togata-GPL-3.0.txt'), _version),
       (_package(), '3.5.1'),
       (_package(x64: false), _version),

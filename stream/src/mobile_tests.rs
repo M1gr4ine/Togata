@@ -1,0 +1,401 @@
+use reqwest::ResponseBuilderExt;
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
+
+use super::*;
+
+fn response(url: Url, status: StatusCode, mime: &str, body: impl Into<Bytes>) -> Incoming {
+    let bytes = body.into();
+    reqwest::Response::from(
+        http::Response::builder()
+            .url(url)
+            .status(status)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CONTENT_LENGTH, bytes.len())
+            .body(bytes)
+            .unwrap(),
+    )
+    .into()
+}
+
+async fn playlist_fixture(url: Url, method: Method, range: Option<String>) -> Result<Incoming> {
+    assert_eq!(method, Method::GET);
+    if url.path() == "/start" {
+        return follow_redirects(url, |target| async move {
+            match target.path() {
+                "/start" => Ok(redirect(target, "https://cdn.example/hls/master?ticket=master-secret")),
+                "/hls/master" => {
+                    assert_eq!(target.query(), Some("ticket=master-secret"));
+                    Ok(response(
+            target,
+            StatusCode::OK,
+            "application/vnd.apple.mpegurl",
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"audio, original\",URI=\"tracks/audio\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=10000,AUDIO=\"sound\"\ntracks/video?ticket=source-secret\n",
+        ))
+                }
+                _ => panic!("unexpected redirect target"),
+            }
+        }).await;
+    }
+    let result = match url.path() {
+        "/hls/tracks/video" => {
+            assert_eq!(url.query(), Some("ticket=source-secret"));
+            response(
+                url,
+                StatusCode::OK,
+                "application/vnd.apple.mpegurl",
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"../init.mp4?ticket=private\",BYTERANGE=\"8@0\"\n\
+                 #EXT-X-KEY:METHOD=AES-128,URI=\"https://key.example/movie.key\"\n\
+                 #EXTINF:4.0,https://do.not.expose.example/\n#EXT-X-BYTERANGE:16@8\nseg.m4s\n#EXT-X-ENDLIST\n",
+            )
+        }
+        "/hls/tracks/audio" => response(
+            url,
+            StatusCode::OK,
+            "application/vnd.apple.mpegurl",
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\naudio.aac\n#EXT-X-ENDLIST\n",
+        ),
+        "/hls/init.mp4" => {
+            assert_eq!(url.query(), Some("ticket=private"));
+            assert_eq!(range.as_deref(), Some("bytes=0-7"));
+            reqwest::Response::from(
+                http::Response::builder()
+                    .url(url)
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, "video/mp4")
+                    .header(header::CONTENT_RANGE, "bytes 0-7/64")
+                    .header(header::CONTENT_LENGTH, 8)
+                    .body("12345678")
+                    .unwrap(),
+            )
+            .into()
+        }
+        "/movie.key" => {
+            assert_eq!(url.host_str(), Some("key.example"));
+            response(
+                url,
+                StatusCode::OK,
+                "application/octet-stream",
+                "0123456789abcdef",
+            )
+        }
+        "/hls/tracks/seg.m4s" => response(url, StatusCode::OK, "video/mp4", "segment payload"),
+        _ => panic!("unexpected resource route"),
+    };
+    Ok(result)
+}
+
+#[test]
+fn movie_probe_rejects_live_windows_without_disabling_live_playback() {
+    let live = b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nsegment.ts\n";
+    let rewrite = |probe| hls::rewrite(live, probe, |_, _| Ok("local.ts".into()));
+    assert!(rewrite(true).is_err());
+    assert!(rewrite(false).is_ok());
+}
+
+fn redirect(url: Url, target: &str) -> Incoming {
+    reqwest::Response::from(
+        http::Response::builder()
+            .url(url)
+            .status(StatusCode::FOUND)
+            .header(header::LOCATION, target)
+            .body("")
+            .unwrap(),
+    )
+    .into()
+}
+
+fn urls(playlist: &str) -> Vec<&str> {
+    playlist
+        .split(['\n', '"'])
+        .filter(|field| field.starts_with("http://"))
+        .collect()
+}
+
+#[tokio::test]
+async fn redirects_final_base_and_rewrites_master_media_subresources_and_player_ranges()
+-> Result<()> {
+    let relay = open_with("https://entry.example/start", true, true, playlist_fixture)?;
+    let player = Client::builder().no_proxy().build()?;
+    let master = player
+        .get(&relay.url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(master.contains("NAME=\"audio, original\""));
+    assert!(!master.contains("secret"));
+    let master_links = urls(&master);
+    assert_eq!(master_links.len(), 2);
+    let hostname = Url::parse(&relay.url)?;
+    for link in &master_links {
+        assert_eq!(Url::parse(link)?.authority(), hostname.authority());
+        assert!(link.ends_with(".m3u8"));
+    }
+
+    let audio = player
+        .get(master_links[0])
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(urls(&audio)[0].ends_with(".aac"));
+    let video = player
+        .get(master_links[1])
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(video.contains("#EXT-X-BYTERANGE:16@8"));
+    assert!(!video.contains("do.not.expose.example") && !video.contains("private"));
+    let links = urls(&video);
+    assert_eq!(links.len(), 3);
+    for link in &links {
+        assert_eq!(Url::parse(link)?.authority(), hostname.authority());
+    }
+    let init = player
+        .get(links[0])
+        .header(header::RANGE, "bytes=0-7")
+        .send()
+        .await?;
+    assert_eq!(init.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(init.headers()[header::CONTENT_RANGE], "bytes 0-7/64");
+    assert_eq!(init.bytes().await?, "12345678");
+    assert_eq!(
+        player.get(links[1]).send().await?.bytes().await?,
+        "0123456789abcdef"
+    );
+    assert_eq!(
+        player.get(links[2]).send().await?.bytes().await?,
+        "segment payload"
+    );
+
+    let head = player.head(&relay.url).send().await?;
+    assert_eq!(
+        head.headers()[header::CONTENT_LENGTH]
+            .to_str()?
+            .parse::<usize>()?,
+        master.len()
+    );
+    assert!(head.bytes().await?.is_empty());
+    let prefix = player
+        .get(&relay.url)
+        .header(header::RANGE, "bytes=0-6")
+        .send()
+        .await?;
+    assert_eq!(prefix.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(prefix.bytes().await?, "#EXTM3U");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejects_unsafe_manifest_references_and_unrewritten_manifests_disguised_as_media()
+-> Result<()> {
+    async fn unsafe_source(url: Url, _: Method, _: Option<String>) -> Result<Incoming> {
+        if url.path() == "/private-redirect" {
+            return follow_redirects(url, |target| async move {
+                assert_eq!(target.host_str(), Some("entry.example"));
+                Ok(redirect(target, "https://127.0.0.1/private"))
+            })
+            .await;
+        }
+        let (mime, data) = match url.path() {
+            "/private" => (
+                "application/vnd.apple.mpegurl",
+                "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://127.0.0.1/guess\"\n".to_owned(),
+            ),
+            "/unknown" => (
+                "application/vnd.apple.mpegurl",
+                "#EXTM3U\n#EXT-X-SESSION-DATA:URI=\"https://public.example/item\"\n".to_owned(),
+            ),
+            "/forged" => (
+                "video/mp4",
+                "#EXTM3U\nhttps://public.example/rewrite-me\n".to_owned(),
+            ),
+            "/oversized" => ("application/vnd.apple.mpegurl", "x".repeat(hls::LIMIT + 1)),
+            _ => panic!("unexpected resource route"),
+        };
+        Ok(response(url, StatusCode::OK, mime, data))
+    }
+    let player = Client::builder().no_proxy().build()?;
+    for (path, hls) in [
+        ("private", true),
+        ("private-redirect", true),
+        ("unknown", true),
+        ("forged", false),
+        ("oversized", true),
+    ] {
+        let relay = open_with(
+            &format!("https://entry.example/{path}"),
+            hls,
+            false,
+            unsafe_source,
+        )?;
+        let rejected = player.get(&relay.url).send().await?;
+        assert_eq!(rejected.status(), StatusCode::BAD_GATEWAY);
+        assert!(rejected.bytes().await?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn progressive_range_and_head_check_the_upstream_bounds() -> Result<()> {
+    async fn progressive(url: Url, method: Method, range: Option<String>) -> Result<Incoming> {
+        let expected = range.as_deref();
+        assert!(matches!(
+            expected,
+            Some("bytes=3-9" | "bytes=-7" | "bytes=13-19")
+        ));
+        let total = if expected == Some("bytes=-7") {
+            "bytes 13-19/20"
+        } else {
+            "bytes 3-9/20"
+        };
+        Ok(reqwest::Response::from(
+            http::Response::builder()
+                .url(url)
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, "video/mp4")
+                .header(header::CONTENT_LENGTH, "7")
+                .header(header::CONTENT_RANGE, total)
+                .body(if method == Method::HEAD {
+                    ""
+                } else {
+                    "payload"
+                })
+                .unwrap(),
+        )
+        .into())
+    }
+    let player = Client::builder().no_proxy().build()?;
+    let relay = open_with("https://entry.example/film.mp4", false, false, progressive)?;
+    let data = player
+        .get(&relay.url)
+        .header(header::RANGE, "bytes=3-9")
+        .send()
+        .await?;
+    assert_eq!(data.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(data.headers()[header::CONTENT_RANGE], "bytes 3-9/20");
+    assert_eq!(data.bytes().await?, "payload");
+    let head = player
+        .head(&relay.url)
+        .header(header::RANGE, "bytes=-7")
+        .send()
+        .await?;
+    assert_eq!(head.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(head.headers()[header::CONTENT_RANGE], "bytes 13-19/20");
+    assert!(head.bytes().await?.is_empty());
+    let wrong_bounds = player
+        .get(&relay.url)
+        .header(header::RANGE, "bytes=13-19")
+        .send()
+        .await?;
+    assert_eq!(wrong_bounds.status(), StatusCode::BAD_GATEWAY);
+    let multi = player
+        .get(&relay.url)
+        .header(header::RANGE, "bytes=0-1,2-3")
+        .send()
+        .await?;
+    assert_eq!(multi.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn drop_stops_the_listener_and_an_inflight_request() -> Result<()> {
+    static STARTED: Notify = Notify::const_new();
+    static CANCELLED: Notify = Notify::const_new();
+
+    async fn waiting(_: Url, _: Method, _: Option<String>) -> Result<Incoming> {
+        struct SignalDrop;
+        impl Drop for SignalDrop {
+            fn drop(&mut self) {
+                CANCELLED.notify_one();
+            }
+        }
+        let _signal = SignalDrop;
+        STARTED.notify_one();
+        std::future::pending().await
+    }
+
+    let relay = open_with("https://entry.example/film.mp4", false, false, waiting)?;
+    let url = Url::parse(&relay.url)?;
+    let address: SocketAddr = url.authority().parse()?;
+    let mut socket = TcpStream::connect(address).await?;
+    socket
+        .write_all(format!("GET {} HTTP/1.1\r\nHost: {address}\r\n\r\n", url.path()).as_bytes())
+        .await?;
+    tokio::time::timeout(Duration::from_secs(2), STARTED.notified())
+        .await
+        .context("upstream request did not start")?;
+    drop(relay);
+    tokio::time::timeout(Duration::from_secs(2), CANCELLED.notified())
+        .await
+        .context("upstream request did not cancel")?;
+    let mut remaining = Vec::new();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut remaining)).await??,
+        0
+    );
+    // Windows can take just over two seconds to report a refused loopback connection.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while TcpStream::connect(address).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("listener stayed reachable after stop")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_change_retires_connections_used_by_the_mobile_client() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        while let Ok((socket, peer)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut read, mut write) = socket.into_split();
+                let name = peer.port().to_string();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{name}",
+                    name.len()
+                );
+                while relay::request(&mut read, address).await.is_ok() {
+                    if write.write_all(answer.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let target = format!("http://{address}/");
+    let read_socket = || async {
+        Ok::<_, anyhow::Error>(playback_client()?.get(&target).send().await?.text().await?)
+    };
+    let first = read_socket().await?;
+    assert_eq!(read_socket().await?, first);
+    network_changed();
+    assert_ne!(read_socket().await?, first);
+    network_changed();
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn tracker_rejects_nonconfigured_endpoints_before_fetching() {
+    for address in [
+        "http://127.0.0.1/announce?info_hash=%00",
+        "https://tracker.nekomi.cn:444/announce?info_hash=%00",
+        "https://tracker.nekomi.cn/account?info_hash=%00",
+        "https://tracker.nekomi.cn/announce?info_hash=%00#fragment",
+    ] {
+        assert_eq!(
+            tracker_announce(address).await.unwrap_err().to_string(),
+            "BT tracker 地址无效。"
+        );
+    }
+}

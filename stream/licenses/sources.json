@@ -51,5 +51,45 @@
         "sha256": "a2f6f941d80949cd8df8418463b221d9c0ea6f86d8b921c48b8e8872ce44de12"
       }
     ]
+  },
+  {
+    "license": "MIT OR Apache-2.0",
+    "releases": {
+      "jni 0.22.5": "f396f5a9d21583e62df38d78bb66b705167bdde3",
+      "jni-macros 0.22.5": "f396f5a9d21583e62df38d78bb66b705167bdde3"
+    },
+    "files": [
+      {
+        "name": "jni-rs-LICENSE-MIT",
+        "url": "https://github.com/jni-rs/jni-rs/blob/{revision}/LICENSE-MIT",
+        "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960"
+      }
+    ]
+  },
+  {
+    "license": "MIT OR Apache-2.0",
+    "releases": {
+      "jni-sys-macros 0.4.1": "64d77b7a5f119d7b55b4e2c169a4668067ff59e6"
+    },
+    "files": [
+      {
+        "name": "jni-sys-LICENSE-MIT",
+        "url": "https://github.com/jni-rs/jni-sys/blob/{revision}/LICENSE-MIT",
+        "sha256": "1d85bd754b04ceec93e98e890edd1fa3c6a22e81bcb32135806beeccefa51cd1"
+      }
+    ]
+  },
+  {
+    "license": "MIT OR Apache-2.0",
+    "releases": {
+      "rustls-platform-verifier-android 0.2.0": "252e25161a91af476cbea620e29d277592d27ec7"
+    },
+    "files": [
+      {
+        "name": "rustls-platform-verifier-LICENSE-MIT",
+        "url": "https://github.com/rustls/rustls-platform-verifier/blob/{revision}/LICENSE-MIT",
+        "sha256": "1c7cf76689c837a68ed8d704994e52a0f2940c087958f860d17f3186afbdcc0c"
+      }
+    ]
   }
 ]

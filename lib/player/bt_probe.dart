@@ -75,7 +75,8 @@ class ProbeBatch {
       if (stopped) return;
       final request = await desk.torrentRequest(option, probe: true);
       if (stopped) return;
-      final opening = _opening = desk.media.begin('btOpen', request);
+      final transport = desk.btTransport(option, probe: true);
+      final opening = _opening = transport.begin('btOpen', request);
       final Message stream;
       try {
         stream = await opening.result;
@@ -98,7 +99,7 @@ class ProbeBatch {
         final sample = await Future.any<PlaybackSnapshot?>([_decode(player), _stop.future.then((_) => null)])
             .timeout(const Duration(seconds: 60));
         if (sample == null || stopped) return;
-        final stats = await desk.media.call('btStats', key);
+        final stats = await transport.call('btStats', key);
         if (stats['failure'] != null) throw WorkerProblem(stats['failure']);
         if (stats['probeLimit'] == true) throw const WorkerProblem('本项已达到 64 MiB 限额。');
         final measurement = BtMeasurement.observe(
@@ -110,12 +111,12 @@ class ProbeBatch {
         );
         if (measurement == null) throw const WorkerProblem('实测画质或片长不符。');
         if (stopped) return;
-        await desk.media.call('btKeep', key);
+        await transport.call('btKeep', key);
         desk.note(measurement, option);
         await desk.profile.save();
       } finally {
         await player?.dispose();
-        await desk.media.call('btClose', key);
+        await transport.call('btClose', key);
       }
       return;
     }

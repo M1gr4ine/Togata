@@ -18,7 +18,6 @@ import 'ticket.dart';
 class Screening extends ChangeNotifier {
   Screening(this.desk, this.window, this.ticket, this.message) : film = ticket.film {
     _relayEvents = desk.streams.events.listen(_relayEvent);
-    _mediaEvents = desk.media.events.listen(_mediaEvent);
     if (desk.paths.macOS) window.onVideoFailure = _fail;
     engine = Future.sync(() => Engine.create(desk.dll, window.video));
   }
@@ -55,7 +54,9 @@ class Screening extends ChangeNotifier {
   Timer? _timeout, _statTimer;
   StreamSubscription<PlaybackEvent>? _playerEvents;
   StreamSubscription<OnlineUpdate>? _results;
-  late final StreamSubscription<Message> _relayEvents, _mediaEvents;
+  late final StreamSubscription<Message> _relayEvents;
+  StreamSubscription<Message>? _mediaEvents;
+  late MediaTransport _btTransport;
   Completer<void>? _resolved;
   Object? _lookupIssue;
   int _lookupDeadline = 0, _clicked = 0;
@@ -156,16 +157,19 @@ class Screening extends ChangeNotifier {
     final opening = _opening;
     _opening = null;
     final relay = _relay, peer = _peer;
+    final mediaEvents = _mediaEvents;
+    _mediaEvents = null;
     _relay = _peer = null;
     final stop = _active;
     _active = false;
     await Future.wait([
       if (result != null) result.cancel(),
+      if (mediaEvents != null) mediaEvents.cancel(),
       if (opening != null) opening.cancel(),
       if (captions != null) captions!.clear(),
       if (stop) _engine!.stop(),
       if (relay != null && desk.streams.active) desk.streams.call('close', {'stream': relay}),
-      if (peer != null && desk.media.active) desk.media.call('btClose', {'stream': peer}),
+      if (peer != null && _btTransport.active) _btTransport.call('btClose', {'stream': peer}),
     ]);
   }
 
@@ -463,9 +467,11 @@ class Screening extends ChangeNotifier {
     if (!_current(revision)) return;
     progress = '查找节点 · ${option.provider}';
     notifyListeners();
-    final reply = await _wait(desk.media.begin('btOpen', request));
+    final transport = _btTransport = desk.btTransport(option);
+    _mediaEvents = transport.events.listen(_mediaEvent);
+    final reply = await _wait(transport.begin('btOpen', request));
     if (!_current(revision)) {
-      await desk.media.call('btClose', {'stream': reply['stream']});
+      await transport.call('btClose', {'stream': reply['stream']});
       return;
     }
     final peer = _peer = reply['stream'];
@@ -499,7 +505,7 @@ class Screening extends ChangeNotifier {
         throw const WorkerProblem('BT 版本的实测结果已改变，请重新选择。');
       }
       if (measured != null) {
-        await desk.media.call('btKeep', {'stream': peer});
+        await transport.call('btKeep', {'stream': peer});
         if (!_current(revision)) return;
         desk.note(measured, option);
         unawaited(prefs.save().catchError((Object e) => message('$e')));
@@ -520,7 +526,7 @@ class Screening extends ChangeNotifier {
 
   Future<void> _poll(String peer, int revision) async {
     try {
-      final latest = await desk.media.call('btStats', {'stream': peer});
+      final latest = await _btTransport.call('btStats', {'stream': peer});
       if (!_current(revision) || _peer != peer) return;
       stats = latest;
       rates!.sample(_clock.elapsedMilliseconds, latest['payload']);
@@ -531,6 +537,7 @@ class Screening extends ChangeNotifier {
         if (measurement != null && latest['failure'].toString().contains('防护')) {
           desk.revoke(measurement);
           await prefs.save();
+          if (!_current(revision) || _peer != peer) return;
         }
         _fail(WorkerProblem(latest['failure']));
       } else {
@@ -569,7 +576,7 @@ class Screening extends ChangeNotifier {
         volume: prefs.volume,
         muted: prefs.muted,
         speed: speed,
-        transport: bytes > 0 ? desk.media : desk.streams,
+        transport: bytes > 0 ? _btTransport : desk.streams,
         stream: _peer ?? _relay,
         torrentBytes: bytes,
         budgetMiB: window.budget,
@@ -855,7 +862,6 @@ class Screening extends ChangeNotifier {
       await Future.wait([
         if (_playerEvents != null) _playerEvents!.cancel(),
         _relayEvents.cancel(),
-        _mediaEvents.cancel(),
         _reset(),
         prefs.save(),
       ]);

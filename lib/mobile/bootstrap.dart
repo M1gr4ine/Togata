@@ -21,12 +21,13 @@ class _StartState extends State<_Start> {
   Future<MobileLibrary> _open() async {
     const channel = MethodChannel('app.togata/mobile');
     final paths = await channel.invokeMapMethod<String, dynamic>('paths');
-    if (paths == null || paths['content'] is! String || paths['profile'] is! String) {
-      throw const FormatException('无法取得手机片库和资料目录。');
+    if (paths == null || paths['content'] is! String || paths['profile'] is! String || paths['btCache'] is! String) {
+      throw const FormatException('无法取得手机片库、资料或缓存目录。');
     }
     final library = await MobileLibrary.open(
       paths['content'] as String,
       paths['profile'] as String,
+      btCache: paths['btCache'] as String,
       channel: channel,
     );
     channel.setMethodCallHandler((call) async {

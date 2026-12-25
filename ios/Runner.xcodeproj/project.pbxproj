@@ -50,7 +50,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		D9068ABC00000000000000A8 /* licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = licenses; path = ../artifacts/apple-bt/ios/licenses; sourceTree = SOURCE_ROOT; };
+		D9068ABC00000000000000A8 /* licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = licenses; path = ../artifacts/apple-core/ios/licenses; sourceTree = SOURCE_ROOT; };
 		D9068ABC00000000000000A1 /* SecretVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecretVault.swift; sourceTree = "<group>"; };
 		D9068ABC00000000000000A2 /* SubtitlePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitlePicker.swift; sourceTree = "<group>"; };
 		D9068ABC00000000000000A3 /* MobilePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePlayer.swift; sourceTree = "<group>"; };

@@ -51,6 +51,12 @@ struct RunnerTests {
     #expect(throws: IOSPlaybackError.self) {
       try IOSMediaInput("https://example.org/unverified.m3u8", hls: true)
     }
+    let token = String(repeating: "abc123", count: 8)
+    let relayed = try IOSMediaInput("http://127.0.0.1:40123/\(token)/0.m3u8", hls: true)
+    #expect(relayed.remote)
+    #expect(throws: IOSPlaybackError.self) {
+      try IOSMediaInput("http://127.0.0.1:40123/0.m3u8", hls: true)
+    }
   }
 
   @MainActor @Test(.timeLimit(.minutes(1))) func probesBundledMovieMetadata() async throws {

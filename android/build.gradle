@@ -37,12 +37,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
-// The pinned Android Guava JAR already contains ListenableFuture.
-configurations.configureEach {
-    exclude group: 'com.google.guava', module: 'listenablefuture'
-}
 dependencies {
     implementation "io.flutter:flutter_embedding_release:$engineVersion"
     implementation 'androidx.core:core:1.15.0'
-    implementation fileTree(dir: new File(generated, 'media'), include: ['*.aar', '*.jar'])
+    implementation fileTree(dir: new File(generated, 'media'), include: ['rustls-platform-verifier-*.aar'])
 }

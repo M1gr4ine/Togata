@@ -74,7 +74,7 @@
 
 ## 参与开发
 
-四个平台共用根目录的 Flutter 工程和 Dart 片库代码。Windows 用 libmpv 放映，[Rust 媒体中继](stream/README.md)负责探测和预读，[独立的 .NET 服务](media/README.md)用 MonoTorrent 处理 BT。Android 用 Media3 播放，BT 传输交给 libtorrent4j。iOS 和 macOS 使用 libmpv 和[共用的 Rust BT 传输层](apple/bt/)。
+四个平台共用 Flutter 工程和 Dart 片库代码。[Rust 中继](stream/README.md)处理网络媒体，[传输核心](stream/core/)负责 V1 磁力播放和手机中继。Windows 的严格流量核验、本地种子及 V2（含混合磁力）继续交给[兼容服务](media/README.md)。四端内置播放器都用 libmpv。Android 播放优先用系统 MediaCodec 硬解，片源核验独立静音运行。
 
 [构建与测试](BUILDING.md)　·　[开发约定](AGENTS.md)　·　[更新记录](CHANGELOG.md)　·　[路线图](ROADMAP.md)
 
@@ -89,9 +89,9 @@ Togata 这个名字来自藤本树《炎拳》里爱拍电影的导演トガタ�
 
 - **片源检索**　[LibreTV](https://github.com/LibreSpark/LibreTV)、[MacCMS V10](https://github.com/magicblack/maccms10)、[LunaTV 配置](https://github.com/hafrey1/LunaTV-config)、[vod-source](https://github.com/cms-player/vod-source) 提供接口与目录参考。
 - **桌面放映**　[Flutter](https://flutter.dev/)、[Dart](https://dart.dev/)、[Rust](https://www.rust-lang.org/)、[.NET](https://dotnet.microsoft.com/)、[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass) 与 [zhongfly 的 Windows 构建](https://github.com/zhongfly/mpv-winbuild)。[本项目采用的版本与许可](native/win-x64/licenses/libmpv/NOTICE.txt)。
-- **BT 传输**　[MonoTorrent](https://github.com/alanmcgovern/monotorrent)、[libtorrent4j](https://github.com/aldenml/libtorrent4j) 与 [libtorrent](https://www.libtorrent.org/)。[组件许可](android/src/main/assets/BT-LICENSES.txt)
+- **BT 传输**　[librqbit](https://github.com/ikatson/rqbit) 与 Windows 兼容服务使用的 [MonoTorrent](https://github.com/alanmcgovern/monotorrent)。Rust 依赖许可由[构建脚本](tool/rust_notices.py)按目标平台收集。
 - **字幕**　感谢 [Morevna 字幕协作团队](https://github.com/morevnaproject-org/subtitles-translation)。
-- **移动放映**　[AndroidX](https://github.com/androidx/androidx)、[Media3](https://github.com/androidx/media)、[OkHttp](https://github.com/square/okhttp)、[Okio](https://github.com/square/okio)、[Kotlin](https://github.com/JetBrains/kotlin)、[Guava](https://github.com/google/guava) 和 [Public Suffix List](https://publicsuffix.org/)。[依赖与版本](android/media.lock.json) · [组件声明](android/src/main/assets/NOTICES.txt)。
+- **移动放映**　[mpv-android 的原生库](https://github.com/mpv-android/mpv-android)、[AndroidX](https://github.com/androidx/androidx)、[Kotlin](https://github.com/JetBrains/kotlin)。[依赖与版本](android/mpv.lock.json) · [许可](android/src/main/assets/MPV-LICENSES.txt) · [对应源码](android/src/main/assets/MPV-SOURCES.txt) · [组件声明](android/src/main/assets/NOTICES.txt)。
 - **字形与工具**　[得意黑 Smiley Sans](https://github.com/atelier-anchor/smiley-sans) 让片名有了倾斜的笔画。[Pillow](https://github.com/python-pillow/Pillow)、[Requests](https://github.com/psf/requests)、[Robolectric](https://github.com/robolectric/robolectric) 与 [Cua](https://github.com/trycua/cua) 用于素材准备、构建或测试。
 - **银幕上的作品**　[Blender Studio](https://studio.blender.org/films/)、[Netflix Open Content](https://opencontent.netflix.com/)、[Internet Archive](https://archive.org/)、[Wikimedia Commons](https://commons.wikimedia.org/)、[NASA SVS](https://science.nasa.gov/svs/)、[Morevna Project](https://morevnaproject.org/)、[Pepper & Carrot](https://www.peppercarrot.com/)、[Valkaama](https://www.valkaama.com/) 和 [Xiph](https://media.xiph.org/)。感谢创作者、译者、字幕贡献者和档案维护者。各片出处、许可与修改记录见[作品署名](content/CREDITS.md)。
 - **影片资料**　感谢 [Wikidata](https://www.wikidata.org/)、[TMDB](https://www.themoviedb.org/)、[Deng Fuping](https://www.kaggle.com/datasets/dengfuping/douban-movies-dataset)、[asaniczka](https://www.kaggle.com/datasets/asaniczka/tmdb-movies-dataset-2023-930k-movies)、[mechatronixs](https://www.kaggle.com/datasets/mechatronixs/tmdb-movies-dataset-20212025) 和 [alanvourch](https://www.kaggle.com/datasets/alanvourch/tmdb-movies-daily-updates)。完整来源见[数据与图片署名](content/CATALOG-CREDITS.md)。

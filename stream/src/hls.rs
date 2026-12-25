@@ -324,7 +324,7 @@ pub fn playlist(base: &Url, lines: &[&str], captions: bool) -> Result<Playlist> 
     Ok(output)
 }
 
-fn attributes(mut input: &str) -> Result<HashMap<&str, &str>> {
+pub fn attributes(mut input: &str) -> Result<HashMap<&str, &str>> {
     let error = || anyhow!("HLS 轨道属性不合法或重复。");
     let mut fields = HashMap::new();
     while !input.is_empty() {

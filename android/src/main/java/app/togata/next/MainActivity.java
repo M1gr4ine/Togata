@@ -19,7 +19,6 @@ import io.flutter.plugin.common.MethodChannel;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
@@ -29,8 +28,21 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Hosts the Android catalog channel and owns the player for this Flutter engine. */
+/**
+ * 标题：Android 应用入口
+ * 功能：注册片库和播放通道，向共享传输核心提供 Android 证书和 VPN 路由。
+ * 作者：Togata contributors
+ * 创建日期：2026-12-25 01:31:11
+ */
 public final class MainActivity extends FlutterActivity {
+    static {
+        System.loadLibrary("mpv");
+        System.loadLibrary("togata_core");
+    }
+    private static native int initPlayback(Context application);
+    private static native void initTransport(Context application, MobileDns dns);
+    private static native void networkChanged();
+
     // Serialize catalog installation across activity recreations. Dart reads ordinary files.
     private static final ExecutorService assets = Executors.newSingleThreadExecutor();
     private MethodChannel channel;
@@ -39,18 +51,21 @@ public final class MainActivity extends FlutterActivity {
     private boolean playerFullscreen;
     private final ConnectivityManager.NetworkCallback networkChanges = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) {
-            MobilePlayer.discardIdleConnections();
+            networkChanged();
             if (channel != null) channel.invokeMethod("networkAvailable", null);
         }
     };
 
     @Override public void configureFlutterEngine(@NonNull FlutterEngine engine) {
         super.configureFlutterEngine(engine);
+        int status = initPlayback(getApplicationContext());
+        if (status != 0) throw new IllegalStateException("无法初始化 Android 播放组件：" + status);
+        MobileDns dns = new MobileDns(this);
+        initTransport(getApplicationContext(), dns);
         mobilePlayer = new MobilePlayer(this, engine);
         mobileUpdate = new MobileUpdate(this);
         SecretVault.register(engine.getDartExecutor().getBinaryMessenger(), getApplicationContext());
         MobileExtras.register(this, engine.getDartExecutor().getBinaryMessenger());
-        MobileDns dns = new MobileDns(this);
         channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "app.togata/mobile");
         channel.setMethodCallHandler((call, result) -> {
             switch (call.method) {
@@ -83,7 +98,7 @@ public final class MainActivity extends FlutterActivity {
                     break;
                 case "vpnRoutes":
                     try {
-                        result.success(dns.vpnRoutes(InetAddress.getByAddress(call.arguments())));
+                        result.success(dns.vpnRoutes((byte[]) call.arguments));
                     } catch (UnknownHostException e) {
                         result.error("address", "无效的网络地址。", null);
                     }
@@ -170,6 +185,7 @@ public final class MainActivity extends FlutterActivity {
         Map<String, String> paths = new HashMap<>();
         paths.put("content", content.getAbsolutePath());
         paths.put("profile", profile.getAbsolutePath());
+        paths.put("btCache", new File(context.getCacheDir(), "bt-playback").getAbsolutePath());
         return paths;
     }
 

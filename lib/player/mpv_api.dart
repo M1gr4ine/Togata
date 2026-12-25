@@ -1,5 +1,7 @@
 // The libmpv handle and every borrowed event live in the playback isolate.
+import 'dart:async';
 import 'dart:ffi';
+import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
@@ -74,7 +76,7 @@ final class _Node extends Struct {
   }
 }
 
-class MpvApi {
+class MpvApi implements Finalizable {
   MpvApi(String? file) : _dll = file == null ? DynamicLibrary.process() : DynamicLibrary.open(file) {
     if (_version() >> 16 != 2) throw StateError('需要 libmpv 2.x 接口。');
     _handle = _create();
@@ -127,6 +129,19 @@ class MpvApi {
   final _names = <String, Pointer<Utf8>>{};
   final _scratch = calloc<Double>();
   NativeCallable<_Notify>? _notification;
+  Timer? _poll;
+  NativeFinalizer? _finalizer;
+  Handle? _surface;
+  static final _android = DynamicLibrary.open('libtogata_core.so');
+  static final _destroySurface = _android.lookup<NativeFunction<_Notify>>('togata_destroy_player');
+  static final _detached = _android.lookupFunction<Bool Function(Handle), bool Function(Handle)>(
+    'togata_player_detached',
+  );
+  static final _playerFinalizer = NativeFinalizer(_destroySurface);
+  static final _probeFinalizer = NativeFinalizer(
+    DynamicLibrary.open('libmpv.so').lookup<NativeFunction<_Notify>>('mpv_terminate_destroy'),
+  );
+  bool get detached => _surface != null && _detached(_surface!);
   void Function()? _detachTexture;
 
   void attachTexture() {
@@ -143,19 +158,47 @@ class MpvApi {
     if (code < 0) throw StateError('$operation：' + error(code));
   }
 
-  void start(Map<String, String> options, void Function() onEvent) {
+  void start(
+    Map<String, String> options,
+    void Function() onEvent, {
+    List<String> disableOptional = const [],
+    bool poll = false,
+  }) {
+    if (Platform.isAndroid) {
+      // Flutter can tear down an isolate without running its Dart dispose().
+      if (options['wid'] case final wid?) {
+        final bind = _android.lookupFunction<Handle Function(Int64, Handle), Handle Function(int, Handle)>(
+          'togata_bind_player',
+        );
+        final bound = bind(int.parse(wid), _handle);
+        if (bound == nullptr) throw StateError('视频窗口已关闭。');
+        _surface = bound;
+      }
+      _finalizer = _surface == null ? _probeFinalizer : _playerFinalizer;
+      _finalizer!.attach(this, _surface ?? _handle, detach: this);
+    }
     for (final item in options.entries) {
       using(
         (a) => _check(_option(_handle, _name(item.key), item.value.toNativeUtf8(allocator: a)), item.key),
       );
+    }
+    // Android builds can omit scripting and cURL entirely (MPV_ERROR_OPTION_NOT_FOUND).
+    for (final key in disableOptional) {
+      final result = _option(_handle, _name(key), _name('no'));
+      if (result != -5) _check(result, key);
     }
     _check(_initialize(_handle), '初始化播放器');
     final observed = ['track-list', 'pause', 'paused-for-cache', 'mute', 'speed', 'volume', 'sub-delay'];
     for (var i = 0; i < observed.length; i++) {
       _check(_observe(_handle, i + 1, _name(observed[i]), 0), observed[i]);
     }
-    _notification = NativeCallable<_Notify>.listener((Handle _) => onEvent());
-    _wakeup(_handle, _notification!.nativeFunction, nullptr);
+    if (poll) {
+      // No callbacks into a detached Flutter engine from Android decoder threads.
+      _poll = Timer.periodic(const Duration(milliseconds: 40), (_) => onEvent());
+    } else {
+      _notification = NativeCallable<_Notify>.listener((Handle _) => onEvent());
+      _wakeup(_handle, _notification!.nativeFunction, nullptr);
+    }
   }
 
   MpvEvent nextEvent() => _events(_handle, 0).ref;
@@ -243,9 +286,15 @@ class MpvApi {
   });
 
   void dispose() {
-    _wakeup(_handle, nullptr, nullptr);
+    _poll?.cancel();
+    if (_notification != null) _wakeup(_handle, nullptr, nullptr);
     _detachTexture?.call();
-    _terminate(_handle);
+    _finalizer?.detach(this);
+    if (_surface case final bound?) {
+      _destroySurface.asFunction<void Function(Handle)>()(bound);
+    } else {
+      _terminate(_handle);
+    }
     _notification?.close();
     for (final name in _names.values) {
       malloc.free(name);

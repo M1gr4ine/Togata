@@ -1,34 +1,35 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:path/path.dart' as p;
 
-import '../worker.dart';
+import 'worker.dart';
 
-/// Both Apple hosts link the foreground transport into the app. Only control
-/// messages cross FFI; the decoder reads verified ranges from the loopback URL.
-final class AppleBt implements MediaTransport {
-  static final _library = DynamicLibrary.process();
+/// FFI only carries control messages. Video bytes stay in Rust and reach the
+/// system player through the session's loopback endpoint.
+abstract final class _Core {
+  static final _library = _load();
+
+  static DynamicLibrary _load() {
+    if (Platform.isAndroid) return DynamicLibrary.open('libtogata_core.so');
+    if (Platform.isWindows) {
+      return DynamicLibrary.open(p.join(p.dirname(Platform.resolvedExecutable), 'media', 'togata_core.dll'));
+    }
+    return DynamicLibrary.process();
+  }
+
   static final _send = _library
       .lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>), Pointer<Utf8> Function(Pointer<Utf8>)>(
-        'apple_bt_command',
+        'togata_core_command',
       );
   static final _free = _library.lookupFunction<Void Function(Pointer<Utf8>), void Function(Pointer<Utf8>)>(
-    'apple_bt_free',
+    'togata_core_free',
   );
 
-  final _progress = StreamController<Message>.broadcast();
-  final _opening = <int, String>{};
-  final _streams = <String>{};
-  int _serial = 0;
-
-  @override
-  Stream<Message> get events => _progress.stream;
-  @override
-  bool get active => _streams.isNotEmpty;
-
-  static Message _command(String op, Message body) {
+  static Message command(String op, Message body) {
     final input = jsonEncode({...body, 'op': op}).toNativeUtf8();
     try {
       final reply = _send(input);
@@ -43,6 +44,31 @@ final class AppleBt implements MediaTransport {
       malloc.free(input);
     }
   }
+}
+
+final class RustRelay {
+  RustRelay._(this.uri);
+
+  factory RustRelay.open(String url, {required bool hls, bool vodOnly = false}) {
+    final reply = _Core.command('relayOpen', {'url': url, 'hls': hls, 'vodOnly': vodOnly});
+    return RustRelay._(Uri.parse(reply['url']));
+  }
+
+  final Uri uri;
+
+  void close() => _Core.command('relayClose', {'url': uri.toString()});
+}
+
+final class RustBt implements MediaTransport {
+  final _progress = StreamController<Message>.broadcast();
+  final _opening = <int, String>{};
+  final _streams = <String>{};
+  int _serial = 0;
+
+  @override
+  Stream<Message> get events => _progress.stream;
+  @override
+  bool get active => _streams.isNotEmpty;
 
   @override
   WorkerCall begin(String op, [Message body = const {}]) {
@@ -62,13 +88,13 @@ final class AppleBt implements MediaTransport {
       _close(body['stream'] as String);
       return {};
     }
-    if (op != 'btOpen') return _command(op, body);
-    final stream = _command(op, body)['stream'] as String;
+    if (op != 'btOpen') return _Core.command(op, body);
+    final stream = _Core.command(op, body)['stream'] as String;
     _streams.add(stream);
     _opening[id] = stream;
     try {
       while (_opening.containsKey(id)) {
-        final state = _command('btStats', {'stream': stream});
+        final state = _Core.command('btStats', {'stream': stream});
         if (state['failure'] case final String error) throw WorkerProblem(error);
         if (state['url'] != null) return state;
         _progress.add({...state, 'event': 'btProgress', 'request': id});
@@ -84,7 +110,7 @@ final class AppleBt implements MediaTransport {
   }
 
   void _close(String stream) {
-    if (_streams.remove(stream)) _command('btClose', {'stream': stream});
+    if (_streams.remove(stream)) _Core.command('btClose', {'stream': stream});
   }
 
   @override

@@ -272,6 +272,7 @@ final class BtOption {
   final String? size;
   final bool hasManifest;
 
+  bool get fromDirectory => provider != '本机' && provider != '磁力';
   int get tier => btTier(quality);
   String? get fingerprint => btFingerprint(magnet);
 }

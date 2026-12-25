@@ -12,6 +12,9 @@ import 'package:togata/mobile/media.dart';
 import 'package:togata/mobile/player.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/ui/theme.dart';
+import 'package:togata/worker.dart';
+
+import 'support/mobile_bt.dart';
 
 class _TestLibrary extends ChangeNotifier implements MobileLibrary {
   _TestLibrary(this.real);
@@ -22,6 +25,14 @@ class _TestLibrary extends ChangeNotifier implements MobileLibrary {
   Profile get profile => real.profile;
   @override
   MethodChannel get channel => real.channel;
+  @override
+  String get btCache => real.btCache;
+  @override
+  MediaTransport createBtTransfer() => MockMobileBt((op, body) => switch (op) {
+    'btOpen' => {'stream': 'media', 'url': 'http://127.0.0.1:40123/${'a' * 48}/video.mp4'},
+    'btStats' => {'peers': 1, 'rate': 1048576},
+    _ => throw ArgumentError.value(op),
+  });
   @override
   String? internalUrl(Film film, MovieSource route) => real.internalUrl(film, route);
   @override
@@ -243,7 +254,6 @@ void main() {
           'durationMs': loading ? 0 : 60000,
           'buffering': loading,
           'playing': !loading,
-          'btStats': loading ? '正在查找节点' : '',
         },
         _ => null,
       };
@@ -264,7 +274,7 @@ void main() {
     }
 
     checkTitle();
-    expect(find.text('正在查找节点'), findsOneWidget);
+    expect(find.text('1 个节点 · 1.00 MiB/s'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
     expect(find.byTooltip('播放'), findsNothing);
     loading = false;

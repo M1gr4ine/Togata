@@ -50,6 +50,9 @@ class PlaybackSnapshot {
     this.paused = false,
     this.muted = false,
     this.buffering = false,
+    this.eof = false,
+    this.subtitle = '',
+    this.displayAspect = 0,
     this.width = 0,
     this.height = 0,
     this.fps = 0,
@@ -63,7 +66,9 @@ class PlaybackSnapshot {
   });
 
   final double position, duration, buffer, volume, speed, delay, fps, recovery;
-  final bool paused, muted, buffering;
+  final bool paused, muted, buffering, eof;
+  final String subtitle;
+  final double displayAspect;
   final int width, height, dropped;
   final String decoder, codec, audio, color;
   final List<MediaTrack> tracks;
@@ -104,12 +109,17 @@ class Engine {
 
   Engine._();
 
-  static Future<Engine> create(String? dll, int window, {bool headlessGpu = false}) async {
+  static Future<Engine> create(
+    String? dll,
+    int window, {
+    bool headlessGpu = false,
+    Map<String, String>? mobileOptions,
+  }) async {
     final engine = Engine._();
     engine._mail.listen(engine._message);
     await Isolate.spawn(
       _serve,
-      (engine._mail.sendPort, dll, window, headlessGpu),
+      (engine._mail.sendPort, dll, window, headlessGpu, mobileOptions),
       onExit: engine._mail.sendPort,
       onError: engine._mail.sendPort,
       debugName: 'libmpv',
@@ -269,20 +279,17 @@ class Engine {
     await _stopped.future;
   }
 
-  static void _serve((SendPort, String?, int, bool) config) {
-    final (out, dll, window, headlessGpu) = config;
-    final host = _EngineHost(out, MpvApi(dll));
-    final incoming = ReceivePort();
+  static void _serve((SendPort, String?, int, bool, Map<String, String>?) config) {
+    final (out, dll, window, headlessGpu, mobileOptions) = config;
+    final host = _EngineHost(out, MpvApi(dll), mobileOptions);
     try {
       host.open(window, headlessGpu);
     } catch (_) {
-      incoming.close();
       host.close();
       rethrow;
     }
-    incoming.listen((dynamic input) async {
+    host.incoming.listen((dynamic input) async {
       if (input == null) {
-        incoming.close();
         host.close();
         return;
       }
@@ -294,14 +301,17 @@ class Engine {
         out.send((id, null, e.toString()));
       }
     });
-    out.send(incoming.sendPort);
+    out.send(host.incoming.sendPort);
   }
 }
 
 class _EngineHost {
-  _EngineHost(this.out, this.api);
+  _EngineHost(this.out, this.api, this.mobileOptions);
+  final Map<String, String>? mobileOptions;
+  bool get mobile => mobileOptions != null;
   final MpvApi api;
   final SendPort out;
+  final incoming = ReceivePort();
   final watch = Stopwatch()..start();
   Timer? _timer;
   int _generation = 0, _expected = 0, _current = 0;
@@ -315,12 +325,21 @@ class _EngineHost {
   bool _dirty = true;
   double _lastPosition = 0;
   int _videoWidth = 0, _videoHeight = 0;
-  double _fps = 0;
+  double _fps = 0, _displayAspect = 0;
   String _videoCodec = '', _audioCodec = '', _decoder = '', _color = '';
   List<MediaTrack> _tracks = [];
   _Recovery? _recovery;
 
   void open(int window, bool headlessGpu) {
+    if (mobileOptions case final options?) {
+      api.start(
+        options,
+        _drain,
+        disableOptional: const ['load-scripts', 'osc', 'ytdl', 'curl-enabled'],
+        poll: true,
+      );
+      return;
+    }
     api.start({
       for (final key in [
         'config',
@@ -404,6 +423,8 @@ class _EngineHost {
 
   void close() {
     _closed = true;
+    _loaded = false;
+    incoming.close();
     _timer?.cancel();
     api.dispose();
   }
@@ -446,7 +467,7 @@ class _EngineHost {
 
   void _load(Json options) {
     final String url = options['source'];
-    final isFile = isDesktopFile(url, macOS: Platform.isMacOS);
+    final isFile = isDesktopFile(url, macOS: Platform.isMacOS || Platform.isAndroid);
     if (!isFile) {
       final uri = Uri.parse(url);
       if (!{'http', 'https'}.contains(uri.scheme) ||
@@ -454,6 +475,9 @@ class _EngineHost {
           uri.host.isEmpty ||
           url.contains(RegExp(r'[\\\x00-\x1f]'))) {
         throw const FormatException('仅支持本机文件和 HTTP(S) 直链。');
+      }
+      if (mobile && (uri.host != '127.0.0.1' || uri.scheme != 'http')) {
+        throw const FormatException('请先通过应用内中继核验播放地址。');
       }
       if (options['hls'] && uri.host != '127.0.0.1') {
         throw const FormatException('只允许播放已核验的 HLS 中继。');
@@ -477,7 +501,7 @@ class _EngineHost {
     // mpv may select an English track before CaptionSession chooses the
     // original or translated display. Keep decoding, but defer presentation.
     api.set('sub-visibility', false);
-    api.set('sid', 'auto');
+    api.set('sid', mobile ? 'no' : 'auto');
     api.set('aid', 'auto');
     api.set('sub-delay', 0);
     final local = [
@@ -516,6 +540,7 @@ class _EngineHost {
 
   void _drain() {
     if (_closed) return;
+    if (api.detached) return close();
     bool refresh = false;
     while (true) {
       final event = api.nextEvent();
@@ -523,6 +548,8 @@ class _EngineHost {
         case 0:
           if (refresh && current && _loaded) _publish('state');
           return;
+        case 1: // MPV_EVENT_SHUTDOWN
+          return close();
         case 6:
           _current = event.data.cast<Int64>().value;
         case 7:
@@ -585,6 +612,14 @@ class _EngineHost {
       _dirty = false;
       _videoWidth = api.number('width').toInt();
       _videoHeight = api.number('height').toInt();
+      if (mobile) {
+        final width = api.number('video-out-params/dw', _videoWidth.toDouble());
+        final height = api.number('video-out-params/dh', _videoHeight.toDouble());
+        if (width > 0 && height > 0) {
+          final rotate = api.number('video-out-params/rotate').toInt();
+          _displayAspect = rotate % 180 == 0 ? width / height : height / width;
+        }
+      }
       _fps = api.number('container-fps');
       _decoder = _text('hwdec-current');
       _videoCodec = _text('current-tracks/video/codec');
@@ -605,11 +640,15 @@ class _EngineHost {
       policy.observe(now ~/ 1000, _lastPosition, duration, waiting);
       if (old != policy.seconds) api.set('file-local-options/cache-pause-wait', policy.seconds);
     }
+    final subtitle = mobile && _tracks.any((track) => track.text && track.selected) ? _text('sub-text') : '';
     final state = PlaybackSnapshot(
       position: _lastPosition,
       duration: duration,
       paused: paused,
-      buffering: waiting,
+      buffering: waiting || mobile && api.flag('seeking'),
+      eof: mobile && api.flag('eof-reached'),
+      displayAspect: _displayAspect,
+      subtitle: subtitle.length <= 4096 ? subtitle : subtitle.substring(0, 4096),
       buffer: api.number('demuxer-cache-duration'),
       dropped: api.number('frame-drop-count').toInt(),
       speed: api.number('speed', 1),

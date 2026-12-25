@@ -33,8 +33,9 @@ struct IOSMediaInput {
     guard let uri = URLComponents(string: value),
           uri.scheme == "http", uri.host == "127.0.0.1", uri.percentEncodedHost == "127.0.0.1",
           let port = uri.port, (1024...65535).contains(port),
-          uri.user == nil, uri.password == nil, uri.fragment == nil, let url = uri.url,
-          !uri.percentEncodedPath.isEmpty, uri.percentEncodedPath != "/" else {
+          uri.user == nil, uri.password == nil, uri.query == nil, uri.fragment == nil, let url = uri.url,
+          uri.percentEncodedPath.range(of: #"^/[a-f0-9]{48}/[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)?$"#,
+                                      options: .regularExpression) != nil else {
       throw IOSPlaybackError("视频未经过应用内的本机中继。")
     }
     self.address = url.absoluteString
@@ -62,7 +63,7 @@ final class IOSMpvCore {
         (input.hls ? "" : ",format_whitelist=%\(directFormats.utf8.count)%\(directFormats)")),
       ("stream-lavf-o", "protocol_whitelist=%\(protocols.utf8.count)%\(protocols)"),
     ]
-    // Only the Dart relay's rewritten HLS may open secondary HTTP resources.
+    // Only the local relay's rewritten HLS may open secondary HTTP resources.
     if input.hls { base.append(("demuxer-lavf-format", "hls")) }
     do {
       for (name, value) in base + options {

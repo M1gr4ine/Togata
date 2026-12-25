@@ -1,0 +1,715 @@
+//! Native control API for the shared foreground media transport.
+#[cfg(target_os = "android")]
+mod android;
+mod bridge;
+#[cfg(any(test, target_os = "android"))]
+mod discovery;
+mod manifest;
+mod safety;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Router,
+    body::Body,
+    extract::State,
+    http::{HeaderMap, Method, StatusCode, Uri, header},
+    response::Response,
+    routing::get,
+};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use librqbit::{
+    AddTorrent, AddTorrentOptions, ManagedTorrent, Session, SessionOptions, dht::Id20,
+    limits::LimitsConfig, storage::StorageFactoryExt,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    ffi::{CStr, CString, c_char},
+    io::SeekFrom,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt},
+    net::TcpListener,
+    runtime::Runtime,
+    task::JoinSet,
+    time::timeout,
+};
+use tokio_util::sync::CancellationToken;
+
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("media transport runtime")
+});
+static OPEN: LazyLock<Mutex<HashMap<String, Arc<Transfer>>>> = LazyLock::new(Default::default);
+static RECENT: LazyLock<Mutex<HashMap<Id20, Recent>>> = LazyLock::new(Default::default);
+const RECENT_AGE: Duration = Duration::from_secs(600);
+
+const TRACKERS: [&str; 3] = [
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+];
+
+#[derive(Deserialize)]
+struct Open {
+    input: String,
+    metadata: Option<String>,
+    folder: Option<PathBuf>,
+    #[cfg(windows)]
+    #[serde(default, rename = "initialPeers")]
+    initial_peers: Vec<SocketAddr>,
+    #[serde(default)]
+    directory: bool,
+    #[serde(default)]
+    probe: bool,
+    #[cfg(test)]
+    peer: Option<SocketAddr>,
+}
+
+struct Transfer {
+    stop: CancellationToken,
+    state: Mutex<Value>,
+    read: Mutex<ReadState>,
+    keep: AtomicBool,
+    recent: Mutex<Option<(Id20, RecentSource)>>,
+    scan_declined: Arc<AtomicBool>,
+    #[cfg(target_os = "android")]
+    discovery_started: AtomicBool,
+}
+
+#[derive(Clone)]
+struct RecentSource {
+    metadata: Vec<u8>,
+    peers: Vec<SocketAddr>,
+}
+
+struct Recent {
+    source: RecentSource,
+    expires: Instant,
+}
+
+fn remember(id: Id20, source: RecentSource) {
+    let expires = Instant::now() + RECENT_AGE;
+    let mut recent = RECENT.lock().unwrap();
+    recent.retain(|_, entry| entry.expires > Instant::now());
+    recent.insert(id, Recent { source, expires });
+    if recent.len() > 8 {
+        let oldest = *recent
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires)
+            .unwrap()
+            .0;
+        recent.remove(&oldest);
+    }
+    RUNTIME.spawn(async move {
+        tokio::time::sleep_until(expires.into()).await;
+        let mut recent = RECENT.lock().unwrap();
+        if recent
+            .get(&id)
+            .is_some_and(|entry| entry.expires <= Instant::now())
+        {
+            recent.remove(&id);
+        }
+    });
+}
+
+#[derive(Default)]
+struct ReadState {
+    ticket: u64,
+    cancel: CancellationToken,
+    waiting: Option<Instant>,
+}
+
+// A client can drop the HTTP body while a piece is still pending. In that
+// case the old ticket must disappear without clearing a newer GET's wait.
+struct PendingRead<'a> {
+    state: &'a Mutex<ReadState>,
+    ticket: u64,
+}
+
+impl Drop for PendingRead<'_> {
+    fn drop(&mut self) {
+        let mut current = self.state.lock().unwrap();
+        if self.ticket == current.ticket {
+            current.waiting = None;
+        }
+    }
+}
+
+impl Transfer {
+    fn begin_body(&self) -> CancellationToken {
+        let mut current = self.read.lock().unwrap();
+        current.cancel.cancel();
+        current.cancel = self.stop.child_token();
+        current.waiting = None;
+        current.cancel.clone()
+    }
+
+    fn begin_read(&self, body: &CancellationToken) -> Option<PendingRead<'_>> {
+        let mut current = self.read.lock().unwrap();
+        if body.is_cancelled() {
+            return None;
+        }
+        current.ticket += 1;
+        current.waiting = Some(Instant::now());
+        Some(PendingRead {
+            state: &self.read,
+            ticket: current.ticket,
+        })
+    }
+
+    fn start(request: Open) -> Result<String> {
+        let mut random = [0; 24];
+        getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("无法生成播放标识"))?;
+        let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let transfer = Arc::new(Transfer {
+            stop: CancellationToken::new(),
+            state: Mutex::new(json!({
+                "stream":key, "stage":"metadata", "peers":0, "payload":0,
+                "discovered":0, "handshakes":0, "received":0, "rate":0, "uploaded":0,
+                "verifiedPieces":0, "pieceBytes":0, "probeLimit":false, "waitSeconds":0
+            })),
+            read: Mutex::default(),
+            keep: AtomicBool::new(false),
+            recent: Mutex::default(),
+            scan_declined: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "android")]
+            discovery_started: AtomicBool::new(false),
+        });
+        {
+            let mut active = OPEN.lock().unwrap();
+            ensure!(active.len() < 8, "BT 同时播放的会话过多");
+            active.insert(key.clone(), transfer.clone());
+        }
+        RUNTIME.spawn(async move {
+            let probe = request.probe;
+            let result = tokio::select! {
+                biased;
+                _ = transfer.stop.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(60)), if probe => Err(anyhow::anyhow!("BT 探测已到时间上限")),
+                result = transfer.run(request) => result,
+            };
+            if let Err(error) = result {
+                let mut state = transfer.state.lock().unwrap();
+                state["failure"] = json!(error.to_string());
+                state["url"] = Value::Null;
+            }
+            transfer.stop.cancel();
+        });
+        Ok(key)
+    }
+
+    async fn run(self: &Arc<Self>, request: Open) -> Result<()> {
+        #[cfg(test)]
+        let peer = request.peer;
+        #[cfg(not(test))]
+        let peer: Option<SocketAddr> = None;
+
+        #[cfg(target_os = "android")]
+        ensure!(request.folder.is_some(), "Android BT 请求缺少应用缓存目录");
+        let folder = request.folder.unwrap_or_else(std::env::temp_dir);
+        ensure!(folder.is_absolute(), "BT 缓存目录必须是绝对路径");
+        tokio::fs::create_dir_all(&folder)
+            .await
+            .context("无法准备 BT 缓存目录")?;
+        #[cfg(target_os = "android")]
+        storage::check_space(&folder)?;
+
+        let safety = Arc::new(safety::MediaSafety::new()?);
+        let mut magnet = manifest::MagnetInput::parse(
+            &request.input,
+            request.directory || cfg!(any(target_vendor = "apple", target_os = "android")),
+        )?;
+        if peer.is_some()
+            && let Some(input) = &mut magnet
+        {
+            input.trackers.clear();
+        }
+        let opts = SessionOptions {
+            disable_dht: peer.is_some(),
+            disable_dht_persistence: true,
+            cancellation_token: Some(self.stop.child_token()),
+            ratelimits: LimitsConfig {
+                download_bps: if request.probe {
+                    (6u32 << 20).try_into().ok()
+                } else {
+                    None
+                },
+                upload_bps: (if request.probe {
+                    32u32 << 10
+                } else {
+                    128u32 << 10
+                })
+                .try_into()
+                .ok(),
+            },
+            ..Default::default()
+        };
+        let session = Session::new_with_opts(folder.clone(), opts)
+            .await
+            .context("无法启动 BT 传输")?;
+        let initial_peers = peer.into_iter().collect::<Vec<_>>();
+        #[cfg(windows)]
+        let initial_peers = {
+            let mut peers = initial_peers;
+            if request.directory && request.metadata.is_some() && magnet.is_some() {
+                for address in request.initial_peers {
+                    if address.port() != 0
+                        && togata_stream::mobile::is_public_peer(address.ip())
+                        && !peers.contains(&address)
+                    {
+                        peers.push(address);
+                        if peers.len() == 6 {
+                            break;
+                        }
+                    }
+                }
+            }
+            peers
+        };
+        let (data, mut peers) = if let Some(input) = &magnet {
+            let warmed = RECENT
+                .lock()
+                .unwrap()
+                .get(&input.id)
+                .filter(|entry| entry.expires > Instant::now())
+                .map(|entry| entry.source.clone());
+            if let Some(data) = request.metadata {
+                let peers = warmed.map_or_else(|| initial_peers.clone(), |entry| entry.peers);
+                (manifest::decode_prefetched(&data)?, peers)
+            } else if let Some(warmed) = warmed {
+                (warmed.metadata, warmed.peers)
+            } else {
+                let fetch = manifest::fetch(&session, input, initial_peers.clone());
+                #[cfg(target_os = "android")]
+                let fetch = self.metadata_with_discovery(&session, input, fetch, peer.is_some());
+                timeout(Duration::from_secs(70), fetch)
+                    .await
+                    .context("等待 BT 清单超时")?
+                    .context("无法取得 BT 清单")?
+            }
+        } else {
+            ensure!(request.metadata.is_none(), "预取种子清单需要匹配的磁力标识");
+            (manifest::read_local(&request.input).await?, vec![])
+        };
+        peers.extend(initial_peers);
+        peers.sort_unstable();
+        peers.dedup();
+        self.state.lock().unwrap()["stage"] = json!("manifest");
+        let video = manifest::validate(&data, magnet.as_ref().map(|m| m.id), peers, &safety)?;
+        if let Some(magnet) = &magnet
+            && video.torrent.len() <= manifest::MAX_PREFETCHED_METADATA
+        {
+            *self.recent.lock().unwrap() = Some((
+                magnet.id,
+                RecentSource {
+                    metadata: video.torrent.clone(),
+                    peers: vec![],
+                },
+            ));
+        }
+
+        let make_options = |peers| AddTorrentOptions {
+            only_files: Some(vec![video.index]),
+            initial_peers: Some(peers),
+            trackers: magnet
+                .as_ref()
+                .map(|input| input.trackers.clone())
+                .or_else(|| {
+                    (peer.is_none() && cfg!(any(target_vendor = "apple", target_os = "android")))
+                        .then(|| TRACKERS.into_iter().map(str::to_owned).collect())
+                }),
+            storage_factory: Some(
+                storage::SelectedStorage {
+                    folder: folder.clone(),
+                    video: video.index,
+                    name: video.name.clone(),
+                    safety: safety.clone(),
+                    declined: self.scan_declined.clone(),
+                }
+                .boxed(),
+            ),
+            ..Default::default()
+        };
+        let torrent = add_video(&session, &video, make_options(video.peers.clone())).await?;
+        {
+            let mut state = self.state.lock().unwrap();
+            state["stage"] = json!("video");
+            state["pieceBytes"] = json!(video.piece);
+        }
+        #[cfg(target_os = "android")]
+        let read = self.head_with_discovery(
+            &session,
+            &torrent,
+            &video,
+            magnet.as_ref().filter(|_| peer.is_none()),
+            make_options,
+            request.probe,
+            &folder,
+        );
+        #[cfg(not(target_os = "android"))]
+        let read = async {
+            self.prepare(&torrent, &video, request.probe, &folder)
+                .await?;
+            Ok::<_, anyhow::Error>(torrent.clone())
+        };
+        let torrent = timeout(Duration::from_secs(80), read)
+            .await
+            .context("等待 BT 片头超时")??;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .context("无法创建本机播放端口")?;
+        let host = listener.local_addr()?.to_string();
+        let path = {
+            let mut state = self.state.lock().unwrap();
+            let path = format!(
+                "/{}/video.{}",
+                state["stream"].as_str().unwrap(),
+                video.extension
+            );
+            state["name"] = json!(video.name);
+            state["bytes"] = json!(video.bytes);
+            state["stage"] = json!("decode");
+            state["url"] = json!(format!("http://{host}{path}"));
+            path
+        };
+        let endpoint = Endpoint {
+            transfer: self.clone(),
+            torrent: torrent.clone(),
+            file: video.index,
+            length: video.bytes,
+            host,
+            path: path.clone(),
+        };
+        let app = Router::new()
+            .route(&path, get(read_range))
+            .with_state(endpoint);
+        let media = serve_ranges(listener, app);
+        let monitor = async {
+            let mut tick = tokio::time::interval(Duration::from_millis(300));
+            loop {
+                tick.tick().await;
+                #[cfg(target_os = "android")]
+                storage::check_space(&folder)?;
+                self.update_stats(&torrent, request.probe)?;
+            }
+        };
+        tokio::select! {
+            result = media => result,
+            result = monitor => result,
+        }
+    }
+
+    async fn prepare(
+        &self,
+        torrent: &Arc<ManagedTorrent>,
+        video: &manifest::Video,
+        probe: bool,
+        _folder: &std::path::Path,
+    ) -> Result<()> {
+        let read = async {
+            let mut head = vec![0; video.bytes.min(8192) as usize];
+            let mut stream = torrent
+                .clone()
+                .stream(video.index)
+                .context("无法读取 BT 视频")?;
+            stream
+                .read_exact(&mut head)
+                .await
+                .context("无法读取 BT 片头")?;
+            ensure!(
+                manifest::matches_container(&video.extension, &head),
+                "视频片头与封装不一致"
+            );
+            Ok(())
+        };
+        let monitor = async {
+            let mut tick = tokio::time::interval(Duration::from_millis(300));
+            loop {
+                tick.tick().await;
+                #[cfg(target_os = "android")]
+                storage::check_space(_folder)?;
+                self.update_stats(torrent, probe)?;
+            }
+        };
+        tokio::select! { result = read => result, result = monitor => result }
+    }
+
+    fn update_stats(&self, torrent: &Arc<ManagedTorrent>, probe: bool) -> Result<()> {
+        let stats = torrent.stats();
+        ensure!(
+            !self.scan_declined.load(Ordering::Acquire),
+            "系统防护拒绝了 BT 分片"
+        );
+        ensure!(stats.error.is_none(), "BT 缓存读写失败，请检查设备空间");
+        let Some(live) = stats.live else {
+            return Ok(());
+        };
+        let snapshot = live.snapshot;
+        let mut state = self.state.lock().unwrap();
+        state["peers"] = json!(snapshot.peer_stats.live);
+        state["discovered"] = json!(snapshot.peer_stats.seen);
+        state["handshakes"] = json!(snapshot.peer_stats.live + snapshot.peer_stats.connecting);
+        state["received"] = json!(snapshot.fetched_bytes);
+        state["payload"] = json!(snapshot.fetched_bytes);
+        state["rate"] = json!((live.download_speed.mbps * 1048576.0) as u64);
+        state["uploaded"] = json!(snapshot.uploaded_bytes);
+        state["verifiedPieces"] = json!(snapshot.downloaded_and_checked_pieces);
+        if probe && snapshot.fetched_bytes >= 64 << 20 {
+            state["probeLimit"] = json!(true);
+            anyhow::bail!("本项已达到 64 MiB 核验限额");
+        }
+        let capture = self.keep.load(Ordering::Relaxed);
+        drop(state);
+        if capture
+            && let Some(live) = torrent.live()
+            && let Some((_, source)) = self.recent.lock().unwrap().as_mut()
+        {
+            for (address, stats) in live.per_peer_stats_snapshot(Default::default()).peers {
+                if stats.counters.connections != 0
+                    && stats.counters.downloaded_and_checked_pieces != 0
+                    && let Ok(address) = address.parse::<SocketAddr>()
+                    && togata_stream::mobile::is_public_peer(address.ip())
+                    && !source.peers.contains(&address)
+                {
+                    if source.peers.len() == 6 {
+                        source.peers.remove(0);
+                    }
+                    source.peers.push(address);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn add_video(
+    session: &Arc<Session>,
+    video: &manifest::Video,
+    options: AddTorrentOptions,
+) -> Result<Arc<ManagedTorrent>> {
+    let torrent = session
+        .add_torrent(AddTorrent::from_bytes(video.torrent.clone()), Some(options))
+        .await
+        .context("无法添加 BT 视频")?
+        .into_handle()
+        .context("无法打开 BT 视频")?;
+    torrent
+        .wait_until_initialized()
+        .await
+        .context("无法准备 BT 缓存")?;
+    Ok(torrent)
+}
+
+async fn serve_ranges(listener: TcpListener, app: Router) -> Result<()> {
+    let mut clients = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            joined = clients.join_next(), if !clients.is_empty() => {
+                joined.unwrap().context("BT 区间处理任务已中断")?;
+            }
+            incoming = listener.accept() => {
+                let (socket, _) = incoming.context("BT 播放端口关闭")?;
+                if clients.len() == 16 { continue; }
+                let service = TowerToHyperService::new(app.clone());
+                clients.spawn(async move {
+                    let mut http = hyper::server::conn::http1::Builder::new();
+                    http.timer(TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(5))
+                        .max_buf_size(8192)
+                        .keep_alive(false);
+                    // A seek abandons the decoder's outstanding HTTP response.
+                    let _ = http.serve_connection(TokioIo::new(socket), service).await;
+                });
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Endpoint {
+    transfer: Arc<Transfer>,
+    torrent: Arc<ManagedTorrent>,
+    file: usize,
+    length: u64,
+    host: String,
+    path: String,
+}
+
+async fn read_range(
+    State(endpoint): State<Endpoint>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let Endpoint {
+        transfer,
+        torrent,
+        file,
+        length,
+        host,
+        path,
+    } = endpoint;
+    if uri.scheme().is_some()
+        || uri.authority().is_some()
+        || uri.path_and_query().map(|part| part.as_str()) != Some(path.as_str())
+        || headers.get_all(header::HOST).iter().count() != 1
+        || headers.get(header::HOST).and_then(|h| h.to_str().ok()) != Some(&host)
+        || transfer.stop.is_cancelled()
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let mut reply = Response::builder()
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CACHE_CONTROL, "no-store");
+    let (start, size) = if let Some(raw) = headers.get(header::RANGE) {
+        let range = (headers.get_all(header::RANGE).iter().count() == 1)
+            .then(|| raw.to_str().ok())
+            .flatten()
+            .and_then(|s| http_range_header::parse_range_header(s).ok())
+            .and_then(|range| range.validate(length).ok());
+        let Some([span]) = range.as_deref() else {
+            return Ok(reply
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{length}"))
+                .body(Body::empty())
+                .unwrap());
+        };
+        let (first, last) = (*span.start(), *span.end());
+        reply = reply.status(StatusCode::PARTIAL_CONTENT).header(
+            header::CONTENT_RANGE,
+            format!("bytes {first}-{last}/{length}"),
+        );
+        (first, last - first + 1)
+    } else {
+        (0, length)
+    };
+    reply = reply.header(header::CONTENT_LENGTH, size);
+    if method == Method::HEAD {
+        return Ok(reply.body(Body::empty()).unwrap());
+    }
+    let mut stream = torrent
+        .stream(file)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    stream
+        .seek(SeekFrom::Start(start))
+        .await
+        .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
+    let cancel = transfer.begin_body();
+    let chunks = async_stream::stream! {
+        let mut left = size;
+        while left > 0 {
+            let mut chunk = vec![0; left.min(128*1024) as usize];
+            let Some(pending) = transfer.begin_read(&cancel) else { break };
+            let count = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                count = timeout(Duration::from_secs(75),stream.read(&mut chunk)) => count,
+            };
+            drop(pending);
+            let Ok(Ok(n @ 1..)) = count else {
+                yield Err(std::io::Error::other("BT 分片读取失败"));
+                break;
+            };
+            chunk.truncate(n);
+            left -= n as u64;
+            yield Ok(chunk);
+        }
+    };
+    Ok(reply.body(Body::from_stream(chunks)).unwrap())
+}
+
+pub fn command(input: &[u8]) -> Result<Value> {
+    let data: Value = serde_json::from_slice(input)?;
+    if let Some(result) = bridge::command(&data) {
+        return result;
+    }
+    if data["op"] == "btOpen" {
+        let key = Transfer::start(serde_json::from_value(data)?)?;
+        return Ok(json!({"stream":key}));
+    }
+    let stream = data["stream"].as_str().context("缺少 BT 播放标识")?;
+    let mut active = OPEN.lock().unwrap();
+    if data["op"] == "btClose" {
+        if let Some(transfer) = active.remove(stream) {
+            transfer.stop.cancel();
+            if transfer.keep.load(Ordering::Relaxed)
+                && transfer.state.lock().unwrap()["failure"].is_null()
+                && let Some((id, source)) = transfer.recent.lock().unwrap().take()
+            {
+                remember(id, source);
+            }
+        }
+        return Ok(json!({}));
+    }
+    let transfer = active.get(stream).context("BT 会话已结束")?;
+    match data["op"].as_str() {
+        Some("btStats") => {
+            let mut state = transfer.state.lock().unwrap().clone();
+            let waiting = transfer.read.lock().unwrap().waiting;
+            state["waitSeconds"] = json!(waiting.map_or(0., |at| at.elapsed().as_secs_f64()));
+            Ok(state)
+        }
+        Some("btSeekArm") => {
+            let current = transfer.read.lock().unwrap();
+            Ok(json!({"ticket":current.waiting.map(|_| current.ticket)}))
+        }
+        Some("btSeek") => {
+            let mut current = transfer.read.lock().unwrap();
+            let interrupt = data["ticket"] == current.ticket && current.waiting.take().is_some();
+            if interrupt {
+                current.cancel.cancel();
+            }
+            Ok(json!({"interrupted":interrupt}))
+        }
+        Some("btKeep") => {
+            ensure!(
+                transfer.state.lock().unwrap()["url"].is_string(),
+                "BT 正片还未就绪"
+            );
+            transfer.keep.store(true, Ordering::Relaxed);
+            Ok(json!({}))
+        }
+        _ => anyhow::bail!("无效的 BT 操作"),
+    }
+}
+
+/// # Safety
+/// Input is a UTF-8 NUL-terminated string borrowed for this call only.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn togata_core_command(message: *const c_char) -> *mut c_char {
+    let reply = std::panic::catch_unwind(|| command(unsafe { CStr::from_ptr(message) }.to_bytes()));
+    let value = match reply {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => json!({"error":error.to_string()}),
+        Err(_) => json!({"error":"媒体传输内部错误"}),
+    };
+    CString::new(value.to_string()).unwrap().into_raw()
+}
+
+/// # Safety
+/// Free each string returned by togata_core_command exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn togata_core_free(reply: *mut c_char) {
+    drop(unsafe { CString::from_raw(reply) });
+}

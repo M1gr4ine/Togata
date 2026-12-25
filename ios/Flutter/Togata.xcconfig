@@ -4,4 +4,4 @@ ENABLE_DEBUG_DYLIB = NO
 STRIP_INSTALLED_PRODUCT = NO
 COPY_PHASE_STRIP = NO
 GCC_SYMBOLS_PRIVATE_EXTERN = NO
-OTHER_LDFLAGS = $(inherited) -Wl,-export_dynamic -Wl,-u,_apple_bt_command -Wl,-u,_apple_bt_free "$(SRCROOT)/../artifacts/apple-bt/$(PLATFORM_NAME)/libtogata_bt.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -lc++ -lz -liconv -lbz2 -lresolv
+OTHER_LDFLAGS = $(inherited) -Wl,-export_dynamic -Wl,-u,_togata_core_command -Wl,-u,_togata_core_free "$(SRCROOT)/../artifacts/apple-core/$(PLATFORM_NAME)/libtogata_core.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -lc++ -lz -liconv -lbz2 -lresolv

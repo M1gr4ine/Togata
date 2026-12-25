@@ -64,6 +64,9 @@ try {
   $service.StandardInput.WriteLine('{invalid-json')
   $bad = Read-TestReply $service
   if ($bad.id -ne 0 -or -not $bad.error) { throw 'Malformed request was not rejected.' }
+  Send-TestRequest $service @{ id = 13; op = 'btRecent'; input = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567' }
+  $recent = Read-TestReply $service
+  if ($recent.id -ne 13 -or $recent.error -or $recent.result.Count -ne 0) { throw 'Expected an empty probe cache.' }
   Send-TestRequest $service @{ id = 12; op = 'shutdown' }
   $shutdown = Read-TestReply $service
   if ($shutdown.id -ne 12 -or $shutdown.error) { throw 'Shutdown was not acknowledged.' }

@@ -59,17 +59,22 @@ pub struct Relay {
     flow: Mutex<Flow>,
 }
 
+pub fn bind() -> Result<(TcpListener, SocketAddr, String)> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .context("无法启动本机播放中继。")?;
+    listener.set_nonblocking(true)?;
+    let address = listener
+        .local_addr()
+        .context("无法取得本机播放中继端口。")?;
+    let mut secret = [0; 24];
+    getrandom::fill(&mut secret).map_err(|_| anyhow!("无法生成安全的播放地址。"))?;
+    let token = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok((TcpListener::from_std(listener)?, address, token))
+}
+
 impl Relay {
     pub async fn open(media: Media, output: mpsc::UnboundedSender<Value>) -> Result<Arc<Self>> {
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .context("无法启动本机播放中继。")?;
-        let address = listener
-            .local_addr()
-            .context("无法取得本机播放中继端口。")?;
-        let mut secret = [0; 24];
-        getrandom::fill(&mut secret).map_err(|_| anyhow!("无法生成安全的播放地址。"))?;
-        let token = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+        let (listener, address, token) = bind()?;
         let limit = if matches!(media, Media::File(..)) {
             4
         } else {
@@ -583,10 +588,10 @@ fn numbered(path: &str, suffix: &str, count: usize) -> Option<usize> {
     (parsed < count && parsed.to_string() == number).then_some(parsed)
 }
 
-struct Request {
-    head: bool,
-    path: String,
-    range: Option<String>,
+pub struct Request {
+    pub head: bool,
+    pub path: String,
+    pub range: Option<String>,
 }
 
 impl Request {
@@ -618,7 +623,7 @@ impl Request {
     }
 }
 
-async fn request(
+pub async fn request(
     read: &mut OwnedReadHalf,
     address: SocketAddr,
 ) -> std::result::Result<Request, &'static str> {
@@ -691,7 +696,7 @@ async fn request(
     Ok(Request { head, path, range })
 }
 
-mod reply {
+pub mod reply {
     use super::*;
 
     pub async fn empty(write: &mut OwnedWriteHalf, status: &str) -> Result<()> {

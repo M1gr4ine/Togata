@@ -24,10 +24,18 @@ pub enum Mode {
 }
 
 pub fn resolve(raw: &str, base: Option<&Url>) -> Result<Url> {
+    resolve_https(raw, base, 4096, false)
+}
+
+pub fn resolve_mobile(raw: &str, base: Option<&Url>) -> Result<Url> {
+    resolve_https(raw, base, 8192, true)
+}
+
+fn resolve_https(raw: &str, base: Option<&Url>, limit: usize, mobile: bool) -> Result<Url> {
     let bad_url = || anyhow!("播放源必须使用公开 HTTPS 域名和默认端口。");
     ensure!(
         !raw.is_empty()
-            && raw.len() <= 4096
+            && raw.len() <= limit
             && !raw.contains(['\\', '#'])
             && !raw.contains("{$")
             && !raw.chars().any(|c| c.is_control() || c.is_whitespace()),
@@ -53,12 +61,15 @@ pub fn resolve(raw: &str, base: Option<&Url>) -> Result<Url> {
             && url.username().is_empty()
             && url.password().is_none()
             && url.fragment().is_none()
-            && url.as_str().len() <= 4096
+            && url.as_str().len() <= limit
             && !percent_encoding::percent_decode_str(url.as_str()).any(|b| b.is_ascii_control()),
         bad_url()
     );
-    let Some(Host::Domain(host)) = url.host() else {
-        return Err(bad_url());
+    let host = match url.host() {
+        Some(Host::Domain(host)) => host,
+        Some(Host::Ipv4(addr)) if mobile && public_address(addr.into()) => return Ok(url),
+        Some(Host::Ipv6(addr)) if mobile && public_address(addr.into()) => return Ok(url),
+        _ => return Err(bad_url()),
     };
     let host = host.trim_end_matches('.');
     let Some((_, tld)) = host.rsplit_once('.') else {
@@ -66,6 +77,7 @@ pub fn resolve(raw: &str, base: Option<&Url>) -> Result<Url> {
     };
     ensure!(
         !host.split('.').any(str::is_empty)
+            && !(mobile && tld == "onion")
             && !matches!(
                 tld,
                 "local" | "localhost" | "internal" | "lan" | "home" | "arpa"
@@ -75,7 +87,7 @@ pub fn resolve(raw: &str, base: Option<&Url>) -> Result<Url> {
     Ok(url)
 }
 
-fn public_address(address: IpAddr) -> bool {
+pub(crate) fn public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(ip) => !matches!(
             ip.octets(),
@@ -142,6 +154,48 @@ fn public_answers(addresses: &[SocketAddr]) -> Result<Vec<SocketAddr>> {
         bail!("播放源解析到本机或非公开网络地址。");
     }
     Ok(public)
+}
+
+fn mobile_answers(
+    answers: &[SocketAddr],
+    vpn_routes: impl Fn(IpAddr) -> bool,
+) -> Result<Vec<SocketAddr>> {
+    ensure!(
+        answers
+            .iter()
+            .all(|addr| public_address(addr.ip()) || fake_ip(addr.ip())),
+        "播放源解析到本机或非公开网络地址。"
+    );
+    match public_answers(answers) {
+        Err(error) if error.is::<FakeIpError>() => {
+            let routed: Vec<_> = answers
+                .iter()
+                .copied()
+                .filter(|addr| vpn_routes(addr.ip()))
+                .collect();
+            ensure!(!routed.is_empty(), error);
+            Ok(routed)
+        }
+        resolved => resolved,
+    }
+}
+
+pub fn direct_client(mobile: bool) -> Result<Client> {
+    let builder = Origin::client();
+    let builder = if mobile {
+        builder
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(25))
+    } else {
+        builder
+    };
+    builder
+        .dns_resolver(Arc::new(GuardedDns {
+            mobile,
+            ..GuardedDns::default()
+        }))
+        .build()
+        .context("无法初始化 HTTPS 客户端。")
 }
 
 async fn lookup(host: &str) -> Result<Vec<SocketAddr>> {
@@ -284,6 +338,7 @@ fn approve_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) 
 #[derive(Default)]
 struct GuardedDns {
     trusted_proxy_host: Option<String>,
+    mobile: bool,
 }
 
 impl Resolve for GuardedDns {
@@ -293,6 +348,7 @@ impl Resolve for GuardedDns {
                 .trim_end_matches('.')
                 .eq_ignore_ascii_case(name.as_str().trim_end_matches('.'))
         });
+        let mobile = self.mobile;
         Box::pin(async move {
             let host = name.as_str();
             let addresses = if trusted {
@@ -300,6 +356,9 @@ impl Resolve for GuardedDns {
                     .await
                     .map_err(|error| std::io::Error::new(std::io::ErrorKind::NotFound, error))?
                     .collect::<Vec<_>>()
+            } else if mobile {
+                let answers = lookup(host).await?;
+                mobile_answers(&answers, crate::mobile::vpn_routes)?
             } else {
                 resolve_public(host).await?
             };
@@ -430,10 +489,7 @@ impl Origin {
         #[cfg(not(feature = "fixture"))]
         let _ = settings;
         Ok(Self {
-            direct: Self::client()
-                .dns_resolver(Arc::new(GuardedDns::default()))
-                .build()
-                .context("无法初始化 HTTPS 客户端。")?,
+            direct: direct_client(false)?,
             #[cfg(windows)]
             system: crate::pac::SystemProxy::new(),
             #[cfg(not(windows))]
@@ -696,12 +752,7 @@ impl Origin {
                 anyhow!("播放源 HTTP 请求失败。")
             }
         })?;
-        Ok(Incoming {
-            url: url.clone(),
-            status: response.status(),
-            headers: response.headers().clone(),
-            body: Body::Http(response),
-        })
+        Ok(response.into())
     }
 
     fn proxy_client(&self, proxy: Option<&Uri>, origin_host: &str) -> Result<Client> {
@@ -731,6 +782,7 @@ impl Origin {
                     .proxy(config)
                     .dns_resolver(Arc::new(GuardedDns {
                         trusted_proxy_host: Some(proxy_host.to_owned()),
+                        mobile: false,
                     }))
                     .build()
                     .context("无法初始化系统代理。")?;
@@ -900,6 +952,17 @@ pub enum Body {
     Fixture(crate::fixture::FixtureBody),
 }
 
+impl From<reqwest::Response> for Incoming {
+    fn from(response: reqwest::Response) -> Self {
+        Self {
+            url: response.url().clone(),
+            status: response.status(),
+            headers: response.headers().clone(),
+            body: Body::Http(response),
+        }
+    }
+}
+
 impl Incoming {
     pub fn header(&self, name: header::HeaderName) -> Option<&str> {
         let all = self.headers.get_all(name);
@@ -1013,6 +1076,25 @@ impl ByteRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_dns_only_accepts_synthetic_answers_routed_by_the_active_vpn() {
+        let source = resolve_mobile("https://cdn.example/film.mp4", None).unwrap();
+        assert!(resolve_mobile("//test.onion/part.ts", Some(&source)).is_err());
+        let fake: SocketAddr = "198.18.1.3:0".parse().unwrap();
+        let fake_other: SocketAddr = "198.19.1.3:0".parse().unwrap();
+        let public: SocketAddr = "8.8.8.8:0".parse().unwrap();
+        let private: SocketAddr = "10.1.2.3:0".parse().unwrap();
+        let vpn = |addr| addr == fake.ip();
+        assert!(mobile_answers(&[fake], |_| false).is_err());
+        assert!(mobile_answers(&[private, fake], vpn).is_err());
+        assert!(mobile_answers(&[private, public], vpn).is_err());
+        assert_eq!(mobile_answers(&[fake, fake_other], vpn).unwrap(), [fake]);
+        assert_eq!(mobile_answers(&[fake, public], vpn).unwrap(), [public]);
+        assert!(resolve_mobile("https://198.18.1.3/video", None).is_err());
+        assert!(resolve_mobile("https://8.8.8.8/video", None).is_ok());
+        assert!(resolve("https://8.8.8.8/video", None).is_err());
+    }
 
     #[test]
     fn denies_private_or_ambiguous_targets() {
@@ -1733,6 +1815,7 @@ mod tests {
             .proxy(Proxy::all(proxy.to_string()).unwrap())
             .dns_resolver(Arc::new(GuardedDns {
                 trusted_proxy_host: Some("127.0.0.1".to_owned()),
+                mobile: false,
             }))
             .build()
             .unwrap();

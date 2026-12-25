@@ -1,6 +1,6 @@
 # Togata.Media
 
-Windows 版按需启动此独立进程处理 BT。普通片源与字幕翻译由播放器和上层服务负责。BT 使用 MonoTorrent，不依赖旧版应用或业务程序集。
+Windows 的 V1 磁力播放使用[共享 Rust 核心](../stream/core/)。本进程保留 MonoTorrent 处理本地种子、V2（含混合磁力） 和按实际传输流量限额的批量核验。由 FilmDesk 在打开前选定传输，Rust 检查失败不会改走本进程。
 
 ## 构建
 
@@ -20,6 +20,7 @@ stdin 和 stdout 使用 UTF-8 NDJSON，每行一个请求或事件。请求含�
 
 - `btOpen {input,folder,probe,metadata?,directory?}` 返回 `{stream,url,name,bytes}`。`directory` 用于已授权的目录哈希，`metadata` 为最多 2 MiB 的预取清单 Base64。
 - `btStats {stream}` 读取节点、接收速度、分片和等待信息。确认播放或核验通过后调用 `btKeep {stream}`，退出放映时调用 `btClose {stream}`。
+- `btRecent {input}` 只查已通过核验的内存缓存，命中时返回清单和最多 6 个已传过分片的节点，未命中返回空对象。Rust 播放前重新检查清单、磁力标识、节点地址和 AMSI。缓存不写入用户资料。
 - 缓存外跳转前调用 `btSeekArm {stream}`。收到对应的播放器 SEEK 事件后，以返回的非空 `ticket` 调用 `btSeek {stream,ticket}`。缓存命中或范围未知时不发中断。过期票据不会断开已经接管的新读取。
 
 ## 离线复测

@@ -12,12 +12,12 @@ case "$platform:$(uname -m)" in
   *) echo "不支持的 Apple 构建目标：$platform" >&2; exit 1 ;;
 esac
 
-manifest=apple/bt/Cargo.toml
-dest="artifacts/apple-bt/$platform"
-cache=artifacts/apple-bt/cargo
+manifest=stream/core/Cargo.toml
+dest="artifacts/apple-core/$platform"
+cache=artifacts/apple-core/cargo
 mkdir -p "$dest"
 rustup target add "$target"
 cargo fetch --locked --manifest-path "$manifest"
-cargo build --locked --release --target "$target" --target-dir "$cache" --manifest-path "$manifest"
-cp "$cache/$target/release/libtogata_bt.a" "$dest/"
-python3 tool/rust_notices.py "$dest/BT-NOTICES.txt" "$target" bt
+cargo rustc --locked --release --lib --crate-type staticlib --target "$target" --target-dir "$cache" --manifest-path "$manifest"
+cp "$cache/$target/release/libtogata_core.a" "$dest/"
+python3 tool/rust_notices.py "$dest/Core-NOTICES.txt" "$target" core
