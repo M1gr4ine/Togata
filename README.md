@@ -8,7 +8,9 @@
 
 [![最新版](https://img.shields.io/github/v/release/M1gr4ine/Togata?style=flat-square&label=Release&color=e55635)](https://github.com/M1gr4ine/Togata/releases/latest)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-323b47?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)
-[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-38634a?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Android.apk)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-38634a?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/download/v3.0.0/Togata-Android.apk)
+[![iOS 15+](https://img.shields.io/badge/iOS-15%2B-2467a8?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa)
+[![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-555b67?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip)
 [![Rust](https://img.shields.io/badge/Rust-9c4226?style=flat-square&logo=rust&logoColor=white)](stream/)
 [![Flutter](https://img.shields.io/badge/Flutter-02569b?style=flat-square&logo=flutter&logoColor=white)](https://flutter.dev/)
 [![Dart](https://img.shields.io/badge/Dart-0175c2?style=flat-square&logo=dart&logoColor=white)](lib/)
@@ -22,7 +24,9 @@
 
 你可以直接打开电脑里的电影，也可以翻着海报挑片，比较同一部电影的普通片源和 BT 版本。在 Windows 上，一张「留影」还能带你回到片中的那一秒。
 
-**[下载 Windows 版](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)**　·　**[下载 Android 版](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Android.apk)**　·　[使用说明](使用说明.md)　·　[版本与校验值](https://github.com/M1gr4ine/Togata/releases/latest)
+**下载：** [Windows x64](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)　·　[Android 3.0.0](https://github.com/M1gr4ine/Togata/releases/download/v3.0.0/Togata-Android.apk)　·　[iOS 未签名 IPA](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa)　·　[macOS Apple 芯片](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip)
+
+[使用说明](使用说明.md)　·　[版本与校验值](https://github.com/M1gr4ine/Togata/releases/latest)
 
 [![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
 
@@ -33,7 +37,7 @@
 | 平台 | 怎么开始 |
 | --- | --- |
 | [Windows x64](使用说明.md#windows-x64) | 把整个 ZIP 解压到可写目录，双击 `Togata.exe`。不用另装播放器、SDK 或翻译模型。 |
-| [Android 8.0 及以上](使用说明.md#android) | 安装 `Togata-Android.apk`，支持 `arm64-v8a` 和 `x86_64` 设备。 |
+| [Android 8.0 及以上](使用说明.md#android) | 3.1.0 安装包稍后补发，目前提供原签名的 3.0.0，支持 `arm64-v8a` 和 `x86_64` 设备。 |
 | [iOS 15 及以上](使用说明.md#ios) | [Togata-iOS.ipa](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa) 未签名，需要自行签名后安装。 |
 | [macOS · Apple 芯片](使用说明.md#macos) | 先用 Homebrew 安装 `mpv`，再解压 [Togata-macOS.zip](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip) 打开应用。 |
 
@@ -70,7 +74,7 @@
 
 ## 参与开发
 
-四个平台共用根目录的 Flutter 工程和 Dart 片库代码。Windows 用 libmpv 放映，[Rust 媒体中继](stream/README.md)负责探测和预读，[独立的 .NET 服务](media/README.md)用 MonoTorrent 处理 BT。Android 用 Media3 播放，BT 传输交给 libtorrent4j。iOS 和 macOS 使用 libmpv 和[共用的 Rust BT 传输层](platform/apple/bt/)。
+四个平台共用根目录的 Flutter 工程和 Dart 片库代码。Windows 用 libmpv 放映，[Rust 媒体中继](stream/README.md)负责探测和预读，[独立的 .NET 服务](media/README.md)用 MonoTorrent 处理 BT。Android 用 Media3 播放，BT 传输交给 libtorrent4j。iOS 和 macOS 使用 libmpv 和[共用的 Rust BT 传输层](apple/bt/)。
 
 [构建与测试](BUILDING.md)　·　[开发约定](AGENTS.md)　·　[更新记录](CHANGELOG.md)　·　[路线图](ROADMAP.md)
 
@@ -85,9 +89,9 @@ Togata 这个名字来自藤本树《炎拳》里爱拍电影的导演トガタ�
 
 - **片源检索**　[LibreTV](https://github.com/LibreSpark/LibreTV)、[MacCMS V10](https://github.com/magicblack/maccms10)、[LunaTV 配置](https://github.com/hafrey1/LunaTV-config)、[vod-source](https://github.com/cms-player/vod-source) 提供接口与目录参考。
 - **桌面放映**　[Flutter](https://flutter.dev/)、[Dart](https://dart.dev/)、[Rust](https://www.rust-lang.org/)、[.NET](https://dotnet.microsoft.com/)、[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass) 与 [zhongfly 的 Windows 构建](https://github.com/zhongfly/mpv-winbuild)。[本项目采用的版本与许可](native/win-x64/licenses/libmpv/NOTICE.txt)。
-- **BT 传输**　[MonoTorrent](https://github.com/alanmcgovern/monotorrent)、[libtorrent4j](https://github.com/aldenml/libtorrent4j) 与 [libtorrent](https://www.libtorrent.org/)。[组件许可](platform/android/src/main/assets/BT-LICENSES.txt)
+- **BT 传输**　[MonoTorrent](https://github.com/alanmcgovern/monotorrent)、[libtorrent4j](https://github.com/aldenml/libtorrent4j) 与 [libtorrent](https://www.libtorrent.org/)。[组件许可](android/src/main/assets/BT-LICENSES.txt)
 - **字幕**　感谢 [Morevna 字幕协作团队](https://github.com/morevnaproject-org/subtitles-translation)。
-- **移动放映**　[AndroidX](https://github.com/androidx/androidx)、[Media3](https://github.com/androidx/media)、[OkHttp](https://github.com/square/okhttp)、[Okio](https://github.com/square/okio)、[Kotlin](https://github.com/JetBrains/kotlin)、[Guava](https://github.com/google/guava) 和 [Public Suffix List](https://publicsuffix.org/)。[依赖与版本](platform/android/media.lock.json) · [组件声明](platform/android/src/main/assets/NOTICES.txt)。
+- **移动放映**　[AndroidX](https://github.com/androidx/androidx)、[Media3](https://github.com/androidx/media)、[OkHttp](https://github.com/square/okhttp)、[Okio](https://github.com/square/okio)、[Kotlin](https://github.com/JetBrains/kotlin)、[Guava](https://github.com/google/guava) 和 [Public Suffix List](https://publicsuffix.org/)。[依赖与版本](android/media.lock.json) · [组件声明](android/src/main/assets/NOTICES.txt)。
 - **字形与工具**　[得意黑 Smiley Sans](https://github.com/atelier-anchor/smiley-sans) 让片名有了倾斜的笔画。[Pillow](https://github.com/python-pillow/Pillow)、[Requests](https://github.com/psf/requests)、[Robolectric](https://github.com/robolectric/robolectric) 与 [Cua](https://github.com/trycua/cua) 用于素材准备、构建或测试。
 - **银幕上的作品**　[Blender Studio](https://studio.blender.org/films/)、[Netflix Open Content](https://opencontent.netflix.com/)、[Internet Archive](https://archive.org/)、[Wikimedia Commons](https://commons.wikimedia.org/)、[NASA SVS](https://science.nasa.gov/svs/)、[Morevna Project](https://morevnaproject.org/)、[Pepper & Carrot](https://www.peppercarrot.com/)、[Valkaama](https://www.valkaama.com/) 和 [Xiph](https://media.xiph.org/)。感谢创作者、译者、字幕贡献者和档案维护者。各片出处、许可与修改记录见[作品署名](content/CREDITS.md)。
 - **影片资料**　感谢 [Wikidata](https://www.wikidata.org/)、[TMDB](https://www.themoviedb.org/)、[Deng Fuping](https://www.kaggle.com/datasets/dengfuping/douban-movies-dataset)、[asaniczka](https://www.kaggle.com/datasets/asaniczka/tmdb-movies-dataset-2023-930k-movies)、[mechatronixs](https://www.kaggle.com/datasets/mechatronixs/tmdb-movies-dataset-20212025) 和 [alanvourch](https://www.kaggle.com/datasets/alanvourch/tmdb-movies-daily-updates)。完整来源见[数据与图片署名](content/CATALOG-CREDITS.md)。
