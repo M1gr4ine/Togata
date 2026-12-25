@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/gestures.dart' show Drag;
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
@@ -34,6 +35,7 @@ class MobileDiscovery extends StatefulWidget {
 class _DiscoveryOrder {
   final seed = Random().nextInt(1 << 32);
   int batch = 0;
+  int? heroPage;
   PageStorageBucket pages = PageStorageBucket();
 
   // Deal successive hands from the same shuffled deck, including across a tab restore.
@@ -67,6 +69,7 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
     onRefresh: () async {
       setState(() {
         order.batch++;
+        order.heroPage = null;
         order.pages = PageStorageBucket();
       });
     },
@@ -75,13 +78,14 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
       builder: (context, _) {
         final library = widget.library;
         final featured = library.catalog.featured;
-        final local = order.deal(library.catalog.spotlight, 5);
-        final online = library.coversEnabled &&
+        final online =
+            library.coversEnabled &&
             library.catalog.enabledRules(library.enabled).any((rule) => !rule.isStation);
+        // Deal five slides and six posters. The first slide stays local even on a slow network.
+        final local = order.deal(library.catalog.spotlight, online ? 1 : 11);
         final wideFilms = online
-            ? order.deal(featured.where((film) => film.backdrop.isNotEmpty), 8)
+            ? order.deal(featured.where((film) => film.backdrop.isNotEmpty), 10)
             : const <Film>[];
-        // The first frame uses bundled artwork even when the poster network is slow.
         final heroes = local.isEmpty
             ? order.deal(featured, 5).take(5).toList()
             : local.take(1).followedBy(wideFilms.take(4)).followedBy(local.skip(1)).take(5).toList();
@@ -89,37 +93,34 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
         final public = library.catalog.publicFilms(library.enabled).toList(growable: false);
         final classics = public.where((film) => film.origin == 'Classics');
         final shelves = <_Shelf>[];
-        void add(String name, Iterable<Film> items, {bool wide = false}) {
+        void add(String name, Iterable<Film> items) {
           final films = items.take(16).toList(growable: false);
-          if (films.isNotEmpty) shelves.add(_Shelf(name, films, wide));
+          if (films.isNotEmpty) shelves.add(_Shelf(name, films));
         }
 
-        add('继续观看', library.profile.history.where((v) => v.resume > 0).map((v) => v.film), wide: true);
-        add('最近打开', library.opened, wide: true);
+        add('继续观看', library.profile.history.where((v) => v.resume > 0).map((v) => v.film));
+        add('最近打开', library.opened);
         add('想看', library.profile.watchlist);
         final recommendations = <_Shelf>[];
-        final highlights = wideFilms.skip(4).take(4).toList();
-        if (highlights.isNotEmpty) {
-          recommendations.add(_Shelf('精选电影', highlights, true));
-          shown.addAll(highlights.map((film) => film.identity));
-        }
         final localPicks = local.where((film) => film.poster.startsWith('images/'));
+        final highlights = (online ? wideFilms.skip(4) : localPicks)
+            .where((film) => shown.add(film.identity))
+            .take(6)
+            .toList();
+        if (highlights.isNotEmpty) {
+          recommendations.add(_Shelf('精选电影', highlights));
+        }
         final picks = (library.coversEnabled ? order.deal(featured, 16) : localPicks)
             .where((film) => shown.add(film.identity))
             .take(16)
             .toList();
-        void recommend(String name, Iterable<Film> items, {bool wide = false}) {
-          final count = wide ? 4 : 6;
-          final films = order.deal(items, count)
-              .where((film) => shown.add(film.identity))
-              .take(count)
-              .toList();
-          if (films.isNotEmpty) recommendations.add(_Shelf(name, films, wide));
+        void recommend(String name, Iterable<Film> items) {
+          final films = order.deal(items, 6).where((film) => shown.add(film.identity)).take(6).toList();
+          if (films.isNotEmpty) recommendations.add(_Shelf(name, films));
         }
 
-        recommend('华语经典', classics.where((film) => regionMatches(film.region, '华语')), wide: true);
-        recommend('海外馆藏', classics.where((film) => !regionMatches(film.region, '华语')), wide: true);
-        if (!library.coversEnabled) recommend('精选电影', featured);
+        recommend('华语经典', classics.where((film) => regionMatches(film.region, '华语')));
+        recommend('海外馆藏', classics.where((film) => !regionMatches(film.region, '华语')));
         recommend('华语佳作', featured.where((film) => regionMatches(film.region, '华语')));
         recommend('动画长片', featured.where((film) => film.genres.contains('动画')));
         if (recommendations.isEmpty) recommend('随附片库', public);
@@ -127,10 +128,17 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
         List<Widget> grid(_Shelf shelf, {bool first = false}) => [
           SliverToBoxAdapter(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(16, first ? 8 : 16, 8, first ? 0 : 8),
+              padding: EdgeInsets.fromLTRB(16, first ? 0 : 12, 8, first ? 0 : 8),
               child: Row(
                 children: [
-                  Expanded(child: Text(shelf.name, style: headline(21))),
+                  Expanded(
+                    child: Text(
+                      shelf.name,
+                      style: headline(21),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                   if (first)
                     TextButton(
                       onPressed: widget.onLibrary,
@@ -149,7 +157,7 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
           MobileFilmGrid(
             library: library,
             films: shelf.films,
-            wide: shelf.wide,
+            layout: FilmGridLayout.posterWall,
             onFilm: (film, {torrent}) => widget.onFilm(film),
           ),
         ];
@@ -173,10 +181,12 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
               ),
             if (heroes.isNotEmpty)
               SliverToBoxAdapter(
-                child: PageStorage(
+                child: _HeroDeck(
                   key: ValueKey(order.batch),
-                  bucket: order.pages,
-                  child: _HeroDeck(library: library, films: heroes, onFilm: widget.onFilm),
+                  order: order,
+                  library: library,
+                  films: heroes,
+                  onFilm: widget.onFilm,
                 ),
               ),
             if (heroes.isEmpty)
@@ -196,11 +206,7 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
                 child: PageStorage(
                   key: ValueKey(order.batch),
                   bucket: order.pages,
-                  child: _ShelfView(
-                    library: library,
-                    shelf: _Shelf('本期片单', picks, false),
-                    onFilm: widget.onFilm,
-                  ),
+                  child: _ShelfView(library: library, shelf: _Shelf('本期片单', picks), onFilm: widget.onFilm),
                 ),
               ),
             for (final shelf in recommendations.skip(1)) ...grid(shelf),
@@ -213,14 +219,20 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
 }
 
 class _Shelf {
-  const _Shelf(this.name, this.films, this.wide);
+  const _Shelf(this.name, this.films);
   final String name;
   final List<Film> films;
-  final bool wide;
 }
 
 class _HeroDeck extends StatefulWidget {
-  const _HeroDeck({required this.library, required this.films, required this.onFilm});
+  const _HeroDeck({
+    required this.order,
+    required this.library,
+    required this.films,
+    required this.onFilm,
+    super.key,
+  });
+  final _DiscoveryOrder order;
   final MobileLibrary library;
   final List<Film> films;
   final ValueChanged<Film> onFilm;
@@ -231,7 +243,11 @@ class _HeroDeck extends StatefulWidget {
 
 class _HeroDeckState extends State<_HeroDeck> {
   // Start on a complete cycle so a right swipe on the first film goes to the last.
-  late final pages = PageController(initialPage: widget.films.length * 1000);
+  late final pages = PageController(
+    initialPage: widget.order.heroPage ?? widget.films.length * 1000,
+    keepPage: false,
+  );
+  Drag? indicatorDrag;
 
   @override
   void dispose() {
@@ -250,147 +266,266 @@ class _HeroDeckState extends State<_HeroDeck> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final screen = MediaQuery.sizeOf(context);
-      final landscape = screen.width > screen.height;
-      final maxHeight = landscape ? (screen.height * .56).clamp(160.0, 300.0) : 360.0;
-      final height = ((constraints.maxWidth - 32) / 2).clamp(160.0, maxHeight);
+      final width = constraints.maxWidth;
+      final sideBySide = width >= 480;
+      final height = sideBySide
+          ? min(MediaQuery.sizeOf(context).height * .58, width * .55).clamp(208.0, 425.0)
+          : (width * .70).clamp(242.0, 344.0);
+      final slot = (width * .075).clamp(24.0, 40.0);
+      final page = widget.order.heroPage ?? pages.initialPage;
+      final film = widget.films[page % widget.films.length];
+      final metadata = [
+        if (film.year > 0) '${film.year}',
+        if (sideBySide && film.durationSeconds > 0) '${(film.durationSeconds / 60).round()} 分钟',
+        ...film.genres.take(2),
+      ].join(' · ');
+      final left = sideBySide ? 24.0 : 18.0;
+      final bottom = sideBySide ? 12.0 : 0.0;
       return SizedBox(
-        height: height + 8,
-        child: PageView.builder(
-          key: const PageStorageKey('mobile.discovery.heroes'),
-          controller: pages,
-          itemBuilder: (context, page) {
-            final index = page % widget.films.length;
-            final film = widget.films[index];
-            final saved = widget.library.profile.saved(film);
-            final metadata = [
-              if (film.year > 0) '${film.year}',
-              ...film.genres.take(2),
-            ].join(' · ');
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(9),
-                child: Material(
-                  color: context.panel,
-                  child: InkWell(
-                    onTap: () => widget.onFilm(film),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        MobileCover(widget.library, film, wide: true),
-                        const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [Colors.transparent, Color(0x50000000), Color(0xe6000000)],
-                              stops: [.32, .62, 1],
-                            ),
+        height: height,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            PageView.builder(
+              key: const PageStorageKey('mobile.discovery.heroes'),
+              controller: pages,
+              onPageChanged: (next) => setState(() => widget.order.heroPage = next),
+              itemBuilder: (context, index) => _feature(
+                context,
+                widget.films[index % widget.films.length],
+                sideBySide,
+                left,
+                bottom,
+              ),
+            ),
+            Positioned(
+              left: left,
+              right: 12,
+              bottom: bottom,
+              height: 48,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: IgnorePointer(
+                      child: AnimatedSwitcher(
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 150),
+                        child: Align(
+                          key: ValueKey(metadata),
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            metadata,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, color: context.ink.withValues(alpha: .84)),
                           ),
                         ),
-                        Positioned(
-                          top: 3,
-                          right: 3,
-                          child: IconButton(
-                            tooltip: saved ? '移出想看' : '加入想看',
-                            onPressed: () => _toggle(film),
-                            style: IconButton.styleFrom(
-                              foregroundColor: saved ? flame : Colors.white,
-                              backgroundColor: Colors.black45,
-                              minimumSize: const Size.square(32),
-                              padding: EdgeInsets.zero,
-                              shape: const CircleBorder(),
-                            ),
-                            icon: Icon(
-                              saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-                              size: 19,
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          left: 14,
-                          right: 6,
-                          bottom: 1,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                film.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: headline(27, color: Colors.white, height: 1.1),
-                              ),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      metadata,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(color: Color(0xffe6e4df), fontSize: 12),
-                                    ),
-                                  ),
-                                  if (widget.films.length > 1) _indicators(context, page, index),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                  if (widget.films.length > 1)
+                    GestureDetector(
+                      // Keep horizontal drags on the fixed controls in the carousel, not the tab bar.
+                      onHorizontalDragStart: (details) {
+                        indicatorDrag = pages.position.drag(details, () => indicatorDrag = null);
+                      },
+                      onHorizontalDragUpdate: (details) => indicatorDrag?.update(details),
+                      onHorizontalDragEnd: (details) => indicatorDrag?.end(details),
+                      onHorizontalDragCancel: () => indicatorDrag?.cancel(),
+                      child: _indicators(context, page, slot),
+                    ),
+                ],
               ),
-            );
-          },
+            ),
+          ],
         ),
       );
     },
   );
 
-  Widget _indicators(BuildContext context, int page, int index) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 0; i < widget.films.length; i++)
-          Semantics(
-            button: true,
-            selected: i == index,
-            label: '推荐 ${i + 1}，${widget.films[i].title}',
-            child: InkWell(
-              onTap: () {
-                final target = page - index + i;
-                if (reducedMotion) {
-                  pages.jumpToPage(target);
-                } else {
-                  pages.animateToPage(
-                    target,
-                    duration: const Duration(milliseconds: 240),
-                    curve: Curves.easeOutCubic,
-                  );
-                }
-              },
-              child: SizedBox(
-                width: 24,
-                height: 40,
-                child: Center(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: i == index ? flame : Colors.white60,
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                    child: SizedBox(width: i == index ? 17 : 5, height: 5),
-                  ),
+  Widget _feature(BuildContext context, Film film, bool sideBySide, double left, double bottom) {
+    final base = context.ground;
+    final saved = widget.library.profile.saved(film);
+    return InkWell(
+      onTap: () => widget.onFilm(film),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  base.withValues(alpha: .65),
+                  base.withValues(alpha: 0),
+                  base.withValues(alpha: .05),
+                  base.withValues(alpha: .78),
+                  base,
+                ],
+                stops: const [0, .2, .42, .82, 1],
+              ),
+            ),
+            child: MobileCover(
+              widget.library,
+              film,
+              wide: true,
+              placeholder: ColoredBox(color: context.panel),
+            ),
+          ),
+          if (sideBySide)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [base, base.withValues(alpha: .82), base.withValues(alpha: 0)],
+                  stops: const [0, .24, .73],
                 ),
               ),
             ),
+          Positioned(
+            left: left,
+            right: 12,
+            bottom: bottom + 48,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (film.originalTitle.isNotEmpty && film.originalTitle != film.title)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      film.originalTitle.toUpperCase(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        letterSpacing: 2.6,
+                        fontWeight: FontWeight.w600,
+                        color: context.ink,
+                      ),
+                    ),
+                  ),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 60),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(film.title, maxLines: 1, style: headline(sideBySide ? 46 : 38, height: 1.15)),
+                  ),
+                ),
+              ],
+            ),
           ),
-      ],
+          Positioned(
+            top: 8,
+            right: 10,
+            child: IconButton(
+              tooltip: saved ? '移出想看' : '加入想看',
+              onPressed: () => _toggle(film),
+              style: IconButton.styleFrom(
+                backgroundColor: Colors.black45,
+                foregroundColor: saved ? flame : Colors.white,
+                shape: const CircleBorder(),
+              ),
+              icon: Icon(saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded),
+            ),
+          ),
+        ],
+      ),
     );
   }
+
+  Widget _indicators(BuildContext context, int page, double slot) {
+    final count = widget.films.length;
+    final index = page % count;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    return CustomPaint(
+      painter: _HeroProgress(
+        controller: reducedMotion ? null : pages,
+        count: count,
+        selected: index,
+        inactive: context.ink.withValues(alpha: .52),
+        active: context.accent,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < count; i++)
+            Semantics(
+              button: true,
+              selected: i == index,
+              label: '推荐 ${i + 1}，${widget.films[i].title}',
+              child: InkWell(
+                onTap: () {
+                  var step = i - index;
+                  if (step.abs() > count / 2) step -= step.sign * count;
+                  if (reducedMotion) {
+                    pages.jumpToPage(page + step);
+                  } else {
+                    pages.animateToPage(
+                      page + step,
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeInOutCubic,
+                    );
+                  }
+                },
+                child: SizedBox(width: slot, height: 48),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeroProgress extends CustomPainter {
+  _HeroProgress({
+    required this.controller,
+    required this.count,
+    required this.selected,
+    required this.inactive,
+    required this.active,
+  }) : super(repaint: controller);
+
+  final PageController? controller;
+  final int count, selected;
+  final Color inactive, active;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final slot = size.width / count;
+    final y = size.height / 2;
+    final paint = Paint()..color = inactive;
+    for (var i = 0; i < count; i++) {
+      canvas.drawCircle(Offset((i + .5) * slot, y), 2.5, paint);
+    }
+    // Both ends track the actual drag or snap; wrap the stroke across the last/first seam.
+    final page = (controller?.page ?? selected.toDouble()) % count;
+    final t = page % 1;
+    final start = (page.floor() + .5) * slot;
+    final left = start + slot * Curves.easeIn.transform(t) - 6;
+    final right = start + slot * Curves.easeOut.transform(t) + 6;
+    paint
+      ..color = active
+      ..strokeWidth = 5
+      ..strokeCap = StrokeCap.round;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.drawLine(Offset(left, y), Offset(right, y), paint);
+    if (right + 2.5 > size.width) {
+      canvas.drawLine(Offset(left - size.width, y), Offset(right - size.width, y), paint);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_HeroProgress oldDelegate) =>
+      controller != oldDelegate.controller ||
+      selected != oldDelegate.selected ||
+      count != oldDelegate.count ||
+      active != oldDelegate.active ||
+      inactive != oldDelegate.inactive;
 }
 
 class _ShelfView extends StatelessWidget {
@@ -401,23 +536,22 @@ class _ShelfView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width = shelf.wide ? 204.0 : 128.0;
-    final coverHeight = width * (shelf.wide ? 9 / 16 : 1.45);
+    const width = 128.0;
     return Padding(
-      padding: const EdgeInsets.only(top: 22),
+      padding: const EdgeInsets.only(top: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(shelf.name, style: headline(21)),
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: coverHeight + 50,
+            height: width * 3 / 2 + 50,
             child: ListView.separated(
               key: PageStorageKey('mobile.discovery.shelf.${shelf.name}'),
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               scrollDirection: Axis.horizontal,
               itemCount: shelf.films.length,
               separatorBuilder: (context, index) => const SizedBox(width: 12),
@@ -425,7 +559,7 @@ class _ShelfView extends StatelessWidget {
                 final film = shelf.films[index];
                 return SizedBox(
                   width: width,
-                  child: MobilePoster(library, film, () => onFilm(film), wide: shelf.wide),
+                  child: MobilePoster(library, film, () => onFilm(film), compact: true),
                 );
               },
             ),

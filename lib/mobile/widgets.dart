@@ -14,11 +14,17 @@ import 'player.dart';
 import 'sources.dart';
 
 class MobilePoster extends StatelessWidget {
-  const MobilePoster(this.library, this.film, this.onTap, {this.wide = false, this.bt, super.key});
+  const MobilePoster(this.library, this.film, this.onTap, {
+    this.wide = false,
+    this.compact = false,
+    this.bt,
+    super.key,
+  });
   final MobileLibrary library;
   final Film film;
   final VoidCallback onTap;
   final bool wide;
+  final bool compact;
   final BtTitle? bt;
 
   @override
@@ -29,7 +35,7 @@ class MobilePoster extends StatelessWidget {
     final minutes = film.durationSeconds > 0 ? (film.durationSeconds / 60).round() : 0;
     final metadata = [
       if (film.year > 0) '${film.year}',
-      if (minutes > 0) '$minutes 分钟',
+      if (minutes > 0 && (!compact || film.genres.isEmpty)) '$minutes 分钟',
       if (film.genres.isNotEmpty) film.genres.first,
     ].join(' · ');
     return Semantics(
@@ -126,10 +132,11 @@ class MobilePoster extends StatelessWidget {
 
 /// Uses the same approved cover candidates as the rest of the mobile library.
 class MobileCover extends StatefulWidget {
-  const MobileCover(this.library, this.film, {this.wide = false, super.key});
+  const MobileCover(this.library, this.film, {this.wide = false, this.placeholder, super.key});
   final MobileLibrary library;
   final Film film;
   final bool wide;
+  final Widget? placeholder;
 
   @override
   State<MobileCover> createState() => _MobileCoverState();
@@ -193,7 +200,7 @@ class _MobileCoverState extends State<MobileCover> {
     });
   }
 
-  Widget _empty(BuildContext context) => ColoredBox(
+  Widget _empty(BuildContext context) => widget.placeholder ?? ColoredBox(
     color: context.ink.withValues(alpha: .07),
     child: Center(
       child: Padding(

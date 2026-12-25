@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -46,6 +47,7 @@ void main() {
   Film? chosen;
   var openedLibrary = 0;
   final banner = find.byKey(const PageStorageKey('mobile.discovery.heroes'));
+  Finder indicator(int page) => find.bySemanticsLabel(RegExp('推荐 $page，'));
   Film current(WidgetTester tester) => tester
       .widget<MobileCover>(find.descendant(of: banner, matching: find.byType(MobileCover)))
       .film;
@@ -104,6 +106,46 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('推荐页码固定不随剧照滑动，从页码横拖也能换片', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    final marks = [for (var i = 1; i <= 5; i++) tester.getRect(indicator(i))];
+    final frame = tester.getRect(banner);
+    expect(marks.first.left, greaterThan(frame.center.dx));
+    expect(marks.last.bottom, frame.bottom);
+    expect(marks.last.right, closeTo(frame.right, 12));
+    final first = current(tester);
+    final slide = await tester.startGesture(tester.getCenter(banner));
+    await slide.moveBy(const Offset(-30, 0));
+    await slide.moveBy(const Offset(-100, 0));
+    await tester.pump();
+    expect(find.descendant(of: banner, matching: find.byType(MobileCover)), findsNWidgets(2));
+    for (var i = 1; i <= 5; i++) {
+      expect(tester.getRect(indicator(i)), marks[i - 1]);
+    }
+    final track = find.ancestor(of: indicator(1), matching: find.byType(CustomPaint)).first;
+    final origin = tester.getTopLeft(track).dx;
+    expect(
+      track,
+      paints..something((method, args) {
+        if (method != #drawLine) return false;
+        final center = origin + ((args[0] as Offset).dx + (args[1] as Offset).dx) / 2;
+        return center > marks[0].center.dx && center < marks[1].center.dx;
+      }),
+    );
+    await slide.moveBy(const Offset(-160, 0));
+    await slide.up();
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(indicator(2)).flagsCollection.isSelected, Tristate.isTrue);
+    await tester.drag(indicator(3), const Offset(280, 0));
+    await tester.pumpAndSettle();
+    expect(current(tester), first);
+    expect(chosen, isNull);
+  });
+
   testWidgets('开启在线片源和海报后首图仍在本地，连续换批不重复横幅及首屏精选', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -122,11 +164,21 @@ void main() {
         await tester.pumpAndSettle();
         films.add(current(tester));
       }
-      final posters = tester.widgetList<MobilePoster>(find.byType(MobilePoster).hitTestable());
-      films.addAll(posters.take(4).map((w) => w.film));
       expect(films.skip(1).every((film) => film.backdrop.startsWith('https://')), isTrue);
+      final cards = find.byType(MobilePoster).hitTestable();
+      final covers = find.descendant(of: cards, matching: find.byType(MobileCover));
+      expect(covers, findsNWidgets(6));
+      for (var i = 0; i < 6; i++) {
+        final cover = tester.widget<MobileCover>(covers.at(i));
+        expect(cover.wide, isFalse);
+        expect(cover.film.poster, startsWith('https://'));
+        expect(tester.getSize(covers.at(i)).aspectRatio, closeTo(2 / 3, .001));
+        films.add(cover.film);
+      }
+      expect(tester.getTopLeft(covers.at(2)).dy, tester.getTopLeft(covers.first).dy);
+      expect(tester.getTopLeft(covers.at(3)).dy, greaterThan(tester.getBottomLeft(covers.first).dy));
       final identities = films.map((film) => film.identity).toSet();
-      expect(identities, hasLength(9));
+      expect(identities, hasLength(11));
       return identities;
     }
 
@@ -177,6 +229,7 @@ void main() {
     redraw(() => visible = true);
     await tester.pumpAndSettle();
     expect(current(tester), second);
+    expect(tester.getSemantics(indicator(2)).flagsCollection.isSelected, Tristate.isTrue);
     await tester.tap(banner);
     expect(chosen, second);
   });
@@ -242,6 +295,8 @@ void main() {
       for (var i = 0; i < 4; i++) {
         await tester.drag(find.byType(PageView), Offset(-size.width * .7, 0));
         await tester.pumpAndSettle();
+        final text = find.descendant(of: banner, matching: find.byType(Text));
+        expect(tester.getTopLeft(text.first).dy, greaterThanOrEqualTo(tester.getTopLeft(banner).dy));
       }
       expect(tester.takeException(), isNull);
     }

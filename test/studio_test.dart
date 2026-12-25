@@ -489,6 +489,18 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await step();
       expect(studio.focus[studio.heroIndex].id, isNot(first.id));
+      final selected = studio.focus[studio.heroIndex];
+      final backdrop = find.byWidgetPredicate((w) => w is Artwork && w.film == selected && w.wide);
+      final click = await tester.startGesture(tester.getCenter(backdrop.first), kind: PointerDeviceKind.mouse);
+      await click.up();
+      await click.removePointer();
+      await tester.pumpAndSettle();
+      expect(find.text('影片详情'), findsOneWidget);
+      expect(find.descendant(of: find.byType(Panel), matching: find.text(selected.title)), findsOneWidget);
+      expect(studio.watching, isNull);
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pumpAndSettle();
+      expect(studio.focus[studio.heroIndex], selected);
       await _switchTabs(tester);
       expect(studio.normal.scope, '全部');
       await _hoverPoster(tester);

@@ -553,7 +553,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
               library: widget.library,
               films: visible,
               titles: titles,
-              wide: wide,
+              layout: wide ? FilmGridLayout.wide : FilmGridLayout.standard,
               onFilm: widget.onFilm,
             ),
             if (pages > 1)
@@ -573,26 +573,28 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   }
 }
 
+enum FilmGridLayout { standard, wide, posterWall }
+
 class MobileFilmGrid extends StatelessWidget {
   const MobileFilmGrid({
     required this.library,
     required this.films,
     required this.onFilm,
     this.titles = const [],
-    this.wide = false,
+    this.layout = FilmGridLayout.standard,
     super.key,
   });
   final MobileLibrary library;
   final List<Film> films;
   final List<BtTitle> titles;
   final OpenMovie onFilm;
-  final bool wide;
+  final FilmGridLayout layout;
 
   @override
   Widget build(BuildContext context) => SliverPadding(
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
     sliver: _PosterGrid(
-      gridDelegate: _PosterLayout(wide),
+      gridDelegate: _PosterLayout(layout),
       itemCount: titles.isEmpty ? films.length : titles.length,
       itemBuilder: (context, index) {
         final title = titles.isEmpty ? null : titles[index];
@@ -601,7 +603,8 @@ class MobileFilmGrid extends StatelessWidget {
           library,
           film,
           () => onFilm(film, torrent: title),
-          wide: wide,
+          wide: layout == FilmGridLayout.wide,
+          compact: layout == FilmGridLayout.posterWall,
           bt: title,
         );
       },
@@ -612,16 +615,27 @@ class MobileFilmGrid extends StatelessWidget {
 // Calculate dimensions during layout. A SliverLayoutBuilder would rebuild the
 // grid's child delegate and its visible posters for every change in scroll offset.
 class _PosterLayout extends SliverGridDelegate {
-  const _PosterLayout(this.wide);
-  final bool wide;
+  const _PosterLayout(this.layout);
+  final FilmGridLayout layout;
 
   @override
   SliverGridRegularTileLayout getLayout(SliverConstraints constraints) {
     final width = constraints.crossAxisExtent;
     const gap = 12.0;
-    final columns = math.max(2, ((width + gap) / (wide ? 219 : 128)).floor());
+    final (columns, coverRatio) = switch (layout) {
+      FilmGridLayout.standard => (math.max(2, ((width + gap) / 128).floor()), 1.4),
+      FilmGridLayout.wide => (math.max(2, ((width + gap) / 219).floor()), 9 / 16),
+      FilmGridLayout.posterWall => (
+        switch (width) {
+          < 316 => 2,
+          < 616 => 3,
+          _ => 6,
+        },
+        3 / 2,
+      ),
+    };
     final cell = math.max(0.0, (width - (columns - 1) * gap) / columns);
-    final height = cell * (wide ? 9 / 16 : 1.4) + 50;
+    final height = cell * coverRatio + 50;
     return SliverGridRegularTileLayout(
       crossAxisCount: columns,
       crossAxisStride: cell + gap,
@@ -633,7 +647,7 @@ class _PosterLayout extends SliverGridDelegate {
   }
 
   @override
-  bool shouldRelayout(_PosterLayout oldDelegate) => oldDelegate.wide != wide;
+  bool shouldRelayout(_PosterLayout oldDelegate) => oldDelegate.layout != layout;
 }
 
 class _PosterGrid extends SliverGrid {

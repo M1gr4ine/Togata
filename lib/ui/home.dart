@@ -205,7 +205,14 @@ extension _FrontPage on StudioState {
                   ],
                 ),
               );
-            return SizedBox(height: height, child: _feature(focus[heroIndex], box.maxWidth, height));
+            final film = focus[heroIndex];
+            return SizedBox(
+              height: height,
+              child: InkWell(
+                onTap: () => _detail(film),
+                child: _feature(film, box.maxWidth, height),
+              ),
+            );
           }
           final row = shelves[index - 1];
           return _follow(
@@ -333,11 +340,6 @@ extension _FrontPage on StudioState {
                         color: saved ? context.accent : context.ink,
                       ),
                     ),
-                    IconButton(
-                      onPressed: () => _detail(film),
-                      tooltip: '版本与详情',
-                      icon: const Icon(Icons.info_outline_rounded),
-                    ),
                   ],
                 ),
               ],
@@ -369,13 +371,15 @@ extension _FrontPage on StudioState {
                     child: InkWell(
                       onTap: () => _stepHero(i - heroIndex),
                       child: SizedBox(
+                        width: 30,
                         height: 32,
                         child: Center(
                           child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : const Duration(milliseconds: 240),
                             curve: Curves.easeOutCubic,
-                            margin: const EdgeInsets.symmetric(horizontal: 3),
-                            width: i == heroIndex ? 34 : 13,
+                            width: i == heroIndex ? 26 : 13,
                             height: 2,
                             color: i == heroIndex ? context.ink : context.ink.withValues(alpha: .45),
                           ),
