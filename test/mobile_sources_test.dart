@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/player.dart';
 import 'package:togata/mobile/sources.dart';
 import 'package:togata/mobile/widgets.dart';
 import 'package:togata/profile.dart';
@@ -22,6 +23,8 @@ class _FixtureLibrary extends ChangeNotifier implements MobileLibrary {
   Profile get profile => real.profile;
   @override
   Paths get paths => real.paths;
+  @override
+  MethodChannel get channel => real.channel;
   @override
   CatalogWeb get net => real.net;
   @override
@@ -53,6 +56,7 @@ void main() {
   late MobileLibrary library;
   late _FixtureLibrary fixture;
   int fetches = 0;
+  final metadata = Uint8List.fromList(utf8.encode('d4:infodee'));
   HttpException? failure;
   final mediaCalls = <MethodCall>[];
   const media = MethodChannel('app.togata/media');
@@ -76,6 +80,7 @@ void main() {
       fetch: (uri, maxBytes) async {
         fetches++;
         if (failure != null) throw failure!;
+        if (uri.host == 'yts.pw') return metadata;
         return Uint8List.fromList(
           utf8.encode(
             jsonEncode({
@@ -187,6 +192,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('BT 版本查找失败：请检查代理的 Fake-IP 设置。'), findsOneWidget);
     expect(mediaCalls, isEmpty);
+  });
+
+  testWidgets('同一磁力链接按所选站点传清单，等待节点时可直接切换', (tester) async {
+    const player = MethodChannel('app.togata/player');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final opens = <Map>[];
+    messenger.setMockMethodCallHandler(fixture.channel, (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(fixture.channel, null));
+    messenger.setMockMethodCallHandler(player, (call) async {
+      if (call.method == 'open') {
+        opens.add(call.arguments as Map);
+        return opens.length;
+      }
+      if (call.method == 'state') return {'buffering': true};
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(player, null));
+    await tester.runAsync(() => fixture.torrents());
+    final link = 'magnet:?xt=urn:btih:${'A' * 40}';
+    final versions = [
+      BtOption(name: '版本一', provider: 'YTS', quality: '1080p', magnet: link, hasManifest: true),
+      BtOption(name: '版本二', provider: 'Rutor', quality: '1080p', magnet: link),
+    ];
+    await tester.pumpWidget(MaterialApp(
+      theme: magazineTheme(false),
+      home: MobilePlayerPage(
+        library: fixture,
+        film: Film(id: 'test', title: '测试', year: 2024),
+        routes: [for (final row in versions) MovieSource(provider: 'BT', url: row.magnet, label: row.name)],
+        versions: versions,
+      ),
+    ));
+    await tester.pump();
+    expect(opens.single['metadata'], orderedEquals(metadata));
+    Future<void> switchTo(String name) async {
+      await tester.tap(find.text('版本'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text(name));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    await switchTo('版本二');
+    expect(opens.last['url'], link);
+    expect(opens.last.containsKey('metadata'), isFalse);
+    expect(fetches, 1);
+    failure = const HttpException('offline');
+    await switchTo('版本一');
+    expect(fetches, 2);
+    expect(opens, hasLength(3));
+    expect(opens.last.containsKey('metadata'), isFalse);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('BT 版本仅主动查找，确认前取消不启动播放器', (tester) async {

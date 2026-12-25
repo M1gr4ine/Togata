@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,6 +18,7 @@ Future<void> playMobile(
   Film film,
   List<MovieSource> routes, {
   int index = 0,
+  List<BtOption> versions = const [],
 }) async {
   if (index < 0 || index >= routes.length || library.internalUrl(film, routes[index]) == null) {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('该线路不适合在本机播放。')));
@@ -23,7 +26,13 @@ Future<void> playMobile(
   }
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => MobilePlayerPage(library: library, film: film, routes: routes, index: index),
+      builder: (_) => MobilePlayerPage(
+        library: library,
+        film: film,
+        routes: routes,
+        index: index,
+        versions: versions,
+      ),
     ),
   );
 }
@@ -40,11 +49,13 @@ class MobilePlayerPage extends StatefulWidget {
     required this.film,
     required this.routes,
     this.index = 0,
+    this.versions = const [],
     super.key,
   });
   final MobileLibrary library;
   final Film film;
   final List<MovieSource> routes;
+  final List<BtOption> versions;
   final int index;
   @override
   State<MobilePlayerPage> createState() => _MobilePlayerPageState();
@@ -56,14 +67,17 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   late int index = widget.index;
   MovieSource get route => widget.routes[index];
   int? texture;
-  Timer? ticker, hide;
+  Timer? ticker, hide, clearHint;
   int epoch = 0, position = 0, duration = 0, buffered = 0, savedAt = 0;
   bool controls = true, playing = false, buffering = true, ended = false, started = false;
-  bool embedded = false, busy = false, landscape = false, menu = false;
+  bool embedded = false, busy = false, fill = false, menu = false;
+  bool landscape = false, forcedLandscape = false, holding = false, leftSide = false;
   int? preview;
+  double? brightness, volume;
   double drag = 0, speed = 1, aspect = 16 / 9;
-  String error = '', stats = '', embeddedText = '';
+  String error = '', stats = '', embeddedText = '', hint = '';
   List<Map> audioTracks = const [], textTracks = const [];
+  bool get ready => texture != null && (started || !buffering) && error.isEmpty;
 
   @override
   void initState() {
@@ -76,12 +90,38 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final wide = MediaQuery.orientationOf(context) == Orientation.landscape;
+    if (wide != landscape) {
+      landscape = wide;
+      _applyBars(landscape);
+    }
+  }
+
+  void _applyBars(bool immersive) {
+    unawaited(widget.library.channel.invokeMethod<void>('playerFullscreen', immersive));
+  }
+
+  void _forceLandscape(bool enabled) {
+    setState(() => forcedLandscape = enabled);
+    unawaited(SystemChrome.setPreferredOrientations(
+      enabled ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight] : const [],
+    ));
+    _show();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _stopHold();
       if (texture != null) unawaited(_call('pause'));
       _save();
     }
-    if (state == AppLifecycleState.resumed) unawaited(_poll());
+    if (state == AppLifecycleState.resumed) {
+      if (landscape) _applyBars(true);
+      unawaited(_poll());
+    }
   }
 
   void _save() {
@@ -107,13 +147,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ++epoch;
     ticker?.cancel();
     hide?.cancel();
+    clearHint?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _save();
     captions.dispose();
     final id = texture;
     if (id != null) unawaited(_close(id));
-    unawaited(SystemChrome.setPreferredOrientations([]));
-    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    if (landscape) _applyBars(false);
+    if (forcedLandscape) unawaited(SystemChrome.setPreferredOrientations(const []));
     super.dispose();
   }
 
@@ -134,27 +175,48 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ticker?.cancel();
     hide?.cancel();
     final old = texture;
+    final version = widget.versions.isEmpty ? null : widget.versions[next];
     if (old != null) {
       _save();
       unawaited(_close(old));
     }
     setState(() {
       if (ended) position = 0;
+      if (next != index && version != null) position = duration = 0;
       index = next;
       texture = null;
       busy = false;
-      error = stats = embeddedText = '';
+      error = embeddedText = '';
+      stats = version?.hasManifest == true ? '正在获取 BT 清单' : '';
       playing = ended = started = embedded = false;
+      holding = false;
+      hint = '';
       audioTracks = textTracks = const [];
       buffering = controls = true;
       buffered = 0;
       preview = null;
     });
     try {
+      Uint8List? metadata;
+      if (version != null && version.hasManifest) {
+        final catalog = await widget.library.torrents();
+        if (!mounted || epoch != revision) return;
+        try {
+          metadata = await catalog.manifest(version).timeout(const Duration(seconds: 4));
+        } on IOException catch (e) {
+          widget.library.paths.log('bt manifest ${e.runtimeType}; using peer metadata');
+        } on TimeoutException {
+          widget.library.paths.log('bt manifest timeout; using peer metadata');
+        }
+        if (!mounted || epoch != revision) return;
+      }
       final id = await bridge.invokeMethod<int>('open', {
         'url': url,
+        if (metadata != null) 'metadata': metadata,
         'positionMs': position,
         'speed': speed,
+        if (volume != null) 'volume': volume,
+        if (brightness != null) 'brightness': brightness,
         'hls': route.hls,
       });
       if (id == null) throw const FormatException();
@@ -167,7 +229,13 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       await _poll();
     } catch (e) {
       if (!mounted || revision != epoch) return;
-      setState(() => error = e is PlatformException ? e.message ?? '播放失败' : '无法启动内置播放器。');
+      setState(() {
+        error = switch (e) {
+          PlatformException() => e.message ?? '播放失败',
+          FormatException() when version != null => 'BT 清单格式异常，请换个版本。',
+          _ => '无法启动内置播放器。',
+        };
+      });
     }
   }
 
@@ -195,11 +263,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         if (playing || ended) started = true;
         if (error.isEmpty && (started || duration > 0 && !buffering))
           position = state['positionMs'] ?? position;
-        if (error.isNotEmpty || ended || !playing && !buffering) controls = true;
+        if (error.isNotEmpty || ended || wasPlaying && !playing && !buffering) controls = true;
       });
       captions.update(position);
       if (error.isNotEmpty) ticker?.cancel();
-      if (playing && !wasPlaying) _show();
+      if (playing && !wasPlaying && controls) _show();
       if (ended && !wasEnded || !playing && wasPlaying || (position - savedAt).abs() > 10000) _save();
     } on PlatformException catch (e) {
       if (mounted && epoch == revision) {
@@ -241,7 +309,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       preview = null;
     });
     captions.update(position);
-    _show();
+    if (controls) _show();
     unawaited(_call('seek', {'positionMs': position}));
   }
 
@@ -250,109 +318,201 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     unawaited(_call(playing ? 'pause' : 'play'));
   }
 
+  void _stopHold() {
+    if (!holding) return;
+    setState(() => holding = false);
+    unawaited(_call('speed', {'speed': speed}));
+  }
+
+  Future<void> _adjustLevel(bool screen, double delta) async {
+    final id = texture;
+    try {
+      final level = (await bridge.invokeMethod<double>(screen ? 'brightness' : 'volume', {
+        'textureId': id,
+        'delta': delta,
+      }))!;
+      if (!mounted || id != texture) return;
+      setState(() {
+        if (screen) {
+          brightness = level;
+        } else {
+          volume = level;
+        }
+        hint = '${screen ? '亮度' : '音量'}  ${(level * 100).round()}%';
+      });
+      clearHint?.cancel();
+      clearHint = Timer(const Duration(milliseconds: 650), () => setState(() => hint = ''));
+    } on PlatformException catch (e) {
+      if (mounted && id == texture) _message(e.message ?? '调节失败。');
+    }
+  }
+
+  double _sideWidth(Size size) => (size.width * .56).clamp(230, 320);
+
   Future<T?> _sheet<T>(String title, List<Widget> children) async {
-    menu = true;
+    _stopHold();
     hide?.cancel();
-    final value = await showModalBottomSheet<T>(
+    setState(() => menu = true);
+    final value = await showGeneralDialog<T>(
       context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: context.panel,
-      builder: (context) => SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .68),
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-            children: [
-              Text(title, style: headline(22)),
-              const SizedBox(height: 16),
-              ...children,
-            ],
+      barrierLabel: '关闭',
+      barrierDismissible: true,
+      barrierColor: const Color(0x44000000),
+      transitionDuration: const Duration(milliseconds: 180),
+      pageBuilder: (context, animation, _) {
+        final size = MediaQuery.sizeOf(context);
+        final side = size.width > size.height;
+        return Align(
+          alignment: side ? Alignment.centerRight : Alignment.bottomCenter,
+          child: SlideTransition(
+            position: Tween(
+              begin: side ? const Offset(.12, 0) : const Offset(0, .12),
+              end: Offset.zero,
+            ).animate(animation.drive(CurveTween(curve: Curves.easeOutCubic))),
+            child: Theme(
+              data: magazineTheme(false),
+              child: Material(
+                color: const Color(0xf2111110),
+                child: SafeArea(
+                  left: !side,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: side ? _sideWidth(size) : size.width,
+                      maxHeight: side ? size.height : size.height * .68,
+                    ),
+                    child: Column(
+                      mainAxisSize: side ? MainAxisSize.max : MainAxisSize.min,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 5, 6, 4),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  title,
+                                  style: headline(19, color: paper),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              _button('关闭', Icons.close_rounded, () => Navigator.pop(context)),
+                            ],
+                          ),
+                        ),
+                        Flexible(
+                          child: ListView(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                            children: children,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
-    menu = false;
+    if (!mounted) return null;
+    if (landscape) _applyBars(true);
+    setState(() => menu = false);
     _show();
     return value;
   }
 
   Future<void> _rate() async {
-    menu = true;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
+    await _sheet<void>('播放速度', [
+      StatefulBuilder(
         builder: (context, update) {
-          void change(double delta) {
-            setState(() => speed = (speed + delta).clamp(.5, 3));
+          void change(double next) {
+            setState(() => speed = next);
             update(() {});
             unawaited(_call('speed', {'speed': speed}));
           }
 
-          return Dialog(
-            backgroundColor: context.panel,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 12, 12),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+          return Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(child: Text('播放速度', style: headline(20))),
-                      IconButton(
-                        tooltip: '关闭',
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      IconButton(
-                        tooltip: '减速',
-                        onPressed: speed > .5 ? () => change(-.25) : null,
-                        icon: const Icon(Icons.remove),
-                      ),
-                      Flexible(child: Text(speedText, style: headline(21))),
-                      IconButton(
-                        tooltip: '加速',
-                        onPressed: speed < 3 ? () => change(.25) : null,
-                        icon: const Icon(Icons.add),
-                      ),
-                    ],
-                  ),
+                  _button('减速', Icons.remove, speed > .5 ? () => change(speed - .25) : null),
+                  Flexible(child: Text(_speedText(speed), style: headline(21, color: paper))),
+                  _button('加速', Icons.add, speed < 3 ? () => change(speed + .25) : null),
                 ],
               ),
-            ),
+              const SizedBox(height: 8),
+              Wrap(
+                alignment: WrapAlignment.center,
+                children: [
+                  for (final rate in [.5, 1.0, 1.5, 2.0])
+                    _label(_speedText(rate), () => change(rate), active: rate == speed),
+                ],
+              ),
+            ],
           );
         },
       ),
-    );
-    menu = false;
-    _show();
+    ]);
   }
 
-  String get speedText => '${speed == speed.truncateToDouble() ? speed.toInt() : speed}×';
+  Future<void> _picture() async {
+    void skip(int delta) {
+      Navigator.pop(context);
+      _seek(position + delta);
+    }
+
+    final selected = await _sheet<bool>('画面', [
+      ActionRow('原比例', chosen: !fill, onTap: () => Navigator.pop(context, false)),
+      ActionRow('铺满裁切', chosen: fill, onTap: () => Navigator.pop(context, true)),
+      if (duration > 0)
+        Row(
+          children: [
+            const SizedBox(width: 14),
+            const Expanded(child: Text('快速定位', style: TextStyle(color: paper))),
+            _button('后退 10 秒', Icons.replay_10_rounded, () => skip(-10000)),
+            _button('前进 10 秒', Icons.forward_10_rounded, () => skip(10000)),
+          ],
+        ),
+    ]);
+    if (selected != null) setState(() => fill = selected);
+  }
+
+  String _speedText(double rate) => '${rate == rate.toInt() ? rate.toInt() : rate}×';
 
   Future<void> _routes() async {
-    final next = await _sheet<int>('画质与线路', [
+    final versions = widget.versions;
+    final next = await _sheet<int>(versions.isEmpty ? '画质与线路' : 'BT 版本', [
       for (final (i, source) in widget.routes.indexed)
         ActionRow(
           source.label.isEmpty ? '线路 ${i + 1}' : source.label,
-          detail: [
-            source.provider,
-            if (source.hls) 'HLS',
-            source.quality,
-          ].where((v) => v.isNotEmpty).join(' · '),
+          detail: versions.isNotEmpty
+              ? versions[i].details
+              : [source.provider, if (source.hls) 'HLS', source.quality].where((v) => v.isNotEmpty).join(' · '),
           chosen: i == index,
           onTap: () => Navigator.pop(context, i),
         ),
     ]);
-    if (mounted && next != null && next != index) await _open(next);
+    if (!mounted || next == null || next == index) return;
+    if (versions.isNotEmpty && position > 0) {
+      final accepted = await _sheet<bool>('从头播放新版本？', [
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          child: Text('两个版本的剪辑可能不同，切换后会从头播放。', style: TextStyle(color: paper)),
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            _label('取消', () => Navigator.pop(context, false)),
+            _label('切换版本', () => Navigator.pop(context, true), active: true),
+          ],
+        ),
+      ]);
+      if (!mounted || accepted != true) return;
+    }
+    await _open(next);
   }
 
   Future<void> _audio() async {
@@ -434,326 +594,430 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
-  Widget _button(String label, IconData icon, VoidCallback? tap) => IconButton(
-    tooltip: label,
-    onPressed: tap,
-    icon: Icon(icon, size: 23),
-    style: IconButton.styleFrom(
-      foregroundColor: Colors.white,
-      disabledForegroundColor: Colors.white38,
-      minimumSize: const Size.square(45),
-      padding: const EdgeInsets.all(6),
+  Widget _button(String label, IconData icon, VoidCallback? tap, {Color color = paper, double size = 22}) {
+    return Tooltip(
+      message: label,
+      child: Semantics(
+        button: true,
+        enabled: tap != null,
+        child: InkWell(
+          onTap: tap,
+          child: SizedBox.square(
+            dimension: 44,
+            child: Icon(icon, size: size, color: tap == null ? paper.withValues(alpha: .3) : color),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _label(String text, VoidCallback tap, {bool active = false}) => InkWell(
+    onTap: tap,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 44, maxWidth: 60, minHeight: 44),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        child: Center(
+          widthFactor: 1,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              text,
+              style: TextStyle(color: active ? flame : paper, fontWeight: FontWeight.w600, fontSize: 14),
+            ),
+          ),
+        ),
+      ),
     ),
   );
 
-  void _rotate() {
-    final wide = MediaQuery.orientationOf(context) == Orientation.landscape;
-    landscape = !wide;
-    unawaited(
-      SystemChrome.setPreferredOrientations(
-        landscape
-            ? [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
-            : [DeviceOrientation.portraitUp],
+  Widget _header(bool compact) => DecoratedBox(
+    decoration: const BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0xa6000000), Colors.transparent],
       ),
-    );
-    unawaited(
-      SystemChrome.setEnabledSystemUIMode(landscape ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge),
-    );
-    _show();
-  }
-
-  Widget _bar() {
-    final value = (preview ?? position).clamp(0, duration);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            children: [
-              Text(mobileTime(value), style: const TextStyle(color: Colors.white, fontSize: 12)),
-              Expanded(
-                child: Slider(
-                  value: value.toDouble(),
-                  max: duration > 0 ? duration.toDouble() : 1,
-                  activeColor: flame,
-                  inactiveColor: Colors.white24,
-                  secondaryTrackValue: buffered.clamp(0, duration).toDouble(),
-                  secondaryActiveColor: Colors.white54,
-                  onChanged: duration <= 0 ? null : (v) => setState(() => preview = v.round()),
-                  onChangeEnd: (v) => _seek(v.round()),
-                ),
-              ),
-              Text(mobileTime(duration), style: const TextStyle(color: Colors.white70, fontSize: 12)),
-            ],
-          ),
-        ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
+    ),
+    child: SafeArea(
+      bottom: false,
+      minimum: const EdgeInsets.symmetric(horizontal: 6),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Row(
           children: [
-            _button('音轨', Icons.graphic_eq, audioTracks.isEmpty ? null : _audio),
-            _button(
-              '字幕',
-              captions.selectedTrack == null && !embedded
-                  ? Icons.closed_caption_outlined
-                  : Icons.closed_caption,
-              _subtitles,
-            ),
-            _button('画质与线路', Icons.tune_rounded, _routes),
-            TextButton(
-              onPressed: _rate,
-              style: TextButton.styleFrom(
-                foregroundColor: Colors.white,
-                minimumSize: const Size(52, 46),
-                padding: const EdgeInsets.all(6),
+            _button('返回', Icons.arrow_back_rounded, () => Navigator.maybePop(context)),
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      widget.film.title,
+                      style: headline(17, color: paper),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (route.provider == 'BT') ...[
+                    const SizedBox(width: 8),
+                    const Text('BT', style: TextStyle(color: flame, fontSize: 10, fontWeight: FontWeight.w700)),
+                  ],
+                ],
               ),
-              child: Text(speedText, style: const TextStyle(fontSize: 15)),
             ),
-            _button(
-              '切换横竖屏',
-              MediaQuery.orientationOf(context) == Orientation.portrait
-                  ? Icons.fullscreen
-                  : Icons.fullscreen_exit,
-              _rotate,
+            if (compact && ready && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
+            if (ready) _label('画面', _picture, active: fill),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _timeline(int value) => SizedBox(
+    height: 32,
+    child: SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        trackShape: const RoundedRectSliderTrackShape(),
+        trackHeight: 2.5,
+        activeTrackColor: flame,
+        inactiveTrackColor: paper.withValues(alpha: .26),
+        secondaryActiveTrackColor: paper.withValues(alpha: .5),
+        thumbColor: flame,
+        thumbShape: const _TimelineThumb(),
+        overlayColor: flame.withValues(alpha: .12),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+      ),
+      child: Slider(
+        value: value.toDouble(),
+        max: duration.toDouble(),
+        secondaryTrackValue: buffered.clamp(0, duration).toDouble(),
+        onChangeStart: (_) => hide?.cancel(),
+        onChanged: (v) => setState(() => preview = v.round()),
+        onChangeEnd: (v) => _seek(v.round()),
+        semanticFormatterCallback: (v) => mobileTime(v.round()),
+      ),
+    ),
+  );
+
+  Widget _bar(bool compact) {
+    final value = (preview ?? position).clamp(0, duration);
+    const timeStyle = TextStyle(
+      color: paper,
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      fontFeatures: [FontFeature.tabularFigures()],
+    );
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Color(0xb8000000)],
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.symmetric(horizontal: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (ready && duration > 0) _timeline(value),
+            Row(
+              children: [
+                if (ready)
+                  _button(
+                    ended ? '重新播放' : playing ? '暂停' : '播放',
+                    ended ? Icons.replay_rounded : playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    _toggle,
+                    size: 28,
+                  ),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: ready && duration > 0
+                        ? FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text.rich(
+                              TextSpan(
+                                text: mobileTime(value),
+                                style: timeStyle,
+                                children: [
+                                  TextSpan(
+                                    text: ' / ${mobileTime(duration)}',
+                                    style: TextStyle(color: paper.withValues(alpha: .72)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+                if (ready) ...[
+                  ListenableBuilder(
+                    listenable: captions,
+                    builder: (_, _) => _button(
+                      '字幕',
+                      Icons.closed_caption_outlined,
+                      _subtitles,
+                      color: captions.selectedTrack != null || embedded ? flame : paper,
+                    ),
+                  ),
+                  if (!compact && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
+                ],
+                if (error.isEmpty && (ready || widget.routes.length > 1))
+                  _label(route.provider == 'BT' ? '版本' : route.quality.isEmpty ? '画质' : route.quality, _routes),
+                if (ready) _label(_speedText(speed), _rate),
+                if (!landscape && !forcedLandscape)
+                  _button('全屏', Icons.fullscreen_rounded, () => _forceLandscape(true), size: 25),
+              ],
             ),
           ],
         ),
-      ],
+      ),
     );
   }
 
-  Widget _center() {
-    if (error.isNotEmpty)
-      return SingleChildScrollView(
+  Widget _status() {
+    final failed = error.isNotEmpty;
+    final notice = preview != null
+        ? '${mobileTime(preview!)}  /  ${mobileTime(duration)}'
+        : holding ? '2×  快进中' : hint;
+    if (notice.isNotEmpty && !failed) {
+      return DecoratedBox(
+        decoration: BoxDecoration(color: const Color(0xbb111110), borderRadius: BorderRadius.circular(5)),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          child: Text(notice, style: headline(18, color: paper)),
+        ),
+      );
+    }
+    if (!failed && !buffering && !ended) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
+      child: SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (buffering && !failed) ...[
+                const SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(color: flame, strokeWidth: 2),
+                ),
+                const SizedBox(height: 10),
+              ],
               Text(
-                error,
+                failed ? '这条线路没有打开' : ended ? '放映结束' : started ? '正在缓冲' : '准备放映',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
+                style: headline(19, color: paper),
               ),
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 10,
-                children: [
-                  TextButton(onPressed: () => _open(index), child: const Text('重试')),
-                  if (widget.routes.length > 1) TextButton(onPressed: _routes, child: const Text('切换线路')),
-                ],
-              ),
+              if (failed || stats.isNotEmpty) ...[
+                const SizedBox(height: 7),
+                Text(
+                  failed ? error : stats,
+                  style: TextStyle(color: failed ? flame : paper.withValues(alpha: .72), fontSize: 13, height: 1.5),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+              if (failed) ...[
+                const SizedBox(height: 15),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed: () => _open(index),
+                      style: FilledButton.styleFrom(backgroundColor: paper, foregroundColor: background),
+                      child: const Text('重试'),
+                    ),
+                    if (widget.routes.length > 1)
+                      TextButton(
+                        onPressed: _routes,
+                        style: TextButton.styleFrom(foregroundColor: paper),
+                        child: const Text('切换线路'),
+                      ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
-      );
-    if (buffering)
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox.square(
-            dimension: 28,
-            child: CircularProgressIndicator(color: flame, strokeWidth: 2),
+      ),
+    );
+  }
+
+  Widget _caption(bool show) {
+    final media = MediaQuery.of(context);
+    final letterbox = fill ? 0.0 : (media.size.height - media.size.width / aspect) / 2;
+    final pictureInset = letterbox - media.padding.bottom + 12;
+    final toolbarInset = show ? 80.0 : 16.0;
+    return SafeArea(
+      top: false,
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            0,
+            20 + (menu && landscape ? _sideWidth(media.size) : 0),
+            pictureInset > toolbarInset ? pictureInset : toolbarInset,
           ),
-          const SizedBox(height: 12),
-          Flexible(
-            child: Text(
-              stats.isEmpty ? '正在缓冲' : stats,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      );
-    if (preview != null) return Text(mobileTime(preview!), style: headline(30, color: Colors.white));
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        _button('后退 10 秒', Icons.replay_10, () => _seek(position - 10000)),
-        const SizedBox(width: 20),
-        IconButton(
-          tooltip: ended
-              ? '重新播放'
-              : playing
-              ? '暂停'
-              : '播放',
-          style: IconButton.styleFrom(
-            backgroundColor: paper,
-            foregroundColor: background,
-            minimumSize: const Size.square(56),
-            shape: const CircleBorder(),
-          ),
-          onPressed: _toggle,
-          icon: Icon(
-            ended
-                ? Icons.replay
-                : playing
-                ? Icons.pause_rounded
-                : Icons.play_arrow_rounded,
-            size: 33,
+          child: ListenableBuilder(
+            listenable: captions,
+            builder: (context, _) {
+              final line = embedded ? embeddedText : captions.text;
+              if (line.isEmpty || error.isNotEmpty || preview != null) return const SizedBox.shrink();
+              return Text(
+                line,
+                textAlign: TextAlign.center,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: landscape ? 20 : 17,
+                  height: 1.36,
+                  fontWeight: FontWeight.w600,
+                  color: paper,
+                  shadows: const [
+                    Shadow(color: Colors.black, blurRadius: 5),
+                    Shadow(color: Colors.black, blurRadius: 3),
+                  ],
+                  backgroundColor: Colors.black.withValues(alpha: .38),
+                ),
+              );
+            },
           ),
         ),
-        const SizedBox(width: 20),
-        _button('前进 10 秒', Icons.forward_10, () => _seek(position + 10000)),
-      ],
+      ),
+    );
+  }
+
+  Widget _surface(Size size) {
+    final canSeek = ready && duration > 0;
+    return Listener(
+      onPointerCancel: (_) {
+        _stopHold();
+        if (preview != null) {
+          setState(() => preview = null);
+          if (controls) _show();
+        }
+      },
+      child: GestureDetector(
+        key: const ValueKey('player-surface'),
+        behavior: HitTestBehavior.opaque,
+        dragStartBehavior: DragStartBehavior.down,
+        onTap: () {
+          if (controls && started) {
+            hide?.cancel();
+            setState(() => controls = false);
+          } else {
+            _show();
+          }
+        },
+        onDoubleTap: ready ? _toggle : null,
+        onLongPressStart: (_) {
+          if (!playing) return;
+          setState(() => holding = true);
+          unawaited(_call('speed', {'speed': 2.0}));
+        },
+        onLongPressEnd: (_) => _stopHold(),
+        onHorizontalDragStart: canSeek
+            ? (_) {
+                hide?.cancel();
+                drag = position.toDouble();
+              }
+            : null,
+        onHorizontalDragUpdate: canSeek
+            ? (d) {
+                drag += d.delta.dx / size.width * duration.clamp(1, 120000);
+                setState(() => preview = drag.round().clamp(0, duration));
+              }
+            : null,
+        onHorizontalDragEnd: (_) {
+          if (preview != null) _seek(preview!);
+        },
+        onVerticalDragStart: ready ? (d) => leftSide = d.localPosition.dx < size.width / 2 : null,
+        onVerticalDragUpdate: ready
+            ? (d) => _adjustLevel(leftSide, -d.delta.dy / (size.height * .7))
+            : null,
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final show = controls || !playing || buffering || error.isNotEmpty;
-    final width = MediaQuery.sizeOf(context).width;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (texture != null)
-              Center(
-                child: AspectRatio(
-                  aspectRatio: aspect,
-                  child: RepaintBoundary(child: Texture(textureId: texture!)),
-                ),
-              ),
-            GestureDetector(
-              key: const ValueKey('player-surface'),
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                if (controls && playing) {
-                  setState(() => controls = false);
-                } else {
-                  _show();
-                }
-              },
-              onDoubleTapDown: (d) => drag = d.localPosition.dx,
-              onDoubleTap: () {
-                if (drag < width / 3) {
-                  _seek(position - 10000);
-                } else if (drag > width * 2 / 3) {
-                  _seek(position + 10000);
-                } else {
-                  _toggle();
-                }
-              },
-              onHorizontalDragStart: duration <= 0
-                  ? null
-                  : (_) {
-                      _show();
-                      drag = position.toDouble();
-                    },
-              onHorizontalDragUpdate: duration <= 0
-                  ? null
-                  : (d) {
-                      drag += d.delta.dx / width * duration.clamp(1, 120000);
-                      setState(() => preview = drag.round().clamp(0, duration));
-                    },
-              onHorizontalDragEnd: (_) {
-                if (preview != null) _seek(preview!);
-              },
-              onHorizontalDragCancel: () => setState(() => preview = null),
-            ),
-            IgnorePointer(
-              ignoring: !show,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 180),
-                opacity: show ? 1 : 0,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [Colors.black87, Colors.transparent, Colors.transparent, Colors.black87],
-                            stops: [0, .25, .64, 1],
-                          ),
-                        ),
-                      ),
-                    ),
-                    SafeArea(
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              _button('返回', Icons.arrow_back_rounded, () => Navigator.maybePop(context)),
-                              Expanded(
-                                child: Text(
-                                  widget.film.title,
-                                  style: headline(21, color: Colors.white),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              Flexible(
-                                child: Text(
-                                  [
-                                    route.provider,
-                                    route.quality,
-                                    if (route.hls) 'HLS',
-                                  ].where((e) => e.isNotEmpty).join(' · '),
-                                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                            ],
-                          ),
-                          Expanded(child: Center(child: _center())),
-                          _bar(),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            IgnorePointer(
-              child: SafeArea(
-                child: Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(20, 0, 20, show ? 102 : 24),
-                    child: ListenableBuilder(
-                      listenable: captions,
-                      builder: (context, _) {
-                        final line = embedded ? embeddedText : captions.text;
-                        if (line.isEmpty || error.isNotEmpty || preview != null)
-                          return const SizedBox.shrink();
-                        return Text(
-                          line,
-                          textAlign: TextAlign.center,
-                          maxLines: 4,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: width > 600 ? 22 : 17,
-                            height: 1.36,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                            shadows: const [
-                              Shadow(color: Colors.black, blurRadius: 5),
-                              Shadow(color: Colors.black, blurRadius: 3),
-                            ],
-                            backgroundColor: Colors.black.withValues(alpha: .38),
-                          ),
-                        );
-                      },
-                    ),
+    final media = MediaQuery.of(context);
+    final compact = media.size.width - media.padding.horizontal < 370;
+    final show = !menu && (controls || !started || error.isNotEmpty);
+    return PopScope<void>(
+      canPop: !forcedLandscape,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && forcedLandscape) _forceLandscape(false);
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: AnnotatedRegion<SystemUiOverlayStyle>(
+          value: SystemUiOverlayStyle.light,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (texture != null && error.isEmpty)
+                FittedBox(
+                  fit: fill ? BoxFit.cover : BoxFit.contain,
+                  clipBehavior: Clip.hardEdge,
+                  child: SizedBox(
+                    width: 1000 * aspect,
+                    height: 1000,
+                    child: RepaintBoundary(child: Texture(textureId: texture!)),
                   ),
                 ),
+              _surface(media.size),
+              IgnorePointer(child: _caption(show)),
+              Column(
+                children: [
+                  if (show) _header(compact),
+                  Expanded(
+                    child: Center(
+                      child: IgnorePointer(ignoring: error.isEmpty, child: _status()),
+                    ),
+                  ),
+                  if (show) _bar(compact),
+                ],
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _TimelineThumb extends SliderComponentShape {
+  const _TimelineThumb();
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) => const Size(3, 11);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    if (enableAnimation.value == 0) return;
+    context.canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromCenter(center: center, width: 3, height: 11), const Radius.circular(2)),
+      Paint()..color = flame,
     );
   }
 }

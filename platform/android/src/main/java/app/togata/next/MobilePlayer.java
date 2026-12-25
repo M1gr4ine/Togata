@@ -5,6 +5,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.WindowManager;
 
 import androidx.media3.common.AudioAttributes;
@@ -166,6 +167,8 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
                 Session session = new Session(input);
                 active = session;
                 try {
+                    if (call.hasArgument("volume")) session.setLevel(false, call.argument("volume"));
+                    if (call.hasArgument("brightness")) session.setLevel(true, call.argument("brightness"));
                     session.start(position == null ? 0 : Math.max(0, position.longValue()),
                         speed == null ? 1 : speed.doubleValue(), call.argument("metadata"));
                 } catch (RuntimeException e) {
@@ -208,11 +211,20 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
                     session.player.setPlaybackSpeed((float)Math.max(.5, Math.min(3, speed.doubleValue())));
                     result.success(null);
                     break;
+                case "brightness":
+                case "volume":
+                    boolean screen = "brightness".equals(call.method);
+                    Number delta = call.argument("delta");
+                    double current = screen ? session.brightness() : session.player.getVolume();
+                    result.success(session.setLevel(screen, current + delta.doubleValue()));
+                    break;
                 case "audio": session.select(C.TRACK_TYPE_AUDIO, call.argument("id")); result.success(null); break;
                 case "subtitle": session.select(C.TRACK_TYPE_TEXT, call.argument("id")); result.success(null); break;
                 case "close": closeCurrent(); result.success(null); break;
                 default: result.notImplemented();
             }
+        } catch (Settings.SettingNotFoundException e) {
+            result.error("brightness", "无法读取当前屏幕亮度。", null);
         } catch (IOException | IllegalArgumentException e) {
             result.error("input", e.getMessage() == null ? "播放地址不可用。" : e.getMessage(), null);
         } catch (RuntimeException e) {
@@ -286,6 +298,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
         final OpenInput input;
         final TextureRegistry.SurfaceProducer texture;
         final ExoPlayer player;
+        final float originalBrightness = activity.getWindow().getAttributes().screenBrightness;
         BtStream bt;
         String error = "", subtitle = "";
         double aspect = 16.0 / 9.0;
@@ -313,6 +326,26 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
                 throw e;
             }
             player = built;
+        }
+
+        double brightness() throws Settings.SettingNotFoundException {
+            float current = activity.getWindow().getAttributes().screenBrightness;
+            if (current >= 0) return current;
+            return Settings.System.getInt(context.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS) / 255.0;
+        }
+
+        double setLevel(boolean screen, double value) {
+            if (!Double.isFinite(value)) throw new IllegalArgumentException("无效的亮度或音量。");
+            float level = (float)Math.max(screen ? .01 : 0, Math.min(1, value));
+            if (screen) setWindowBrightness(level);
+            else player.setVolume(level);
+            return level;
+        }
+
+        void setWindowBrightness(float value) {
+            WindowManager.LayoutParams params = activity.getWindow().getAttributes();
+            params.screenBrightness = value;
+            activity.getWindow().setAttributes(params);
         }
 
         void start(long position, double speed, byte[] metadata) {
@@ -474,6 +507,9 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
         }
 
         void close() {
+            if (activity.getWindow().getAttributes().screenBrightness != originalBrightness) {
+                setWindowBrightness(originalBrightness);
+            }
             if (bt != null) { bt.close(); bt = null; }
             try {
                 player.removeListener(this);

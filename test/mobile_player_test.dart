@@ -21,6 +21,8 @@ class _TestLibrary extends ChangeNotifier implements MobileLibrary {
   @override
   Profile get profile => real.profile;
   @override
+  MethodChannel get channel => real.channel;
+  @override
   String? internalUrl(Film film, MovieSource route) => real.internalUrl(film, route);
   @override
   Future<void> remember(Film film, int positionMs, int durationMs, {bool finished = false}) async {
@@ -41,12 +43,14 @@ void main() {
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('togata-player-test-');
     library = await MobileLibrary.open(p.absolute('content'), temp.path);
+    messenger.setMockMethodCallHandler(library.channel, (call) async => null);
     short = library.catalog.spotlight.firstWhere(
       (f) => f.sources.any((s) => s.url == 'videos/dailydweebs.mp4'),
     );
   });
   tearDown(() async {
     messenger.setMockMethodCallHandler(bridge, null);
+    messenger.setMockMethodCallHandler(library.channel, null);
     messenger.setMockMethodCallHandler(mobileMedia, null);
     await library.shutdown();
     await temp.delete(recursive: true);
@@ -180,8 +184,10 @@ void main() {
       expect(tester.widget<Texture>(find.byType(Texture)).textureId, 707);
       await tap(find.byTooltip('暂停'));
       expect(playing, isFalse);
+      await tap(find.text('画面'));
       await tap(find.byTooltip('前进 10 秒'));
       expect(position, 15200);
+      expect(find.text('原比例'), findsNothing);
       await tester.dragFrom(Offset(50, size.height * .32), Offset(size.width * .3, 0));
       await tester.pump(const Duration(milliseconds: 260));
       expect(position, greaterThan(15200));
@@ -205,4 +211,322 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('BT 片名紧贴标记，画面裁切与全屏独立，手动横屏返回先解锁方向', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final routes = [MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567')];
+    final film = Film(id: 'test-bt', title: '测试很长的电影片名在窄屏下也不会把紧跟着标题的字样挤走');
+    final calls = <Object?>[];
+    final orientations = <Object?>[];
+    messenger.setMockMethodCallHandler(library.channel, (call) async {
+      expect(call.method, 'playerFullscreen');
+      calls.add(call.arguments);
+      return null;
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setPreferredOrientations') orientations.add(call.arguments);
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+    var loading = true;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      return switch (call.method) {
+        'open' => 71,
+        'state' => {
+          'durationMs': loading ? 0 : 60000,
+          'buffering': loading,
+          'playing': !loading,
+          'btStats': loading ? '正在查找节点' : '',
+        },
+        _ => null,
+      };
+    });
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), navigatorKey: navigator, home: const SizedBox()));
+    navigator.currentState!.push(MaterialPageRoute<void>(
+      builder: (_) => MobilePlayerPage(library: fake, film: film, routes: routes),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    void checkTitle() {
+      final title = tester.getRect(find.text(film.title));
+      final bt = tester.getRect(find.text('BT'));
+      expect(bt.left - title.right, closeTo(8, 1));
+      expect(bt.right, lessThan(tester.view.physicalSize.width));
+    }
+
+    checkTitle();
+    expect(find.text('正在查找节点'), findsOneWidget);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.byTooltip('播放'), findsNothing);
+    loading = false;
+    await tester.pump(const Duration(milliseconds: 240));
+
+    final frame = find.ancestor(of: find.byType(Texture), matching: find.byType(FittedBox)).first;
+    expect(tester.widget<FittedBox>(frame).fit, BoxFit.contain);
+    await tester.tap(find.text('画面'));
+    await tester.pumpAndSettle();
+    expect(find.text('原比例'), findsOneWidget);
+    await tester.tap(find.text('铺满裁切'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FittedBox>(frame).fit, BoxFit.cover);
+    expect(calls, isEmpty);
+    await tester.tap(find.byTooltip('全屏'));
+    await tester.pump();
+    expect(orientations.single, ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight']);
+    tester.view.physicalSize = const Size(890, 400);
+    await tester.pump();
+    checkTitle();
+    expect(calls, [true]);
+    expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
+    expect(find.byIcon(Icons.fullscreen_exit_rounded), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(orientations.last, isEmpty);
+    expect(calls, [true]);
+    expect(find.byType(MobilePlayerPage), findsOneWidget);
+    tester.view.physicalSize = const Size(320, 640);
+    await tester.pump();
+    expect(calls, [true, false]);
+
+    await tester.tap(find.byTooltip('全屏'));
+    await tester.pump();
+    tester.view.physicalSize = const Size(890, 400);
+    await tester.pump();
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pump();
+    expect(orientations, hasLength(4));
+    expect(orientations.last, isEmpty);
+    expect(find.byType(MobilePlayerPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(calls, [true, false, true, false]);
+    expect(find.byType(MobilePlayerPage), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('横屏打开和自然转屏自动沉浸，不锁方向，收起菜单、回前台和退出时同步系统栏', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(558, 300);
+    tester.view.padding = const FakeViewPadding(left: 36, right: 16);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final bars = <Object?>[];
+    final directions = <Object?>[];
+    messenger.setMockMethodCallHandler(library.channel, (call) async {
+      expect(call.method, 'playerFullscreen');
+      bars.add(call.arguments);
+      return null;
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setPreferredOrientations') directions.add(call.arguments);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    messenger.setMockMethodCallHandler(bridge, (call) async => switch (call.method) {
+      'open' => 7,
+      'state' => {'playing': true, 'durationMs': 7200000},
+      _ => null,
+    });
+    await tester.pumpWidget(MaterialApp(
+      theme: magazineTheme(false),
+      home: MobilePlayerPage(library: fake, film: short, routes: [short.sources.first]),
+    ));
+    await tester.pump();
+    expect(bars, [true]);
+    expect(tester.getTopLeft(find.byTooltip('返回')).dx, greaterThanOrEqualTo(36));
+    expect(find.byTooltip('全屏'), findsNothing);
+    await tester.tap(find.text('画面'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('原比例')).dx, greaterThan(200));
+    expect(find.byTooltip('暂停'), findsNothing);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(bars, [true, true]);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(bars, [true, true, true]);
+    tester.view.physicalSize = const Size(660, 930);
+    await tester.pump();
+    expect(bars.last, isFalse);
+    expect(find.byTooltip('全屏'), findsOneWidget);
+    tester.view.physicalSize = const Size(930, 660);
+    await tester.pump();
+    expect(bars.last, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    expect(bars.last, isFalse);
+    expect(directions, isEmpty);
+  });
+
+  testWidgets('画面手势：轻点显隐、双击暂停，横滑松手定位，左右竖滑调节，长按或取消恢复原速', (tester) async {
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    var playing = true;
+    var position = 10000;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method != 'state') calls.add(call);
+      switch (call.method) {
+        case 'open':
+          return 701;
+        case 'state':
+          return {'playing': playing, 'durationMs': 120000, 'positionMs': position};
+        case 'pause':
+          playing = false;
+        case 'play':
+          playing = true;
+        case 'seek':
+          position = call.arguments['positionMs'];
+        case 'brightness':
+          expect(call.arguments['delta'], greaterThan(0));
+          return .6;
+        case 'volume':
+          expect(call.arguments['delta'], lessThan(0));
+          return .4;
+      }
+      return null;
+    });
+    await tester.pumpWidget(MaterialApp(
+      theme: magazineTheme(false),
+      home: MobilePlayerPage(library: fake, film: short, routes: [short.sources.first]),
+    ));
+    await tester.pump();
+    const left = Offset(120, 300), right = Offset(690, 300);
+    await tester.tapAt(left);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(Slider), findsNothing);
+    await tester.tapAt(right);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(Slider), findsOneWidget);
+    for (final point in [left, right]) {
+      await tester.tapAt(point);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(point);
+      await tester.pump();
+      expect(playing, point == right);
+      expect(position, 10000);
+    }
+    final drag = await tester.startGesture(left);
+    await drag.moveBy(const Offset(200, 0));
+    await tester.pump();
+    expect(position, 10000);
+    expect(find.text('00:40  /  02:00'), findsOneWidget);
+    await drag.up();
+    await tester.pump();
+    expect(position, 40000);
+    final cancel = await tester.startGesture(left);
+    await cancel.moveBy(const Offset(150, 0));
+    await cancel.cancel();
+    await tester.pump();
+    expect(calls.where((c) => c.method == 'seek'), hasLength(1));
+    await tester.dragFrom(left, const Offset(0, -80));
+    await tester.pump();
+    expect(find.textContaining('亮度  60%'), findsOneWidget);
+    await tester.dragFrom(right, const Offset(0, 80));
+    await tester.pump();
+    expect(find.textContaining('音量  40%'), findsOneWidget);
+    expect(calls.last.arguments['textureId'], 701);
+    await tester.tap(find.text('1×'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('加速'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    for (final cancel in [false, true]) {
+      final press = await tester.startGesture(left);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(calls.last.arguments['speed'], 2.0);
+      expect(find.text('2×  快进中'), findsOneWidget);
+      if (cancel) {
+        await press.cancel();
+      } else {
+        await press.up();
+      }
+      await tester.pump();
+      expect(calls.last.arguments['speed'], 1.25);
+      expect(find.text('2×  快进中'), findsNothing);
+    }
+    final interrupted = await tester.startGesture(right);
+    await tester.pump(const Duration(milliseconds: 600));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(calls.where((call) => call.method == 'speed').last.arguments['speed'], 1.25);
+    expect(playing, isFalse);
+    await interrupted.cancel();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('窄屏大字切换线路后可原地重试，续播并保留本次音量', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(300, 560);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final opens = <Map>[];
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      switch (call.method) {
+        case 'open':
+          opens.add(call.arguments as Map);
+          if (opens.length == 2) throw PlatformException(code: 'play', message: '播放中断');
+          return opens.length;
+        case 'volume':
+          return .35;
+        case 'state':
+          return {
+            'playing': true,
+            'durationMs': 7200000,
+            'positionMs': 3654000,
+            'audioTracks': [
+              {'label': '原声', 'id': 'a:0', 'selected': true},
+            ],
+          };
+      }
+      return null;
+    });
+    await tester.pumpWidget(MaterialApp(
+      theme: magazineTheme(false),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.7)),
+        child: child!,
+      ),
+      home: MobilePlayerPage(
+        library: fake,
+        film: short,
+        routes: [
+          short.sources.first,
+          MovieSource(url: 'https://example.org/second.mp4', verified: true, label: '备选线路'),
+        ],
+      ),
+    ));
+    await tester.pump();
+    await tester.dragFrom(const Offset(220, 250), const Offset(0, 80));
+    await tester.pump();
+    final label = short.sources.first.quality;
+    await tester.tap(find.text(label.isEmpty ? '画质' : label));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('备选线路'));
+    await tester.pumpAndSettle();
+    expect(find.text('播放中断'), findsOneWidget);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(opens, hasLength(3));
+    expect(opens.last['positionMs'], 3654000);
+    expect(opens.last['volume'], .35);
+    expect(find.byTooltip('暂停'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

@@ -10,6 +10,9 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.NonNull;
 import androidx.core.content.FileProvider;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import io.flutter.embedding.android.FlutterActivity;
 import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.plugin.common.MethodChannel;
@@ -32,6 +35,7 @@ public final class MainActivity extends FlutterActivity {
     private static final ExecutorService assets = Executors.newSingleThreadExecutor();
     private MethodChannel channel;
     private MobilePlayer mobilePlayer;
+    private boolean playerFullscreen;
     private final ConnectivityManager.NetworkCallback networkChanges = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) {
             MobilePlayer.discardIdleConnections();
@@ -61,6 +65,11 @@ public final class MainActivity extends FlutterActivity {
                 case "openVideo":
                     result.success(openVideo(call.argument("url"), call.argument("title")));
                     break;
+                case "playerFullscreen":
+                    playerFullscreen = Boolean.TRUE.equals(call.arguments);
+                    applyPlayerBars();
+                    result.success(null);
+                    break;
                 case "vpnRoutes":
                     try {
                         result.success(dns.vpnRoutes(InetAddress.getByAddress(call.arguments())));
@@ -88,6 +97,30 @@ public final class MainActivity extends FlutterActivity {
             channel = null;
         }
         super.cleanUpFlutterEngine(engine);
+    }
+
+    private void applyPlayerBars() {
+        WindowInsetsControllerCompat controller =
+            WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        int bars = WindowInsetsCompat.Type.systemBars();
+        if (playerFullscreen) {
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(bars);
+        } else {
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
+            controller.show(bars);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && playerFullscreen) applyPlayerBars();
+    }
+
+    @Override public void onPostResume() {
+        super.onPostResume();
+        // Flutter restores its own system UI flags in onPostResume.
+        if (playerFullscreen) applyPlayerBars();
     }
 
     @Override protected void onResume() {

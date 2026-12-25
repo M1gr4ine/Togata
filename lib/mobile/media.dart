@@ -8,6 +8,15 @@ import '../profile.dart';
 
 const mobileMedia = MethodChannel('app.togata/media');
 
+extension MobileBtDetails on BtOption {
+  String get details => [
+    provider,
+    if (quality.isNotEmpty) '标称 $quality',
+    if (size != null) size!,
+    if (seeds != null) '站点报告 $seeds 个做种',
+  ].join(' · ');
+}
+
 Future<MovieSource> probeMobileSource(MovieSource source, int target) async {
   if (publicWeb(source.url)?.scheme != 'https') throw const FormatException('需要公网 HTTPS 视频。');
   final Map<String, dynamic>? map;

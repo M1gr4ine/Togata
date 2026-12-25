@@ -304,9 +304,13 @@ class _MobileDetailState extends State<MobileDetail> {
     }
   }
 
-  Future<void> _startPlayer(List<MovieSource> sources, {int index = 0}) async {
+  Future<void> _startPlayer(
+    List<MovieSource> sources, {
+    int index = 0,
+    List<BtOption> versions = const [],
+  }) async {
     await _stopLookup();
-    if (mounted) await playMobile(context, library, film, sources, index: index);
+    if (mounted) await playMobile(context, library, film, sources, index: index, versions: versions);
   }
 
   Future<void> _findSources() async {
@@ -406,8 +410,6 @@ class _MobileDetailState extends State<MobileDetail> {
   }
 
   Future<void> _playBt(BtOption option) async {
-    final magnet = cleanMagnet(option.magnet);
-    if (magnet == null) return;
     if (!btConsented) {
       final accepted = await showDialog<bool>(
         context: context,
@@ -423,8 +425,17 @@ class _MobileDetailState extends State<MobileDetail> {
       if (accepted != true || !mounted) return;
       btConsented = true;
     }
-    final source = MovieSource(provider: 'BT', url: magnet, label: option.name, tier: option.tier);
-    await _startPlayer([source]);
+    final versions = options.where((item) => btSource == null || btSource!.includes(item.provider)).toList();
+    final sources = [
+      for (final version in versions)
+        MovieSource(
+          provider: 'BT',
+          url: version.magnet,
+          label: version.name,
+          tier: version.tier,
+        ),
+    ];
+    await _startPlayer(sources, index: versions.indexOf(option), versions: versions);
   }
 
   Future<void> _systemPlay(BuildContext context, MovieSource source) async {
@@ -625,11 +636,7 @@ class _MobileDetailState extends State<MobileDetail> {
                       ))
                         ActionRow(
                           option.name,
-                          detail: [
-                            option.provider,
-                            if (option.quality.isNotEmpty) '标称 ${option.quality}',
-                            if (option.size != null) option.size!,
-                          ].join(' · '),
+                          detail: option.details,
                           icon: Icons.play_circle_outline_rounded,
                           onTap: () => _playBt(option),
                         ),
