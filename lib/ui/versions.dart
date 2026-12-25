@@ -268,7 +268,7 @@ class _VersionsState extends State<_Versions> {
             Hint(_option(option)),
             if (widget.switching) const Hint('站点标称的版本可能是不同剪辑，切换后从头播放。', warning: true),
             const Hint(_peerNote),
-            const Hint('多文件种子优先选择正片。系统防护未放行时将停止播放。'),
+            Hint(desk.paths.macOS ? '多文件种子优先选择正片。' : '多文件种子优先选择正片。系统防护未放行时将停止播放。'),
           ],
           footer: FilledButton(
             onPressed: () => Navigator.pop(ctx, true),

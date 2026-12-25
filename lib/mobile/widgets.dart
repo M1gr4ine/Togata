@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart' show SynchronousFuture;
+import 'package:flutter/foundation.dart' show SynchronousFuture, defaultTargetPlatform;
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
@@ -442,9 +442,37 @@ class _MobileDetailState extends State<MobileDetail> {
     try {
       await _stopLookup();
       if (!context.mounted) return;
-      final opened = await library.openVideo(film, source);
-      if (context.mounted && !opened) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法打开该线路，请检查系统播放器。')));
+      String? player;
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        player = await showModalBottomSheet<String>(
+          context: context,
+          useSafeArea: true,
+          builder: (sheet) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (publicWeb(source.url) != null)
+                  for (final name in ['Infuse', 'VLC'])
+                    ListTile(
+                      title: Text(name),
+                      leading: const Icon(Icons.play_circle_outline),
+                      onTap: () => Navigator.pop(sheet, name),
+                    ),
+                ListTile(
+                  title: const Text('系统分享'),
+                  leading: const Icon(Icons.ios_share),
+                  onTap: () => Navigator.pop(sheet, 'share'),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (player == null || !context.mounted) return;
+      }
+      final opened = await library.openVideo(film, source, player: player);
+      if (context.mounted && !opened && player != 'share') {
+        final message = player == null ? '无法打开该线路，请检查系统播放器。' : '无法打开 $player，请检查是否已安装。';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
       }
     } catch (_) {
       if (context.mounted)
@@ -562,7 +590,7 @@ class _MobileDetailState extends State<MobileDetail> {
                           TextButton.icon(
                             onPressed: () => _systemPlay(context, systemRoutes.first),
                             icon: const Icon(Icons.open_in_new),
-                            label: const Text('系统播放器'),
+                            label: Text(defaultTargetPlatform == TargetPlatform.iOS ? '外部播放' : '系统播放器'),
                           ),
                         OutlinedButton.icon(
                           onPressed: () => _toggle(context),

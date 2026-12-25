@@ -19,7 +19,8 @@ class Screening extends ChangeNotifier {
   Screening(this.desk, this.window, this.ticket, this.message) : film = ticket.film {
     _relayEvents = desk.streams.events.listen(_relayEvent);
     _mediaEvents = desk.media.events.listen(_mediaEvent);
-    engine = Engine.create(desk.dll, window.video);
+    if (desk.paths.macOS) window.onVideoFailure = _fail;
+    engine = Future.sync(() => Engine.create(desk.dll, window.video));
   }
 
   final FilmDesk desk;
@@ -846,6 +847,7 @@ class Screening extends ChangeNotifier {
       );
     }
     _closed = true;
+    if (desk.paths.macOS) window.onVideoFailure = null;
     _savePosition();
     _wake(false);
     window.showVideo(Rect.zero);

@@ -1,6 +1,6 @@
-# Togata 3.0.0 · 构建与测试
+# Togata 3.1.0 · 构建与测试
 
-Windows 和 Android 共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 使用 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android.apk`。
+四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 使用 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
 ## 分工
 
@@ -8,6 +8,8 @@ Windows 和 Android 共用根目录下的 Flutter 项目。先看[使用说明](
 |---|---|
 | `lib/ui`、`lib/catalog` | Flutter Windows 界面、搜索与片库、片源、版本选择、设置。片库和 BT 索引分开加载。 |
 | `lib/mobile`、`platform/android` | Android 片库、Media3 播放器、原生 BT 传输及字幕接口。 |
+| `ios`、`macos` | iOS 从 `lib/main_ios.dart` 进入同一套手机界面；macOS 从 `lib/main.dart` 进入同一套桌面界面。两端用 libmpv 输出 Flutter 纹理。 |
+| `platform/apple/bt`、`lib/apple` | 苹果两端的 BT 传输与 FFI。只将选中影片的本机 Range 地址交给播放器；分片写入临时文件，不按种子里的文件名解包。 |
 | `lib/player`、`windows` | Dart 播放会话和 libmpv FFI；Win32 负责窗口、拖放、DPAPI 与 D3D 视频子窗口。视频不经过 Dart 逐帧拷贝。 |
 | [stream](stream/README.md) | Rust 进程 `togata-stream.exe`：网络媒体探测、MP4 Range、HLS、字幕及预读。 |
 | [media](media/README.md) | 自包含 .NET 10 进程 `media/Togata.Media.exe` 按需启动，负责 MonoTorrent 传输和 AMSI 扫描。 |
@@ -56,6 +58,20 @@ Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组�
 安装包使用应用 ID `app.togata`，最低 Android 8.0，支持 arm64-v8a 和 x86_64。脚本通过 apksigner 检查签名，并核对应用 ID、版本、入口和两种 ABI 的本机库。依赖清单和许可证在 APK 的 `assets` 目录内。
 
 要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `platform/android/build.gradle` 和 `build-android.ps1` 的版本检查。GitHub Release 里同时上传 `Togata-Android.apk` 和 `SHA256SUMS.txt`。Windows 打包脚本只生成 ZIP 的校验行，发布前把 APK 的 SHA-256 也写进同一份清单，摘要与文件名之间留两个半角空格。
+
+## iOS 和 macOS
+
+在 Mac 上准备完整 Xcode、Flutter 3.50.4、rustup stable、Python 3.9+。两个脚本都会准备资源、检查依赖锁和生成第三方授权。首次构建要联网下载依赖。
+
+| 目标 | 从仓库根目录执行 | 结果 |
+|---|---|---|
+| iOS 15+ 模拟器 | `bash build-ios.sh simulator` | `build/ios/iphonesimulator/Runner.app`。打开 `ios/Runner.xcworkspace`，选 iPhone 模拟器跑 RunnerTests，检查片库、快捷打开、随包视频核验和播放。 |
+| iOS 真机包 | `bash build-ios.sh device` | `outputs/Togata-iOS.ipa`，未签名，不能直接装到 iPhone。 |
+| macOS | 先 `brew install mpv ffmpeg`，再 `bash build-macos.sh`，用 `bash macos/smoke.sh` 检查出画 | `outputs/Togata.app`，本机架构、本地签名，运行时也需要匹配的 Homebrew libmpv。FFmpeg 命令只用于复测。 |
+
+[Apple builds](.github/workflows/apple.yml) 只有手动触发入口。选 `ios`、`macos` 或 `both`，通过测试后把未签名 IPA、Mac ZIP 放到本次运行的 Artifacts，不创建 Release。两端检查更新都跳到正式版发布页；发布时文件名为 `Togata-iOS.ipa` 和 `Togata-macOS.zip`，摘要沿用同一份 `SHA256SUMS.txt`。
+
+本地验证 BT 用 `TOGATA_TEST_FFMPEG="$(command -v ffmpeg)" cargo test --locked --lib --manifest-path platform/apple/bt/Cargo.toml`。测试用随包 MP4 在本机做种，关闭 DHT 和公网 Tracker，检查磁力取清单、跨分片跳读、解码和退出断开。
 
 ## 复测
 

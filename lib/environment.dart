@@ -9,9 +9,10 @@ class Paths {
     this.diagnostics = false,
     this.offlineCovers = false,
     this.linkedProfile = false,
+    this.macOS = false,
   });
 
-  factory Paths.fromArgs(List<String> arguments, {String? executable}) {
+  factory Paths.fromArgs(List<String> arguments, {String? executable, String? macOSHome}) {
     final installation = p.dirname(p.normalize(executable ?? Platform.resolvedExecutable));
     final data = arguments.indexOf('--profile');
     final link = File(p.join(installation, profileLinkName));
@@ -24,6 +25,8 @@ class Paths {
         throw const FormatException('--profile 后面需要数据目录的绝对路径。');
       }
       profile = p.normalize(arguments[data + 1]);
+    } else if (macOSHome != null) {
+      profile = p.join(macOSHome, 'Library', 'Application Support', 'Togata');
     } else if (FileSystemEntity.typeSync(link.path, followLinks: false) != FileSystemEntityType.notFound) {
       final reference = link.readAsStringSync().trim();
       if (reference.isEmpty || _controlCharacters.hasMatch(reference) || p.isRootRelative(reference)) {
@@ -41,6 +44,7 @@ class Paths {
       diagnostics: arguments.contains('--diagnostics'),
       offlineCovers: arguments.contains('--offline-covers'),
       linkedProfile: linked,
+      macOS: macOSHome != null,
     );
   }
 
@@ -49,8 +53,9 @@ class Paths {
   static final _controlCharacters = RegExp(r'[\x00-\x1f\x7f]');
   final String installation;
   final String profile;
-  final bool diagnostics, offlineCovers, linkedProfile;
-  String get content => p.join(installation, 'content');
+  final bool diagnostics, offlineCovers, linkedProfile, macOS;
+  String get content =>
+      macOS ? p.join(p.dirname(installation), 'Resources', 'content') : p.join(installation, 'content');
   String get frames => p.join(profile, 'screenshots');
   String get cache => p.join(profile, 'posters');
   String get library => p.join(profile, 'library.json');

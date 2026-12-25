@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -17,11 +18,12 @@ class MobileUpdateDialog extends StatefulWidget {
   State<MobileUpdateDialog> createState() => _MobileUpdateDialogState();
 }
 
-enum _Step { check, latest, download, install, permission, blocked }
+enum _Step { check, latest, releasePage, download, install, permission, blocked }
 
 class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
   MethodChannel get channel => widget.library.channel;
   AndroidUpdate? update;
+  AppleUpdate? ios;
   String? version;
   String? failure;
   _Step step = _Step.check;
@@ -37,12 +39,23 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
   @override
   void dispose() {
     update?.cancel();
+    ios?.cancel();
     super.dispose();
   }
 
   Future<void> _check() async {
     final info = await channel.invokeMapMethod<String, String>('updateInfo');
     if (!mounted) return;
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      if (info case {'version': final String current}) {
+        final release = AppleUpdate('Togata-iOS.ipa', currentVersion: current, request: widget.request);
+        setState(() => ios = release);
+        version = await release.check();
+        step = version == null ? _Step.latest : _Step.releasePage;
+        return;
+      }
+      throw const FormatException('无法读取当前版本。');
+    }
     if (info case {'version': final String current, 'apk': final String path}) {
       setState(() => update = AndroidUpdate(File(path), currentVersion: current, request: widget.request));
     } else {
@@ -83,6 +96,9 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
       switch (step) {
         case _Step.check:
           await _check();
+        case _Step.releasePage:
+          await channel.invokeMethod<void>('openRelease', ios!.releasePage.toString());
+          if (mounted) Navigator.pop(context);
         case _Step.download:
           await update!.download((bytes, _) {
             if (mounted) setState(() => received = bytes);
@@ -99,7 +115,7 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
       } else {
         if (error.code == 'missingApk') step = _Step.download;
         if (error.code == 'apk') step = _Step.blocked;
-        failure = error.message ?? 'Android 更新操作失败。';
+        failure = error.message ?? '更新操作失败。';
       }
     } on UpdateCancelled {
       failure = '已取消下载。';
@@ -124,6 +140,7 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
     final title = switch (step) {
       _Step.check => busy ? '正在检查更新' : '检查更新失败',
       _Step.latest => '已是最新版本',
+      _Step.releasePage => '发现新版本',
       _Step.download => downloading ? '正在下载更新' : '发现新版本',
       _Step.install => busy ? '正在核验安装包' : '安装包已就绪',
       _Step.permission => '允许安装更新',
@@ -131,6 +148,7 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
     };
     final action = switch (step) {
       _Step.check => '重新检查',
+      _Step.releasePage => '前往发布页',
       _Step.download => '下载更新',
       _Step.install => '安装更新',
       _Step.permission => '去设置',
@@ -144,6 +162,13 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
         content: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (ios case final release?) ...[
+              Text(version == null ? '当前版本 ${release.currentVersion}' : '${release.currentVersion} → $version'),
+              if (step == _Step.releasePage) ...[
+                const Hint('iOS 需要在应用外签名安装，当前应用不会自动覆盖。'),
+                if (release.notes.trim().isNotEmpty) Hint(release.notes.trim()),
+              ],
+            ],
             if (update != null)
               Text(
                 version == null

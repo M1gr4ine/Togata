@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
@@ -27,11 +28,11 @@ Future<void> main(List<String> args) async {
   }, () => key.currentState?.windowChanged());
 
   try {
-    final paths = Paths.fromArgs(args);
+    final paths = Paths.fromArgs(args, macOSHome: Platform.isMacOS ? Platform.environment['HOME']! : null);
     final values = [...args];
     final profileIndex = values.indexOf('--profile');
     if (profileIndex != -1) values.removeRange(profileIndex, profileIndex + 2);
-    final upgrade = values.indexOf('--updated-from');
+    final upgrade = paths.macOS ? -1 : values.indexOf('--updated-from');
     final previousName = upgrade < 0 ? null : values[upgrade + 1];
     if (upgrade != -1) values.removeRange(upgrade, upgrade + 2);
     final profile = await Profile.open(paths, upgrading: previousName != null);
@@ -103,7 +104,11 @@ Future<void> main(List<String> args) async {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text('无法打开 Togata', style: headline(30)),
-                    const Hint('请把完整程序解压到可写目录。用过更新或自定义目录，请检查 userdata.path 指向的资料是否还在。'),
+                    Hint(
+                      Platform.isMacOS
+                          ? '请检查应用包是否完整，以及当前账户能否读写资料目录。'
+                          : '请把完整程序解压到可写目录。用过更新或自定义目录，请检查 userdata.path 指向的资料是否还在。',
+                    ),
                     SelectableText(errorText(error)),
                     const SizedBox(height: 24),
                     FilledButton(onPressed: desktop.close, child: const Text('关闭')),

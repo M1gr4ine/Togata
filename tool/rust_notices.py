@@ -1,6 +1,7 @@
-"""Collect license notices for the locked Windows stream dependency graph."""
+"""Collect license notices for a locked native media dependency graph."""
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -9,11 +10,14 @@ import sys
 from urllib.parse import urlsplit
 
 repo = Path(__file__).resolve().parents[1]
-manifest = repo / "stream" / "Cargo.toml"
+bt = len(sys.argv) > 3 and sys.argv[3] == "bt"
+manifest = repo / ("platform/apple/bt" if bt else "stream") / "Cargo.toml"
 output = Path(sys.argv[1])
+target = sys.argv[2] if len(sys.argv) > 2 else "x86_64-pc-windows-msvc"
+platform = "iOS" if "-apple-ios" in target else "macOS" if target.endswith("-apple-darwin") else "Windows"
 command = [
     "cargo", "metadata", "--offline", "--locked",
-    "--filter-platform", "x86_64-pc-windows-msvc", "--format-version", "1",
+    "--filter-platform", target, "--format-version", "1",
     "--manifest-path", str(manifest),
 ]
 data = json.loads(subprocess.check_output(command, cwd=repo))
@@ -34,10 +38,19 @@ license_name = re.compile(
     r"^(?:licen[cs]e|unlicense|copying|copyright|notices?)(?:[._-][\w-]+)*$", re.IGNORECASE
 )
 local_path = re.compile(r"[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]", re.IGNORECASE)
+apple_licenses = repo / "platform/apple/licenses"
+apple_notices = {}
+if bt:
+    groups = json.loads((apple_licenses / "sources.json").read_text(encoding="utf-8"))
+    apple_notices = {
+        crate: (revision, group)
+        for group in groups
+        for crate, revision in group["releases"].items()
+    }
 out = [
-    "Togata Windows stream - third-party notices",
+    f"Togata {platform} {'BT' if bt else 'stream'} - third-party notices",
     "Source: Cargo.lock and Cargo.toml metadata from the local crates.io cache.",
-    "Target: x86_64-pc-windows-msvc, default features, normal and build dependencies.",
+    f"Target: {target}, default features, normal and build dependencies.",
     "Generated from Cargo metadata --offline --locked --filter-platform.",
     "The license expressions below describe the packages; individual source files",
     "may carry additional notices included in the upstream license texts.",
@@ -67,7 +80,26 @@ for package in sorted((packages[k] for k in reachable if packages[k]["source"]),
             matches.add(declared)
     if not package.get("license"):
         warnings.append(f"{name} {version}: license expression missing")
-    if not matches:
+    notices = [
+        (path, path.relative_to(root).as_posix(), None, None)
+        for path in sorted(matches, key=lambda p: p.relative_to(root).as_posix().lower())
+    ]
+    # Older crates can publish without the license in their upstream workspace root.
+    if not notices and (supplement := apple_notices.get(f"{name} {version}")):
+        revision, group = supplement
+        vcs = root / ".cargo_vcs_info.json"
+        if not vcs.is_file() or json.loads(vcs.read_text(encoding="utf-8"))["git"]["sha1"] != revision:
+            warnings.append(f"{name} {version}: upstream notice revision does not match crate")
+        elif package["license"] != group["license"]:
+            warnings.append(f"{name} {version}: upstream notice license does not match crate")
+        else:
+            for file in group["files"]:
+                path = (apple_licenses / file["name"]).resolve()
+                if not path.is_relative_to(apple_licenses.resolve()):
+                    warnings.append(f"{name} {version}: upstream notice path leaves licenses directory")
+                    continue
+                notices.append((path, f"upstream/{file['name']}", file["url"].format(revision=revision), file["sha256"]))
+    if not notices:
         warnings.append(f"{name} {version}: no license or notice text found")
     out += [
         "=" * 78,
@@ -81,8 +113,7 @@ for package in sorted((packages[k] for k in reachable if packages[k]["source"]),
         if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password and "\n" not in repository:
             out.append(f"Repository: {repository}")
     out.append("")
-    for path in sorted(matches, key=lambda p: p.relative_to(root).as_posix().lower()):
-        relative = path.relative_to(root).as_posix()
+    for path, relative, source, digest in notices:
         try:
             text = path.read_text(encoding="utf-8-sig")
         except (UnicodeError, OSError):
@@ -91,7 +122,13 @@ for package in sorted((packages[k] for k in reachable if packages[k]["source"]),
         if local_path.search(text) or str(repo).lower() in text.lower():
             warnings.append(f"{name} {version}: notice contains local path, omitted {relative}")
             continue
-        out.extend([f"--- {relative} ---", text.rstrip(), ""])
+        if digest is not None and sha256(text.encode("utf-8")).hexdigest() != digest:
+            warnings.append(f"{name} {version}: upstream notice SHA-256 mismatch {relative}")
+            continue
+        out.append(f"--- {relative} ---")
+        if source is not None:
+            out.append(f"Upstream: {source}")
+        out.extend([text.rstrip(), ""])
         total_files += 1
 
 output.write_bytes(("\n".join(out) + "\n").encode("utf-8"))

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -360,7 +361,7 @@ class _MobileHomeState extends State<_MobileHome> {
         ),
         ActionRow(
           '检查更新',
-          detail: 'Togata · Android 正式版',
+          detail: defaultTargetPlatform == TargetPlatform.iOS ? 'Togata · iOS' : 'Togata · Android 正式版',
           icon: Icons.system_update_rounded,
           onTap: () => showDialog<void>(
             context: context,

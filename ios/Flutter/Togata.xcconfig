@@ -1,0 +1,7 @@
+#include? "ephemeral/Togata.xcconfig"
+FLUTTER_TARGET = lib/main_ios.dart
+ENABLE_DEBUG_DYLIB = NO
+STRIP_INSTALLED_PRODUCT = NO
+COPY_PHASE_STRIP = NO
+GCC_SYMBOLS_PRIVATE_EXTERN = NO
+OTHER_LDFLAGS = $(inherited) -Wl,-export_dynamic -Wl,-u,_apple_bt_command -Wl,-u,_apple_bt_free "$(SRCROOT)/../artifacts/apple-bt/$(PLATFORM_NAME)/libtogata_bt.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -lc++ -lz -liconv -lbz2 -lresolv

@@ -1,0 +1,60 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if [[ "$(uname -s)" != Darwin ]]; then
+  echo "iOS 构建需要在装有 Xcode 的 Mac 上运行。" >&2
+  exit 1
+fi
+case "${1:-device}" in
+  simulator) platform=iphonesimulator; flags=(--debug --simulator) ;;
+  device) platform=iphoneos; flags=(--release --no-codesign) ;;
+  *) echo "用法：bash build-ios.sh [simulator|device]" >&2; exit 1 ;;
+esac
+
+bash tool/prepare-apple.sh
+flutter pub get --enforce-lockfile
+mkdir -p ios/Flutter/ephemeral
+echo "ARCHS[sdk=iphonesimulator*] = $(uname -m)" > ios/Flutter/ephemeral/Togata.xcconfig
+sips -z 1024 1024 resources/Eri.png \
+  --out ios/Runner/Assets.xcassets/AppIcon.appiconset/Togata.png >/dev/null
+bash tool/build-apple-bt.sh "$platform"
+licenses=artifacts/apple-bt/ios/licenses
+mkdir -p "$licenses"
+flutter_root=$(python3 -c 'import pathlib,shutil; print(pathlib.Path(shutil.which("flutter")).resolve().parents[1])')
+cp "$flutter_root/LICENSE" "$licenses/Flutter.txt"
+cp "artifacts/apple-bt/$platform/BT-NOTICES.txt" "$licenses/"
+cp native/win-x64/licenses/libmpv/{LGPL-2.1,FFmpeg-COPYING.LGPLv3,mpv-Copyright}.txt "$licenses/"
+cat > "$licenses/MPVKit.txt" <<'EOF'
+MPVKit 1.1.1 — MPVKit (non-GPL) product, libmpv and FFmpeg.
+Package, build instructions and component sources:
+https://github.com/mpvkit/MPVKit/tree/1.1.1
+https://github.com/mpvkit/MPVKit/blob/1.1.1/Package.swift
+EOF
+
+flutter build ios --no-pub --target lib/main_ios.dart "${flags[@]}"
+app="build/ios/$platform/Runner.app"
+test -s "$app/content/films.json"
+test -s "$app/content/videos/dailydweebs.mp4"
+test -s "$app/licenses/BT-NOTICES.txt"
+exports=$(nm -gUj "$app/Runner")
+for symbol in apple_bt_command apple_bt_free; do
+  if ! grep -Fxq "_$symbol" <<< "$exports"; then
+    echo "缺少 Dart FFI 所需符号：$symbol" >&2
+    exit 1
+  fi
+done
+
+if [[ "$platform" == iphonesimulator ]]; then
+  echo "已构建模拟器应用 $app"
+  exit 0
+fi
+mkdir -p outputs
+stage=$(mktemp -d artifacts/apple-bt/ios/package.XXXXXXXX)
+mkdir "$stage/Payload"
+ditto "$app" "$stage/Payload/Runner.app"
+ditto -c -k --keepParent "$stage/Payload" "$stage/Togata-iOS.ipa"
+mv "$stage/Togata-iOS.ipa" outputs/Togata-iOS.ipa
+rm -r "$stage/Payload"
+rmdir "$stage"
+echo "已构建 outputs/Togata-iOS.ipa（未签名，不能直接装到真机）。"

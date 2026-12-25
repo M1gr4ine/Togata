@@ -21,9 +21,17 @@ class WorkerCall {
   final Future<void> Function() cancel;
 }
 
+abstract interface class MediaTransport {
+  Stream<Message> get events;
+  bool get active;
+  WorkerCall begin(String op, [Message body = const {}]);
+  Future<Message> call(String op, [Message body = const {}]);
+  Future<void> dispose();
+}
+
 /// A worker is started on its first real request. One bad request doesn't
 /// discard unrelated responses; a closed pipe settles every pending operation.
-class Worker {
+class Worker implements MediaTransport {
   Worker(this.executable, [this.arguments = const []]);
 
   final String executable;

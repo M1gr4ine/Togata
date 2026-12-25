@@ -336,7 +336,8 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   bool _keyboard(KeyEvent event) {
     if (quitting || event is KeyUpEvent) return false;
     final key = event.logicalKey;
-    final ctrl = HardwareKeyboard.instance.isControlPressed;
+    final keyboard = HardwareKeyboard.instance;
+    final ctrl = keyboard.isControlPressed || desk.paths.macOS && keyboard.isMetaPressed;
     if (key == LogicalKeyboardKey.browserBack ||
         key == LogicalKeyboardKey.goBack ||
         (key == LogicalKeyboardKey.arrowLeft && HardwareKeyboard.instance.isAltPressed)) {
@@ -458,7 +459,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
                 link(Icons.explore_outlined, '发现', () => _move(PageMode.home, reset: true), slot: 0),
                 link(
                   Icons.video_library_outlined,
-                  '片库 · Ctrl+B 打开 BT',
+                  '片库 · ${desktopModifier}B 打开 BT',
                   () => _move(PageMode.library),
                   slot: 1,
                 ),
@@ -472,10 +473,14 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
               ],
             ),
           ),
-          link(Icons.shuffle_rounded, '随机放映 · Ctrl+R', _random),
+          link(Icons.shuffle_rounded, '随机放映 · ${desktopModifier}R', _random),
           const Spacer(),
-          link(Icons.contrast_rounded, '切换外观 · Ctrl+1 / Ctrl+2', () => _appearance(!prefs.light)),
-          link(Icons.create_new_folder_outlined, '打开影片或片单 · Ctrl+O', _import),
+          link(
+            Icons.contrast_rounded,
+            '切换外观 · ${desktopModifier}1 / ${desktopModifier}2',
+            () => _appearance(!prefs.light),
+          ),
+          link(Icons.create_new_folder_outlined, '打开影片或片单 · ${desktopModifier}O', _import),
           link(Icons.tune_rounded, '片源与设置', _settings),
           const SizedBox(height: 6),
         ],
@@ -507,7 +512,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
           padding: const EdgeInsets.symmetric(horizontal: 155),
           child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: _searchBox()),
         ),
-        Positioned(right: 10, child: WindowButtons(desktop, quit)),
+        if (!desk.paths.macOS) Positioned(right: 10, child: WindowButtons(desktop, quit)),
       ],
     ),
   );

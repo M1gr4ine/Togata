@@ -1,0 +1,9 @@
+# Flutter-related
+**/Flutter/ephemeral/
+Flutter/GeneratedPluginRegistrant.swift
+Runner/Assets.xcassets/AppIcon.appiconset/*.png
+**/Pods/
+
+# Xcode-related
+**/dgph
+**/xcuserdata/

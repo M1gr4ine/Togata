@@ -1,10 +1,14 @@
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'catalog/catalog.dart' show publicWeb;
+
+final desktopModifier = Platform.isMacOS ? '⌘' : 'Ctrl+';
 
 typedef _WindowSignal = Void Function(Int32, Pointer<Utf16>);
 typedef _Bounds = Void Function(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Pointer<Int32>, Int32);
@@ -12,12 +16,18 @@ typedef _Bounds = Void Function(Int32, Int32, Int32, Int32, Int32, Int32, Int32,
 class Desktop {
   Desktop(this.onOpen, this.onImport, this.onClose, this.onWindowChanged) {
     _signal = NativeCallable<_WindowSignal>.listener(_event);
-    _subscribe(_signal.nativeFunction);
+    if (Platform.isMacOS) {
+      // Finder can launch the app by opening a film before Studio is mounted.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _subscribe(_signal.nativeFunction));
+    } else {
+      _subscribe(_signal.nativeFunction);
+    }
   }
 
   final void Function(String) onOpen;
   final void Function(List<String>) onImport;
   final void Function() onClose, onWindowChanged;
+  void Function(Object)? onVideoFailure;
   bool full = false, maximized = false;
   Rect? monitorFrame;
   final _host = DynamicLibrary.executable();
@@ -39,9 +49,17 @@ class Desktop {
         Int32 Function(Int32, Pointer<Uint8>, Uint32, Pointer<Pointer<Uint8>>),
         int Function(int, Pointer<Uint8>, int, Pointer<Pointer<Uint8>>)
       >('protectSettings');
-  late final _free = DynamicLibrary.open('ole32.dll')
-      .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('CoTaskMemFree');
-  late final video = _host.lookupFunction<IntPtr Function(), int Function()>('videoWindow')();
+  late final _free = Platform.isMacOS
+      ? malloc.free
+      : DynamicLibrary.open('ole32.dll')
+            .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('CoTaskMemFree');
+  late final video = _videoTarget();
+  int _videoTarget() {
+    final target = _host.lookupFunction<IntPtr Function(), int Function()>('videoWindow')();
+    if (target == 0) throw StateError('无法创建视频画面。');
+    return target;
+  }
+
   late final budget = _host.lookupFunction<Int32 Function(), int Function()>('cacheBudget')();
   late final _frame = _host.lookupFunction<Int32 Function(Pointer<Int32>), int Function(Pointer<Int32>)>(
     'monitorFrame',
@@ -59,6 +77,8 @@ class Desktop {
         }
       case 11:
         throw StateError('无法打开选择窗口，请检查文件名或减少一次选择的数量。');
+      case 12:
+        onVideoFailure?.call(StateError('无法渲染视频帧，请退出放映后检查 libmpv 和可用内存。'));
       case 2:
         onClose();
       case 4 || 5:
@@ -116,6 +136,7 @@ class Desktop {
   final _covers = <Object, (Rect, double)>{};
 
   void coverVideo(Object key, Rect? pixels, double radius) {
+    if (Platform.isMacOS) return;
     if (pixels == null) {
       if (_covers.remove(key) == null) return;
     } else {
@@ -130,6 +151,7 @@ class Desktop {
   }
 
   void showVideo(Rect pixels, {int top = 0, int bottom = 0, int right = 0}) {
+    if (Platform.isMacOS) return;
     final current = (pixels, top, bottom, right);
     if (current == _last) return;
     _last = current;
@@ -170,7 +192,7 @@ class Desktop {
     final temp = input.asTypedList(bytes.length)..setAll(0, bytes);
     final len = _vault(decrypt ? 1 : 0, input, bytes.length, output);
     temp.fillRange(0, temp.length, 0);
-    if (len <= 0) throw StateError('Windows 无法处理本机的翻译配置，错误码 $len');
+    if (len <= 0) throw StateError('无法处理本机的翻译配置，错误码 $len');
     final result = output.value.asTypedList(len);
     final copy = Uint8List.fromList(result);
     result.fillRange(0, result.length, 0);

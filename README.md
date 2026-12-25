@@ -18,7 +18,7 @@
 
 ---
 
-一款安静的电影播放器，支持 Windows x64 和 Android。翻开片库，挑好版本，剩下的时间留给银幕。
+一款安静的电影播放器，支持 Windows、Android、iOS 和 macOS。翻开片库，挑好版本，剩下的时间留给银幕。
 
 你可以直接打开电脑里的电影，也可以翻着海报挑片，比较同一部电影的普通片源和 BT 版本。在 Windows 上，一张「留影」还能带你回到片中的那一秒。
 
@@ -34,6 +34,8 @@
 | --- | --- |
 | [Windows x64](使用说明.md#windows-x64) | 把整个 ZIP 解压到可写目录，双击 `Togata.exe`。不用另装播放器、SDK 或翻译模型。 |
 | [Android 8.0 及以上](使用说明.md#android) | 安装 `Togata-Android.apk`，支持 `arm64-v8a` 和 `x86_64` 设备。 |
+| [iOS 15 及以上](使用说明.md#ios) | [Togata-iOS.ipa](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa) 未签名，需要自行签名后安装。 |
+| [macOS · Apple 芯片](使用说明.md#macos) | 先用 Homebrew 安装 `mpv`，再解压 [Togata-macOS.zip](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip) 打开应用。 |
 
 第一次打开 Windows 版，可以选「只用随附片库」。把你自己的《搏击俱乐部》视频文件拖进窗口，电影就开始了。
 
@@ -68,7 +70,7 @@
 
 ## 参与开发
 
-两个平台共用根目录的 Flutter 工程和 Dart 片库代码。Windows 用 libmpv 放映，[Rust 媒体中继](stream/README.md)负责探测和预读，[独立的 .NET 服务](media/README.md)用 MonoTorrent 处理 BT。Android 用 Media3 播放，BT 传输交给 libtorrent4j。
+四个平台共用根目录的 Flutter 工程和 Dart 片库代码。Windows 用 libmpv 放映，[Rust 媒体中继](stream/README.md)负责探测和预读，[独立的 .NET 服务](media/README.md)用 MonoTorrent 处理 BT。Android 用 Media3 播放，BT 传输交给 libtorrent4j。iOS 和 macOS 使用 libmpv 和[共用的 Rust BT 传输层](platform/apple/bt/)。
 
 [构建与测试](BUILDING.md)　·　[开发约定](AGENTS.md)　·　[更新记录](CHANGELOG.md)　·　[路线图](ROADMAP.md)
 

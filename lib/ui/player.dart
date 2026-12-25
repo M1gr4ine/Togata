@@ -314,8 +314,10 @@ class PlayerViewState extends State<PlayerView> {
             ),
             label: Text(saved ? '已收藏' : '想看'),
           ),
-          const SizedBox(height: 19, child: VerticalDivider(width: 27)),
-          WindowButtons(window, widget.exit),
+          if (!desk.paths.macOS) ...[
+            const SizedBox(height: 19, child: VerticalDivider(width: 27)),
+            WindowButtons(window, widget.exit),
+          ],
           const SizedBox(width: 8),
         ],
       ),
@@ -511,6 +513,14 @@ class PlayerViewState extends State<PlayerView> {
     );
   }
 
+  String _stats(Map<String, dynamic> data) {
+    final connection = desk.paths.macOS ? '连接中' : '握手成功';
+    return [
+      '发现 ${data['discovered']}   ·   $connection ${data['handshakes']}   ·   当前连接 ${data['peers']}',
+      '已收 ${readableBytes(data['received'])}   ·   ${readableBytes(data['rate'])}/s   ·   已校验 ${data['verifiedPieces']} 片',
+    ].join('\n');
+  }
+
   Widget _status() {
     final failed = session.error.isNotEmpty;
     return Center(
@@ -612,6 +622,7 @@ class PlayerViewState extends State<PlayerView> {
           child: Stack(
             fit: StackFit.expand,
             children: [
+              if (filmVisible && desk.paths.macOS) Texture(textureId: window.video),
               if (filmVisible)
                 Listener(
                   onPointerSignal: (event) {
@@ -644,11 +655,6 @@ class PlayerViewState extends State<PlayerView> {
 }
 
 String rateText(double rate) => '${rate.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}×';
-
-String _stats(Map<String, dynamic> data) => [
-  '发现 ${data['discovered']}   ·   握手成功 ${data['handshakes']}   ·   当前连接 ${data['peers']}',
-  '已收 ${readableBytes(data['received'])}   ·   ${readableBytes(data['rate'])}/s   ·   已校验 ${data['verifiedPieces']} 片',
-].join('\n');
 
 class PlayerTimeline extends StatefulWidget {
   const PlayerTimeline({

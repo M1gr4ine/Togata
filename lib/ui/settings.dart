@@ -192,7 +192,9 @@ class Settings extends StatefulWidget {
 class _SettingsState extends State<Settings> {
   FilmDesk get desk => widget.desk;
   Profile get prefs => desk.profile;
-  late final update = WindowsUpdate(desk.paths);
+  late final update = desk.paths.macOS
+      ? AppleUpdate('Togata-macOS.zip', currentVersion: desktopVersion)
+      : WindowsUpdate(desk.paths);
   int tab = 0;
   bool busy = false, ok = false;
   double? download;
@@ -274,18 +276,21 @@ class _SettingsState extends State<Settings> {
   }
 
   Future<void> _update() async {
-    if (update.preparedDirectory != null) {
+    final updater = update;
+    if (updater is WindowsUpdate && updater.preparedDirectory != null) {
       await prefs.settle();
-      await update.launch();
+      await updater.launch();
       await widget.quit();
       return;
     }
     if (version == null) {
       version = await update.check();
       result = version == null ? '没有更高的稳定版本。' : '找到 $version · ${readableBytes(update.downloadSize)}';
-    } else {
+    } else if (updater is AppleUpdate) {
+      Desktop.openWebsite(updater.releasePage.toString());
+    } else if (updater is WindowsUpdate) {
       try {
-        final folder = await update.download((received, total) {
+        final folder = await updater.download((received, total) {
           if (mounted) setState(() => download = received / total);
         });
         result = '已校验并解压到 $folder。新版继续使用当前资料目录：${desk.paths.profile}';
@@ -373,7 +378,7 @@ class _SettingsState extends State<Settings> {
       '电影刊物 · 浅色',
       prefs.light,
       (light) => setState(() => widget.onAppearance(light)),
-      detail: 'Ctrl+1 深色，Ctrl+2 浅色。',
+      detail: '${desktopModifier}1 深色，${desktopModifier}2 浅色。',
     ),
     ActionRow(
       '首选画质',
@@ -407,7 +412,7 @@ class _SettingsState extends State<Settings> {
       detail: '配置或管理服务商、模型和密钥。',
       onTap: () => _act(() => showApiSettings(context, Vault(desk.paths, widget.desktop.protect))),
     ),
-    ActionRow('随机放映', detail: '从想看里抽一部 · Ctrl+R', onTap: () => Navigator.pop(context, 'random')),
+    ActionRow('随机放映', detail: '从想看里抽一部 · ${desktopModifier}R', onTap: () => Navigator.pop(context, 'random')),
   ];
 
   List<Widget> _sources() => [
@@ -478,40 +483,48 @@ class _SettingsState extends State<Settings> {
         PaintingBinding.instance.imageCache.clear();
       }, success: '封面缓存已清理。'),
     ),
-    ActionRow('从 Togata 2.0 导入', detail: '分别选择片库与历史、放映设置或加密 API 配置。', onTap: () => _act(_importTogata2)),
-    if (Profile.previousNext(desk.paths, Platform.environment['LOCALAPPDATA']) case final previous?)
-      ActionRow(
-        '从 Next 测试版导入',
-        detail: '把之前存在本机的测试版资料按项导入，不改旧目录。',
-        onTap: () => _act(() => _importPrevious(previous, 'Next 测试版')),
-      ),
+    if (!desk.paths.macOS) ...[
+      ActionRow('从 Togata 2.0 导入', detail: '分别选择片库与历史、放映设置或加密 API 配置。', onTap: () => _act(_importTogata2)),
+      if (Profile.previousNext(desk.paths, Platform.environment['LOCALAPPDATA']) case final previous?)
+        ActionRow(
+          '从 Next 测试版导入',
+          detail: '把之前存在本机的测试版资料按项导入，不改旧目录。',
+          onTap: () => _act(() => _importPrevious(previous, 'Next 测试版')),
+        ),
+    ],
     const Section('本机数据目录'),
     SelectableText(desk.paths.profile),
     if (desk.paths.linkedProfile) const Hint('当前版本引用上面的资料目录。清理旧程序前，请确认没有删掉它正在使用的资料。'),
     const Hint('手动添加的链接可能含访问参数，请勿公开个人资料文件。'),
   ];
 
+  String get _updateLabel {
+    if (busy) return '取消';
+    if (version == null) return '检查更新';
+    final updater = update;
+    if (updater is AppleUpdate) return '查看 $version 发布页';
+    if (updater is WindowsUpdate && updater.preparedDirectory != null) return '重启并更新';
+    return '更新到 $version';
+  }
+
   List<Widget> _about() => [
     Section('Togata ${update.currentVersion}'),
-    const Hint('Windows x64    /    Flutter、Rust、libmpv 与 D3D11'),
+    Hint(
+      desk.paths.macOS
+          ? 'macOS    /    Flutter、Rust、libmpv 与 VideoToolbox'
+          : 'Windows x64    /    Flutter、Rust、libmpv 与 D3D11',
+    ),
     if (download != null) LinearProgressIndicator(value: download),
     if (update.notes.isNotEmpty) Hint(update.notes),
-    FilledButton(
-      onPressed: busy ? update.cancel : () => _act(_update),
-      child: Text(
-        busy
-            ? '取消'
-            : update.preparedDirectory != null
-            ? '重启并更新'
-            : version == null
-            ? '检查更新'
-            : '更新到 $version',
-      ),
+    FilledButton(onPressed: busy ? update.cancel : () => _act(_update), child: Text(_updateLabel)),
+    Hint(
+      desk.paths.macOS
+          ? '只检查 macOS 正式版。到发布页手动下载，退出 Togata 后替换应用。'
+          : '只检查正式发布的 Windows x64 便携版。新版解压到当前目录旁，继续引用原资料目录，不搬动或删除资料。',
     ),
-    const Hint('只检查正式发布的 Windows x64 便携版。新版解压到当前目录旁，继续引用原资料目录，不搬动或删除资料。'),
     const Section('电影按键'),
-    const Hint(
-      'Ctrl+K 或 / 搜索 · Ctrl+B BT 片库 · Ctrl+O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',
+    Hint(
+      '${desktopModifier}K 或 / 搜索 · ${desktopModifier}B BT 片库 · ${desktopModifier}O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',
     ),
     const Section('内容与许可'),
     for (final name in ['CREDITS.md', 'CATALOG-CREDITS.md', 'fonts/OFL.txt'])
@@ -526,7 +539,11 @@ class _SettingsState extends State<Settings> {
           if (mounted) await sideSheet<void>(context, (ctx) => Panel.list('内容与许可', [SelectableText(text)]));
         }),
       ),
-    const Hint('播放器和其他依赖的许可位于程序目录内的 licenses 和 media 文件夹。'),
+    Hint(
+      desk.paths.macOS
+          ? '应用随附许可位于 Togata.app/Contents/Resources/licenses。libmpv 由本机安装提供。'
+          : '播放器和其他依赖的许可位于程序目录内的 licenses 和 media 文件夹。',
+    ),
   ];
 
   @override

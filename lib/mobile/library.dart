@@ -34,7 +34,9 @@ class MobileLibrary extends ChangeNotifier {
     final net = CatalogWeb(
       profile.networkRules,
       paths.cache,
-      vpnRoutes: (address) async => await channel.invokeMethod<bool>('vpnRoutes', address.rawAddress) == true,
+      vpnRoutes: Platform.isIOS
+          ? null
+          : (address) async => await channel.invokeMethod<bool>('vpnRoutes', address.rawAddress) == true,
     );
     try {
       final catalog = await Catalog.open(
@@ -251,12 +253,12 @@ class MobileLibrary extends ChangeNotifier {
     return url;
   }
 
-  Future<bool> openVideo(Film film, MovieSource source) async {
+  Future<bool> openVideo(Film film, MovieSource source, {String? player}) async {
     final url = playableUrl(film, source);
     if (url == null) return false;
     final accepted =
-        await channel.invokeMethod<bool>('openVideo', {'url': url, 'title': film.title}) ?? false;
-    if (accepted) {
+        await channel.invokeMethod<bool>('openVideo', {'url': url, 'title': film.title, 'player': ?player}) ?? false;
+    if (accepted && player != 'share') {
       _opened.removeWhere((old) => sameFilm(old, film));
       _opened.insert(0, film);
       if (_opened.length > 100) _opened.length = 100;

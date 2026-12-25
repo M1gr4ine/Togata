@@ -120,7 +120,7 @@ try {
     $apk = Get-Item -LiteralPath $signed
     Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'verify',$apk.FullName)
     $manifest = & "$android/aapt2.exe" dump badging $apk.FullName
-    if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='25' versionName='3\.0\.0' ") -or
+    if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='26' versionName='3\.1\.0' ") -or
         !($manifest -match "^launchable-activity: name='app.togata.next.MainActivity'")) {
         throw 'Unexpected Android package or launcher.'
     }

@@ -75,7 +75,7 @@ final class _Node extends Struct {
 }
 
 class MpvApi {
-  MpvApi(String file) : _dll = DynamicLibrary.open(file) {
+  MpvApi(String? file) : _dll = file == null ? DynamicLibrary.process() : DynamicLibrary.open(file) {
     if (_version() >> 16 != 2) throw StateError('需要 libmpv 2.x 接口。');
     _handle = _create();
     if (_handle == nullptr) throw StateError('无法创建 libmpv 播放器。');
@@ -127,6 +127,16 @@ class MpvApi {
   final _names = <String, Pointer<Utf8>>{};
   final _scratch = calloc<Double>();
   NativeCallable<_Notify>? _notification;
+  void Function()? _detachTexture;
+
+  void attachTexture() {
+    final host = DynamicLibrary.executable();
+    final attach = host.lookupFunction<Int32 Function(Handle), int Function(Handle)>('attachVideo');
+    final detach = host.lookupFunction<Void Function(), void Function()>('detachVideo');
+    _check(attach(_handle), '初始化视频纹理');
+    _detachTexture = detach;
+  }
+
   Pointer<Utf8> _name(String key) => _names.putIfAbsent(key, () => key.toNativeUtf8());
   String error(int code) => _error(code).toDartString();
   void _check(int code, String operation) {
@@ -234,6 +244,7 @@ class MpvApi {
 
   void dispose() {
     _wakeup(_handle, nullptr, nullptr);
+    _detachTexture?.call();
     _terminate(_handle);
     _notification?.close();
     for (final name in _names.values) {

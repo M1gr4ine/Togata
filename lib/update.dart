@@ -26,6 +26,8 @@ final class UpdateCancelled implements Exception {
   String toString() => '更新操作已取消。';
 }
 
+const desktopVersion = '3.1.0';
+
 sealed class _PackageUpdate {
   _PackageUpdate(this._assetName, this._maxSize, this.currentVersion, this._requestOverride);
 
@@ -197,6 +199,15 @@ sealed class _PackageUpdate {
   }
 }
 
+/// Apple builds use the same release metadata and checksum manifest. Installation
+/// is handled outside the application, never by the Android or Windows installer.
+final class AppleUpdate extends _PackageUpdate {
+  AppleUpdate(String asset, {required String currentVersion, UpdateRequest? request})
+    : super(asset, _maxTotal, currentVersion, request);
+
+  Uri get releasePage => Uri.https('github.com', '/$_repository/releases/tag/v${_checked.version}');
+}
+
 final class AndroidUpdate extends _PackageUpdate {
   AndroidUpdate(this.apk, {required String currentVersion, UpdateRequest? request})
     : super('Togata-Android.apk', _maxFile, currentVersion, request);
@@ -236,7 +247,7 @@ final class AndroidUpdate extends _PackageUpdate {
 final class WindowsUpdate extends _PackageUpdate {
   WindowsUpdate(
     this.paths, {
-    String currentVersion = '3.0.0',
+    String currentVersion = desktopVersion,
     UpdateRequest? request,
     UpdateLaunch? start,
     String Function(String executable)? readVersion,

@@ -140,7 +140,7 @@ void main() {
       request: _fixture(bytes, version: '3.0.0'),
     );
     expect(await stableOverDev.check(), '3.0.0');
-    final sameStable = WindowsUpdate(paths, request: _fixture(bytes, version: '3.0.0'));
+    final sameStable = WindowsUpdate(paths, request: _fixture(bytes, version: desktopVersion));
     expect(await sameStable.check(), isNull);
   });
 

@@ -18,6 +18,7 @@ class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
   }
   final MobileLibrary real;
   String? openedTitle;
+  String? openedPlayer;
 
   @override
   Profile get profile => real.profile;
@@ -42,8 +43,9 @@ class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
   }
 
   @override
-  Future<bool> openVideo(Film film, MovieSource source) async {
+  Future<bool> openVideo(Film film, MovieSource source, {String? player}) async {
     openedTitle = film.title;
+    openedPlayer = player;
     return true;
   }
 
@@ -263,6 +265,24 @@ void main() {
     expect(find.byType(Image), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('iOS 详情提供外部播放器快捷打开和系统分享', (tester) async {
+    final movie = film('external').copyWith(sources: [
+      MovieSource(url: 'https://example.org/sample.mp4', label: '高清', provider: 'Studio'),
+    ]);
+    final detail = _DetailLibrary(library);
+    addTearDown(detail.dispose);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(detail, movie)));
+    for (final option in {'Infuse': 'Infuse', 'VLC': 'VLC', '系统分享': 'share'}.entries) {
+      await tester.ensureVisible(find.text('外部播放'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('外部播放'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(option.key));
+      await tester.pumpAndSettle();
+      expect(detail.openedPlayer, option.value);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final size in [const Size(320, 640), const Size(390, 844), const Size(844, 390)]) {
     testWidgets('详情在 $size 大字体可滚动，收藏和播放保留', (tester) async {

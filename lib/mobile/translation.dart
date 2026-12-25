@@ -13,20 +13,21 @@ import '../player/translation.dart';
 import '../profile.dart' show atomicWrite;
 import 'library.dart';
 
-/// Android's encrypted, app-private API profiles. No key is written as plaintext.
+/// Encrypted, app-private API profiles. No key is written as plaintext.
 class MobileTranslationStore {
   static const maxProfiles = 20;
 
   MobileTranslationStore(this.paths, {MethodChannel? channel})
     : channel = channel ?? const MethodChannel('app.togata.next/secrets');
   final Paths paths;
+  String get _file => Platform.isIOS ? p.join(paths.profile, 'device', 'translation-api.dat') : paths.secrets;
   final MethodChannel channel;
   List<ApiProfile> profiles = [];
   String currentId = '';
   ApiProfile? get current => profiles.where((item) => item.id == currentId).firstOrNull;
 
   Future<void> load() async {
-    final file = File(paths.secrets);
+    final file = File(_file);
     if (!await file.exists()) {
       profiles = [];
       currentId = '';
@@ -79,7 +80,7 @@ class MobileTranslationStore {
     try {
       final encrypted = await channel.invokeMethod<Uint8List>('encrypt', plain);
       if (encrypted == null || encrypted.isEmpty) throw const FormatException('无法加密翻译配置。');
-      await atomicWrite(paths.secrets, encrypted);
+      await atomicWrite(_file, encrypted);
       profiles = List.of(entries);
       currentId = selected;
     } finally {

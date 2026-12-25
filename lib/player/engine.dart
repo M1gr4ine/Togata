@@ -8,6 +8,9 @@ import 'mpv_api.dart';
 
 typedef Json = Map<String, dynamic>;
 
+bool isDesktopFile(String source, {required bool macOS}) =>
+    (macOS ? RegExp(r'^/(?!/)[^\x00-\x1f]+$') : RegExp(r'^[a-zA-Z]:[\\/][^:\x00-\x1f]+$')).hasMatch(source);
+
 class MediaTrack {
   MediaTrack(Json track)
     : id = track['id'],
@@ -93,7 +96,7 @@ class Engine {
   int _generation = 0, _revision = 0, _wanted = 0, _lastSeekMs = -1000;
   ({int id, double target, int sent})? _pending;
   bool _remoteFile = false, _torrent = false;
-  Worker? _transport;
+  MediaTransport? _transport;
   String? _stream;
   int _serial = 0;
   bool _closing = false;
@@ -101,7 +104,7 @@ class Engine {
 
   Engine._();
 
-  static Future<Engine> create(String dll, int window, {bool headlessGpu = false}) async {
+  static Future<Engine> create(String? dll, int window, {bool headlessGpu = false}) async {
     final engine = Engine._();
     engine._mail.listen(engine._message);
     await Isolate.spawn(
@@ -188,7 +191,7 @@ class Engine {
     bool hls = false,
     int torrentBytes = 0,
     int budgetMiB = 256,
-    Worker? transport,
+    MediaTransport? transport,
     String? stream,
   }) async {
     _cancelSeek();
@@ -266,7 +269,7 @@ class Engine {
     await _stopped.future;
   }
 
-  static void _serve((SendPort, String, int, bool) config) {
+  static void _serve((SendPort, String?, int, bool) config) {
     final (out, dll, window, headlessGpu) = config;
     final host = _EngineHost(out, MpvApi(dll));
     final incoming = ReceivePort();
@@ -376,7 +379,14 @@ class _EngineHost {
       if (window == 0) ...{
         'vo': 'null',
         'ao': 'null',
-        'hwdec': headlessGpu ? 'd3d11va-copy' : 'no',
+        'hwdec': !headlessGpu
+            ? 'no'
+            : Platform.isMacOS
+            ? 'videotoolbox-copy'
+            : 'd3d11va-copy',
+      } else if (Platform.isMacOS) ...{
+        'vo': 'libmpv',
+        'hwdec': 'videotoolbox-copy',
       } else ...{
         'wid': '$window',
         'vo': 'gpu-next',
@@ -389,6 +399,7 @@ class _EngineHost {
         'dither-depth': 'auto',
       },
     }, _drain);
+    if (Platform.isMacOS && window != 0) api.attachTexture();
   }
 
   void close() {
@@ -435,7 +446,7 @@ class _EngineHost {
 
   void _load(Json options) {
     final String url = options['source'];
-    final isFile = RegExp(r'^[a-zA-Z]:[\\/][^:\x00-\x1f]+$').hasMatch(url);
+    final isFile = isDesktopFile(url, macOS: Platform.isMacOS);
     if (!isFile) {
       final uri = Uri.parse(url);
       if (!{'http', 'https'}.contains(uri.scheme) ||

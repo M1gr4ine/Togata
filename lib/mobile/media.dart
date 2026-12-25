@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../catalog/catalog.dart';
 import '../profile.dart';
+import 'ios_relay.dart';
 
 const mobileMedia = MethodChannel('app.togata/media');
 
@@ -20,13 +21,17 @@ extension MobileBtDetails on BtOption {
 Future<MovieSource> probeMobileSource(MovieSource source, int target) async {
   if (publicWeb(source.url)?.scheme != 'https') throw const FormatException('需要公网 HTTPS 视频。');
   final Map<String, dynamic>? map;
+  IosMediaRelay? relay;
   try {
+    if (Platform.isIOS) relay = await IosMediaRelay.open(source.url, hls: source.hls);
     map = await mobileMedia
-        .invokeMapMethod<String, dynamic>('probe', {'url': source.url, 'hls': source.hls})
+        .invokeMapMethod<String, dynamic>('probe', {'url': relay?.uri.toString() ?? source.url, 'hls': source.hls})
         .timeout(const Duration(seconds: 48));
   } on PlatformException catch (error) {
     if (error.code == 'probe') throw FormatException(error.message!);
     throw const FormatException('线路暂时无法核验。');
+  } finally {
+    relay?.close();
   }
   final width = map?['width'] as int? ?? 0;
   final height = map?['height'] as int? ?? 0;

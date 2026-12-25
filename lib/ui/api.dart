@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../player/translation.dart';
@@ -55,7 +57,11 @@ class _ApiListState extends State<_ApiList> {
   Widget build(BuildContext context) => Panel.list(
     '字幕翻译 API',
     [
-      const Hint('密钥由当前 Windows 账户加密保存在本机。未启用 API 时显示原字幕。'),
+      Hint(
+        Platform.isMacOS
+            ? '翻译配置在本机加密保存，加密密钥由 macOS 钥匙串保管。未启用 API 时显示原字幕。'
+            : '密钥由当前 Windows 账户加密保存在本机。未启用 API 时显示原字幕。',
+      ),
       if (vault.profiles.isNotEmpty)
         TextField(
           onChanged: (input) => setState(() => term = input.toLowerCase().trim()),

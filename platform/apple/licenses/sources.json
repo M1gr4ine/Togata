@@ -1,0 +1,55 @@
+[
+  {
+    "license": "Apache-2.0",
+    "releases": {
+      "librqbit 8.1.1": "00b97485160ff5b5aa2b379ea0815d568ec665f0",
+      "librqbit-bencode 3.1.0": "559fca8552f64099b39c9284c52fd4d3d9a9169f",
+      "librqbit-buffers 4.2.0": "8552916399e290613b27eb4c7914638516a89de1",
+      "librqbit-clone-to-owned 3.0.1": "559fca8552f64099b39c9284c52fd4d3d9a9169f",
+      "librqbit-core 5.0.0": "559fca8552f64099b39c9284c52fd4d3d9a9169f",
+      "librqbit-dht 5.3.1": "00b97485160ff5b5aa2b379ea0815d568ec665f0",
+      "librqbit-peer-protocol 4.3.0": "559fca8552f64099b39c9284c52fd4d3d9a9169f",
+      "librqbit-sha1-wrapper 4.1.0": "8552916399e290613b27eb4c7914638516a89de1",
+      "librqbit-tracker-comms 3.0.0": "559fca8552f64099b39c9284c52fd4d3d9a9169f",
+      "librqbit-upnp 1.0.0": "8552916399e290613b27eb4c7914638516a89de1"
+    },
+    "files": [
+      {
+        "name": "rqbit-LICENSE",
+        "url": "https://github.com/ikatson/rqbit/blob/{revision}/LICENSE",
+        "sha256": "6e6c6641a80b24c933a77886da6091f617131f925a24e593fcc1ccc47fb0a8a5"
+      },
+      {
+        "name": "Apache-2.0.txt",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    ]
+  },
+  {
+    "license": "MIT",
+    "releases": {
+      "governor 0.10.4": "9f3a79dd47dd32acd589c562b8d4fefe99b93372"
+    },
+    "files": [
+      {
+        "name": "governor-LICENSE",
+        "url": "https://github.com/boinkor-net/governor/blob/{revision}/LICENSE",
+        "sha256": "2248fdedb215c73b6431d4c0419c6476c0aa19621fa94041aa7c5a3ce952e5cc"
+      }
+    ]
+  },
+  {
+    "license": "Zlib",
+    "releases": {
+      "assert_cfg 0.1.0": "4799cdc4e5e1a94ef6bdb24d8c5e7a71c72e2601"
+    },
+    "files": [
+      {
+        "name": "assert_cfg-LICENSE-ZLIB.md",
+        "url": "https://github.com/rodrimati1992/assert_cfg/blob/{revision}/LICENSE-ZLIB.md",
+        "sha256": "a2f6f941d80949cd8df8418463b221d9c0ea6f86d8b921c48b8e8872ce44de12"
+      }
+    ]
+  }
+]

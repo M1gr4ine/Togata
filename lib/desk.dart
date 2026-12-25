@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'apple/bt.dart';
 import 'catalog/catalog.dart';
 import 'environment.dart';
 import 'grade_index.dart';
@@ -13,13 +14,17 @@ import 'worker.dart';
 class FilmDesk {
   FilmDesk(this.paths, this.profile)
     : net = CatalogWeb(profile.networkRules, paths.cache),
-      streams = Worker(paths.exe('togata-stream.exe'), ['--catalog', paths.content]),
-      media = Worker(paths.exe('media/Togata.Media.exe'));
+      streams = Worker(paths.exe(paths.macOS ? 'togata-stream' : 'togata-stream.exe'), [
+        '--catalog',
+        paths.content,
+      ]),
+      media = paths.macOS ? AppleBt() : Worker(paths.exe('media/Togata.Media.exe'));
 
   final Paths paths;
   final Profile profile;
   final CatalogWeb net;
-  final Worker streams, media;
+  final Worker streams;
+  final MediaTransport media;
   late final Catalog catalog;
   BtCatalog? bt;
   BtVerifiedIndex? _checked;
@@ -47,7 +52,8 @@ class FilmDesk {
     return _withArchive;
   }
 
-  String get dll => paths.exe('libmpv-2.dll');
+  // The macOS runner links libmpv for its Flutter texture renderer.
+  String? get dll => paths.macOS ? null : paths.exe('libmpv-2.dll');
 
   Future<void> load() => _loading ??= _load().whenComplete(() => _loading = null);
 

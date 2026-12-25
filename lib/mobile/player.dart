@@ -6,8 +6,11 @@ import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../apple/bt.dart';
 import '../catalog/catalog.dart';
 import '../ui/theme.dart';
+import '../worker.dart';
+import 'ios_relay.dart';
 import 'library.dart';
 import 'media.dart';
 import 'translation.dart';
@@ -67,6 +70,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   late int index = widget.index;
   MovieSource get route => widget.routes[index];
   int? texture;
+  IosMediaRelay? relay;
+  AppleBt? transfer;
+  String? stream;
   Timer? ticker, hide, clearHint;
   int epoch = 0, position = 0, duration = 0, buffered = 0, savedAt = 0;
   bool controls = true, playing = false, buffering = true, ended = false, started = false;
@@ -100,6 +106,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   void _applyBars(bool immersive) {
+    if (Platform.isIOS) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(immersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge));
+      return;
+    }
     unawaited(widget.library.channel.invokeMethod<void>('playerFullscreen', immersive));
   }
 
@@ -117,6 +127,19 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       _stopHold();
       if (texture != null) unawaited(_call('pause'));
       _save();
+    }
+    if (state == AppLifecycleState.paused && Platform.isIOS && route.provider == 'BT') {
+      ++epoch;
+      ticker?.cancel();
+      final id = texture;
+      if (id != null) unawaited(_close(id));
+      _closeSource();
+      setState(() {
+        texture = null;
+        playing = buffering = false;
+        controls = true;
+        error = '退到后台已停止 BT，点重试继续播放。';
+      });
     }
     if (state == AppLifecycleState.resumed) {
       if (landscape) _applyBars(true);
@@ -142,6 +165,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
+  void _closeSource() {
+    relay?.close();
+    relay = null;
+    unawaited(transfer?.dispose());
+    transfer = null;
+    stream = null;
+  }
+
   @override
   void dispose() {
     ++epoch;
@@ -151,6 +182,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     WidgetsBinding.instance.removeObserver(this);
     _save();
     captions.dispose();
+    _closeSource();
     final id = texture;
     if (id != null) unawaited(_close(id));
     if (landscape) _applyBars(false);
@@ -165,7 +197,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         ..showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> _open(int next) async {
+  Future<void> _open(int next, {int? seekTo}) async {
     final revision = ++epoch;
     final url = widget.library.internalUrl(widget.film, widget.routes[next]);
     if (url == null) {
@@ -175,13 +207,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ticker?.cancel();
     hide?.cancel();
     final old = texture;
+    _closeSource();
     final version = widget.versions.isEmpty ? null : widget.versions[next];
     if (old != null) {
       _save();
       unawaited(_close(old));
     }
     setState(() {
-      if (ended) position = 0;
+      if (ended) position = seekTo ?? 0;
       if (next != index && version != null) position = duration = 0;
       index = next;
       texture = null;
@@ -210,9 +243,35 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         }
         if (!mounted || epoch != revision) return;
       }
+      var address = url;
+      if (Platform.isIOS && route.provider == 'BT') {
+        final bt = transfer = AppleBt();
+        bt.events.listen((event) {
+          if (!mounted || revision != epoch) return;
+          setState(() => stats = event['stage'] == 'metadata'
+              ? '正在获取 BT 清单'
+              : '正在等待片头 · ${event['peers']} 个节点');
+        });
+        final opened = await bt.call('btOpen', {
+          'input': url,
+          if (metadata != null) 'metadata': base64Encode(metadata),
+        });
+        if (!mounted || epoch != revision) return;
+        stream = opened['stream'];
+        address = opened['url'];
+      } else if (Platform.isIOS && publicWeb(url)?.scheme == 'https') {
+        final nextRelay = await IosMediaRelay.open(url, hls: route.hls);
+        if (!mounted || epoch != revision) {
+          nextRelay.close();
+          return;
+        }
+        relay = nextRelay;
+        address = nextRelay.uri.toString();
+      }
       final id = await bridge.invokeMethod<int>('open', {
-        'url': url,
-        if (metadata != null) 'metadata': metadata,
+        'url': address,
+        if (transfer != null) 'bt': true,
+        if (!Platform.isIOS && metadata != null) 'metadata': metadata,
         'positionMs': position,
         'speed': speed,
         if (volume != null) 'volume': volume,
@@ -229,8 +288,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       await _poll();
     } catch (e) {
       if (!mounted || revision != epoch) return;
+      _closeSource();
       setState(() {
         error = switch (e) {
+          WorkerProblem() => e.message,
           PlatformException() => e.message ?? '播放失败',
           FormatException() when version != null => 'BT 清单格式异常，请换个版本。',
           _ => '无法启动内置播放器。',
@@ -247,6 +308,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     try {
       final state = await bridge.invokeMapMethod<String, dynamic>('state', {'textureId': id});
       if (!mounted || revision != epoch || state == null) return;
+      if (transfer case final bt?) {
+        if (state['interruptTicket'] case final int ticket) {
+          await bt.call('btSeek', {'stream': stream, 'ticket': ticket});
+          if (!mounted || revision != epoch) return;
+        }
+        final info = await bt.call('btStats', {'stream': stream});
+        if (!mounted || revision != epoch) return;
+        if (info['failure'] case final String message) throw PlatformException(code: 'bt', message: message);
+        state['btStats'] = '${info['peers']} 个节点 · ${((info['rate'] ?? 0) / 1048576).toStringAsFixed(2)} MiB/s';
+      }
       final wasPlaying = playing, wasEnded = ended;
       setState(() {
         error = state['error'] ?? '';
@@ -266,28 +337,55 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         if (error.isNotEmpty || ended || wasPlaying && !playing && !buffering) controls = true;
       });
       captions.update(position);
-      if (error.isNotEmpty) ticker?.cancel();
+      if (error.isNotEmpty && Platform.isIOS) {
+        _failPlayback(error);
+        return;
+      }
+      if (ended && transfer != null) {
+        ticker?.cancel();
+        _closeSource();
+      }
       if (playing && !wasPlaying && controls) _show();
       if (ended && !wasEnded || !playing && wasPlaying || (position - savedAt).abs() > 10000) _save();
+    } on WorkerProblem catch (e) {
+      if (mounted && epoch == revision) _failPlayback(e.message);
     } on PlatformException catch (e) {
       if (mounted && epoch == revision) {
-        ticker?.cancel();
-        setState(() {
-          error = e.message ?? '播放中断，请重试。';
-          controls = true;
-        });
+        _failPlayback(e.message ?? '播放中断，请重试。');
       }
     } finally {
       if (epoch == revision) busy = false;
     }
   }
 
+  void _failPlayback(String message) {
+    ticker?.cancel();
+    if (Platform.isIOS && texture != null) {
+      _save();
+      unawaited(_close(texture!));
+      texture = null;
+    }
+    _closeSource();
+    setState(() {
+      playing = buffering = false;
+      error = message;
+      controls = true;
+    });
+  }
+
   Future<void> _call(String name, [Map<String, Object> args = const {}]) async {
     final id = texture;
     if (id == null) return;
     try {
+      if (name == 'seek' && transfer != null) {
+        final arm = await transfer!.call('btSeekArm', {'stream': stream});
+        if (!mounted || id != texture) return;
+        if (arm['ticket'] case final int ticket) args = {...args, 'ticket': ticket};
+      }
       await bridge.invokeMethod<void>(name, {'textureId': id, ...args});
       if (mounted && id == texture) await _poll();
+    } on WorkerProblem catch (e) {
+      if (mounted && id == texture) _failPlayback(e.message);
     } on PlatformException catch (e) {
       if (mounted && id == texture) _message(e.message ?? '播放器操作失败。');
     }
@@ -304,6 +402,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   void _seek(int value) {
     if (duration < 1) return;
+    if (ended && Platform.isIOS && route.provider == 'BT') {
+      unawaited(_open(index, seekTo: value.clamp(0, duration)));
+      return;
+    }
     setState(() {
       position = value.clamp(0, duration);
       preview = null;
@@ -315,6 +417,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   void _toggle() {
     _show();
+    if (ended && Platform.isIOS && route.provider == 'BT') {
+      unawaited(_open(index));
+      return;
+    }
     unawaited(_call(playing ? 'pause' : 'play'));
   }
 
