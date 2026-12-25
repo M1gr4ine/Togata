@@ -11,7 +11,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "content" / "discover.json"
 OUT = ROOT / "artifacts" / "discover"
 REQUIRED = {"id", "title", "originalTitle", "year", "region", "genres", "poster", "director"}

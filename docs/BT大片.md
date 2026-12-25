@@ -17,7 +17,7 @@
 
 BT 标签使用 [Wikidata](https://www.wikidata.org/) 的制片地（P495）和类型（P136），按 IMDb 编号关联，结构化数据采用 CC0。标签可能缺失、过时或与其他片单不同。无法识别的类型和地区保持空缺，年份来自原片单。
 
-在项目根目录运行 `python -B tools/feature-labels.py`，可从已有 `artifacts/film-tags/wikidata.json` 离线重建 `content/stations/bt-tags.json`。先运行 `python -B tools/feature-tags.py --fetch` 可从 Wikidata 补采影片资料。需要查询未见过的实体标签时，运行 `python -B tools/feature-labels.py --fetch-labels`，结果缓存在 `artifacts/film-tags/labels.json`。只有工具中明确识别的名称会写入筛选标签，未识别的编号会列在终端供核对。
+在项目根目录运行 `python -B tool/catalog/feature-labels.py`，可从已有 `artifacts/film-tags/wikidata.json` 离线重建 `content/stations/bt-tags.json`。先运行 `python -B tool/catalog/feature-tags.py --fetch` 可从 Wikidata 补采影片资料。需要查询未见过的实体标签时，运行 `python -B tool/catalog/feature-labels.py --fetch-labels`，结果缓存在 `artifacts/film-tags/labels.json`。只有工具中明确识别的名称会写入筛选标签，未识别的编号会列在终端供核对。
 
 ## 浏览和换源
 
@@ -98,8 +98,8 @@ Windows 打开电影后点「搜索更多版本」，可以实时查询俄语站
 
 ## 如何复核
 
-- `tools/feature-source.py` 使用 Requests 限速读取公共电影元数据。`tools/feature-index.py` 默认校验随包索引，用 `--from-json` 和可选 `--names` 重新生成。`tools/feature-names.py` 通过 Wikidata 查询中文名，遇到限流停止。`tools/feature-russia.py` 读取清洗后的俄语站发布记录，与长片资料交叉匹配。
-- `tools/merge-grades.py` 可读入 SourceAudit 的 `--recent-hd` 三段探测结果，默认只打印统计。Togata.Online 的 `--upgrade-play 银河护卫队3 魔都资源` 可以复查一部 4K 直连的解码和远距离跳播。
+- `tool/catalog/feature-source.py` 使用 Requests 限速读取公共电影元数据。`tool/catalog/feature-index.py` 默认校验随包索引，用 `--from-json` 和可选 `--names` 重新生成。`tool/catalog/feature-names.py` 通过 Wikidata 查询中文名，遇到限流停止。`tool/catalog/feature-russia.py` 读取清洗后的俄语站发布记录，与长片资料交叉匹配。
+- `tool/catalog/merge-grades.py` 可读入 SourceAudit 的 `--recent-hd` 三段探测结果，默认只打印统计。Togata.Online 的 `--upgrade-play 银河护卫队3 魔都资源` 可以复查一部 4K 直连的解码和远距离跳播。
 - 运行 Windows 离线测试可检查站点匹配、候选去重、磁力字段过滤、HTTP 区间读取与临时目录清理。给 Togata.Specs 传入 `--bt-verification` 单独测试优先级、版本匹配、过期及画质标签。
 - 给 Togata.Torrent.Specs 传入 `--feature` 复核合成 4K 长片的解码、入库及原 1080p 档位保留。测试专用文件为 `artifacts/bt-dev/feature-test.mp4`。可使用 `ffmpeg -f lavfi -i color=c=navy:s=3840x1608:r=1:d=3605 -f lavfi -i anullsrc=r=16000:cl=mono:d=3605 -c:v libx264 -preset ultrafast -crf 32 -g 45 -c:a aac -b:a 32k -movflags +faststart artifacts/bt-dev/feature-test.mp4` 生成。测试数据不写入正式片库。
 - 在项目根目录给 Togata.Specs 传入 `--bt-directory` 抽查公开目录，或用 `--bt-scan` 逐条复核独立站点列表（不含批量国际站索引）。两者都只请求索引页面，不启动 BT 传输。

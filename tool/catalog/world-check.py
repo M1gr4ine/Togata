@@ -11,7 +11,7 @@ import time
 import unicodedata
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CONTENT = ROOT / "content"
 ARCHIVE = "https://archive.org/"
 MARK = "https://creativecommons.org/publicdomain/mark/1.0/"

@@ -4,7 +4,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1] / "content"
+ROOT = Path(__file__).resolve().parents[2] / "content"
 FILE = ROOT / "stations" / "quality.json"
 
 

@@ -1,7 +1,7 @@
 """Match the bundled movie directory to YTS JSON's 2160p catalogue.
 
 Only public metadata is requested. No torrent, magnet, or video is downloaded.
-Run: python -B -X utf8 tools/blockbuster-intl.py
+Run: python -B -X utf8 tool/catalog/blockbuster-intl.py
 """
 import json
 import os
@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 URL = "https://movies-api.accel.li/api/v2/list_movies.json"
 OUT = ROOT / "content/stations/bt-international.json"
 

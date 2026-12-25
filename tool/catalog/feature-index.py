@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import unicodedata
 
-ROOT = Path(__file__).resolve().parents[1] / "content"
+ROOT = Path(__file__).resolve().parents[2] / "content"
 STATIONS = ROOT / "stations"
 BITS = {"2160p": 8, "1440p": 4, "1080p": 2, "720p": 1}
 

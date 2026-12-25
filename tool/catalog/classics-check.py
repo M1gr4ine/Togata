@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CONTENT = ROOT / "content"
 DOWNLOAD = re.compile(r"https://archive\.org/download/([A-Za-z0-9_.-]+)/([^/?#]+)")
 PUBLIC = re.compile(r"https?://creativecommons\.org/(?:publicdomain/(?:mark|zero)/1\.0|licenses/publicdomain)/?")

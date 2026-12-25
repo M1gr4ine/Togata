@@ -60,9 +60,9 @@ try {
         Copy-Item "$runner/icudtl.dat",'build/win/windows/app.so' $data
         Copy-Item 'build/win/flutter_assets' -Destination $data -Recurse -Force
         $mpv = Join-Path $root 'native/win-x64/libmpv-2.dll'
-        if (!$Offline) { & "$root/tools/engine-prepare.ps1" }
+        if (!$Offline) { & "$root/tool/engine-prepare.ps1" }
         if ((Get-FileHash $mpv).Hash -ne 'F31F0AE14866A4E10D07804F23A95859FB29732C3498DA2244B3EE33CE686A04') {
-            throw 'Run tools/engine-prepare.ps1 to restore the pinned libmpv.'
+            throw 'Run ./tool/engine-prepare.ps1 to restore the pinned libmpv.'
         }
         Copy-Item $mpv $destination
         Copy-Item "$root/content","$root/native/win-x64/licenses" -Destination $destination -Recurse -Force

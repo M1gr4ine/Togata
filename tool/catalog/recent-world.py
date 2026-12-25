@@ -8,7 +8,7 @@ import struct
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-STATION = Path(__file__).resolve().parents[1] / "content/stations/recent-world.json"
+STATION = Path(__file__).resolve().parents[2] / "content/stations/recent-world.json"
 CUES = 0x1C53BB6B
 DROPBOX = ("https://www.dropbox.com/scl/fi/arwfs8qf1z4gw3m1e51k2/"
            "DOMINION-20mbps-25fps-4K-original.mp4")

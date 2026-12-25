@@ -16,7 +16,7 @@ Togata 使用 NASA Scientific Visualization Studio 的公开影像资料。索�
 
 首轮及补查一共得到 26 部候选，正式片单排除了其中一条 7680 × 2160 超宽银幕拷贝。另行逐部核对了《厄尔尼诺：海洋与大气》《关键的二十九天》《望远镜的星空之旅》各自的 4K、1080p 和英文 CC，合计 28 部。
 
-对最终 51 条线路分别请求了开头和中段，核对版本标识与字节范围，8 条需要超时补查。两段都能读取只能证明本次取样成功。使用 `python -B tools/nasa-check.py` 可离线核对片单结构、域名、影片编号、画质、时长和字幕。
+对最终 51 条线路分别请求了开头和中段，核对版本标识与字节范围，8 条需要超时补查。两段都能读取只能证明本次取样成功。使用 `python -B tool/catalog/nasa-check.py` 可离线核对片单结构、域名、影片编号、画质、时长和字幕。
 
 ## 批量候选的取样记录
 
@@ -36,9 +36,9 @@ NASA 提供的内容可能包含第三方音乐或其他素材。条目的制作
 在仓库根目录运行。需要 Python、\`requests\` 和能解码候选视频的 FFmpeg。默认使用 \`.tools/engine/ffmpeg/ffmpeg.exe\`，也可通过 \`FFMPEG\` 环境变量指定本机程序。输出写入 \`artifacts/docs-bulk/\`。
 
 \`\`\`powershell
-python -B tools/nasa-catalog.py --refresh-index
-python -B tools/nasa-catalog.py --probe
-python -B tools/nasa-catalog.py --probe --retry-failed
+python -B tool/catalog/nasa-catalog.py --refresh-index
+python -B tool/catalog/nasa-catalog.py --probe
+python -B tool/catalog/nasa-catalog.py --probe --retry-failed
 \`\`\`
 
 第一条命令读取官方索引分页和新版页面元数据。页数和条目数以接口返回为准。脚本检查分页总量、重复 ID 和批量详情数量。NASA 分类可能变化，多页结果并非冻结快照。

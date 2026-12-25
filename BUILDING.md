@@ -4,7 +4,7 @@ Windows 和 Android 共用根目录下的 Flutter 项目。先看[使用说明](
 
 ## 分工
 
-| 目录 | 运行时负责什么 |
+| 目录 | 用途 |
 |---|---|
 | `lib/ui`、`lib/catalog` | Flutter Windows 界面、搜索与片库、片源、版本选择、设置。片库和 BT 索引分开加载。 |
 | `lib/mobile`、`platform/android` | Android 片库、Media3 播放器、原生 BT 传输及字幕接口。 |
@@ -12,6 +12,8 @@ Windows 和 Android 共用根目录下的 Flutter 项目。先看[使用说明](
 | [stream](stream/README.md) | Rust 进程 `togata-stream.exe`：网络媒体探测、MP4 Range、HLS、字幕及预读。 |
 | [media](media/README.md) | 自包含 .NET 10 进程 `media/Togata.Media.exe` 按需启动，负责 MonoTorrent 传输和 AMSI 扫描。 |
 | `lib/profile.dart`、`lib/update.dart` | 独立资料目录、按项导入 2.0、更新校验与并排解包。 |
+| `test` | Flutter 默认测试目录。依赖 Windows 播放组件的测试单独运行，见[复测](#复测)。 |
+| `tool` | 构建、打包和播放检查脚本。片库采集与校验脚本放在 `tool/catalog`，从仓库根目录运行。 |
 | `bench` | 离线样片、可独立运行的测试工具与历史对照结果，不进入交付目录。 |
 
 构建和运行均无需本地翻译模型。Windows 和 Android 的原创程序代码采用 [GPL-3.0-only](LICENSE)，依赖和资源按各自的许可随包提供。
@@ -55,7 +57,7 @@ Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组�
 
 ## 复测
 
-以下命令从 Windows 完整构建的根目录执行。播放测试动态加载 Windows libmpv。用 `./tools/engine-prepare.ps1 -WithFfmpeg` 准备生成测试素材的 FFmpeg，或把 `TOGATA_TEST_FFMPEG` 指向已有的可执行文件。发行包不需要单独的 ffmpeg.exe。字幕测试使用模拟服务和本机回环，无需真实密钥。
+以下命令从 Windows 完整构建的根目录执行。播放测试动态加载 Windows libmpv。用 `./tool/engine-prepare.ps1 -WithFfmpeg` 准备生成测试素材的 FFmpeg，或把 `TOGATA_TEST_FFMPEG` 指向已有的可执行文件。发行包不需要单独的 ffmpeg.exe。字幕测试使用模拟服务和本机回环，无需真实密钥。
 
 ```powershell
 $env:PUB_CACHE = Join-Path $PWD '.tools/pub-cache'

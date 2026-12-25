@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode
 
-CONTENT = Path(__file__).resolve().parents[1] / "content"
+CONTENT = Path(__file__).resolve().parents[2] / "content"
 SITE = "https://commons.wikimedia.org"
 UPLOAD = "https://upload.wikimedia.org/wikipedia/commons/"
 CAPTIONS = {"en": "English · CC", "zh": "中文 · CC"}

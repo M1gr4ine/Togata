@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import unicodedata
 
-STATIONS = Path(__file__).resolve().parents[1] / "content" / "stations"
+STATIONS = Path(__file__).resolve().parents[2] / "content" / "stations"
 
 
 def key(text):

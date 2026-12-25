@@ -10,7 +10,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-CONTENT = Path(__file__).resolve().parents[1] / "content"
+CONTENT = Path(__file__).resolve().parents[2] / "content"
 FILE = CONTENT / "site-index.json"
 ART_HOST = {
     "suoniapi.com": "snzypic.vip",

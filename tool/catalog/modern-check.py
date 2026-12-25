@@ -6,7 +6,7 @@ from urllib.parse import unquote, urlsplit
 
 from PIL import Image
 
-CONTENT = Path(__file__).resolve().parents[1] / "content"
+CONTENT = Path(__file__).resolve().parents[2] / "content"
 
 
 def check(condition, item):

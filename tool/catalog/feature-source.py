@@ -10,7 +10,7 @@ import requests
 from pathlib import Path
 
 BASE = "https://movies-api.accel.li/api/v2/list_movies.json"
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 HERE = ROOT / 'artifacts' / 'film-sources'
 OUT = HERE / "yts-verified.json"
 

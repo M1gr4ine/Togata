@@ -21,7 +21,7 @@ import zlib
 from html.parser import HTMLParser
 import requests
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 D = ROOT / "artifacts/docs-bulk"
 PROBE = D / "probe"
 FFMPEG = pathlib.Path(os.environ.get("FFMPEG", str(ROOT / ".tools/engine/ffmpeg/ffmpeg.exe")))

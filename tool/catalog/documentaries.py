@@ -7,7 +7,7 @@ import json
 import re
 import struct
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "content/stations/documentaries.json"
 AUDIT = ROOT / "artifacts/docs-us"
 HOST = "images-assets.nasa.gov"

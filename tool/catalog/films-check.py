@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import requests
 from PIL import Image
 
-root = Path(__file__).resolve().parent.parent
+root = Path(__file__).resolve().parents[2]
 content = root / "content"
 ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
 results = root / "artifacts/films"
