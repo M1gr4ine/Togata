@@ -74,6 +74,9 @@ void main() {
   final install = p.normalize(
     p.absolute(Platform.environment['TOGATA_TEST_INSTALL'] ?? p.join('outputs', 'Togata')),
   );
+  final ffmpeg =
+      Platform.environment['TOGATA_TEST_FFMPEG'] ??
+      p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
   late Directory work;
   late _Sources desk;
   late List<MovieSource> sources;
@@ -90,9 +93,6 @@ void main() {
     sources = [];
     for (final size in ['1280x720', '1920x1080']) {
       final path = p.join(work.path, '样片-$size.mp4');
-      final ffmpeg =
-          Platform.environment['TOGATA_TEST_FFMPEG'] ??
-          p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
       final result = await Process.run(ffmpeg, [
         '-nostdin',
         '-loglevel',
@@ -227,9 +227,6 @@ void main() {
   test('HTTP 直链保留暂停定位，连续快进后从当前播放进度后退', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
-    final ffmpeg =
-        Platform.environment['TOGATA_TEST_FFMPEG'] ??
-        p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
     final movie = p.join(work.path, 'loop.mp4');
     final loop = await Process.run(ffmpeg, [
       '-nostdin',
@@ -455,43 +452,44 @@ void main() {
     expect(await engine.call('get', 'sid'), session.state.selected('sub')?.id);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
+  Future<Film> embeddedFilm(String codec, String line) async {
+    final caption = File(p.join(work.path, 'embedded-track.srt'));
+    await caption.writeAsString('1\n00:00:00,000 --> 00:00:08,400\n$line\n');
+    final video = p.join(work.path, 'embedded-video.mkv');
+    final result = await Process.run(ffmpeg, [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-i',
+      sources.first.url,
+      '-i',
+      caption.path,
+      '-map',
+      '0:v:0',
+      '-map',
+      '1:0',
+      '-c:v',
+      'copy',
+      '-c:s',
+      codec,
+      '-metadata:s:s:0',
+      'language=eng',
+      video,
+    ]);
+    expect(result.exitCode, 0, reason: result.stderr);
+    // The playback test can now read the subtitle only from the container.
+    await caption.delete();
+    return importMovie(video);
+  }
+
   for (final codec in ['srt', 'ass']) {
     test('真实 libmpv 无中文字幕时自动预译内封英文 $codec 文字轨', () async {
-      final caption = File(p.join(work.path, 'auto-embedded-track.srt'));
-      await caption.writeAsString('1\n00:00:00,000 --> 00:00:08,400\nAutomatic embedded subtitle.\n');
-      final video = p.join(work.path, 'auto-embedded-video.mkv');
-      final ffmpeg =
-          Platform.environment['TOGATA_TEST_FFMPEG'] ??
-          p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
-      final result = await Process.run(ffmpeg, [
-        '-nostdin',
-        '-loglevel',
-        'error',
-        '-i',
-        sources.first.url,
-        '-i',
-        caption.path,
-        '-map',
-        '0:v:0',
-        '-map',
-        '1:0',
-        '-c:v',
-        'copy',
-        '-c:s',
-        codec,
-        '-metadata:s:s:0',
-        'language=eng',
-        video,
-      ]);
-      expect(result.exitCode, 0, reason: result.stderr);
-      await caption.delete();
-
+      final film = await embeddedFilm(codec, 'Automatic embedded subtitle.');
       final (:profile, :inputs) = await translationStub(enabled: true);
       final headless = _Headless();
       await Vault(desk.paths, headless.protect).save([profile], profile.id);
       desk.profile.showChineseSubtitles = true;
       desk.profile.translateCaptions = true;
-      final film = importMovie(video);
       session = Screening(desk, headless, Ticket(film, paused: true), notices.add);
       await session.start();
       expect(session.ready, isTrue, reason: session.error);
@@ -520,36 +518,7 @@ void main() {
   }
 
   test('真实 libmpv 手动预译内封英文文字轨并恢复原文', () async {
-    final caption = File(p.join(work.path, 'embedded-track.srt'));
-    await caption.writeAsString('1\n00:00:00,000 --> 00:00:08,400\nEmbedded subtitle fixture.\n');
-    final video = p.join(work.path, 'embedded-video.mkv');
-    final ffmpeg =
-        Platform.environment['TOGATA_TEST_FFMPEG'] ??
-        p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
-    final result = await Process.run(ffmpeg, [
-      '-nostdin',
-      '-loglevel',
-      'error',
-      '-i',
-      sources.first.url,
-      '-i',
-      caption.path,
-      '-map',
-      '0:v:0',
-      '-map',
-      '1:0',
-      '-c:v',
-      'copy',
-      '-c:s',
-      'srt',
-      '-metadata:s:s:0',
-      'language=eng',
-      video,
-    ]);
-    expect(result.exitCode, 0, reason: result.stderr);
-    // The playback test can now read the subtitle only from the container.
-    await caption.delete();
-    final film = importMovie(video);
+    final film = await embeddedFilm('srt', 'Embedded subtitle fixture.');
     session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
     await session.start();
     expect(session.ready, isTrue, reason: session.error);
