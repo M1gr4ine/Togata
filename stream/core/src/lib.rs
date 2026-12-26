@@ -670,15 +670,17 @@ async fn read_range(
 ) -> Result<Response, StatusCode> {
     let Endpoint {
         transfer,
-        torrent,
-        file,
+        source,
         length,
         host,
         path,
+        audio_path,
     } = endpoint;
+    let audio = uri.path() == audio_path;
+    let expected = if audio { &audio_path } else { &path };
     if uri.scheme().is_some()
         || uri.authority().is_some()
-        || uri.path_and_query().map(|part| part.as_str()) != Some(path.as_str())
+        || uri.path_and_query().map(|part| part.as_str()) != Some(expected.as_str())
         || headers.get_all(header::HOST).iter().count() != 1
         || headers.get(header::HOST).and_then(|h| h.to_str().ok()) != Some(&host)
         || transfer.stop.is_cancelled()
@@ -715,13 +717,23 @@ async fn read_range(
     if method == Method::HEAD {
         return Ok(reply.body(Body::empty()).unwrap());
     }
-    let mut stream = torrent
-        .stream(file)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    stream
-        .seek(SeekFrom::Start(start))
-        .await
-        .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
+    if audio {
+        return cached_speech::body(transfer, source, reply, start, size).await;
+    }
+    let mut stream = match &source {
+        Source::V1(torrent, file) => {
+            let mut stream = torrent
+                .clone()
+                .stream(*file)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            stream
+                .seek(SeekFrom::Start(start))
+                .await
+                .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
+            Some(stream)
+        }
+        Source::V2(_) => None,
+    };
     let cancel = transfer.begin_body();
     let chunks = async_stream::stream! {
         let mut left = size;
