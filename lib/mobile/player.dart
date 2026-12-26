@@ -959,18 +959,25 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                 ),
                 if (ready) ...[
                   ListenableBuilder(
-                    listenable: captions,
+                    listenable: subtitleChanges,
                     builder: (_, _) => _button(
                       '字幕',
                       Icons.closed_caption_outlined,
                       _subtitles,
-                      color: captions.selectedTrack != null || embedded ? flame : paper,
+                      color: captions.selectedTrack != null || embedded || speech.active ? flame : paper,
                     ),
                   ),
                   if (!compact && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
                 ],
-                if (error.isEmpty && (ready || widget.routes.length > 1))
-                  _label(route.provider == 'BT' ? '版本' : route.quality.isEmpty ? '画质' : route.quality, _routes),
+                if (error.isEmpty && (ready || choices.routes.length > 1 || route.provider == 'BT'))
+                  _label(
+                    route.provider == 'BT'
+                        ? '版本'
+                        : route.quality.isEmpty
+                        ? '画质'
+                        : route.quality,
+                    _routes,
+                  ),
                 if (ready) _label(_speedText(speed), _rate),
                 if (!landscape && !forcedLandscape)
                   _button('全屏', Icons.fullscreen_rounded, () => _forceLandscape(true), size: 25),
@@ -1069,10 +1076,13 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             pictureInset > toolbarInset ? pictureInset : toolbarInset,
           ),
           child: ListenableBuilder(
-            listenable: captions,
+            listenable: subtitleChanges,
             builder: (context, _) {
-              final line = embedded ? embeddedText : captions.text;
-              if (line.isEmpty || error.isNotEmpty || preview != null) return const SizedBox.shrink();
+              if (embeddedTrack?.image == true || restoreTrack != null) return const SizedBox.shrink();
+              final line = speech.active ? speech.text : captions.text;
+              if (line.isEmpty || error.isNotEmpty || preview != null || seekingTo != null || !started) {
+                return const SizedBox.shrink();
+              }
               return Text(
                 line,
                 textAlign: TextAlign.center,

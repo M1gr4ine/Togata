@@ -46,8 +46,8 @@ final class SubtitlePicker: NSObject, UIDocumentPickerDelegate {
     }
 
     private nonisolated static func read(_ url: URL) -> Any {
-        let invalid = FlutterError(code: "subtitle", message: "请选取不超过 2 MB 的 UTF-8 SRT 或 VTT 字幕。", details: nil)
-        guard ["srt", "vtt"].contains(url.pathExtension.lowercased()) else { return invalid }
+        let invalid = FlutterError(code: "subtitle", message: "请选取不超过 2 MB 的 UTF-8 SRT、WebVTT、ASS 或 SSA 字幕。", details: nil)
+        guard ["srt", "vtt", "ass", "ssa"].contains(url.pathExtension.lowercased()) else { return invalid }
 
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -60,8 +60,9 @@ final class SubtitlePicker: NSObject, UIDocumentPickerDelegate {
                 let attributes = try file.resourceValues(forKeys: [.isRegularFileKey])
                 guard attributes.isRegularFile == true else { return }
                 let handle = try FileHandle(forReadingFrom: file)
+                defer { try? handle.close() }
                 guard let bytes = try handle.read(upToCount: limit + 1),
-                      bytes.count <= limit, !bytes.contains(0),
+                      !bytes.isEmpty, bytes.count <= limit, !bytes.contains(0),
                       String(data: bytes, encoding: .utf8) != nil else { return }
                 response = ["name": url.lastPathComponent, "data": FlutterStandardTypedData(bytes: bytes)] as [String: Any]
             } catch {

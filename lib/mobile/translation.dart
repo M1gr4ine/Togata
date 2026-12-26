@@ -8,10 +8,15 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../environment.dart';
+import '../player/captions.dart' show automaticText, captionRank;
+import '../player/engine.dart' show MediaTrack;
 import '../player/subtitles.dart';
 import '../player/translation.dart';
 import '../profile.dart' show atomicWrite;
 import 'library.dart';
+
+part 'subtitle_parser.dart';
+part 'subtitle_session.dart';
 
 /// Encrypted, app-private API profiles. No key is written as plaintext.
 class MobileTranslationStore {
@@ -86,375 +91,6 @@ class MobileTranslationStore {
     } finally {
       plain.fillRange(0, plain.length, 0);
     }
-  }
-}
-
-typedef MobileCue = ({int start, int end, String text});
-
-/// Parses bounded SRT or WebVTT text into millisecond cues.
-List<MobileCue> parseMobileCaptions(String input) {
-  if (input.length > 2 * 1024 * 1024 || input.contains('\x00')) throw const FormatException('字幕文件过大或不是文本。');
-  final text = input.replaceAll('\r\n', '\n').replaceAll('\r', '\n').replaceFirst('\ufeff', '');
-  final stamp = RegExp(r'(?:(\d{1,3}):)?(\d{2}):(\d{2})[,.](\d{3})');
-  int? time(String value) {
-    final m = stamp.firstMatch(value);
-    if (m == null) return null;
-    final h = int.parse(m[1] ?? '0'), min = int.parse(m[2]!), sec = int.parse(m[3]!);
-    if (min > 59 || sec > 59) return null;
-    return ((h * 60 + min) * 60 + sec) * 1000 + int.parse(m[4]!);
-  }
-
-  final rows = text.split('\n');
-  final result = <MobileCue>[];
-  for (var i = 0; i < rows.length; i++) {
-    final line = rows[i];
-    if (!line.contains('-->')) continue;
-    final pieces = line.split('-->');
-    if (pieces.length != 2) continue;
-    final start = time(pieces[0]), end = time(pieces[1]);
-    if (start == null || end == null || end <= start) continue;
-    final lines = <String>[];
-    while (i + 1 < rows.length && rows[i + 1].trim().isNotEmpty && !rows[i + 1].contains('-->')) {
-      lines.add(rows[++i].replaceAll(RegExp(r'<[^>]*>'), '').trim());
-    }
-    final value = lines.where((line) => line.isNotEmpty).join('\n').trim();
-    if (value.isNotEmpty && value.length <= 640) result.add((start: start, end: end, text: value));
-    if (result.length > 50000) throw const FormatException('字幕条数过多。');
-  }
-  if (result.isEmpty) throw const FormatException('没有找到有效的 SRT 或 VTT 字幕。');
-  result.sort((a, b) => a.start.compareTo(b.start));
-  return List.unmodifiable(result);
-}
-
-bool _chinese(Caption c) => RegExp(
-  r'(^|[^a-z])(zh|zho|chi|cmn|chinese)([^a-z]|$)|中文|简体|繁体|中字',
-  caseSensitive: false,
-).hasMatch('${c.language} ${c.label}');
-bool _automatic(Caption c) {
-  final s = '${c.language} ${c.label}';
-  if (_chinese(c) || RegExp(r'歌词|歌詞|歌曲|lyrics?|songs?|forced|commentary', caseSensitive: false).hasMatch(s))
-    return false;
-  return RegExp(
-    r'(^|[^a-z])(en|eng|english|ja|jpn|ko|kor|fr|fra|de|deu|es|spa|ru|rus)([^a-z]|$)|英文|英语|日语|日文|韩语|韩文|法语|德语|俄语',
-    caseSensitive: false,
-  ).hasMatch(s);
-}
-
-bool _englishExternal(String label, List<MobileCue> cues) {
-  if (_chinese(Caption(label: label)) ||
-      RegExp(r'歌词|歌詞|歌曲|lyrics?|songs?|forced|commentary', caseSensitive: false).hasMatch(label)) {
-    return false;
-  }
-  if (RegExp(r'(^|[^a-z])(en|eng|english)([^a-z]|$)|英文|英语', caseSensitive: false).hasMatch(label)) {
-    return true;
-  }
-  if (RegExp(
-    r'(^|[^a-z])(ja|jpn|ko|kor|fr|fra|de|deu|es|spa|ru|rus)([^a-z]|$)|日文|日语|韩文|韩语|法语|德语|俄语',
-    caseSensitive: false,
-  ).hasMatch(label)) {
-    return false;
-  }
-  final sample = cues.take(80).map((cue) => cue.text).join(' ').toLowerCase();
-  if (RegExp(r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]').hasMatch(sample)) return false;
-  final words = RegExp(r"\b[a-z]+(?:'[a-z]+)?\b").allMatches(sample).map((m) => m.group(0)!).toList();
-  if (words.length < 10) return false;
-  const common = {
-    'the',
-    'and',
-    'you',
-    'your',
-    'that',
-    'this',
-    'have',
-    'are',
-    'was',
-    'what',
-    'with',
-    'for',
-    'not',
-    'but',
-    'from',
-    'they',
-    'will',
-    'can',
-    'about',
-    'would',
-    'just',
-    'there',
-    'when',
-    'how',
-    'where',
-    'why',
-    'i',
-    'we',
-    'he',
-    'she',
-    'it',
-    'to',
-    'of',
-    'is',
-    'in',
-    'a',
-  };
-  return words.where(common.contains).length >= 3 && words.where(common.contains).toSet().length >= 2;
-}
-
-class MobileCaptions extends ChangeNotifier {
-  MobileCaptions(
-    this.library,
-    this.film, {
-    MobileTranslationStore? store,
-    CaptionService Function(ApiProfile)? service,
-  }) : _store = store ?? MobileTranslationStore(library.paths),
-       _service = service ?? CaptionService.new;
-  final MobileLibrary library;
-  final Film film;
-  final MobileTranslationStore _store;
-  final CaptionService Function(ApiProfile) _service;
-  final List<Caption> _tracks = [];
-  final Map<Caption, String> _external = {};
-  final Map<MobileCue, String> _translated = {};
-  List<MobileCue> _cues = [];
-  List<int> _prefixEnd = [];
-  Caption? selectedTrack;
-  List<Caption> get tracks => List.unmodifiable(_tracks);
-  bool translating = false;
-  String text = '', status = '';
-  int _position = 0, _epoch = 0;
-  bool _disposed = false, _busy = false, _failed = false;
-  ApiProfile? _api;
-  CaptionService? _active;
-
-  void _notify() {
-    if (!_disposed) notifyListeners();
-  }
-
-  Future<void> initialize() async {
-    final epoch = ++_epoch;
-    _tracks
-      ..clear()
-      ..addAll(film.subtitles);
-    var configurationFailed = false;
-    try {
-      await _store.load();
-    } catch (_) {
-      configurationFailed = true;
-    }
-    if (_disposed || epoch != _epoch) return;
-    final chinese = _tracks.where(_chinese).firstOrNull;
-    final foreign = _tracks.where(_automatic).firstOrNull;
-    final choice = chinese ?? foreign ?? _tracks.firstOrNull;
-    if (choice == null) {
-      if (configurationFailed) status = '读取翻译配置失败';
-      _notify();
-      return;
-    }
-    final useApi =
-        !configurationFailed &&
-        chinese == null &&
-        foreign == choice &&
-        library.profile.translateCaptions &&
-        _store.current?.enabled == true;
-    await select(choice, translate: useApi);
-    if (!_disposed && selectedTrack == choice && configurationFailed && status.isEmpty) {
-      status = '读取翻译配置失败，显示原文';
-      _notify();
-    }
-  }
-
-  Future<String> _read(Caption track) async {
-    if (_external.containsKey(track)) return _external[track]!;
-    String path;
-    if (webUri(track.url) != null) {
-      path = await captionSource(track, library.paths, library.net.fetch);
-    } else {
-      final root = Directory(library.paths.content).resolveSymbolicLinksSync();
-      final raw = p.isAbsolute(track.url) ? p.normalize(track.url) : library.paths.asset(track.url);
-      path = await File(raw).resolveSymbolicLinks();
-      if (!p.isWithin(root, path)) throw const FormatException('字幕不在随附片库中。');
-      if (!{'.srt', '.vtt'}.contains(p.extension(path).toLowerCase()))
-        throw const FormatException('只支持 SRT 或 VTT 字幕。');
-    }
-    final file = File(path);
-    if (await file.length() > 2 * 1024 * 1024) throw const FormatException('字幕文件过大。');
-    return utf8.decode(await file.readAsBytes());
-  }
-
-  Future<void> select(Caption? track, {bool translate = false}) async {
-    final epoch = ++_epoch;
-    _active?.close();
-    _active = null;
-    _busy = false;
-    _failed = false;
-    selectedTrack = track;
-    _cues = [];
-    _prefixEnd = [];
-    _translated.clear();
-    text = '';
-    translating = false;
-    status = '';
-    _notify();
-    if (track == null) return;
-    try {
-      if (!_tracks.contains(track)) throw const FormatException('字幕轨不存在。');
-      if (translate) {
-        try {
-          await _store.load();
-          _api = _store.current;
-        } catch (_) {
-          _api = null;
-        }
-        if (_disposed || epoch != _epoch) return;
-        if (_api == null || _api!.key.isEmpty) {
-          status = '未配置翻译 API，显示原文';
-          translate = false;
-        }
-      }
-      final source = await _read(track);
-      final cues = parseMobileCaptions(source);
-      if (_disposed || epoch != _epoch) return;
-      _cues = cues;
-      var latest = 0;
-      _prefixEnd = [for (final cue in cues) latest = cue.end > latest ? cue.end : latest];
-      translating = translate;
-      if (translating) status = '正在准备预译';
-      _paint();
-      _notify();
-      if (translating) unawaited(_work(epoch));
-    } catch (_) {
-      if (_disposed || epoch != _epoch) return;
-      status = '字幕加载失败，请选择其他 SRT 或 VTT 字幕';
-      _notify();
-    }
-  }
-
-  Future<void> addExternal(String label, String source, {String language = ''}) async {
-    if (_disposed) return;
-    final cues = parseMobileCaptions(source);
-    final epoch = ++_epoch;
-    _active?.close();
-    _active = null;
-    _busy = false;
-    final inferred = language.isEmpty && _englishExternal(label, cues) ? 'en' : language;
-    final track = Caption(label: label, language: inferred, url: 'memory:${_external.length}');
-    _external[track] = source;
-    _tracks.add(track);
-    _notify();
-    var automatic = false;
-    if (library.profile.translateCaptions && _automatic(track)) {
-      try {
-        await _store.load();
-        automatic = _store.current?.enabled == true;
-      } catch (_) {
-        // Configuration errors preserve the original subtitles.
-      }
-    }
-    if (!_disposed && epoch == _epoch) await select(track, translate: automatic);
-  }
-
-  void update(int positionMs) {
-    if (_disposed) return;
-    final nextPosition = positionMs < 0 ? 0 : positionMs;
-    if ((_position - nextPosition).abs() > 3000 && _busy) {
-      _epoch++;
-      _active?.close();
-      _active = null;
-      _busy = false;
-    }
-    _position = nextPosition;
-    _paint();
-    if (translating && !_busy && !_failed) unawaited(_work(_epoch));
-  }
-
-  int _firstPotential() {
-    var low = 0, high = _prefixEnd.length;
-    while (low < high) {
-      final middle = (low + high) ~/ 2;
-      if (_prefixEnd[middle] <= _position) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return low;
-  }
-
-  void _paint() {
-    final lines = <String>[];
-    for (var i = _firstPotential(); i < _cues.length && _cues[i].start <= _position; i++) {
-      final cue = _cues[i];
-      if (cue.end <= _position) continue;
-      final value = translating ? (_translated[cue] ?? '') : cue.text;
-      if (value.isNotEmpty) lines.add(value);
-    }
-    final next = lines.join('\n');
-    if (next != text) {
-      text = next;
-      _notify();
-    }
-  }
-
-  Future<void> prepare() async {
-    if (selectedTrack == null) {
-      status = '请先选择字幕';
-      _notify();
-      return;
-    }
-    if (!translating) {
-      await select(selectedTrack, translate: true);
-      return;
-    }
-    _failed = false;
-    await _work(_epoch);
-  }
-
-  Future<void> _work(int epoch) async {
-    if (_busy || _disposed || !translating || _api == null) return;
-    final batch = <MobileCue>[];
-    for (var i = _firstPotential(); i < _cues.length && _cues[i].start <= _position + 20000; i++) {
-      final cue = _cues[i];
-      if (cue.end <= _position || _translated.containsKey(cue)) continue;
-      batch.add(cue);
-      if (batch.length == 8) break;
-    }
-    if (batch.isEmpty) return;
-    _busy = true;
-    final client = _service(_api!);
-    _active = client;
-    try {
-      final translated = await client.translate(batch.map((cue) => cue.text).toList());
-      if (_disposed || epoch != _epoch) return;
-      if (translated.length != batch.length) throw const FormatException('翻译结果数量不符。');
-      for (var i = 0; i < batch.length; i++) {
-        _translated[batch[i]] = translated[i];
-      }
-      status = '已预译 ${_translated.length} 条字幕';
-      _paint();
-      _notify();
-    } catch (_) {
-      if (_disposed || epoch != _epoch) return;
-      _failed = true;
-      translating = false;
-      status = '字幕预译失败，已显示原文；可手动重试预译';
-      _paint();
-      _notify();
-    } finally {
-      client.close();
-      if (epoch == _epoch) {
-        _busy = false;
-        _active = null;
-        if (!_disposed && translating && !_failed) unawaited(_work(epoch));
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _disposed = true;
-    _epoch++;
-    _active?.close();
-    _active = null;
-    super.dispose();
   }
 }
 
@@ -681,7 +317,10 @@ class _ApiEditorState extends State<_ApiEditor> {
   final modelFocus = FocusNode();
   final keyInput = TextEditingController();
   late bool enabled = widget.item?.enabled ?? false;
-  String error = '';
+  String error = '', message = '';
+  List<String> fetched = const [];
+  CaptionService? request;
+  bool get busy => request != null;
 
   Uri? get _address {
     try {
@@ -711,14 +350,19 @@ class _ApiEditorState extends State<_ApiEditor> {
       endpoint.text = next?.endpoint ?? '';
       model.text = next?.models.first ?? '';
       keyInput.clear();
-      error = '';
+      fetched = const [];
+      message = error = '';
     });
   }
 
   Future<void> _chooseModel() async {
     FocusScope.of(context).unfocus();
     final preset = _preset;
-    final models = preset?.models ?? providers.expand((p) => p.models).toSet().toList();
+    final models = {
+      ...fetched,
+      ...?preset?.models,
+      if (preset == null && fetched.isEmpty) ...providers.expand((p) => p.models),
+    };
     var filter = '';
     final selection = await showModalBottomSheet<String>(
       context: context,
@@ -733,7 +377,7 @@ class _ApiEditorState extends State<_ApiEditor> {
             height: MediaQuery.sizeOf(context).height * .7,
             child: StatefulBuilder(
               builder: (context, update) {
-                final matches = models.where((id) => id.toLowerCase().contains(filter)).toList();
+                final matches = models.where((id) => id.toLowerCase().contains(filter)).take(200).toList();
                 return ListView(
                   keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -754,7 +398,7 @@ class _ApiEditorState extends State<_ApiEditor> {
                       ),
                       onChanged: (value) => update(() => filter = value.trim().toLowerCase()),
                     ),
-                    if (matches.isEmpty) const ListTile(title: Text('没有匹配的预设，可手动输入模型 ID。')),
+                    if (matches.isEmpty) const ListTile(title: Text('没有匹配的模型，可手动输入模型 ID。')),
                     for (final id in matches)
                       ListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -776,12 +420,16 @@ class _ApiEditorState extends State<_ApiEditor> {
       modelFocus.requestFocus();
       model.selection = TextSelection(baseOffset: 0, extentOffset: model.text.length);
     } else {
-      model.text = selection;
+      setState(() {
+        model.text = selection;
+        message = error = '';
+      });
     }
   }
 
   @override
   void dispose() {
+    _cancelRequest();
     name.dispose();
     endpoint.dispose();
     model.dispose();
@@ -790,29 +438,88 @@ class _ApiEditorState extends State<_ApiEditor> {
     super.dispose();
   }
 
+  ApiProfile _value({bool discovery = false, bool testing = false}) {
+    final old = widget.item;
+    final address = serviceAddress(endpoint.text.trim());
+    final savedKey = old != null && address == old.address ? old.key : '';
+    final key = keyInput.text.isEmpty ? savedKey : keyInput.text.trim();
+    if ((enabled || testing) && key.isEmpty && old != null && old.address != address) {
+      throw const FormatException('更换服务地址后，请重新填写 API 密钥。');
+    }
+    if (testing && key.isEmpty) throw const FormatException('请先填写 API 密钥。');
+    return ApiProfile(
+      name: testing && name.text.trim().isEmpty ? address.host : name.text.trim(),
+      endpoint: endpoint.text.trim(),
+      model: discovery ? 'list-models' : model.text.trim(),
+      key: key,
+      enabled: enabled,
+      id: old?.id,
+    );
+  }
+
+  void _cancelRequest() {
+    request?.close();
+    request = null;
+    message = '';
+  }
+
+  Future<void> _request({required bool discovery}) async {
+    if (busy) return;
+    FocusScope.of(context).unfocus();
+    final ApiProfile profile;
+    try {
+      profile = _value(discovery: discovery, testing: true);
+    } on FormatException catch (e) {
+      setState(() {
+        message = '';
+        error = e.message;
+      });
+      return;
+    }
+    CaptionService? client;
+    try {
+      client = request = CaptionService(profile);
+      setState(() {
+        error = '';
+        message = discovery ? '正在获取模型…' : '正在测试连接…';
+      });
+      if (discovery) {
+        final models = await client.models();
+        if (!mounted || client != request) return;
+        fetched = models;
+        message = '已获取 ${models.length} 个模型';
+      } else {
+        await client.translate(const ['What time does the movie start?']);
+        if (!mounted || client != request) return;
+        message = '连接成功，已验证示例字幕翻译。';
+      }
+    } catch (_) {
+      if (!mounted || client != request) return;
+      message = '';
+      // The server, network stack and model output are untrusted. Never
+      // display a raw response, URL, exception or authorization header.
+      error = discovery ? '获取模型失败，请核对地址和密钥，或手动输入模型 ID。' : '连接测试失败，请检查地址、密钥和模型权限。';
+    } finally {
+      if (mounted && client == request) {
+        client?.close();
+        setState(() => request = null);
+      }
+    }
+    if (mounted && discovery && error.isEmpty) await _chooseModel();
+  }
+
   void _finish() {
+    if (busy) return;
     try {
       if (widget.reservedNames.contains(name.text.trim().toLowerCase())) {
         throw const FormatException('配置名称已存在，请换个名称。');
       }
-      final old = widget.item;
-      final address = serviceAddress(endpoint.text.trim());
-      final savedKey = old != null && address == old.address ? old.key : '';
-      final key = keyInput.text.isEmpty ? savedKey : keyInput.text.trim();
-      if (enabled && key.isEmpty && old != null && old.address != address) {
-        throw const FormatException('更换服务地址后，请重新填写 API 密钥。');
-      }
-      final item = ApiProfile(
-        name: name.text.trim(),
-        endpoint: endpoint.text.trim(),
-        model: model.text.trim(),
-        key: key,
-        enabled: enabled,
-        id: widget.item?.id,
-      );
-      Navigator.pop(context, item);
+      Navigator.pop(context, _value());
     } on FormatException catch (e) {
-      setState(() => error = e.message.toString());
+      setState(() {
+        message = '';
+        error = e.message;
+      });
     }
   }
 
@@ -833,10 +540,11 @@ class _ApiEditorState extends State<_ApiEditor> {
               DropdownMenuItem(value: i, child: Text(provider.name)),
             const DropdownMenuItem(value: -1, child: Text('自定义')),
           ],
-          onChanged: _chooseProvider,
+          onChanged: busy ? null : _chooseProvider,
         ),
         TextField(
           controller: name,
+          enabled: !busy,
           decoration: const InputDecoration(labelText: '配置名称'),
           onChanged: (_) {
             if (error.isNotEmpty) setState(() => error = '');
@@ -844,22 +552,26 @@ class _ApiEditorState extends State<_ApiEditor> {
         ),
         TextField(
           controller: endpoint,
+          enabled: !busy,
           decoration: const InputDecoration(labelText: 'HTTPS 服务地址'),
           keyboardType: TextInputType.url,
           autocorrect: false,
           onChanged: (_) => setState(() {
             keyInput.clear();
-            error = '';
+            fetched = const [];
+            message = error = '';
           }),
         ),
         TextField(
           controller: model,
+          enabled: !busy,
           focusNode: modelFocus,
+          onChanged: (_) => setState(() => message = error = ''),
           decoration: InputDecoration(
             labelText: '模型 ID',
             suffixIcon: IconButton(
               tooltip: '选择模型',
-              onPressed: _chooseModel,
+              onPressed: busy ? null : _chooseModel,
               icon: const Icon(Icons.expand_more),
             ),
           ),
@@ -867,6 +579,7 @@ class _ApiEditorState extends State<_ApiEditor> {
         ),
         TextField(
           controller: keyInput,
+          enabled: !busy,
           decoration: InputDecoration(
             labelText: 'API 密钥',
             helperText: widget.item == null
@@ -876,14 +589,28 @@ class _ApiEditorState extends State<_ApiEditor> {
                 : '地址已更改，请重新填写密钥',
           ),
           obscureText: true,
+          onChanged: (_) => setState(() {
+            fetched = const [];
+            message = error = '';
+          }),
           autocorrect: false,
           enableSuggestions: false,
         ),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton(onPressed: busy ? null : () => _request(discovery: true), child: const Text('获取模型')),
+            TextButton(onPressed: busy ? null : () => _request(discovery: false), child: const Text('测试连接')),
+            if (busy) TextButton(onPressed: () => setState(_cancelRequest), child: const Text('取消请求')),
+          ],
+        ),
+        if (message.isNotEmpty) Text(message),
+        const Text('获取模型只查询列表。测试连接会发送一句示例台词，服务商可能计费。'),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('启用此 API'),
           value: enabled,
-          onChanged: (value) => setState(() => enabled = value),
+          onChanged: busy ? null : (value) => setState(() => enabled = value),
         ),
         if (error.isNotEmpty)
           Padding(
@@ -891,7 +618,7 @@ class _ApiEditorState extends State<_ApiEditor> {
             child: Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ),
         const SizedBox(height: 16),
-        FilledButton(onPressed: _finish, child: const Text('保存')),
+        FilledButton(onPressed: busy ? null : _finish, child: const Text('保存')),
       ],
     ),
   );
