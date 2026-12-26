@@ -16,7 +16,7 @@ fn ffi(request: Value) -> Value {
     }
 }
 
-fn test_transfer() -> Arc<Transfer> {
+pub(crate) fn test_transfer() -> Arc<Transfer> {
     Arc::new(Transfer {
         quota: None,
         stop: CancellationToken::new(),

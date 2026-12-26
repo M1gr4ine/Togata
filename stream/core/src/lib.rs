@@ -398,10 +398,23 @@ impl Transfer {
             *self.recent.lock().unwrap() = Some((
                 magnet.id,
                 RecentSource {
+                    network: dht.generation(),
                     metadata: video.torrent.clone(),
                     peers: vec![],
                 },
             ));
+        }
+
+        if network.web_seed
+            && let Some(seeds) = webseed::from_sources(
+                &data,
+                &request.input,
+                &video,
+                &network.web_seed_urls,
+                self.stop.clone(),
+            )
+        {
+            let _ = self.webseed.set(seeds);
         }
 
         let storage = storage::SelectedStorage {
@@ -506,6 +519,14 @@ impl Transfer {
     ) -> Result<()> {
         let _final_stats = FinalStats(self, torrent);
         let read = async {
+            let _head = hybrid::start(
+                self,
+                torrent,
+                video.index,
+                0,
+                video.bytes.min(8192),
+                &self.stop,
+            );
             let mut head = vec![0; video.bytes.min(8192) as usize];
             let mut stream = torrent
                 .clone()
@@ -718,6 +739,10 @@ async fn read_range(
     };
     let cancel = transfer.begin_body();
     let chunks = async_stream::stream! {
+        let window = match &source {
+            Source::V1(torrent, file) => Some(hybrid::start(&transfer, torrent, *file, start, size, &cancel)),
+            Source::V2(_) => None,
+        };
         let mut left = size;
         while left > 0 {
             let mut chunk = vec![0; left.min(128*1024) as usize];
