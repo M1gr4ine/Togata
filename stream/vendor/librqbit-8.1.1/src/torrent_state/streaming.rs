@@ -324,16 +324,17 @@ impl ManagedTorrent {
             .min(current.piece_remaining as usize)
             .min(usize::try_from(file.len - offset).unwrap_or(usize::MAX));
 
-        // Pin this storage generation across the check and pread. Verified
-        // pieces are immutable; release the live scheduler lock before I/O.
+        // Hold the storage generation and the verified piece through pread.
+        // The scheduler lock itself must not be held during disk I/O.
         self.with_state(|state| {
+            let _pin;
             let (files, verified) = match state {
                 crate::ManagedTorrentState::Paused(p) => {
                     (&p.files, p.chunk_tracker.is_piece_have(current.id))
                 }
                 crate::ManagedTorrentState::Live(l) => {
-                    let g = l.lock_read("read_verified_at");
-                    (&l.files, g.get_chunks()?.is_piece_have(current.id))
+                    _pin = l.pin_verified_piece(current.id)?;
+                    (&l.files, true)
                 }
                 _ => anyhow::bail!("torrent storage is not ready"),
             };

@@ -52,9 +52,23 @@ pub trait PeerConnectionHandler {
     }
 }
 
+/// A previously announced piece left a disposable playback cache while an
+/// upload waited for rate limiting. No payload or upload credit is produced.
+#[derive(Debug)]
+pub(crate) struct RetiredUpload;
+
+impl std::fmt::Display for RetiredUpload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("piece no longer cached")
+    }
+}
+
+impl std::error::Error for RetiredUpload {}
+
 #[derive(Debug)]
 pub enum WriterRequest {
     Message(MessageOwned),
+    Holepunch(holepunch::Packet),
     ReadChunkRequest(ChunkInfo),
     Disconnect(anyhow::Result<()>),
 }
@@ -476,12 +490,15 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         let full_len = preamble_len + chunk.size as usize;
                         write_buf.resize(full_len, 0);
                         if !skip_reading_for_e2e_tests {
-                            self.spawner
+                            let result = self.spawner
                                 .spawn_block_in_place(|| {
                                     self.handler
                                         .read_chunk(&chunk, &mut write_buf[preamble_len..])
-                                })
-                                .with_context(|| format!("error reading chunk {chunk:?}"))?;
+                                });
+                            if result.as_ref().is_err_and(|e| e.is::<RetiredUpload>()) {
+                                continue;
+                            }
+                            result.with_context(|| format!("error reading chunk {chunk:?}"))?;
                         }
 
                         uploaded_add = Some(chunk.size);

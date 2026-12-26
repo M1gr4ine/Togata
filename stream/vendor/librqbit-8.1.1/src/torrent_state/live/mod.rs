@@ -815,9 +815,12 @@ impl TorrentStateLive {
             .iter()
             .enumerate()
             .skip_while(|(_, fi)| !fi.piece_range.contains(&id.get()))
-            .take_while(|(_, fi)| fi.piece_range.contains(&id.get()))
+            .take_while(|(_, fi)| fi.len == 0 || fi.piece_range.contains(&id.get()))
         {
             let _remaining = chunks.update_file_have_on_piece_completed(id, idx, file_info);
+        }
+        if let Some(cache) = &mut chunks.rolling {
+            cache.published(id);
         }
 
         self.streams
@@ -1066,11 +1069,20 @@ impl PeerConnectionHandler for &PeerHandler {
     }
 
     fn read_chunk(&self, chunk: &ChunkInfo, buf: &mut [u8]) -> anyhow::Result<()> {
+        // The request may have waited in the rate limiter through an eviction.
+        let _pin = self.state.pin_verified_piece(chunk.piece_index)?;
         self.state.file_ops().read_chunk(self.addr, chunk, buf)
     }
 
     fn on_extended_handshake(&self, hs: &ExtendedHandshake<ByteBuf>) -> anyhow::Result<()> {
-        if !self.state.metadata.info.private && hs.ut_pex().is_some() {
+        if let Some(limit) = hs.reqq {
+            self.locked.write().remote_queue = Some(limit);
+        }
+        self.negotiate_holepunch(hs);
+        if !self.state.metadata.info.private
+            && hs.ut_pex().is_some_and(|id| id != 0)
+            && !std::mem::replace(&mut self.locked.write().pex_started, true)
+        {
             self.state.clone().spawn(
                 error_span!(
                     parent: self.state.shared.span.clone(),
@@ -1105,7 +1117,7 @@ impl PeerConnectionHandler for &PeerHandler {
     }
 
     fn should_transmit_have(&self, id: ValidPieceIndex) -> bool {
-        if self.state.shared.options.disable_upload() {
+        if self.state.shared.options.disable_upload() || !self.state.still_verified(id) {
             return false;
         }
         let have = self
@@ -1371,16 +1383,20 @@ impl PeerHandler {
             }
         };
 
-        if !self
-            .state
-            .lock_read("is_chunk_ready_to_upload")
-            .get_chunks()?
-            .is_chunk_ready_to_upload(&chunk_info)
         {
-            anyhow::bail!(
-                "got request for a chunk that is not ready to upload. chunk {:?}",
-                &chunk_info
-            );
+            let g = self.state.lock_read("is_chunk_ready_to_upload");
+            let chunks = g.get_chunks()?;
+            if !chunks.is_chunk_ready_to_upload(&chunk_info) {
+                // A peer can still remember our old HAVE after the movie
+                // moved on. Never upload a hole or disconnect a useful source.
+                if chunks.rolling.as_ref().is_some_and(|cache| cache.was_retired(piece_index)) {
+                    return Ok(());
+                }
+                anyhow::bail!(
+                    "got request for a chunk that is not ready to upload. chunk {:?}",
+                    &chunk_info
+                );
+            }
         }
 
         self.state

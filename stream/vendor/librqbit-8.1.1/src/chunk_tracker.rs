@@ -12,6 +12,10 @@ use crate::{
 };
 
 pub struct ChunkTracker {
+    // Kept with the bitfield across pause/resume. Only disposable playback
+    // storage opts into rolling eviction.
+    pub(crate) rolling: Option<crate::torrent_state::live::rolling::RollingCache>,
+
     // This forms the basis of a "queue" to pull from.
     // It's set to 1 if we need a piece, but the moment we start requesting a peer,
     // it's set to 0.
@@ -150,6 +154,7 @@ impl ChunkTracker {
         // last needed piece for each file. But let's keep simple for now.
 
         let mut ct = Self {
+            rolling: None,
             chunk_status: compute_chunk_have_status(&lengths, have_pieces.as_slice())
                 .context("error computing chunk status")?,
             queue_pieces: needed_pieces,
@@ -230,6 +235,35 @@ impl ChunkTracker {
 
     pub(crate) fn is_piece_have(&self, id: ValidPieceIndex) -> bool {
         self.have.as_slice()[id.get() as usize]
+    }
+
+    /// The caller holds both the live write lock and the exclusive piece lock.
+    /// Never enqueue a retired piece in the whole-file background queue. A
+    /// reader seeking back can still request it via the stream's !have path.
+    pub(crate) fn retire_piece(&mut self, id: ValidPieceIndex, files: &FileInfos) -> u64 {
+        let i = id.get_usize();
+        self.queue_pieces.set(i, false);
+        self.chunk_status[self.lengths.chunk_range(id)].fill(false);
+        if !self.is_piece_have(id) {
+            return 0;
+        }
+        self.have.as_slice_mut().set(i, false);
+        let len = u64::from(self.lengths.piece_length(id));
+        self.hns.have_bytes -= len;
+        if self.selected[i] {
+            self.hns.needed_bytes += len;
+        }
+        for (idx, fi) in files
+            .iter()
+            .enumerate()
+            .skip_while(|(_, fi)| !fi.piece_range.contains(&id.get()))
+            .take_while(|(_, fi)| fi.len == 0 || fi.piece_range.contains(&id.get()))
+        {
+            self.per_file_bytes[idx] -=
+                self.lengths
+                    .size_of_piece_in_file(id.get(), fi.offset_in_torrent, fi.len);
+        }
+        len
     }
 
     pub fn mark_piece_broken_if_not_have(&mut self, index: ValidPieceIndex) {
@@ -432,6 +466,55 @@ mod tests {
     use crate::{bitv::BitV, chunk_tracker::HaveNeededSelected, type_aliases::BF};
 
     use super::{compute_chunk_have_status, ChunkTracker};
+
+    #[test]
+    fn retire_shared_piece_clears_upload_chunks_and_file_progress_until_reverified() {
+        use crate::file_info::FileInfo;
+        let piece = CHUNK_SIZE * 2;
+        let len = u64::from(piece);
+        let lengths = Lengths::new(2 * len + 5, piece).unwrap();
+        let files = vec![
+            FileInfo {
+                relative_filename: "header".into(),
+                offset_in_torrent: 0,
+                piece_range: 0..1,
+                attrs: Default::default(),
+                len: 11,
+            },
+            FileInfo {
+                relative_filename: "video".into(),
+                offset_in_torrent: 11,
+                piece_range: 0..3,
+                attrs: Default::default(),
+                len: 2 * len + 5 - 11,
+            },
+        ];
+        let all = BF::from_boxed_slice(vec![0xe0].into_boxed_slice());
+        let mut ct = ChunkTracker::new(all.clone().into_dyn(), all, lengths, &files).unwrap();
+        let first = lengths.validate_piece_index(0).unwrap();
+        let last = lengths.validate_piece_index(2).unwrap();
+        let chunk = lengths.iter_chunk_infos(first).next().unwrap();
+        assert!(ct.is_chunk_ready_to_upload(&chunk));
+        assert_eq!(ct.retire_piece(first, &files), len);
+        assert_eq!(ct.retire_piece(first, &files), 0);
+        assert!(!ct.is_chunk_ready_to_upload(&chunk));
+        assert!(!ct.chunk_status[lengths.chunk_range(first)].any());
+        assert!(!ct.queue_pieces[0]);
+        assert_eq!(ct.per_file_have_bytes(), &[0, len + 5]);
+        assert_eq!(ct.get_hns(), &ct.calc_hns());
+        assert_eq!(ct.get_remaining_bytes(), len);
+        ct.reserve_needed_piece(first);
+        ct.mark_piece_downloaded(first);
+        for (i, file) in files.iter().enumerate() {
+            ct.update_file_have_on_piece_completed(first, i, file);
+        }
+        assert!(ct.is_finished());
+        assert!(ct.is_chunk_ready_to_upload(&chunk));
+        assert_eq!(ct.retire_piece(last, &files), 5);
+        assert_eq!(ct.get_hns(), &ct.calc_hns());
+        assert_eq!(ct.per_file_have_bytes(), &[11, 2 * len - 11]);
+        assert_eq!(ct.get_remaining_bytes(), 5);
+    }
 
     #[test]
     fn test_compute_chunk_status() {

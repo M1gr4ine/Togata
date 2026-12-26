@@ -125,6 +125,18 @@ pub trait TorrentStorage: Send + Sync {
     fn on_piece_completed(&self, _piece_index: ValidPieceIndex) -> anyhow::Result<()> {
         Ok(())
     }
+
+    /// Opt in only for a disposable session cache. Returns (file id, byte budget).
+    /// Regular torrent storage must never have user data removed by the scheduler.
+    fn rolling_cache(&self) -> Option<(usize, u64)> {
+        None
+    }
+
+    /// Invalidate a file-relative interval while holding the piece exclusively.
+    /// Return false without changing storage if currently busy. No disk I/O here.
+    fn try_discard_cache(&self, _file: usize, _offset: u64, _len: u64) -> anyhow::Result<bool> {
+        Ok(false)
+    }
 }
 
 impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
@@ -162,5 +174,13 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
 
     fn on_piece_completed(&self, piece_id: ValidPieceIndex) -> anyhow::Result<()> {
         (**self).on_piece_completed(piece_id)
+    }
+
+    fn rolling_cache(&self) -> Option<(usize, u64)> {
+        (**self).rolling_cache()
+    }
+
+    fn try_discard_cache(&self, file: usize, offset: u64, len: u64) -> anyhow::Result<bool> {
+        (**self).try_discard_cache(file, offset, len)
     }
 }
