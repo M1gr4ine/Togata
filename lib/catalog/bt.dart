@@ -16,11 +16,21 @@ import 'quality.dart';
 
 const _yts = 'https://movies-api.accel.li/api/v2/list_movies.json';
 const _manifestBase = 'https://yts.pw/torrent/download/';
+const _magnetIdPrefix = 'bt-magnet:';
 const _tiers = [2160, 1440, 1080, 720];
 const _bits = {2160: 8, 1440: 4, 1080: 2, 720: 1};
 
 final _imdb = RegExp(r'^tt[0-9]{7,10}$');
 final _btih = RegExp(r'^urn:btih:([0-9a-f]{40}|[a-z2-7]{32})$', caseSensitive: false);
+final _btmh = RegExp(r'^urn:btmh:(1220[0-9a-f]{64})$', caseSensitive: false);
+final _magnetKey = RegExp(r'^[a-z0-9._-]+$');
+// Keep in sync with TRACKERS in stream/core. Never pass an arbitrary tracker,
+// web seed, display name or peer address from a magnet to the player.
+const _trackers = {
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+};
 final _hexFingerprint = RegExp(r'^[a-f0-9]{64}$');
 final _control = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 final _rutorPath = RegExp(r'^/torrent/[0-9]{1,10}(?:/[^/]*)?$');
@@ -53,31 +63,66 @@ bool looksLikeBtInput(String value) =>
     value.toLowerCase().endsWith('.torrent') && webUri(value) == null ||
     btDirectoryHost(value).isNotEmpty;
 
-String? cleanMagnet(String value) {
-  if (value.length > 16384 || !value.toLowerCase().startsWith('magnet:?') || _control.hasMatch(value))
-    return null;
-  for (final field in value.substring(8).split('&')) {
-    if (!field.toLowerCase().startsWith('xt=')) continue;
-    final encoded = field.substring(3);
-    if (RegExp(r'%(?![0-9a-fA-F]{2})').hasMatch(encoded)) continue;
-    final decoded = Uri.tryParse('x:?xt=$encoded');
-    if (decoded == null) continue;
-    String? token;
+final class _Magnet {
+  const _Magnet(this.v1, this.v2, this.trackers);
+
+  final String? v1, v2;
+  final Set<String> trackers;
+
+  String get link =>
+      'magnet:?' +
+      [
+        if (v1 != null) 'xt=urn:btih:$v1',
+        if (v2 != null) 'xt=urn:btmh:$v2',
+        for (final tracker in trackers) 'tr=${Uri.encodeQueryComponent(tracker)}',
+      ].join('&');
+
+  // Read every exact topic before returning. A broken or conflicting second
+  // topic must never downgrade a hybrid to its first, apparently valid hash.
+  static _Magnet? parse(String value) {
+    if (value.length > 16384 ||
+        !value.toLowerCase().startsWith('magnet:?') ||
+        _control.hasMatch(value) ||
+        value.contains('#'))
+      return null;
+    String? v1, v2;
+    final trackers = <String>{};
     try {
-      token = decoded.queryParameters['xt'];
+      for (final field in value.substring(8).split('&')) {
+        if (field.isEmpty) continue;
+        final separator = field.indexOf('=');
+        if (separator <= 0) return null;
+        final key = Uri.decodeQueryComponent(field.substring(0, separator)).toLowerCase();
+        if (!_magnetKey.hasMatch(key) || key.startsWith('xt') && key != 'xt') return null;
+        final token = Uri.decodeQueryComponent(field.substring(separator + 1));
+        if (_control.hasMatch(token)) return null;
+        if (key == 'tr') {
+          final tracker = token.toLowerCase();
+          if (_trackers.contains(tracker)) trackers.add(tracker);
+        }
+        if (key != 'xt') continue;
+        final first = _btih.firstMatch(token)?[1]?.toUpperCase();
+        if (first != null) {
+          if (v1 != null && _v1Hex(v1) != _v1Hex(first)) return null;
+          v1 ??= first;
+          continue;
+        }
+        final second = _btmh.firstMatch(token)?[1]?.toUpperCase();
+        if (second == null || v2 != null && v2 != second) return null;
+        v2 = second;
+      }
     } on FormatException {
-      continue;
+      return null;
+    } on ArgumentError {
+      return null;
     }
-    final match = _btih.firstMatch(token ?? '');
-    if (match != null) return 'magnet:?xt=urn:btih:${match[1]!.toUpperCase()}';
+    return v1 == null && v2 == null ? null : _Magnet(v1, v2, trackers);
   }
-  return null;
 }
 
-String? btFingerprint(String magnet) {
-  final clean = cleanMagnet(magnet);
-  if (clean == null) return null;
-  var hash = clean.substring(clean.lastIndexOf(':') + 1);
+String? cleanMagnet(String value) => _Magnet.parse(value)?.link;
+
+String _v1Hex(String hash) {
   if (hash.length == 32) {
     final bytes = <int>[];
     var remaining = 0, bits = 0;
@@ -93,7 +138,38 @@ String? btFingerprint(String magnet) {
     }
     hash = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
   }
-  return sha256.convert(ascii.encode(hash)).toString();
+  return hash;
+}
+
+String? btFingerprint(String magnet) {
+  final parsed = _Magnet.parse(magnet);
+  if (parsed == null) return null;
+  // Existing V1 measurements use the uppercase hex hash by itself. Bind a
+  // hybrid measurement to BOTH topics, independent of order and trackers.
+  final identity = [
+    if (parsed.v1 != null) _v1Hex(parsed.v1!),
+    if (parsed.v2 != null) 'btmh:${parsed.v2}',
+  ].join('+');
+  return sha256.convert(ascii.encode(identity)).toString();
+}
+
+/// Preserve existing V1 history IDs. Only the validated hashes are persisted.
+String? btMagnetId(String magnet) {
+  final parsed = _Magnet.parse(magnet);
+  if (parsed == null) return null;
+  final v1 = parsed.v1;
+  final primary = v1 != null && parsed.v2 != null ? _v1Hex(v1) : v1;
+  return _magnetIdPrefix + [?primary, ?parsed.v2].join('+');
+}
+
+String? btMagnetFromId(String id) {
+  if (!id.startsWith(_magnetIdPrefix) || id.length > _magnetIdPrefix.length + 40 + 1 + 68) return null;
+  final parts = id.substring(_magnetIdPrefix.length).split('+');
+  if (parts.length > 2) return null;
+  final v1 = _btih.firstMatch('urn:btih:${parts.first}')?[1]?.toUpperCase();
+  final v2 = _btmh.firstMatch('urn:btmh:${parts.last}')?[1]?.toUpperCase();
+  if (v1 == null && v2 == null || parts.length == 2 && (v1 == null || v2 == null)) return null;
+  return _Magnet(v1, v2, const {}).link;
 }
 
 final class BtListing {
@@ -272,7 +348,7 @@ final class BtOption {
   final String? size;
   final bool hasManifest;
 
-  bool get fromDirectory => provider != '本机' && provider != '磁力';
+  bool get fromDirectory => BtVersionSource.values.any((source) => source.includes(provider));
   int get tier => btTier(quality);
   String? get fingerprint => btFingerprint(magnet);
 }
@@ -895,7 +971,7 @@ final class BtCatalog {
     final segment = provider == 'Rutor'
         ? _capture(html, r'''<div\s+id=["']download["'][^>]*>(.*?)</div>''')
         : html;
-    final magnet = _firstMagnet(segment);
+    final magnet = _uniqueMagnet(segment);
     return magnet == null
         ? []
         : [
@@ -1282,14 +1358,14 @@ _BtData _loadBt(String root, List<Film> library) {
 }
 
 String? _manifestAddress(String magnet) {
-  final clean = cleanMagnet(magnet);
-  if (clean == null || clean != magnet) return null;
-  final hash = clean.substring(clean.lastIndexOf(':') + 1);
-  return hash.length == 40 ? '$_manifestBase$hash' : null;
+  final parsed = _Magnet.parse(magnet);
+  final hash = parsed?.v1;
+  if (hash == null || hash.length != 40 || magnet != 'magnet:?xt=urn:btih:$hash') return null;
+  return '$_manifestBase$hash';
 }
 
 final _magnetLink = RegExp(
-  r'''<a\b[^>]{0,500}?\bhref\s*=\s*["'](magnet:\?[^"']{1,16384})["']''',
+  r'''<a\b[^>]{0,500}?\shref\s*=\s*(["'])(magnet:\?[^"']{1,16384})\1''',
   caseSensitive: false,
   dotAll: true,
 );
@@ -1304,7 +1380,10 @@ final _sizePattern = RegExp(
 String _capture(String text, String pattern) =>
     RegExp(pattern, caseSensitive: false, dotAll: true).firstMatch(text)?[1] ?? '';
 
-String? _firstMagnet(String html) => cleanMagnet(decodeHtml(_magnetLink.firstMatch(html)?[1] ?? ''));
+String? _uniqueMagnet(String html) {
+  if (_magnetCount.allMatches(html).take(2).length != 1) return null;
+  return cleanMagnet(decodeHtml(_magnetLink.firstMatch(html)?[2] ?? ''));
+}
 
 String _grade(String value) =>
     _encodedGrade.firstMatch(value)?[1]?.toLowerCase() ??
@@ -1339,8 +1418,9 @@ List<BtOption> parseYts(Uint8List bytes, {String imdb = '', int year = 0, int se
       continue;
     for (final row in torrents.whereType<JsonMap>()) {
       final quality = jsonText(row['quality']);
-      final magnet = cleanMagnet('magnet:?xt=urn:btih:${jsonText(row['hash'])}');
-      if (btTier(quality) == 0 || magnet == null || !seen.add(magnet)) continue;
+      final hash = _btih.firstMatch('urn:btih:${jsonText(row['hash'])}')?[1]?.toUpperCase();
+      if (btTier(quality) == 0 || hash == null || !seen.add(_v1Hex(hash))) continue;
+      final magnet = 'magnet:?xt=urn:btih:$hash';
       final titleLine = [
         '${trimLength(title, 110)} ($published)',
         jsonText(row['type']),
@@ -1385,10 +1465,9 @@ List<BtOption> parseNnm(String html, String title, int year, {String topic = '',
         year != 0 && !name.contains('($year)') ||
         grade.isEmpty ||
         quality.isNotEmpty && grade != quality ||
-        name.toLowerCase().contains('upscale') ||
-        _magnetCount.allMatches(body).length != 1)
+        name.toLowerCase().contains('upscale'))
       continue;
-    final magnet = _firstMagnet(body);
+    final magnet = _uniqueMagnet(body);
     if (magnet == null) continue;
     final seeds = int.tryParse(
       plainText(_capture(body, r'''class=["']seed\s+[^"']+["'][^>]*>(.*?)</span>''')),
@@ -1424,7 +1503,7 @@ List<BtOption> parseRutor(String html, String title, int year) {
     );
     if (name.isEmpty || !displayKey(name).contains(key) || year != 0 && !name.contains('($year)')) continue;
     final grade = _grade(name);
-    final magnet = _firstMagnet(body);
+    final magnet = _uniqueMagnet(body);
     if (grade.isEmpty || magnet == null) continue;
     final seeds = int.tryParse(plainText(_capture(body, r'''<span\s+class=["']green["']>(.*?)</span>''')));
     options.add(
@@ -1444,7 +1523,7 @@ List<BtOption> parseRutor(String html, String title, int year) {
 List<BtOption> _uniqueOptions(List<BtOption> options) {
   final seen = <String>{};
   options.sort((a, b) => (b.seeds ?? 0) - (a.seeds ?? 0));
-  return options.where((option) => seen.add(option.magnet)).take(20).toList();
+  return options.where((option) => seen.add(option.fingerprint!)).take(20).toList();
 }
 
 String _decode1251(Uint8List bytes) {

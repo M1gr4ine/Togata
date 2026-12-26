@@ -51,6 +51,7 @@ Future<void> main(List<String> args) async {
       return true;
     };
     final desk = FilmDesk(paths, profile);
+    desktop.onNetworkChanged = desk.networkChanged;
     final initial = values
         .where((value) => !value.startsWith('--'))
         .map((value) => p.isAbsolute(value) || value.contains(':') ? value : p.absolute(value))

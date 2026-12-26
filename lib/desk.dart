@@ -7,37 +7,44 @@ import 'package:path/path.dart' as p;
 import 'catalog/catalog.dart';
 import 'environment.dart';
 import 'grade_index.dart';
+import 'player/engine.dart' show isDesktopFile;
 import 'profile.dart';
 import 'transport.dart';
 import 'worker.dart';
 
 class FilmDesk {
   FilmDesk(this.paths, this.profile)
-    : net = CatalogWeb(profile.networkRules, paths.cache),
+    : net = CatalogWeb(profile.networkRules, paths.cache, vpnRoutes: RustRelay.vpnRoutes),
       streams = Worker(paths.exe(paths.macOS ? 'togata-stream' : 'togata-stream.exe'), [
         '--catalog',
         paths.content,
-      ]),
-      _windowsBt = paths.macOS ? null : Worker(paths.exe('media/Togata.Media.exe'));
+      ]);
 
   final Paths paths;
   final Profile profile;
   final CatalogWeb net;
   final Worker streams;
   final media = RustBt();
-  final Worker? _windowsBt;
+  bool _closing = false;
 
-  // Windows probes count protocol bytes, not just verified pieces. Local
-  // torrent files can also require BEP 52, which librqbit does not handle.
-  MediaTransport btTransport(BtOption option, {bool probe = false}) {
-    if (_windowsBt == null) return media;
-    if (probe || option.fingerprint == null) return _windowsBt;
-    // A hybrid magnet requires verification of both identities.
-    final topics = Uri.parse(option.magnet).queryParametersAll.entries
-        .where((field) => field.key.toLowerCase() == 'xt')
-        .expand((field) => field.value);
-    return topics.any((topic) => topic.toLowerCase().startsWith('urn:btmh:')) ? _windowsBt : media;
+  void networkChanged() {
+    if (_closing) return;
+    _warm.clear();
+    net.resetConnections();
+    RustRelay.networkChanged();
+    if (streams.active) unawaited(_resetStreamNetwork());
   }
+
+  Future<void> _resetStreamNetwork() async {
+    try {
+      await streams.call('networkChanged');
+    } on WorkerProblem {
+      // A stopped relay builds its own fresh pools on the next request.
+    }
+  }
+
+  // Playback and strict probes share Rust's short-lived, verified source cache.
+  MediaTransport btTransport(BtOption option, {bool probe = false}) => media;
 
   late final Catalog catalog;
   BtCatalog? bt;
@@ -131,7 +138,7 @@ class FilmDesk {
   Future<BtOption> option(BtEdition edition) async {
     final fingerprint = edition.measurement.fingerprint;
     final cached = _releases[fingerprint];
-    if (cached != null) return cached;
+    if (cached != null && edition.matches(cached)) return cached;
     final listing = edition.listing;
     final rows = await bt!.directory(listing.url, expected: listing);
     final found = rows.where(edition.matches).firstOrNull;
@@ -152,8 +159,14 @@ class FilmDesk {
 
   Future<Message> torrentRequest(BtOption option, {bool probe = false}) async {
     final directory = option.fromDirectory;
+    final local = option.provider == '本机';
+    final input = local ? option.magnet : cleanMagnet(option.magnet);
+    if (input == null) throw const WorkerProblem('磁力链接里的 BT 标识无效或有冲突。');
+    if (local && (!isDesktopFile(input, macOS: paths.macOS) || !input.toLowerCase().endsWith('.torrent'))) {
+      throw const WorkerProblem('请选择本机 .torrent 文件。');
+    }
     final request = <String, dynamic>{
-      'input': option.magnet,
+      'input': input,
       'folder': p.join(paths.profile, 'bt'),
       'probe': probe,
       'directory': directory,
@@ -167,16 +180,6 @@ class FilmDesk {
         paths.log('bt manifest ${e.runtimeType}; using peer metadata');
       } on TimeoutException {
         paths.log('bt manifest timeout; using peer metadata');
-      }
-    }
-    // A successful Windows probe can seed the Rust session. Never start the
-    // compatibility process just to check its in-memory cache.
-    final service = _windowsBt;
-    if (directory && !probe && service != null && service.active && btTransport(option) == media) {
-      final recent = await service.call('btRecent', {'input': option.magnet});
-      if (recent.isNotEmpty) {
-        request['metadata'] ??= recent['metadata'];
-        request['initialPeers'] = recent['initialPeers'];
       }
     }
     return request;
@@ -423,16 +426,12 @@ class FilmDesk {
   }
 
   Future<void> shutdown() async {
+    _closing = true;
     try {
       await cancelWarmup();
     } finally {
       net.dispose();
-      await Future.wait([
-        streams.dispose(),
-        media.dispose(),
-        if (_windowsBt != null) _windowsBt.dispose(),
-        profile.close(),
-      ]);
+      await Future.wait([streams.dispose(), media.dispose(), profile.close()]);
     }
   }
 }

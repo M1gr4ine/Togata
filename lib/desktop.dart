@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -27,6 +28,8 @@ class Desktop {
   final void Function(String) onOpen;
   final void Function(List<String>) onImport;
   final void Function() onClose, onWindowChanged;
+  void Function()? onNetworkChanged;
+  Timer? _networkTimer;
   void Function(Object)? onVideoFailure;
   bool full = false, maximized = false;
   Rect? monitorFrame;
@@ -79,6 +82,10 @@ class Desktop {
         throw StateError('无法打开选择窗口，请检查文件名或减少一次选择的数量。');
       case 12:
         onVideoFailure?.call(StateError('无法渲染视频帧，请退出放映后检查 libmpv 和可用内存。'));
+      case 13:
+        // A single VPN transition can change many routes at once.
+        _networkTimer?.cancel();
+        _networkTimer = Timer(const Duration(milliseconds: 300), () => onNetworkChanged?.call());
       case 2:
         onClose();
       case 4 || 5:
@@ -127,6 +134,8 @@ class Desktop {
   });
   void keepAwake(bool on) => _command(on ? 8 : 9);
   void close() {
+    onNetworkChanged = null;
+    _networkTimer?.cancel();
     _subscribe(nullptr);
     _signal.close();
     _command(3);

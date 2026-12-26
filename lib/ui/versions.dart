@@ -32,18 +32,30 @@ String sourceDetail(MovieSource source) => sentence([
   if (source.verified) '已核实',
 ]);
 
-const _peerNote = 'P2P 连接会向节点公开 IP，也可能上传已接收的分片。请只播放有权分享的内容。临时文件可能占用整部影片的空间，退出播放后清理。';
+const _peerNote = 'P2P 会向节点公开 IP，向 Tracker 发送种子标识，也可能上传已接收的分片。请只播放有权分享的内容。临时文件可能占用整部影片的空间，退出播放后清理。';
 
-Future<bool> confirmEdition(BuildContext context, FilmDesk desk, BtEdition edition) async {
-  if (desk.profile.directVerifiedBt) return true;
+Future<bool> confirmEdition(
+  BuildContext context,
+  FilmDesk desk,
+  BtEdition edition, {
+  int previousSeconds = 0,
+}) async {
+  final restart = !sameRendition(previousSeconds, edition.measurement.seconds);
+  if (!restart && desk.profile.directVerifiedBt) return true;
   final selection = await sideSheet<bool>(
     context,
-    (ctx) => Panel.list('播放已核验 BT 版本', [
+    (ctx) => Panel.list(restart ? '确认切换' : '播放已核验 BT 版本', [
       Section(edition.measurement.title),
       Hint(sourceDetail(edition.route)),
+      if (restart) const Hint('这个版本与当前影片的片长不同，切换后将从头播放。', warning: true),
       const Hint(_peerNote),
-      ActionRow('仅这一次', icon: Icons.play_arrow_rounded, onTap: () => Navigator.pop(ctx, false)),
-      ActionRow('以后直接播放已核验版本', detail: '可以在「核验 BT 片源」里关闭。', onTap: () => Navigator.pop(ctx, true)),
+      ActionRow(
+        restart ? '确认切换' : '仅这一次',
+        icon: Icons.play_arrow_rounded,
+        onTap: () => Navigator.pop(ctx, false),
+      ),
+      if (!restart)
+        ActionRow('以后直接播放已核验版本', detail: '可以在「核验 BT 片源」里关闭。', onTap: () => Navigator.pop(ctx, true)),
     ]),
   );
   if (selection == true) {
@@ -105,7 +117,13 @@ class _VersionsState extends State<_Versions> {
   bool opening = false;
   int request = 0;
   FilmDesk get desk => widget.desk;
-  Film? get movie => search.text.trim() == movieTerm ? widget.movie : null;
+  Film? get movie {
+    final film = widget.movie;
+    if (film == null) return null;
+    final input = search.text.trim();
+    if (film.id.startsWith('bt-magnet:')) return btMagnetId(input) == film.id ? film : null;
+    return input == movieTerm ? film : null;
+  }
 
   Iterable<BtVersionSource> get sources => selected == null ? BtVersionSource.values : [selected!];
 
@@ -209,9 +227,9 @@ class _VersionsState extends State<_Versions> {
       final film = movie;
       List<BtOption> next;
       if (magnet != null) {
-        next = [BtOption(name: film?.title ?? '磁力影片', provider: '磁力', quality: '', magnet: input)];
+        next = [BtOption(name: film?.title ?? '磁力影片', provider: '磁力', quality: '', magnet: magnet)];
       } else if (input.toLowerCase().startsWith('magnet:')) {
-        throw const FormatException('磁力链接里没有有效的 BTIH 标识。');
+        throw const FormatException('磁力链接中的 BTIH 或 BTMH 标识无效或有冲突。');
       } else if (p.isAbsolute(input) && input.toLowerCase().endsWith('.torrent')) {
         next = [
           BtOption(name: p.basenameWithoutExtension(input), provider: '本机', quality: '', magnet: input),
@@ -257,7 +275,8 @@ class _VersionsState extends State<_Versions> {
   Future<void> _confirm(BtOption option) async {
     final measured = _verified(option);
     if (measured != null) {
-      if (!await confirmEdition(context, desk, measured) || !mounted) return;
+      final previous = widget.switching ? movie?.durationSeconds ?? 0 : 0;
+      if (!await confirmEdition(context, desk, measured, previousSeconds: previous) || !mounted) return;
     } else {
       final answer = await sideSheet<bool>(
         context,
@@ -278,15 +297,13 @@ class _VersionsState extends State<_Versions> {
       );
       if (answer != true || !mounted) return;
     }
-    final magnet = cleanMagnet(option.magnet);
+    final magnetId = btMagnetId(option.magnet);
     final chosenFilm =
         movie ??
         title?.film ??
         Film(
           title: option.name,
-          id: magnet == null
-              ? 'bt-file:${stableId(option.magnet.toUpperCase())}'
-              : 'bt-magnet:${magnet.split(':').last}',
+          id: magnetId ?? 'bt-file:${stableId(option.magnet.toUpperCase())}',
           indexed: true,
           personal: true,
           origin: 'Personal',
@@ -299,7 +316,9 @@ class _VersionsState extends State<_Versions> {
         bt: option,
         edition: measured,
         listing: listing,
-        position: movie == null || measured == null && widget.switching ? 0 : widget.position,
+        position: widget.switching && measured == null || movie == null && option.fromDirectory
+            ? 0
+            : widget.position,
       ),
     );
   }

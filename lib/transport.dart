@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
+import 'player/bt_stats.dart';
 import 'worker.dart';
 
 /// FFI only carries control messages. Video bytes stay in Rust and reach the
@@ -35,7 +37,7 @@ abstract final class _Core {
       final reply = _send(input);
       try {
         final data = jsonDecode(reply.toDartString()) as Message;
-        if (data['error'] case final String error) throw WorkerProblem(error);
+        if (data['error'] case final String error) throw WorkerProblem(error, data['code'] as String?);
         return data;
       } finally {
         _free(reply);
@@ -60,6 +62,32 @@ final class RustRelay {
 }
 
 final class RustBt implements MediaTransport {
+  RustBt() : _command = _Core.command;
+  RustBt.forTesting(this._command);
+
+  static final _endpoint = RegExp(
+    r'^http://127\.0\.0\.1:([1-9]\d{3,4})/([a-f0-9]{48})/(video|speech)\.[A-Za-z0-9]{1,8}$',
+  );
+
+  static RegExpMatch? _matchEndpoint(Object? address) {
+    if (address is! String) return null;
+    final match = _endpoint.firstMatch(address);
+    if (match == null) return null;
+    final port = int.parse(match[1]!);
+    return port >= 1024 && port <= 65535 ? match : null;
+  }
+
+  // The read-only endpoint has its own token. Never let a secondary decoder
+  // acquire the player's seek ticket by opening the primary endpoint again.
+  static String? speechReader(Message opened) {
+    final video = _matchEndpoint(opened['url']);
+    final audio = _matchEndpoint(opened['audioUrl']);
+    if (video == null || video[2] != opened['stream'] || video[3] != 'video') return null;
+    if (audio == null || audio[1] != video[1] || audio[2] == video[2] || audio[3] != 'speech') return null;
+    return audio[0];
+  }
+
+  final Message Function(String, Message) _command;
   final _progress = StreamController<Message>.broadcast();
   final _opening = <int, String>{};
   final _streams = <String>{};
@@ -82,22 +110,39 @@ final class RustBt implements MediaTransport {
   @override
   Future<Message> call(String op, [Message body = const {}]) => begin(op, body).result;
 
+  static WorkerProblem? failure(Message state) {
+    final code = state['failureCode'] as String?;
+    if (state['failure'] case final String error) {
+      return WorkerProblem(code == 'bt-head-timeout' ? BtStats.headerTimeout(state) : error, code);
+    }
+    if (state['probeLimit'] == true) return WorkerProblem('本项已达到 64 MiB 限额。', code ?? 'bt-probe-limit');
+    return null;
+  }
+
   Future<Message> _request(int id, String op, Message body) async {
     if (_progress.isClosed) throw const WorkerProblem('BT 服务已经关闭。');
     if (op == 'btClose') {
       _close(body['stream'] as String);
       return {};
     }
-    if (op != 'btOpen') return _Core.command(op, body);
-    final stream = _Core.command(op, body)['stream'] as String;
+    if (op != 'btOpen') return _command(op, body);
+    final stream = _command(op, body)['stream'] as String;
     _streams.add(stream);
     _opening[id] = stream;
     try {
       while (_opening.containsKey(id)) {
-        final state = _Core.command('btStats', {'stream': stream});
-        if (state['failure'] case final String error) throw WorkerProblem(error);
-        if (state['url'] != null) return state;
+        final state = _command('btStats', {'stream': stream});
+        final problem = failure(state);
+        if (problem == null && state['url'] != null) {
+          final match = _matchEndpoint(state['url']);
+          if (match == null || match[2] != stream || match[3] != 'video' ||
+              state['stream'] != stream || state['headerReady'] != true) {
+            throw const WorkerProblem('BT 片头或本机播放地址核验失败。', 'bt-invalid-stream');
+          }
+          return state;
+        }
         _progress.add({...state, 'event': 'btProgress', 'request': id});
+        if (problem != null) throw problem;
         await Future<void>.delayed(const Duration(milliseconds: 240));
       }
       throw const WorkerProblem('BT 播放已取消。', 'cancelled');
@@ -110,7 +155,7 @@ final class RustBt implements MediaTransport {
   }
 
   void _close(String stream) {
-    if (_streams.remove(stream)) _Core.command('btClose', {'stream': stream});
+    if (_streams.remove(stream)) _command('btClose', {'stream': stream});
   }
 
   @override

@@ -3,14 +3,16 @@ import 'dart:io';
 
 import '../catalog/catalog.dart';
 import '../desk.dart';
+import '../transport.dart';
 import '../worker.dart';
 import 'engine.dart';
 
 class ProbeBatch {
-  ProbeBatch(this.desk, this.onProgress);
+  ProbeBatch(this.desk, this.onProgress, {this.createEngine});
 
   final FilmDesk desk;
   final void Function(String) onProgress;
+  final Future<Engine> Function()? createEngine;
   final done = <String>{};
   final _stop = Completer<void>();
   WorkerCall? _opening;
@@ -39,7 +41,13 @@ class ProbeBatch {
       } on Exception catch (e) {
         if (stopped) break;
         misses++;
-        last = '$e';
+        last = switch (e) {
+          WorkerProblem() => e.message,
+          TimeoutException() => '核验超时。',
+          IOException() => '无法读取目录或种子清单。',
+          FormatException() => '目录或种子清单格式异常。',
+          _ => '未能核验此版本。',
+        };
       }
       done.add(target.key);
       if (done.length < batch.length && misses < 6) {
@@ -68,8 +76,11 @@ class ProbeBatch {
         problem = e;
         continue;
       }
-      final choices = releases.where((o) => o.tier == target.tier && o.fingerprint != null).toList()
-        ..sort((a, b) => (b.seeds ?? 0) - (a.seeds ?? 0));
+      final choices =
+          releases
+              .where((o) => o.provider == listing.provider && o.tier == target.tier && o.fingerprint != null)
+              .toList()
+            ..sort(compareBtOptions);
       if (choices.isEmpty) continue;
       final option = choices.first;
       if (stopped) return;
@@ -87,21 +98,34 @@ class ProbeBatch {
       Engine? player;
       try {
         if (stopped) return;
-        player = await Engine.create(desk.dll, 0, headlessGpu: true);
+        player = await (createEngine?.call() ?? Engine.create(desk.dll, 0, headlessGpu: true));
         if (stopped) return;
-        await player.load(
-          stream['url'],
-          generation: 1,
-          muted: true,
-          torrentBytes: stream['bytes'],
-          budgetMiB: 64,
-        );
-        final sample = await Future.any<PlaybackSnapshot?>([_decode(player), _stop.future.then((_) => null)])
+        // Listen before load: a warm local session can report its first frame
+        // before the load command completes.
+        final decoded = Future.wait<Object?>([
+          _decode(player),
+          player.load(
+            stream['url'],
+            generation: 1,
+            muted: true,
+            transport: transport,
+            stream: stream['stream'],
+            torrentBytes: stream['bytes'],
+            budgetMiB: 64,
+          ),
+        ], eagerError: true);
+        final result = await Future.any([decoded, _stop.future.then((_) => null)])
             .timeout(const Duration(seconds: 60));
-        if (sample == null || stopped) return;
+        if (result == null || stopped) return;
+        final sample = result.first as PlaybackSnapshot;
         final stats = await transport.call('btStats', key);
-        if (stats['failure'] != null) throw WorkerProblem(stats['failure']);
-        if (stats['probeLimit'] == true) throw const WorkerProblem('本项已达到 64 MiB 限额。');
+        if (RustBt.failure(stats) case final problem?) throw problem;
+        if (stats['probeLimit'] != false ||
+            stats['headerReady'] != true ||
+            stats['stream'] != stream['stream'] ||
+            stats['url'] != stream['url']) {
+          throw const WorkerProblem('BT 核验会话已改变或未确认片头。');
+        }
         final measurement = BtMeasurement.observe(
           listing,
           option,
@@ -109,14 +133,20 @@ class ProbeBatch {
           height: sample.height,
           seconds: sample.duration.toInt(),
         );
-        if (measurement == null) throw const WorkerProblem('实测画质或片长不符。');
+        if (measurement == null || !sameCut(target.title.durationSeconds, measurement.seconds)) {
+          throw const WorkerProblem('实测画质或片长不符。');
+        }
         if (stopped) return;
         await transport.call('btKeep', key);
+        if (stopped) return;
         desk.note(measurement, option);
         await desk.profile.save();
       } finally {
-        await player?.dispose();
-        await transport.call('btClose', key);
+        try {
+          await player?.dispose();
+        } finally {
+          await transport.call('btClose', key);
+        }
       }
       return;
     }

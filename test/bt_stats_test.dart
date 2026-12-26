@@ -1,0 +1,644 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:togata/catalog/catalog.dart';
+import 'package:togata/desk.dart';
+import 'package:togata/desktop.dart';
+import 'package:togata/environment.dart';
+import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/player.dart';
+import 'package:togata/player/bt_stats.dart';
+import 'package:togata/player/engine.dart';
+import 'package:togata/player/screening.dart';
+import 'package:togata/player/ticket.dart';
+import 'package:togata/profile.dart';
+import 'package:togata/ui/theme.dart';
+import 'package:togata/worker.dart';
+
+import 'support/mobile_bt.dart';
+
+class _FakeEngine implements Engine {
+  final _events = StreamController<PlaybackEvent>.broadcast();
+
+  @override
+  Stream<PlaybackEvent> get events => _events.stream;
+
+  @override
+  Future<void> load(
+    String url, {
+    required int generation,
+    double start = 0,
+    bool pause = false,
+    bool hls = false,
+    double volume = 100,
+    bool muted = false,
+    double speed = 1,
+    MediaTransport? transport,
+    String? stream,
+    int torrentBytes = 0,
+    int budgetMiB = 64,
+  }) async {
+    scheduleMicrotask(() {
+      _events.add(
+        PlaybackEvent(
+          generation,
+          'started',
+          const PlaybackSnapshot(
+            width: 1920,
+            height: 1080,
+            duration: 5400,
+            codec: 'h264',
+            audio: 'aac',
+            decoder: 'd3d11va',
+          ),
+        ),
+      );
+    });
+  }
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> set(String property, Object value) async {}
+
+  @override
+  Future<Object?> call(String name, [Object? argument]) async => null;
+
+  @override
+  Future<void> command(List<String> args) async {}
+
+  @override
+  Future<void> seek(double seconds, {Future<void>? prepare}) async {
+    await prepare;
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _events.close();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeDesktop implements Desktop {
+  @override
+  Uint8List protect(Uint8List bytes, {required bool decrypt}) => Uint8List.fromList(bytes);
+
+  @override
+  int get video => 0;
+
+  @override
+  int get budget => 256;
+
+  @override
+  bool get full => false;
+
+  @override
+  bool get maximized => false;
+
+  @override
+  Rect? get monitorFrame => null;
+
+  @override
+  void keepAwake(bool on) {}
+
+  @override
+  void showVideo(Rect pixels, {int top = 0, int bottom = 0, int right = 0}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _MockDesktopBt implements MediaTransport {
+  _MockDesktopBt(this.onBegin, {this.onCall});
+
+  final Future<Message> Function(int id, String op, Message body, void Function(Message) emit) onBegin;
+  final FutureOr<Message> Function(String op, Message body)? onCall;
+  final _events = StreamController<Message>.broadcast();
+  int _nextId = 0;
+  bool disposed = false;
+
+  @override
+  Stream<Message> get events => _events.stream;
+
+  @override
+  bool get active => !disposed;
+
+  @override
+  WorkerCall begin(String op, [Message body = const {}]) {
+    final id = ++_nextId;
+    final future = onBegin(id, op, body, (state) {
+      _events.add({...state, 'event': 'btProgress', 'request': id});
+    });
+    return WorkerCall(id, future, () async {});
+  }
+
+  @override
+  Future<Message> call(String op, [Message body = const {}]) async {
+    if (onCall != null) return await onCall!(op, body);
+    return begin(op, body).result;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    await _events.close();
+  }
+}
+
+class _TestDesk extends FilmDesk {
+  _TestDesk(super.paths, super.profile, {required this.customBt});
+
+  final MediaTransport customBt;
+
+  @override
+  MediaTransport btTransport(BtOption option, {bool probe = false}) => customBt;
+
+  @override
+  Future<Message> torrentRequest(BtOption option, {bool probe = false}) async => {
+    'input': option.magnet,
+    'folder': p.join(paths.profile, 'bt'),
+    'probe': probe,
+    'directory': option.fromDirectory,
+  };
+}
+
+class _MobileBtTestLibrary extends ChangeNotifier implements MobileLibrary {
+  _MobileBtTestLibrary(this.real, this.factory);
+  final MobileLibrary real;
+  final MediaTransport Function() factory;
+
+  @override
+  Paths get paths => real.paths;
+  @override
+  Profile get profile => real.profile;
+  @override
+  MethodChannel get channel => real.channel;
+  @override
+  String get btCache => real.btCache;
+  @override
+  MediaTransport createBtTransfer() => factory();
+  @override
+  String? internalUrl(Film film, MovieSource route) => real.internalUrl(film, route);
+  @override
+  Future<void> remember(Film film, int positionMs, int durationMs, {bool finished = false}) async {
+    real.profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('共享 BT 统计契约与状态诊断', () {
+    test('清单阶段单独计数，不把仅清单握手或连接计作正片成功', () {
+      final metadataOnly = <String, dynamic>{
+        'stage': 'metadata',
+        'discovered': 4,
+        'connecting': 0,
+        'peers': 0,
+        'handshakes': 3,
+        'observedTcp': true,
+        'observedHandshake': true,
+        'tcpConnections': 3,
+        'negotiatedHandshakes': 2,
+        'handshakeEof': 1,
+        'payload': 0,
+        'verifiedPieces': 0,
+      };
+      final parsed = BtStats.parse(metadataOnly);
+      expect(parsed.inMetadataStage, isTrue);
+      expect(parsed.validVideoHandshakes, 0);
+      expect(parsed.hasValidHandshake, isFalse);
+      expect(parsed.isHeaderReady, isFalse);
+      expect(parsed.protocolLine, isEmpty);
+      expect(BtStats.startup(metadataOnly), '等待种子清单');
+      expect(BtStats.mobileStartup(metadataOnly), contains('节点'));
+      expect(BtStats.mobileStartup({...metadataOnly, 'peers': 2}), '正在获取 BT 清单 · 已连接 2 个节点');
+      expect(BtStats.headerTimeout(metadataOnly), contains('种子清单'));
+      expect(BtStats.headerTimeout(metadataOnly), isNot(contains('完成 BT 握手')));
+    });
+
+    test('区分短连、零回包、部分握手、超时、拒绝、已校验非片头与真实片头，避免误归因 VPN 或节点策略', () {
+      final base = <String, dynamic>{
+        'stage': 'video',
+        'discovered': 4,
+        'connecting': 0,
+        'peers': 0,
+        'handshakes': 0,
+        'received': 0,
+        'payload': 0,
+        'rate': 0,
+        'verifiedPieces': 0,
+        'headerReady': false,
+      };
+
+      // 1. 零回包 (handshakeEof)
+      final eof = {...base, 'negotiationAttempts': 1, 'handshakeEof': 2};
+      expect(BtStats.startup(eof), contains('无回包'));
+      expect(BtStats.mobileStartup(eof), contains('零回包 2'));
+      expect(
+        BtStats.desktopSummary({...eof, 'tcpConnections': 2}, readableBytes),
+        contains('TCP 2   ·   协商尝试 1   ·   零回包 2'),
+      );
+      final eofTimeout = BtStats.headerTimeout(eof);
+      expect(eofTimeout, contains('零回包 2 次'));
+      expect(eofTimeout, contains('1 次协议协商尝试'));
+      expect(eofTimeout, contains('无法单凭此现象归因 VPN 或节点策略'));
+
+      // 2. 部分握手 (handshakePartial)
+      final partial = {...base, 'tcpConnections': 1, 'handshakePartial': 1};
+      expect(BtStats.startup(partial), contains('未传完'));
+      expect(BtStats.mobileStartup(partial), contains('部分握手 1'));
+      expect(BtStats.desktopSummary(partial, readableBytes), contains('部分握手 1'));
+      final partialTimeout = BtStats.headerTimeout(partial);
+      expect(partialTimeout, contains('部分握手 1 次'));
+      expect(partialTimeout, isNot(contains('检查 VPN')));
+
+      // 3. 握手超时 (handshakeTimeout)
+      final hsTimeout = {...base, 'tcpConnections': 3, 'handshakeTimeout': 3};
+      expect(BtStats.startup(hsTimeout), contains('握手超时'));
+      expect(BtStats.mobileStartup(hsTimeout), contains('握手超时 3'));
+      expect(BtStats.desktopSummary(hsTimeout, readableBytes), contains('握手超时 3'));
+      final hsTimeoutMsg = BtStats.headerTimeout(hsTimeout);
+      expect(hsTimeoutMsg, contains('握手超时 3 次'));
+      expect(hsTimeoutMsg, isNot(contains('检查 VPN')));
+
+      // 4. 协议或身份拒绝 (handshakeRejected)
+      final rejected = {...base, 'tcpConnections': 1, 'handshakeRejected': 1};
+      expect(BtStats.startup(rejected), contains('校验未通过'));
+      expect(BtStats.mobileStartup(rejected), contains('校验拒绝 1'));
+      expect(BtStats.desktopSummary(rejected, readableBytes), contains('校验拒绝 1'));
+      final rejectedMsg = BtStats.headerTimeout(rejected);
+      expect(rejectedMsg, contains('校验拒绝 1 次'));
+      expect(rejectedMsg, isNot(contains('检查 VPN')));
+
+      // 混合握手失败同时保留各阶段计数
+      final mixed = {...base, 'tcpConnections': 4, 'handshakeEof': 2, 'handshakePartial': 1, 'handshakeTimeout': 1};
+      final mixedMsg = BtStats.headerTimeout(mixed);
+      expect(mixedMsg, contains('零回包 2 次'));
+      expect(mixedMsg, contains('部分握手 1 次'));
+      expect(mixedMsg, contains('握手超时 1 次'));
+
+      // 5. 短连（含 handshakeNoData 缺省、提供及协商握手后断开）
+      final shortWithoutNoData = {...base, 'tcpConnections': 2, 'handshakes': 2};
+      expect(BtStats.startup(shortWithoutNoData), contains('完成 BT 握手但已断开'));
+      expect(BtStats.mobileStartup(shortWithoutNoData), contains('已完成 2 次 BT 握手但连接断开'));
+      expect(BtStats.headerTimeout(shortWithoutNoData), contains('完成 2 次 BT 握手，连接已断开'));
+      expect(BtStats.headerTimeout(shortWithoutNoData), contains('不能据此归因 VPN'));
+
+      final shortWithNoDataAndEof = {
+        ...base,
+        'tcpConnections': 3,
+        'handshakes': 1,
+        'handshakeNoData': 1,
+        'handshakeEof': 2,
+      };
+      final shortNoDataMsg = BtStats.headerTimeout(shortWithNoDataAndEof);
+      expect(shortNoDataMsg, contains('短连 1 次'));
+      expect(shortNoDataMsg, contains('零回包 2 次'));
+      expect(
+        BtStats.desktopSummary(shortWithNoDataAndEof, readableBytes),
+        contains('有效握手 1   ·   短连无数据 1   ·   零回包 2'),
+      );
+
+      final shortNegotiated = {
+        ...base,
+        'tcpConnections': 2,
+        'handshakes': 2,
+        'negotiationAttempts': 2,
+        'negotiatedHandshakes': 1,
+      };
+      expect(BtStats.headerTimeout(shortNegotiated), contains('完成协议协商及 BT 握手（累计 2 次）'));
+
+      // 6. 已校验非片头 (verifiedPieces > 0 && headerReady == false)
+      final verifiedNonHeader = {
+        ...base,
+        'peers': 1,
+        'tcpConnections': 1,
+        'handshakes': 1,
+        'negotiationAttempts': 1,
+        'negotiatedHandshakes': 1,
+        'received': 262144,
+        'payload': 262144,
+        'verifiedPieces': 1,
+        'headerReady': false,
+      };
+      expect(BtStats.parse(verifiedNonHeader).isHeaderReady, isFalse);
+      expect(BtStats.parse(verifiedNonHeader).hasVerifiedNonHeader, isTrue);
+      expect(BtStats.startup(verifiedNonHeader), '已校验分片，仍在等待正片片头');
+      expect(BtStats.mobileStartup(verifiedNonHeader), '已校验 1 片非片头数据 · 1 个节点');
+      expect(BtStats.desktopSummary(verifiedNonHeader, readableBytes), contains('有效握手 1（协商 1）   ·   片头未到'));
+      final nonHeaderTimeout = BtStats.headerTimeout(verifiedNonHeader);
+      expect(nonHeaderTimeout, contains('已有 1 片通过校验，尚未读到完整正片片头，仍缺少片头所需的分片'));
+      expect(nonHeaderTimeout, contains('并非网络不通'));
+
+      // 7. 真实片头 (headerReady == true，即使 stage 尚未切到 decode；以及 decode 下显式 false 的保护)
+      final realHeader = {...verifiedNonHeader, 'headerReady': true};
+      expect(BtStats.parse(realHeader).isHeaderReady, isTrue);
+      expect(BtStats.parse(realHeader).hasVerifiedNonHeader, isFalse);
+      expect(BtStats.startup(realHeader), '片头已到，等待出画');
+      expect(BtStats.mobileStartup(realHeader), '已读到正片片头 · 正在准备画面');
+      expect(BtStats.desktopSummary(realHeader, readableBytes), contains('片头已就绪'));
+
+      final fakeDecode = {...verifiedNonHeader, 'stage': 'decode', 'headerReady': false};
+      expect(BtStats.parse(fakeDecode).isHeaderReady, isFalse);
+      expect(BtStats.startup(fakeDecode), '已校验分片，仍在等待正片片头');
+    });
+  });
+
+  group('桌面端传输分流与 Screening 状态刷新', () {
+    late Directory sandbox;
+    setUp(() async {
+      final root = Directory(p.absolute('.', '_work', 'bt-swarm-client'));
+      await root.create(recursive: true);
+      sandbox = await root.createTemp('desk-test-');
+    });
+    tearDown(() async {
+      if (await sandbox.exists()) await sandbox.delete(recursive: true);
+    });
+
+    test('Windows 与 macOS 的核验、本地种子和混合磁力都走同一共享核心', () async {
+      final winPaths = Paths(Directory.current.path, p.join(sandbox.path, 'win'));
+      await Directory(winPaths.profile).create(recursive: true);
+      final winDesk = FilmDesk(winPaths, await Profile.open(winPaths));
+      addTearDown(winDesk.shutdown);
+
+      const v1 = BtOption(
+        name: 'V1 Verified',
+        provider: 'YTS',
+        quality: '1080p',
+        magnet: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
+      );
+      const unverified = BtOption(
+        name: 'Local Or Unverified',
+        provider: '本机',
+        quality: '1080p',
+        magnet: 'C:\\sample.torrent',
+      );
+      const hybrid = BtOption(
+        name: 'Hybrid V2',
+        provider: 'Rutor',
+        quality: '1080p',
+        magnet:
+            'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567'
+            '&xt=urn:btmh:1220abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+      );
+
+      expect(identical(winDesk.btTransport(v1), winDesk.media), isTrue);
+      expect(winDesk.btTransport(v1, probe: true), same(winDesk.media));
+      expect(winDesk.btTransport(unverified), same(winDesk.media));
+      expect(winDesk.btTransport(hybrid), same(winDesk.media));
+
+      final macPaths = Paths(Directory.current.path, p.join(sandbox.path, 'mac'), macOS: true);
+      await Directory(macPaths.profile).create(recursive: true);
+      final macDesk = FilmDesk(macPaths, await Profile.open(macPaths));
+      addTearDown(macDesk.shutdown);
+
+      expect(identical(macDesk.btTransport(v1), macDesk.media), isTrue);
+      expect(identical(macDesk.btTransport(v1, probe: true), macDesk.media), isTrue);
+      expect(identical(macDesk.btTransport(unverified), macDesk.media), isTrue);
+      expect(identical(macDesk.btTransport(hybrid), macDesk.media), isTrue);
+    });
+
+    test('Screening 同步等待阶段文案，失败保留最后统计并格式化超时，快速打开立即同步最终状态', () async {
+      final paths = Paths(Directory.current.path, p.join(sandbox.path, 'screening'));
+      await Directory(paths.profile).create(recursive: true);
+      final gate = Completer<void>();
+      late void Function(Message) push;
+      var failCompat = true;
+
+      final bt = _MockDesktopBt(
+        (id, op, body, emit) async {
+          if (op != 'btOpen') return {};
+          push = emit;
+          if (failCompat) {
+            await gate.future;
+            throw const WorkerProblem('等待 BT 片头超时', 'bt-head-timeout');
+          }
+          return {
+            'stream': 's-fast',
+            'url': 'http://127.0.0.1:41234/${'b' * 48}/video.mp4',
+            'name': 'Fixture.mp4',
+            'bytes': 10485760,
+            'stage': 'decode',
+            'discovered': 3,
+            'connecting': 0,
+            'peers': 1,
+            'tcpConnections': 2,
+            'handshakes': 1,
+            'negotiatedHandshakes': 1,
+            'received': 131072,
+            'payload': 131072,
+            'rate': 65536,
+            'verifiedPieces': 1,
+            'headerReady': true,
+          };
+        },
+        onCall: (op, body) => switch (op) {
+          'btClose' || 'btKeep' => <String, dynamic>{},
+          'btStats' => <String, dynamic>{'peers': 1, 'payload': 131072, 'rate': 65536},
+          _ => <String, dynamic>{},
+        },
+      );
+
+      final desk = _TestDesk(paths, await Profile.open(paths), customBt: bt);
+      addTearDown(desk.shutdown);
+      const option = BtOption(
+        name: 'Fixture 1080p',
+        provider: 'YTS',
+        quality: '1080p',
+        magnet: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
+      );
+      final film = Film(id: 'bt-test', title: '回环样本', year: 2026);
+      final session = Screening(
+        desk,
+        _FakeDesktop(),
+        Ticket(film, bt: option),
+        (_) {},
+        createEngine: () async => _FakeEngine(),
+      );
+      addTearDown(() async {
+        await session.finish();
+        session.dispose();
+      });
+
+      final starting = session.start();
+      await Future<void>.delayed(Duration.zero);
+
+      push({
+        'stage': 'video',
+        'discovered': 2,
+        'connecting': 0,
+        'peers': 0,
+        'tcpConnections': 2,
+        'handshakeEof': 2,
+        'payload': 0,
+        'verifiedPieces': 0,
+        'headerReady': false,
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(session.progress, '节点连接无回包即断开，正在尝试其他节点');
+
+      push({
+        'stage': 'video',
+        'discovered': 2,
+        'connecting': 0,
+        'peers': 1,
+        'tcpConnections': 3,
+        'handshakes': 1,
+        'negotiatedHandshakes': 1,
+        'received': 262144,
+        'payload': 262144,
+        'verifiedPieces': 1,
+        'headerReady': false,
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(session.progress, '已校验分片，仍在等待正片片头');
+
+      gate.complete();
+      await starting;
+      expect(session.error, contains('已有 1 片通过校验，尚未读到完整正片片头'));
+      expect(session.stats['verifiedPieces'], 1);
+      expect(session.stats['headerReady'], isFalse);
+
+      // Re-open on fast path where reply immediately contains headerReady: true.
+      failCompat = false;
+      await session.play(Ticket(film, bt: option));
+      expect(session.ready, isTrue, reason: session.error);
+      expect(session.stats['headerReady'], isTrue);
+      expect(BtStats.desktopSummary(session.stats, readableBytes), contains('有效握手 1（协商 1）   ·   片头已就绪'));
+    });
+  });
+
+  group('手机端 Android/iOS 等待状态与超时展示', () {
+    late Directory temp;
+    late MobileLibrary realLibrary;
+    const bridge = MethodChannel('app.togata/player');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    setUp(() async {
+      final root = Directory(p.absolute('.', '_work', 'bt-swarm-client'));
+      await root.create(recursive: true);
+      temp = await root.createTemp('mobile-bt-');
+      realLibrary = await MobileLibrary.open(p.absolute('content'), temp.path);
+      messenger.setMockMethodCallHandler(realLibrary.channel, (call) async => null);
+    });
+
+    tearDown(() async {
+      messenger.setMockMethodCallHandler(bridge, null);
+      messenger.setMockMethodCallHandler(realLibrary.channel, null);
+      await realLibrary.shutdown();
+      if (await temp.exists()) await temp.delete(recursive: true);
+    });
+
+    testWidgets('MobilePlayerPage 实时区分握手中断、短连、已校验非片头与超时诊断', (tester) async {
+      final events = StreamController<Message>.broadcast();
+      addTearDown(events.close);
+      final openGate = Completer<Message>();
+      final fakeLibrary = _MobileBtTestLibrary(
+        realLibrary,
+        () => MockMobileBt(
+          (op, body) => switch (op) {
+            'btOpen' => openGate.future,
+            'btStats' => {'peers': 0, 'rate': 0},
+            _ => <String, dynamic>{},
+          },
+          events: events.stream,
+        ),
+      );
+      addTearDown(fakeLibrary.dispose);
+
+      const magnet = 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567';
+      final routes = [
+        MovieSource(provider: 'BT', url: magnet, label: '版本甲'),
+        MovieSource(provider: 'BT', url: magnet, label: '版本乙'),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: MobilePlayerPage(
+            library: fakeLibrary,
+            film: Film(id: 'mobile-bt', title: '手机诊断样本', year: 2026),
+            routes: routes,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      events.add({
+        'stage': 'video',
+        'peers': 0,
+        'tcpConnections': 2,
+        'handshakeEof': 2,
+        'payload': 0,
+        'verifiedPieces': 0,
+        'headerReady': false,
+      });
+      await tester.pump();
+      expect(find.text('连接未完成握手（零回包 2） · 继续尝试'), findsOneWidget);
+
+      events.add({
+        'stage': 'video',
+        'peers': 0,
+        'tcpConnections': 3,
+        'handshakes': 1,
+        'handshakeNoData': 1,
+        'payload': 0,
+        'verifiedPieces': 0,
+        'headerReady': false,
+      });
+      await tester.pump();
+      expect(find.text('已完成 1 次 BT 握手但连接断开 · 继续重连'), findsOneWidget);
+
+      events.add({
+        'stage': 'video',
+        'peers': 1,
+        'tcpConnections': 3,
+        'handshakes': 2,
+        'negotiatedHandshakes': 1,
+        'payload': 262144,
+        'verifiedPieces': 1,
+        'headerReady': false,
+      });
+      await tester.pump();
+      expect(find.text('已校验 1 片非片头数据 · 1 个节点'), findsOneWidget);
+
+      events.add({'stage': 'video', 'peers': 1, 'payload': 262144, 'verifiedPieces': 1, 'headerReady': true});
+      await tester.pump();
+      expect(find.text('已读到正片片头 · 正在准备画面'), findsOneWidget);
+
+      final timeoutState = <String, dynamic>{
+        'stage': 'video',
+        'discovered': 1,
+        'peers': 0,
+        'tcpConnections': 2,
+        'negotiationAttempts': 1,
+        'handshakeEof': 2,
+        'payload': 0,
+        'verifiedPieces': 0,
+        'headerReady': false,
+      };
+      openGate.completeError(WorkerProblem(BtStats.headerTimeout(timeoutState), 'bt-head-timeout'));
+      await tester.pump();
+
+      expect(find.text('这条线路没有打开'), findsOneWidget);
+      expect(find.textContaining('零回包 2 次'), findsOneWidget);
+      expect(find.textContaining('无法单凭此现象归因 VPN 或节点策略'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(find.text('切换线路'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
+  });
+}

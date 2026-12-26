@@ -245,7 +245,8 @@ void main() {
       now: _now,
     );
     expect(allRevoked.activeFilms(now: _now), isEmpty);
-    expect(allRevoked.plan(grades: [(movie, 1080)], now: _now).every((target) => target.upgrade), isTrue);
+    final queue = allRevoked.plan(grades: [(movie, 1080)], now: _now);
+    expect(queue.map((target) => (target.tier, target.upgrade)), [(1440, true), (2160, true)]);
   });
 
   test(
