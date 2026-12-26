@@ -609,24 +609,42 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   String _speedText(double rate) => '${rate == rate.toInt() ? rate.toInt() : rate}×';
 
   Future<void> _routes() async {
-    final versions = widget.versions;
-    final next = await _sheet<int>(versions.isEmpty ? '画质与线路' : 'BT 版本', [
-      for (final (i, source) in widget.routes.indexed)
-        ActionRow(
-          source.label.isEmpty ? '线路 ${i + 1}' : source.label,
-          detail: versions.isNotEmpty
-              ? versions[i].details
-              : [source.provider, if (source.hls) 'HLS', source.quality].where((v) => v.isNotEmpty).join(' · '),
-          chosen: i == index,
-          onTap: () => Navigator.pop(context, i),
-        ),
+    final revision = epoch;
+    final next = await _sheet<int>('画质与线路', [
+      _MobileRoutePicker(widget.library, widget.film, choices, index),
     ]);
-    if (!mounted || next == null || next == index) return;
-    if (versions.isNotEmpty && position > 0) {
-      final accepted = await _sheet<bool>('从头播放新版本？', [
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-          child: Text('两个版本的剪辑可能不同，切换后会从头播放。', style: TextStyle(color: paper)),
+    if (!mounted || next == null || next == index || revision != epoch) return;
+    final source = choices.routes[next];
+    final bt = source.provider == 'BT';
+    final trusted = source.verified && source.measured && widget.library.profile.directVerifiedBt;
+    final consent = bt && !btConsented && !trusted;
+    final reference = duration > 0 ? (duration / 1000).round() : route.durationSeconds;
+    final unknownBt = bt && (!source.measured || source.durationSeconds <= 0);
+    final restart =
+        !ended &&
+        position > 0 &&
+        (unknownBt ||
+            source.durationSeconds > 0 && !sameRendition(reference, source.durationSeconds) ||
+            source.durationSeconds > 0 && position >= source.durationSeconds * 1000);
+    if (restart || consent) {
+      final accepted = await _confirmSwitch(restart: restart, consent: consent);
+      if (!mounted || !accepted || revision != epoch) return;
+      if (consent) btConsented = true;
+    }
+    await _open(next, restart: restart);
+  }
+
+  Future<bool> _confirmSwitch({required bool restart, required bool consent}) async =>
+      await _sheet<bool>(restart ? '从头播放新版本？' : '确认 BT 播放', [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          child: Text(
+            [
+              if (restart) '两个版本的剪辑可能不同，切换后会从头播放。',
+              if (consent) 'BT 会向其他节点公开你的 IP，可能上传分片并产生流量。请只播放有权分享的内容。',
+            ].join('\n'),
+            style: const TextStyle(color: paper, height: 1.5),
+          ),
         ),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
@@ -635,13 +653,73 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             _label('切换版本', () => Navigator.pop(context, true), active: true),
           ],
         ),
-      ]);
-      if (!mounted || accepted != true) return;
+      ]) ==
+      true;
+
+  void _updateDetails(Message state) {
+    final width = state['width'] ?? 0, height = state['height'] ?? 0;
+    final recovery = state['recovery'] as num? ?? 0;
+    final seconds = ((buffered - position).clamp(0, duration) / 1000).toStringAsFixed(1);
+    details.value = [
+      route.provider == 'BT'
+          ? 'BT'
+          : route.local || route.url.startsWith('imports/')
+          ? '本地文件'
+          : route.hls
+          ? 'HLS'
+          : 'HTTPS',
+      if (width > 0 && height > 0) '实测 $width × $height',
+      if (duration > 0) '片长 ${mobileTime(duration)}   ·   ${_speedText(speed)}',
+      '已缓冲 $seconds 秒${recovery > 0 ? '   ·   恢复目标 ${recovery.toStringAsFixed(1)} 秒' : ''}',
+      if (transfer != null) mobileTransferDetails(btInfo, duration, holding ? 2 : speed),
+    ].join('\n');
+  }
+
+  Future<void> _info() => _sheet<void>('播放信息', [
+    Padding(
+      padding: const EdgeInsets.all(10),
+      child: ValueListenableBuilder(
+        valueListenable: details,
+        builder: (_, text, _) => Text(
+          text.isEmpty ? '等待读数' : text,
+          style: const TextStyle(color: paper, fontSize: 14, height: 1.8),
+        ),
+      ),
+    ),
+  ]);
+
+  Future<void> _capture() async {
+    final id = texture, revision = epoch;
+    if (id == null || capturing || ended || buffering || preview != null || seekingTo != null) return;
+    final library = widget.library;
+    final frame = Frame.capture(widget.film, position / 1000, duration / 1000);
+    setState(() => capturing = true);
+    try {
+      await captureMobileFrame(library.paths, frame, (path) async {
+        if (!mounted || revision != epoch || !foreground || buffering || ended) {
+          throw const FileSystemException();
+        }
+        await _control(id, 'capture', {'path': path});
+      });
+      if (library.profile.remember) {
+        library.profile.mark(frame);
+        try {
+          await library.profile.save();
+        } on Exception {
+          _message('已保存原画，留影记录保存失败。');
+          return;
+        }
+      }
+      _message('原画已保存 · ${frame.name}');
+    } on Exception {
+      if (mounted && revision == epoch) _message('未能保存留影，请在画面就绪后重试。');
+    } finally {
+      if (mounted) setState(() => capturing = false);
     }
-    await _open(next);
   }
 
   Future<void> _audio() async {
+    final revision = epoch;
     final id = await _sheet<String>('音轨', [
       for (final track in audioTracks)
         ActionRow(
