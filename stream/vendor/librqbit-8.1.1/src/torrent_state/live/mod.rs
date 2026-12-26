@@ -663,8 +663,29 @@ impl TorrentStateLive {
         let _ = self.have_broadcast_tx.send(index);
     }
 
-    pub(crate) fn add_peer_if_not_seen(&self, addr: SocketAddr) -> anyhow::Result<bool> {
-        match self.peers.add_if_not_seen(addr) {
+    /// Queue a newly discovered endpoint once, through the normal peer adder.
+    pub fn add_peer_if_not_seen(&self, addr: SocketAddr) -> anyhow::Result<bool> {
+        self.queue_endpoint(addr, true)
+    }
+
+    /// Give a stalled foreground reader a bounded chance to reconnect to
+    /// proven suppliers, using the same blocklist, semaphore and connector.
+    pub fn reconnect_verified_peers(&self, limit: usize) -> usize {
+        if self.shared.connector.quota.is_some()
+            || self.cancellation_token.is_cancelled()
+            || self.info().private
+        {
+            return 0;
+        }
+        self.peers
+            .requeue_verified(limit.min(4))
+            .into_iter()
+            .take_while(|addr| self.peer_queue_tx.send(*addr).is_ok())
+            .count()
+    }
+
+    fn queue_endpoint(&self, addr: SocketAddr, discovered: bool) -> anyhow::Result<bool> {
+        match self.peers.add_if_not_seen(addr, discovered) {
             Some(handle) => handle,
             None => return Ok(false),
         };

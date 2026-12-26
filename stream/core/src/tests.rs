@@ -320,7 +320,7 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
     assert!(lookup.is_some());
     response.send(vec![peer]).unwrap();
     // A valid but empty peer disconnects before a monitor tick. Its event
-    // must survive deletion and recreation of the managed torrent.
+    // must survive the in-place addition of a better source.
     let empty = TcpListener::bind("127.0.0.1:0").await?;
     let stalled = add_video(&session, &video, options(vec![empty.local_addr()?])).await?;
     timeout(Duration::from_secs(3), async {
@@ -338,10 +338,10 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
     assert_eq!(transfer.handshakes.video().handshakes, 1);
     let ready = timeout(
         Duration::from_secs(15),
-        transfer.head_with_discovery(&session, &stalled, &video, lookup, options, cache.path()),
+        transfer.head_with_discovery(&stalled, &video, lookup, cache.path()),
     )
     .await??;
-    assert!(!Arc::ptr_eq(&stalled, &ready));
+    assert!(Arc::ptr_eq(&stalled, &ready));
     assert!(ready.stats().live.unwrap().snapshot.fetched_bytes > 0);
     transfer.update_stats(&ready, false)?;
     transfer.connection_stats(&mut transfer.state.lock().unwrap());

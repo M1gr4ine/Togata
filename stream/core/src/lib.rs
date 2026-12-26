@@ -109,31 +109,6 @@ struct Recent {
     expires: Instant,
 }
 
-fn remember(id: Identity, source: RecentSource) {
-    let expires = Instant::now() + RECENT_AGE;
-    let mut recent = RECENT.lock().unwrap();
-    recent.retain(|_, entry| entry.expires > Instant::now());
-    recent.insert(id, Recent { source, expires });
-    if recent.len() > 8 {
-        let oldest = *recent
-            .iter()
-            .min_by_key(|(_, entry)| entry.expires)
-            .unwrap()
-            .0;
-        recent.remove(&oldest);
-    }
-    RUNTIME.spawn(async move {
-        tokio::time::sleep_until(expires.into()).await;
-        let mut recent = RECENT.lock().unwrap();
-        if recent
-            .get(&id)
-            .is_some_and(|entry| entry.expires <= Instant::now())
-        {
-            recent.remove(&id);
-        }
-    });
-}
-
 #[derive(Default)]
 struct ReadState {
     ticket: u64,
@@ -293,49 +268,6 @@ impl Transfer {
         {
             input.trackers.clear();
         }
-        let opts = SessionOptions {
-            peer_quota: self.quota.clone(),
-            handshake_stats: self.handshakes.clone(),
-            disable_dht: peer.is_some(),
-            disable_dht_persistence: true,
-            cancellation_token: Some(self.stop.child_token()),
-            ratelimits: LimitsConfig {
-                download_bps: if request.probe {
-                    (6u32 << 20).try_into().ok()
-                } else {
-                    None
-                },
-                upload_bps: (if request.probe {
-                    32u32 << 10
-                } else {
-                    128u32 << 10
-                })
-                .try_into()
-                .ok(),
-            },
-            ..Default::default()
-        };
-        let session = Session::new_with_opts(folder.clone(), opts)
-            .await
-            .context("无法启动 BT 传输")?;
-        let initial_peers = peer.into_iter().collect::<Vec<_>>();
-        let initial_peers = {
-            let mut peers = initial_peers;
-            if request.directory && request.metadata.is_some() && magnet.is_some() {
-                for address in request.initial_peers {
-                    if address.port() != 0
-                        && togata_stream::mobile::is_public_peer(address.ip())
-                        && !peers.contains(&address)
-                    {
-                        peers.push(address);
-                        if peers.len() == 6 {
-                            break;
-                        }
-                    }
-                }
-            }
-            peers
-        };
         let trackers = magnet
             .as_ref()
             .map(|m| m.trackers.clone())
@@ -346,6 +278,69 @@ impl Transfer {
                     vec![]
                 }
             });
+        let dht = peer_pool::acquire(peer.is_none()).await?;
+        let network = &request.network;
+        // Only a validated, public V1 video may opt into inbound connections.
+        // A magnet may resolve to a hybrid torrent even if it only had a btih.
+        let make_options = |v1_video: bool| {
+            let listen = v1_video && network.listen && peer.is_none();
+            let stop = self.stop.child_token();
+            let mut opts = SessionOptions {
+                peer_quota: self.quota.clone(),
+                handshake_stats: self.handshakes.clone(),
+                disable_dht: peer.is_some(),
+                listen_loopback_only: peer.is_some(),
+                disable_dht_persistence: true,
+                shared_dht: dht.handle(),
+                cancellation_token: Some(stop.clone()),
+                listen_port_range: listen.then_some(0..1),
+                enable_upnp_port_forwarding: listen && network.upnp,
+                #[cfg(target_os = "android")]
+                default_gateway: Some(android::default_gateway),
+                enable_holepunch: v1_video && network.holepunch && peer.is_none(),
+                peer_allowed: peer.is_none().then_some(dual_stack::public_ip),
+                ratelimits: LimitsConfig {
+                    download_bps: if request.probe {
+                        (6u32 << 20).try_into().ok()
+                    } else {
+                        None
+                    },
+                    upload_bps: (if request.probe {
+                        32u32 << 10
+                    } else {
+                        128u32 << 10
+                    })
+                    .try_into()
+                    .ok(),
+                },
+                ..Default::default()
+            };
+            if peer.is_none() {
+                let allowed = trackers.clone();
+                opts.extra_peers = Some(Arc::new(move |wire| {
+                    dual_stack::discover(wire, &allowed, stop.clone())
+                }));
+            }
+            opts
+        };
+        let mut session = Session::new_with_opts(folder.clone(), make_options(false))
+            .await
+            .context("无法启动 BT 传输")?;
+        let initial_peers = peer.into_iter().collect::<Vec<_>>();
+        let initial_peers = {
+            let mut peers = initial_peers;
+            if request.directory && request.metadata.is_some() && magnet.is_some() {
+                for address in request.initial_peers {
+                    if dual_stack::public_peer(address) && !peers.contains(&address) {
+                        peers.push(address);
+                        if peers.len() == 6 {
+                            break;
+                        }
+                    }
+                }
+            }
+            peers
+        };
         let mut pool = None;
         // On desktop and iOS only directory playback opts into the additional
         // trackers. Never announce offline fixtures.
@@ -362,10 +357,12 @@ impl Transfer {
                 .lock()
                 .unwrap()
                 .get(&input.id)
-                .filter(|entry| entry.expires > Instant::now())
+                .filter(|entry| {
+                    entry.expires > Instant::now() && entry.source.network == dht.generation()
+                })
                 .map(|entry| entry.source.clone());
             if let Some(data) = request.metadata {
-                let peers = warmed.map_or_else(|| initial_peers.clone(), |entry| entry.peers);
+                let peers = warmed.map(|entry| entry.peers).unwrap_or_default();
                 (manifest::decode_prefetched(&data)?, peers)
             } else if let Some(warmed) = warmed {
                 (warmed.metadata, warmed.peers)
@@ -522,7 +519,7 @@ impl Transfer {
                 manifest::matches_container(&video.extension, &head),
                 "视频片头与封装不一致"
             );
-            self.update_stats(torrent, false)?;
+            self.update_stats(torrent, true)?;
             self.state.lock().unwrap()["headerReady"] = json!(true);
             Ok(())
         };
@@ -558,31 +555,16 @@ impl Transfer {
         state["uploaded"] = json!(snapshot.uploaded_bytes);
         state["verifiedPieces"] = json!(snapshot.downloaded_and_checked_pieces);
         drop(state);
-        if capture
-            && let Some(live) = torrent.live()
-            && let Some((_, source)) = self.recent.lock().unwrap().as_mut()
-        {
-            for (address, stats) in live.per_peer_stats_snapshot(Default::default()).peers {
-                if stats.counters.connections != 0
-                    && stats.counters.downloaded_and_checked_pieces != 0
-                    && let Ok(address) = address.parse::<SocketAddr>()
-                    && togata_stream::mobile::is_public_peer(address.ip())
-                    && !source.peers.contains(&address)
-                {
-                    if source.peers.len() == 6 {
-                        source.peers.remove(0);
-                    }
-                    source.peers.push(address);
-                }
-            }
+        if capture {
+            peer_pool::capture(self, torrent);
         }
         Ok(())
     }
 }
 
 // A timeout or probe limit can drop prepare() before its next 300 ms tick.
-// Capture the active torrent before the session releases it, including a
-// replacement created by head_with_discovery. Preserve the original error.
+// Capture the active torrent before the session releases it, including any
+// peers added after startup. Preserve the original error.
 struct FinalStats<'a>(&'a Transfer, &'a Arc<ManagedTorrent>);
 
 impl Drop for FinalStats<'_> {
@@ -782,7 +764,7 @@ pub fn command(input: &[u8]) -> Result<Value> {
                 && transfer.state.lock().unwrap()["failure"].is_null()
                 && let Some((id, source)) = transfer.recent.lock().unwrap().take()
             {
-                remember(id, source);
+                peer_pool::remember(id, source);
             }
         }
         return Ok(json!({}));

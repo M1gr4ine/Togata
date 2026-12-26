@@ -390,6 +390,10 @@ pub struct SessionOptions {
     pub peer_quota: Option<Arc<crate::PeerQuota>>,
     /// Turn on to disable DHT.
     pub disable_dht: bool,
+    /// Borrow a pool-owned DHT. Its lifetime is independent of this session.
+    pub shared_dht: Option<Dht>,
+    /// Additional public peer discovery, only consumed alongside enabled DHT.
+    pub extra_peers: Option<PeerSource>,
     /// Turn on to disable DHT persistence. By default it will re-use stored DHT
     /// configuration, including the port it listens on.
     pub disable_dht_persistence: bool,
@@ -515,19 +519,10 @@ impl Session {
                 warn!("uploading disabled");
             }
 
-            let (tcp_listener, tcp_listen_port) =
-                if let Some(port_range) = opts.listen_port_range.clone() {
-                    let (l, p) = create_tcp_listener(port_range, opts.listen_loopback_only)
-                        .await
-                        .context("error listening on TCP")?;
-                    info!("Listening for incoming peer connections");
-                    (Some(l), Some(p))
-                } else {
-                    (None, None)
-                };
-
-            let dht = if opts.disable_dht {
+            let dht = if opts.disable_dht || opts.listen_loopback_only {
                 None
+            } else if let Some(dht) = opts.shared_dht.take() {
+                Some(dht)
             } else {
                 let dht = if opts.disable_dht_persistence {
                     DhtBuilder::with_config(DhtConfig {
@@ -1373,14 +1368,13 @@ impl Session {
         initial_peers: Vec<SocketAddr>,
         is_private: bool,
     ) -> Option<PeerStream> {
-        let announce_port = if announce { self.tcp_listen_port } else { None };
-        let dht_rx = if is_private {
-            None
-        } else {
-            self.dht
-                .as_ref()
-                .map(|dht| dht.get_peers(info_hash, announce_port))
-        };
+        let announce_port = if announce { self.tcp_listen_port() } else { None };
+        let dht_rx = self.dht.as_ref().filter(|_| !is_private).and_then(|dht| {
+            merge_two_optional_streams(
+                Some(dht.get_peers(info_hash, announce_port)),
+                self.extra_peers.as_ref().map(|source| source(info_hash)),
+            )
+        });
 
         if is_private && trackers.len() > 1 {
             warn!("private trackers are not fully implemented, so using only the first tracker");

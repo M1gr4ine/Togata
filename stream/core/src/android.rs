@@ -203,4 +203,5 @@ fn vpn_routes(address: IpAddr) -> bool {
 #[jni_mangle("app.togata.next.MainActivity")]
 pub fn network_changed(_: EnvUnowned<'_>, _: JClass<'_>) {
     mobile::network_changed();
+    crate::peer_pool::network_changed();
 }

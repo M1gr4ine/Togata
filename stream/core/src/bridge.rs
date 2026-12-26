@@ -28,6 +28,7 @@ pub fn command(data: &Value) -> Option<Result<Value>> {
         ),
         "networkChanged" => {
             mobile::network_changed();
+            crate::peer_pool::network_changed();
             Some(Ok(json!({})))
         }
         "relayOpen" => Some(open(data)),
