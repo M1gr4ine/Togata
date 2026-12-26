@@ -109,7 +109,7 @@ import UniformTypeIdentifiers
       return
     }
     let url: URL
-    if raw.hasPrefix("/"), let file = try? IOSMediaInput(raw, hls: false) {
+    if raw.hasPrefix("/"), let file = try? IOSMediaInput(raw, hls: false, allowImported: false) {
       url = URL(fileURLWithPath: file.address)
     } else if let source = URL(string: raw), source.scheme == "https", source.host != nil,
               source.user == nil, source.password == nil, source.fragment == nil {

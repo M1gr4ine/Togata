@@ -12,6 +12,7 @@ import '../catalog/browse_options.dart' as options;
 import '../catalog/catalog.dart';
 import '../ui/theme.dart';
 import 'library.dart';
+import 'quality.dart';
 import 'sources.dart';
 import 'widgets.dart';
 
@@ -122,7 +123,19 @@ class _LibraryPage extends StatefulWidget {
   State<_LibraryPage> createState() => _LibraryPageState();
 }
 
-const _regular = ['全部', '精选', '片源目录', '典藏', '随附片库', '外网'];
+const _regular = ['全部', '精选', '片源目录', '典藏', '随附片库', '外网', '个人片库', '已核验 BT'];
+const _btGrades = [
+  '不限画质',
+  '只看实测',
+  '实测 4K',
+  '实测 2K',
+  '实测 1080p',
+  '实测 720p',
+  '标称 4K',
+  '标称 2K',
+  '标称 1080p',
+  '标称 720p',
+];
 const _minutes = ['不限时长', '60 分钟内', '90 分钟内', '120 分钟内', '150 分钟内'];
 
 class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClientMixin {
@@ -137,6 +150,9 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   int page = 1;
   List<Film> films = const [];
   Set<String> sources = const {};
+  int importRevision = 0;
+  MobileQuality get quality => mobileQuality(widget.library);
+  late int pinned = widget.library.profile.filterTier;
   List<BtTitle> titles = const [];
   BtCatalog? btCatalog;
   bool failed = false;
@@ -152,17 +168,19 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     '地区': options.regions,
     '年份': bt ? const [...options.years, '2021 年起'] : options.years,
     if (!bt) '时长': _minutes,
-    '画质': options.tiers,
+    '画质': bt ? _btGrades : options.tiers,
     '排序': options.order.values.toList(),
   };
 
   @override
   void initState() {
     super.initState();
+    quality.addListener(_qualityChanged);
     if (bt) {
       _loadBt();
     } else {
       _refresh();
+      if (pinned > 0) _loadBt();
       widget.library.addListener(_syncDirectory);
       _syncDirectory();
     }
@@ -170,6 +188,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
 
   @override
   void dispose() {
+    quality.removeListener(_qualityChanged);
     if (!bt) widget.library.removeListener(_syncDirectory);
     swipe?.cancel();
     debounce?.cancel();
@@ -194,7 +213,8 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
 
   Future<void> _syncDirectory() async {
     final selected = widget.library.enabled;
-    if (setEquals(sources, selected)) return;
+    if (setEquals(sources, selected) && importRevision == widget.library.importRevision) return;
+    importRevision = widget.library.importRevision;
     sources = selected;
     if (selected.isNotEmpty) {
       try {
@@ -214,15 +234,29 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   Future<void> _loadBt() async {
     if (failed) setState(() => failed = false);
     try {
-      final catalog = await widget.library.torrents();
+      final catalog = await quality.load();
       if (mounted)
         setState(() {
           btCatalog = catalog;
           _refresh();
         });
     } catch (_) {
-      if (mounted) setState(() => failed = true);
+      if (mounted && (bt || filters['范围'] == '已核验 BT')) setState(() => failed = true);
     }
+  }
+
+  void _qualityChanged() {
+    if (!mounted) return;
+    final tier = widget.library.profile.filterTier;
+    final changed = !bt && pinned != tier;
+    if (changed && scroll.hasClients) scroll.jumpTo(0);
+    setState(() {
+      if (changed) filters.remove('画质');
+      pinned = tier;
+      _refresh();
+      page = changed ? 1 : page.clamp(1, math.max(1, pages));
+    });
+    if (changed && tier > 0 && quality.catalog == null) _loadBt();
   }
 
   void _refresh() {
@@ -230,7 +264,9 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     final genre = filters['类型'] ?? '';
     final region = filters['地区'] ?? '';
     final period = filters['年份'] ?? '';
-    final tier = filters.containsKey('画质') ? btTier(filters['画质']!) : 0;
+    final chosen = filters['画质'] ?? '';
+    final measured = chosen.startsWith('实测') || chosen == '只看实测';
+    final tier = !bt && pinned > 0 ? pinned : btTier(chosen.split(' ').last);
     final sort = options.order.entries
         .firstWhere((e) => e.value == (filters['排序'] ?? options.order.values.first))
         .key;
@@ -250,17 +286,55 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             ),
           ) ??
           const [];
+      if (measured) {
+        final russian = scope == '只看俄站' || scope == '俄站升级';
+        final upgrades = scope == '原片升级' || scope == '俄站升级';
+        final grades = <BtTitle, int>{};
+        titles = titles.where((title) {
+          final observed = quality.btGrades(title, russian: russian, upgrades: upgrades);
+          if (observed.isEmpty || tier > 0 && !observed.contains(tier)) return false;
+          grades[title] = observed.first;
+          return true;
+        }).toList();
+        if (sort == CatalogSort.quality) titles.sort((a, b) => grades[b]! - grades[a]!);
+      }
     } else {
-      films = widget.library.browse(
-        scope: scope,
-        query: query,
-        genre: genre,
-        region: region,
-        period: period,
-        tier: tier,
-        sort: sort,
-        maxMinutes: int.tryParse(filters['时长']?.split(' ').first ?? '') ?? 0,
-      );
+      final maxMinutes = int.tryParse(filters['时长']?.split(' ').first ?? '') ?? 0;
+      films = scope == '已核验 BT'
+          ? const []
+          : widget.library.browse(
+              scope: scope,
+              query: query,
+              genre: genre,
+              region: region,
+              period: period,
+              tier: tier,
+              sort: sort,
+              maxMinutes: maxMinutes,
+            );
+      if (scope == '已核验 BT' || tier > 0 && (scope == '全部' || scope == '典藏')) {
+        final extra = [
+          if (scope != '已核验 BT') ...quality.recent,
+          ...?quality.checked?.activeFilms(withRoutes: true),
+        ];
+        if (extra.isNotEmpty) {
+          final filter = CatalogFilter(
+            scope: '在线',
+            genre: genre,
+            region: region,
+            period: period,
+            tier: tier,
+            sort: sort,
+            maxMinutes: maxMinutes,
+          );
+          final catalog = widget.library.catalog;
+          final enabled = widget.library.enabled;
+          final combined = [...films, ...extra];
+          films = query.isEmpty
+              ? catalog.browse(filter: filter, enabled: enabled, additions: combined)
+              : catalog.search(query, filter: filter, enabled: enabled, additions: combined, limit: 1000);
+        }
+      }
     }
   }
 
@@ -301,6 +375,11 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
 
   Future<void> _pick(String label, List<String> values) async {
     focus.unfocus();
+    final grades = !bt && label == '画质';
+    if (grades && pinned > 0) {
+      await showMobileQuality(context, widget.library);
+      return;
+    }
     final selected = filters[label] ?? values.first;
     final result = await showModalBottomSheet<String>(
       context: context,
@@ -318,7 +397,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(label, style: headline(23)),
+                Text(grades ? '按实测画质筛选' : label, style: headline(23)),
                 const SizedBox(height: 14),
                 Wrap(
                   spacing: 8,
@@ -336,6 +415,11 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
                       ),
                   ],
                 ),
+                if (grades)
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, '首选画质'),
+                    child: const Text('固定首选画质和设置预读'),
+                  ),
               ],
             ),
           ),
@@ -343,11 +427,20 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
       ),
     );
     if (!mounted || result == null || result == selected) return;
+    if (grades && result == '首选画质') {
+      await showMobileQuality(context, widget.library);
+      return;
+    }
     if (result == values.first) {
       filters.remove(label);
     } else {
       filters[label] = result;
     }
+    if (!bt && label == '范围') {
+      failed = false;
+      if (result == '已核验 BT' && quality.catalog == null) _loadBt();
+    }
+    if (grades && filters.containsKey('画质') && quality.catalog == null) _loadBt();
     _update();
   }
 
@@ -367,11 +460,17 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
                   onPressed: () => _pick(entry.key, entry.value),
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 9),
-                    foregroundColor: filters.containsKey(entry.key) ? context.accent : context.muted,
+                    foregroundColor: filters.containsKey(entry.key) || !bt && entry.key == '画质' && pinned > 0
+                        ? context.accent
+                        : context.muted,
                   ),
                   child: Row(
                     children: [
-                      Text(filters[entry.key] ?? (entry.key == '范围' ? entry.value.first : entry.key)),
+                      Text(
+                        !bt && entry.key == '画质' && pinned > 0
+                            ? '实测 ${qualityName(pinned)}'
+                            : filters[entry.key] ?? (entry.key == '范围' ? entry.value.first : entry.key),
+                      ),
                       const Icon(Icons.expand_more, size: 16),
                     ],
                   ),
@@ -387,7 +486,13 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             },
             child: const Text('重置'),
           ),
-        if (!bt)
+        if (bt)
+          IconButton(
+            tooltip: '核验 BT 片源',
+            onPressed: () => showMobileVerification(context, widget.library),
+            icon: const Icon(Icons.fact_check_outlined, size: 21),
+          )
+        else
           IconButton(
             tooltip: '选择片源',
             onPressed: () => chooseMobileSources(context, widget.library),
@@ -489,10 +594,17 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
           TextButton(onPressed: _loadBt, child: const Text('重试')),
         ],
       );
-    if (bt && btCatalog == null) return const Center(child: CircularProgressIndicator());
+    if (bt && btCatalog == null || filters['范围'] == '已核验 BT' && quality.catalog == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
     return Column(
       children: [
         Text('没有找到符合条件的电影', style: TextStyle(color: context.muted)),
+        if (!bt && pinned > 0)
+          TextButton(
+            onPressed: () => showMobileQuality(context, widget.library),
+            child: const Text('调整首选画质'),
+          ),
         if (!bt && query.isNotEmpty && filters.containsKey('范围'))
           TextButton(
             onPressed: () {

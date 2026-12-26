@@ -132,6 +132,7 @@ void main() {
 
   for (final size in [const Size(320, 640), const Size(800, 360)]) {
     testWidgets('内置播放暂停、拖动、变速、切轨、关闭与续播 $size', (tester) async {
+      library.profile.showChineseSubtitles = false;
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -217,7 +218,7 @@ void main() {
       expect(events.last.method, 'close');
       expect(library.profile.last(short)?.resume, position / 1000);
       await page();
-      expect(events.last.arguments['positionMs'], position);
+      expect(events.lastWhere((call) => call.method == 'open').arguments['positionMs'], position - 5000);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
     });
@@ -518,7 +519,7 @@ void main() {
         film: short,
         routes: [
           short.sources.first,
-          MovieSource(url: 'https://example.org/second.mp4', verified: true, label: '备选线路'),
+          MovieSource(url: 'https://example.org/second.mp4', verified: true, label: '备选线路', durationSeconds: 7200),
         ],
       ),
     ));

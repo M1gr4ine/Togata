@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../transport.dart';
 import '../ui/theme.dart';
 import 'app.dart';
 import 'library.dart';
@@ -21,7 +24,10 @@ class _StartState extends State<_Start> {
   Future<MobileLibrary> _open() async {
     const channel = MethodChannel('app.togata/mobile');
     final paths = await channel.invokeMapMethod<String, dynamic>('paths');
-    if (paths == null || paths['content'] is! String || paths['profile'] is! String || paths['btCache'] is! String) {
+    if (paths == null ||
+        paths['content'] is! String ||
+        paths['profile'] is! String ||
+        paths['btCache'] is! String) {
       throw const FormatException('无法取得手机片库、资料或缓存目录。');
     }
     final library = await MobileLibrary.open(
@@ -30,8 +36,14 @@ class _StartState extends State<_Start> {
       btCache: paths['btCache'] as String,
       channel: channel,
     );
+    // Playback and silent probes consult the same live profile as the catalogue.
+    RustRelay.mediaMode = library.net.mediaRoute;
     channel.setMethodCallHandler((call) async {
-      if (call.method != 'networkAvailable') throw MissingPluginException();
+      if (call.method != 'networkAvailable' && call.method != 'networkChanged') {
+        throw MissingPluginException();
+      }
+      // Android invalidates the native pool itself in its network callback.
+      if (Platform.isIOS) RustRelay.networkChanged();
       library.resetNetwork();
     });
     return library;

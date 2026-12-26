@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -62,6 +63,44 @@ void main() {
     expect(library.opened.single.title, '测试');
     expect(library.profile.history, isEmpty);
     expect(File(p.join(directory.path, 'mobile-opened.json')).existsSync(), isTrue);
+  });
+
+  test('升级后想看、进度和最近打开使用当前片库线路', () async {
+    final current = library.catalog.installedFilms.firstWhere(
+      (film) => film.origin == 'Studio' && film.sources.isNotEmpty && film.sources.every((s) => !s.local),
+    );
+    final old = current.copyWith(
+      sources: [MovieSource(url: 'videos/old.mp4', provider: 'Studio')],
+    );
+    final personal = Film(
+      id: current.id,
+      title: '个人影片',
+      origin: 'Personal',
+      personal: true,
+      sources: [MovieSource(url: 'https://media.example.org/personal.mp4')],
+    );
+    await library.shutdown();
+    await File(p.join(directory.path, 'library.json')).writeAsString(
+      jsonEncode({
+        'watchlist': [old.toJson()],
+        'history': [
+          {'movie': old.toJson(), 'position': 45, 'duration': 120, 'updated': '2026-01-01T00:00:00Z'},
+        ],
+      }),
+    );
+    await File(p.join(directory.path, 'mobile-opened.json'))
+        .writeAsString(jsonEncode([old.toJson(), personal.toJson()]));
+
+    library = await MobileLibrary.open(p.absolute('content'), directory.path, channel: channel);
+    for (final restored in [
+      library.profile.watchlist.single,
+      library.profile.history.single.film,
+      library.opened.first,
+    ]) {
+      expect(restored.sources.map((s) => s.url), current.sources.map((s) => s.url));
+    }
+    expect(library.profile.last(current)?.resume, 45);
+    expect(library.opened.last.sources.single.url, personal.sources.single.url);
   });
 
   test('海报偏好独立保存，封面回退保持站点选择不变', () async {
@@ -131,7 +170,6 @@ void main() {
     await tester.pumpWidget(MobileApp(library: library));
     await tester.pumpAndSettle();
     expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).title, 'Togata');
-    expect(find.text('电影刊物'), findsNothing);
     expect(find.byTooltip('搜索片库'), findsOneWidget);
     expect(find.byTooltip('个人设置'), findsOneWidget);
     await tester.tap(find.text('片库').last);

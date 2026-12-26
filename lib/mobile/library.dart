@@ -168,12 +168,33 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Set<String> get enabled => {...profile.enabled, if (profile.online && profile.archive) archiveProviderId};
-  Future<void> setSources(Set<String> values) async {
+  Future<void> setSources(Set<String> values) => saveMobileSources(values, profile.custom.toList());
+
+  Future<void> saveMobileSources(Set<String> values, List<SourceRule> custom) async {
+    final sites = values.difference({archiveProviderId});
+    if (sites.length > siteLimit || custom.length > siteLimit) {
+      throw const FormatException('最多启用 40 个站点，最多保存 40 个自定义片源。');
+    }
+    final previous = (profile.online, profile.selectedSites, profile.useArchive, profile.custom.toList());
     profile.online = true;
-    profile.selectedSites = values.difference({archiveProviderId});
+    profile.selectedSites = sites;
     profile.useArchive = values.contains(archiveProviderId);
+    profile.custom
+      ..clear()
+      ..addAll(custom);
+    try {
+      await profile.save();
+    } catch (_) {
+      profile.online = previous.$1;
+      profile.selectedSites = previous.$2;
+      profile.useArchive = previous.$3;
+      profile.custom
+        ..clear()
+        ..addAll(previous.$4);
+      rethrow;
+    }
+    catalog.clearOnlineObservations();
     notifyListeners();
-    await profile.save();
   }
 
   Future<void> remember(Film film, int positionMs, int durationMs, {bool finished = false}) async {
@@ -373,8 +394,10 @@ class MobileLibrary extends ChangeNotifier {
     final url = source.url;
     if (url.startsWith('videos/') || p.isAbsolute(url)) {
       try {
-        final videos = Directory(p.join(paths.content, 'videos')).resolveSymbolicLinksSync();
+        final folder = p.join(paths.content, 'videos');
         final local = p.isAbsolute(url) ? p.normalize(url) : paths.asset(url);
+        if (!p.isWithin(folder, local)) return null;
+        final videos = Directory(folder).resolveSymbolicLinksSync();
         if (!RegExp(r'\.(mp4|m4v|mkv|webm|mov)$', caseSensitive: false).hasMatch(local)) return null;
         final file = File(local);
         if (!file.existsSync()) return null;
@@ -396,7 +419,8 @@ class MobileLibrary extends ChangeNotifier {
     final url = playableUrl(film, source);
     if (url == null) return false;
     final accepted =
-        await channel.invokeMethod<bool>('openVideo', {'url': url, 'title': film.title, 'player': ?player}) ?? false;
+        await channel.invokeMethod<bool>('openVideo', {'url': url, 'title': film.title, 'player': ?player}) ??
+        false;
     if (accepted && player != 'share') {
       _opened.removeWhere((old) => sameFilm(old, film));
       _opened.insert(0, film);

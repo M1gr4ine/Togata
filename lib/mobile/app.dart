@@ -3,12 +3,19 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../catalog/catalog.dart';
+import '../portable/settings.dart' show showPortableSettings;
+import '../sync/settings.dart'
+    show showSyncSettings, scheduleProfileSync, profileSyncChanges, stopProfileSync;
 import '../ui/artwork.dart' show Wordmark;
 import '../ui/theme.dart';
 import 'browser.dart';
 import 'discovery.dart';
+import 'frames.dart';
+import 'imports.dart' show showMobileImports;
 import 'library.dart';
+import 'network_settings.dart' show showMobileNetworkSettings;
 import 'player.dart';
+import 'quality.dart' show showMobileQuality;
 import 'sources.dart';
 import 'translation.dart';
 import 'update.dart';
@@ -366,7 +373,7 @@ class _MobileHomeState extends State<_MobileHome> {
         ),
         ActionRow(
           '字幕翻译 API',
-          detail: '随附和外挂文字字幕 · 按进度预译',
+          detail: '文字字幕预译、模型和服务测试',
           icon: Icons.translate,
           onTap: () => Navigator.push(
             context,
@@ -382,6 +389,49 @@ class _MobileHomeState extends State<_MobileHome> {
             barrierDismissible: false,
             builder: (_) => MobileUpdateDialog(library),
           ),
+        ),
+        const SizedBox(height: 16),
+        Text('片库与播放', style: headline(20)),
+        const SizedBox(height: 8),
+        ActionRow(
+          '打开与导入',
+          detail: '视频、片单、种子文件或磁力链接',
+          icon: Icons.create_new_folder_outlined,
+          onTap: () => _action(() => showMobileImports(context, library)),
+        ),
+        ActionRow(
+          '画质与核验',
+          detail: '首选画质、片头预读和 BT 版本核验',
+          icon: Icons.high_quality_outlined,
+          onTap: () => _action(() => showMobileQuality(context, library)),
+        ),
+        ActionRow(
+          '网络加速',
+          detail: '分组线路、域名规则和连接读数',
+          icon: Icons.route_outlined,
+          onTap: () => _action(() => showMobileNetworkSettings(context, library)),
+        ),
+        ActionRow(
+          '我的留影',
+          detail: '本机 · ${library.profile.frames.length} 张',
+          icon: Icons.photo_library_outlined,
+          onTap: () =>
+              Navigator.push<void>(context, MaterialPageRoute<void>(builder: (_) => MobileFrames(library))),
+        ),
+        const SizedBox(height: 16),
+        Text('设备与资料', style: headline(20)),
+        const SizedBox(height: 8),
+        ActionRow(
+          '跨设备同步',
+          detail: '观看进度、想看和偏好 · 默认关闭',
+          icon: Icons.sync_rounded,
+          onTap: () => _action(() => showSyncSettings(context, library.profile)),
+        ),
+        ActionRow(
+          '迁移翻译 API',
+          detail: '用口令加密导出或导入配置',
+          icon: Icons.key_rounded,
+          onTap: () => _action(() => showPortableSettings(context, library.paths)),
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
