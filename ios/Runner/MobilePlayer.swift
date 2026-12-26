@@ -1,4 +1,6 @@
+import CoreImage
 import CoreVideo
+import Darwin
 import Flutter
 import Libmpv
 import UIKit
@@ -10,22 +12,93 @@ struct IOSPlaybackError: LocalizedError {
   init(_ message: String) { self.message = message }
 }
 
+// Only the internal player accepts these files. Never widen external playback,
+// media probes or the relay's protocol list to cover arbitrary local paths.
+private enum IOSPlayerFiles {
+  // Dart's resolveSymbolicLinks() returns the POSIX spelling. Foundation may
+  // present the same iOS container as /var/... instead of /private/var/....
+  static func canonical(_ url: URL) -> String? {
+    guard let buffer = realpath(url.path, nil) else { return nil }
+    defer { free(buffer) }
+    return String(cString: buffer)
+  }
+
+  private static func child(_ path: String, folder: String, pattern: String, create: Bool) throws -> URL {
+    let invalid = IOSPlaybackError("应用内文件路径无效。")
+    let name = (path as NSString).lastPathComponent
+    guard path.hasPrefix("/"), name.range(of: pattern, options: .regularExpression) != nil,
+          let support = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                     appropriateFor: nil, create: false),
+          let base = canonical(support) else { throw invalid }
+    let profile = support.appendingPathComponent("profile", isDirectory: true)
+    let directory = profile.appendingPathComponent(folder, isDirectory: true)
+    let file = directory.appendingPathComponent(name)
+    let resolved = base + "/profile/" + folder
+    guard path == file.path || path == resolved + "/" + name else { throw invalid }
+    for dir in [profile, directory] {
+      if create && !FileManager.default.fileExists(atPath: dir.path) {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+      }
+      let attrs = try dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard attrs.isDirectory == true, attrs.isSymbolicLink == false else { throw invalid }
+    }
+    guard canonical(directory) == resolved else { throw invalid }
+    return file
+  }
+
+  static func imported(_ path: String) throws -> URL {
+    let pattern = #"^[a-f0-9]{32}\.(mp4|m4v|mkv|webm|mov|avi|flv|mpeg|mpg|m2ts|ts|wmv|ogv|vob)\z"#
+    let file = try child(path, folder: "imports", pattern: pattern, create: false)
+    let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+    guard values.isRegularFile == true, values.isSymbolicLink == false, canonical(file) == path,
+          let bytes = values.fileSize, bytes > 0, bytes <= 16 * 1024 * 1024 * 1024 else {
+      throw IOSPlaybackError("导入视频无效。")
+    }
+    return file
+  }
+
+  private static let encoder = CIContext(options: [.cacheIntermediates: false])
+
+  static func capture(_ frame: CVPixelBuffer, path: String) throws {
+    let pattern = #"^Togata-[0-9]{8}-[0-9]{6}-[0-9]{3}\.png\z"#
+    do {
+      let file = try child(path, folder: "screenshots", pattern: pattern, create: true)
+      // Use the very buffer presented to Flutter, including native image subtitles.
+      guard let png = encoder.pngRepresentation(of: CIImage(cvPixelBuffer: frame), format: .RGBA8,
+                                                 colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:]) else {
+        throw IOSPlaybackError("无法编码当前画面。")
+      }
+      try png.write(to: file, options: .withoutOverwriting)
+    } catch {
+      throw IOSPlaybackError("无法保存留影，请检查文件名和剩余空间。")
+    }
+  }
+}
+
 struct IOSMediaInput {
   let address: String
   let hls: Bool
   let remote: Bool
 
-  init(_ value: String, hls: Bool) throws {
-    if value.hasPrefix("/"), !hls,
-       let resources = Bundle.main.resourceURL {
-      let root = resources.appendingPathComponent("content/videos", isDirectory: true)
-        .resolvingSymlinksInPath().standardizedFileURL
-      let file = URL(fileURLWithPath: value).resolvingSymlinksInPath().standardizedFileURL
-      guard file.path.hasPrefix(root.path + "/"),
-            try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-        throw IOSPlaybackError("只支持应用随附的视频文件。")
+  init(_ value: String, hls: Bool, bt: Bool = false, allowImported: Bool = false) throws {
+    guard !(bt && hls), value.rangeOfCharacter(from: .controlCharacters) == nil else {
+      throw IOSPlaybackError("视频地址或播放类型无效。")
+    }
+    if value.hasPrefix("/"), !hls, !bt, !value.hasPrefix("//"), let resources = Bundle.main.resourceURL {
+      let bundled = resources.appendingPathComponent("content/videos", isDirectory: true)
+      if let root = IOSPlayerFiles.canonical(bundled),
+         value.hasPrefix(bundled.path + "/") || value.hasPrefix(root + "/") {
+        guard let file = IOSPlayerFiles.canonical(URL(fileURLWithPath: value)),
+              file.hasPrefix(root + "/"),
+              try URL(fileURLWithPath: file).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+          throw IOSPlaybackError("随附视频无效。")
+        }
+        self.address = file
+      } else if allowImported, let imported = try? IOSPlayerFiles.imported(value) {
+        self.address = imported.path
+      } else {
+        throw IOSPlaybackError("本地视频不在允许的目录。")
       }
-      self.address = file.path
       self.hls = false
       self.remote = false
       return
@@ -127,6 +200,13 @@ final class IOSMpvCore {
     return mpv_get_property(handle, name, MPV_FORMAT_FLAG, &value) >= 0 && value != 0
   }
 
+  var hasVideoFrame: Bool {
+    // Check availability, not the value. Progressive frames return false.
+    var field: Int32 = 0
+    return mpv_get_property(handle, "video-frame-info/interlaced", MPV_FORMAT_FLAG, &field) >= 0
+      && !flag("current-tracks/video/albumart") && !flag("current-tracks/video/image")
+  }
+
   func text(_ name: String) -> String? {
     guard let value = mpv_get_property_string(handle, name) else { return nil }
     defer { mpv_free(value) }
@@ -184,10 +264,14 @@ private final class IOSVideoTexture: NSObject, FlutterTexture {
     lock.unlock()
   }
 
-  func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+  func currentFrame() -> CVPixelBuffer? {
     lock.lock()
     defer { lock.unlock() }
-    return frame.map { Unmanaged.passRetained($0) }
+    return frame
+  }
+
+  func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    currentFrame().map { Unmanaged.passRetained($0) }
   }
 }
 
@@ -331,6 +415,53 @@ private final class IOSMpvRenderer {
   }
 }
 
+// Keep the same start, rebuffer and low-throughput thresholds as _Recovery
+// in lib/player/engine.dart, with the Android phone's 64 MiB forward cache.
+private struct IOSBTRecovery {
+  static let budgetMiB = 64
+  var bytes: Int64
+  private var target: Double?
+  private var first: Double?
+  private var stall: Double?
+  private var last: Double?
+  private var hits = 0
+  private(set) var seconds = 0.5
+
+  init(bytes: Int64, position: Double) {
+    self.bytes = bytes
+    self.target = position
+  }
+
+  mutating func seek(_ position: Double) {
+    target = position
+    first = nil
+    stall = nil
+    seconds = 0.5
+  }
+
+  mutating func observe(now: Double, position: Double, duration: Double, waiting: Bool) {
+    if let target {
+      if first == nil, !waiting, abs(position - target) < 2 { first = position }
+      guard let first, position >= first + 0.5 else { return }
+      self.target = nil
+    }
+    if waiting {
+      if stall == nil {
+        hits = min(2, hits + 1)
+        stall = now
+      }
+      if let stall, now - stall >= 20 { seconds = min(seconds, 6) }
+      return
+    }
+    if stall != nil { last = now }
+    stall = nil
+    if let last, now - last >= 90 { hits = 0 }
+    let capacity = 0.7 * Double(Self.budgetMiB * 1048576)
+    let ceiling = bytes > 0 && duration > 0 ? floor(capacity * duration / Double(bytes)) : 24
+    seconds = min(Double(12 + 6 * hits), max(2, ceiling))
+  }
+}
+
 private final class IOSPlaybackSession {
   let texture = IOSVideoTexture()
   let bt: Bool
@@ -342,9 +473,14 @@ private final class IOSPlaybackSession {
   private var renderer: IOSMpvRenderer?
   private var events: DispatchSourceTimer?
   private var loading = true
+  private var started = false
+  private var frameReady = false
+  private var recovery: IOSBTRecovery?
   private var error = ""
   private var aspect = 16.0 / 9.0
-  private var seekTicket: Int64?
+  private var pendingSeek: (target: Double, sent: Double, ticket: Int64?, seen: Bool)?
+  private var queuedSeek: DispatchWorkItem?
+  private var lastSeek = -1.0
   private var interruptTicket: Int64?
   private let queue: DispatchQueue
 
@@ -353,13 +489,23 @@ private final class IOSPlaybackSession {
     self.bt = bt
   }
 
-  func start(input: IOSMediaInput, position: Double, speed: Double, volume: Double) throws {
-    let core = try IOSMpvCore(input: input, networkTimeout: bt ? 75 : 12, options: [
+  func start(input: IOSMediaInput, position: Double, speed: Double, volume: Double,
+             paused: Bool, torrentBytes: Int64) throws {
+    var options = [
       ("vo", "libmpv"), ("hwdec", "videotoolbox-copy"), ("keep-open", "yes"),
       ("sub-visibility", "no"), ("sid", "no"), ("osd-level", "0"),
-      ("demuxer-max-bytes", "64MiB"), ("demuxer-max-back-bytes", "16MiB"),
+      ("pause", paused ? "yes" : "no"),
+      ("demuxer-max-bytes", "\(IOSBTRecovery.budgetMiB)MiB"), ("demuxer-max-back-bytes", bt ? "32MiB" : "16MiB"),
       ("speed", String(speed)), ("volume", String(volume * 100)), ("start", String(position)),
-    ])
+    ]
+    if bt {
+      recovery = IOSBTRecovery(bytes: torrentBytes, position: position)
+      options += [
+        ("cache", "yes"), ("cache-secs", "240"), ("cache-pause", "yes"),
+        ("cache-pause-initial", "no"), ("cache-pause-wait", "0.5"),
+      ]
+    }
+    let core = try IOSMpvCore(input: input, networkTimeout: bt ? 85 : 12, options: options)
     self.core = core
     let renderer = IOSMpvRenderer(texture: texture, notify: { [frames] in frames.add(data: 1) }) { [weak self] message in
       self?.queue.async { [weak self] in
@@ -379,6 +525,7 @@ private final class IOSPlaybackSession {
   }
 
   func close() {
+    cancelSeeks()
     events?.cancel()
     events = nil
     renderer?.close()
@@ -391,8 +538,7 @@ private final class IOSPlaybackSession {
     guard let core else { return }
     do {
       if endTransfer {
-        seekTicket = nil
-        interruptTicket = nil
+        cancelSeeks()
         error = "应用进入后台，BT 会话已停止，请重新打开。"
         try core.command(["stop"])
       } else {
@@ -409,10 +555,23 @@ private final class IOSPlaybackSession {
       switch event.event_id {
       case MPV_EVENT_FILE_LOADED:
         loading = false
+        if bt, recovery?.bytes == 0 { recovery?.bytes = core.integer("file-size") ?? 0 }
       case MPV_EVENT_SEEK:
-        if let seekTicket {
-          interruptTicket = seekTicket
-          self.seekTicket = nil
+        if let seek = pendingSeek, !seek.seen {
+          pendingSeek?.seen = true
+          interruptTicket = seek.ticket
+        }
+      case MPV_EVENT_PLAYBACK_RESTART:
+        started = true
+        if let seek = pendingSeek, seek.seen, let position = core.number("time-pos") {
+          let fps = core.number("container-fps") ?? 0
+          let tolerance = fps > 0 ? min(0.5, max(0.08, 2 / fps)) : 0.25
+          let ahead = core.flag("pause") ? 0 : 0.1 * (core.number("speed") ?? 1)
+          let offset = position - seek.target
+          if offset >= -tolerance, offset <= tolerance + ahead {
+            pendingSeek = nil
+            lastSeek = ProcessInfo.processInfo.systemUptime
+          }
         }
       case MPV_EVENT_VIDEO_RECONFIG:
         let width = core.number("video-out-params/dw") ?? 0
@@ -424,8 +583,9 @@ private final class IOSPlaybackSession {
         }
       case MPV_EVENT_END_FILE:
         loading = false
-        seekTicket = nil
-        interruptTicket = nil
+        started = false
+        frameReady = false
+        cancelSeeks()
         if let end = event.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee,
            end.reason == MPV_END_FILE_REASON_ERROR, error.isEmpty {
           error = "播放失败（\(String(cString: mpv_error_string(end.error)))），请检查连接或更换线路。"
@@ -434,24 +594,95 @@ private final class IOSPlaybackSession {
         break
       }
     }
+    guard started, error.isEmpty, let previous = recovery?.seconds,
+          pendingSeek == nil, queuedSeek == nil, !core.flag("pause"), !core.flag("seeking"),
+          !core.flag("eof-reached"), let position = core.number("time-pos") else { return }
+    recovery?.observe(now: ProcessInfo.processInfo.systemUptime, position: position,
+                      duration: core.number("duration") ?? 0, waiting: core.flag("paused-for-cache"))
+    if let seconds = recovery?.seconds, seconds != previous {
+      do {
+        try core.set("file-local-options/cache-pause-wait", String(seconds))
+      } catch let failure {
+        error = failure.localizedDescription
+      }
+    }
+  }
+
+  private func cancelSeeks() {
+    queuedSeek?.cancel()
+    queuedSeek = nil
+    pendingSeek = nil
+    interruptTicket = nil
+  }
+
+  private func seek(_ core: IOSMpvCore, to target: Double, ticket: Int64?) throws {
+    queuedSeek?.cancel()
+    queuedSeek = nil
+    let now = ProcessInfo.processInfo.systemUptime
+    // A → B → A during a pending piece read keeps the first A alive.
+    if bt, let seek = pendingSeek, seek.target == target, now - seek.sent < 1 { return }
+    let distance = target - (core.number("time-pos") ?? 0)
+    let distant = abs(distance) > 1 && (distance < 0 || distance > (core.number("demuxer-cache-duration") ?? 0))
+    if bt, distant, pendingSeek != nil || now - lastSeek <= 0.4 {
+      let work = DispatchWorkItem { [weak self] in
+        guard let self, let core = self.core else { return }
+        self.readEvents()
+        guard self.queuedSeek != nil, self.error.isEmpty else { return }
+        self.queuedSeek = nil
+        do {
+          try self.issueSeek(core, target: target, ticket: ticket)
+        } catch {
+          self.error = error.localizedDescription
+        }
+      }
+      queuedSeek = work
+      queue.asyncAfter(deadline: .now() + .milliseconds(pendingSeek == nil ? 64 : 150), execute: work)
+    } else {
+      try issueSeek(core, target: target, ticket: ticket)
+    }
+  }
+
+  private func issueSeek(_ core: IOSMpvCore, target: Double, ticket: Int64?) throws {
+    let interrupt = bt && ticket != nil && core.outsideCache(target)
+    if bt {
+      try core.set("file-local-options/cache-pause-wait", "0.5")
+      recovery?.seek(target)
+    }
+    try core.command(["seek", String(target), "absolute+exact"])
+    interruptTicket = nil
+    if bt {
+      pendingSeek = (target, ProcessInfo.processInfo.systemUptime, interrupt ? ticket : nil, false)
+    }
   }
 
   private func tracks(_ core: IOSMpvCore, _ type: String) -> [[String: Any]] {
-    let bitmap: Set<String> = ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"]
+    let bitmap: Set<String> = [
+      "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub", "pgssub", "dvdsub", "dvbsub",
+    ]
     let count = core.integer("track-list/count") ?? 0
     var rows: [[String: Any]] = []
+    var images: [[String: Any]] = []
     for index in 0..<count {
       let path = "track-list/\(index)"
       guard core.text("\(path)/type") == type,
             !core.flag("\(path)/external"),
-            let id = core.integer("\(path)/id"),
-            type != "sub" || !bitmap.contains(core.text("\(path)/codec") ?? "") else { continue }
+            let id = core.integer("\(path)/id") else { continue }
+      let image = type == "sub" && bitmap.contains(core.text("\(path)/codec")?.lowercased() ?? "")
       let parts = [core.text("\(path)/title"), core.text("\(path)/lang")].compactMap { $0 }
         .filter { !$0.isEmpty && $0 != "und" }
       let label = parts.isEmpty ? (type == "sub" ? "字幕" : "音轨") : parts.joined(separator: " · ")
-      rows.append(["id": String(id), "label": "\(label) #\(rows.count + 1)", "selected": core.flag("\(path)/selected")])
+      var row: [String: Any] = ["id": String(id), "selected": core.flag("\(path)/selected")]
+      if type == "sub" { row["image"] = image }
+      // Keep existing text labels stable when an earlier bitmap track is present.
+      if image {
+        row["label"] = "\(label) · 图片 #\(images.count + 1)"
+        images.append(row)
+      } else {
+        row["label"] = "\(label) #\(rows.count + 1)"
+        rows.append(row)
+      }
     }
-    return rows
+    return rows + images
   }
 
   func control(_ method: String, _ args: [String: Any]) throws -> Any? {
@@ -462,37 +693,57 @@ private final class IOSPlaybackSession {
       let position = core.number("time-pos") ?? 0
       let ended = core.flag("eof-reached")
       let duration = core.number("duration") ?? 0
-      let buffering = error.isEmpty && !ended && (loading || core.flag("paused-for-cache") || core.flag("seeking"))
+      let buffering = error.isEmpty && !ended &&
+        (loading || queuedSeek != nil || core.flag("paused-for-cache") || core.flag("seeking"))
+      let width = core.integer("width") ?? 0
+      let height = core.integer("height") ?? 0
+      if !frameReady, started, width > 0, height > 0, core.hasVideoFrame, texture.currentFrame() != nil {
+        frameReady = true
+      }
+      let subtitles = tracks(core, "sub")
+      let showText = subtitles.contains { $0["selected"] as? Bool == true && $0["image"] as? Bool == false }
+      let subtitle = showText ? String((core.text("sub-text") ?? "").prefix(4096)) : ""
       var state: [String: Any] = [
         "positionMs": Self.milliseconds(ended ? max(duration, position) : position),
         "durationMs": Self.milliseconds(duration),
         "bufferedMs": Self.milliseconds(max(position, core.number("demuxer-cache-time") ?? 0)),
         "playing": error.isEmpty && !buffering && !ended && !core.flag("pause") && !core.flag("idle-active"),
         "buffering": buffering, "ended": ended, "error": error, "aspect": aspect, "btStats": "",
-        "subtitle": String((core.text("sub-text") ?? "").prefix(4096)),
-        "audioTracks": tracks(core, "audio"), "textTracks": tracks(core, "sub"),
+        "recovery": recovery?.seconds ?? 0,
+        "frameReady": frameReady, "width": width, "height": height,
+        "subtitle": subtitle,
+        "subtitleStartMs": Self.milliseconds(subtitle.isEmpty ? 0 : (core.number("sub-start") ?? 0)),
+        "subtitleEndMs": Self.milliseconds(subtitle.isEmpty ? 0 : (core.number("sub-end") ?? 0)),
+        "audioTracks": tracks(core, "audio"), "textTracks": subtitles,
       ]
-      if let interruptTicket {
+      if let interruptTicket, queuedSeek == nil {
         state["interruptTicket"] = interruptTicket
         self.interruptTicket = nil
       }
       return state
     case "play":
       guard error.isEmpty else { throw IOSPlaybackError(error) }
-      if core.flag("eof-reached") { try core.command(["seek", "0", "absolute+exact"]) }
+      if core.flag("eof-reached") { try seek(core, to: 0, ticket: nil) }
       try core.set("pause", "no")
     case "pause":
       try core.set("pause", "yes")
     case "seek":
       readEvents()
+      guard !loading, error.isEmpty else { throw IOSPlaybackError("影片还没有加载完成。") }
       let seconds = max(0, try MobilePlayer.number(args, "positionMs") / 1000)
-      let target = min(seconds, core.number("duration") ?? seconds)
+      let duration = core.number("duration") ?? 0
+      let target = duration > 0 ? min(seconds, duration) : seconds
       let ticket = (args["ticket"] as? NSNumber)?.int64Value
-      let interrupt = bt && ticket != nil && core.outsideCache(target)
-      seekTicket = nil
-      interruptTicket = nil
-      try core.command(["seek", String(target), "absolute+exact"])
-      if interrupt { seekTicket = ticket }
+      try seek(core, to: target, ticket: ticket)
+    case "capture":
+      readEvents()
+      guard let path = args["path"] as? String, started, core.hasVideoFrame, error.isEmpty, queuedSeek == nil,
+            !core.flag("seeking"), !core.flag("paused-for-cache"), !core.flag("eof-reached"),
+            let frame = texture.currentFrame() else { throw IOSPlaybackError("请在画面就绪后留影。") }
+      try IOSPlayerFiles.capture(frame, path: path)
+    case "subtitleDelay":
+      let seconds = try MobilePlayer.number(args, "seconds")
+      try core.set("sub-delay", String(min(600, max(-600, seconds))))
     case "speed":
       try core.set("speed", String(MobilePlayer.speed(try MobilePlayer.number(args, "speed"))))
     case "volume":
@@ -503,13 +754,21 @@ private final class IOSPlaybackSession {
     case "audio", "subtitle":
       guard let id = args["id"] as? String else { throw IOSPlaybackError("缺少轨道编号。") }
       if method == "subtitle", id.isEmpty {
+        try core.set("sub-visibility", "no")
         try core.set("sid", "no")
+        try core.set("file-local-options/hr-seek-demuxer-offset", "0")
       } else {
         let rows = tracks(core, method == "subtitle" ? "sub" : "audio")
-        guard rows.contains(where: { $0["id"] as? String == id }) else {
+        guard let track = rows.first(where: { $0["id"] as? String == id }) else {
           throw IOSPlaybackError("轨道已改变，请重新选择。")
         }
+        let image = track["image"] as? Bool == true
+        if method == "subtitle", !image { try core.set("sub-visibility", "no") }
         try core.set(method == "subtitle" ? "sid" : "aid", id)
+        if method == "subtitle" {
+          try core.set("file-local-options/hr-seek-demuxer-offset", image ? "1" : "0")
+        }
+        if image { try core.set("sub-visibility", "yes") }
       }
     default:
       return FlutterMethodNotImplemented
@@ -518,7 +777,7 @@ private final class IOSPlaybackSession {
   }
 
   private static func milliseconds(_ seconds: Double) -> Int64 {
-    Int64(max(0, min(seconds, 1_000_000_000)) * 1000)
+    Int64((max(0, min(seconds, 1_000_000_000)) * 1000).rounded())
   }
 }
 
@@ -573,7 +832,7 @@ final class MobilePlayer {
         result(FlutterError(code: "stale", message: "播放器会话已关闭或切换。", details: nil))
         return
       }
-      if !foreground && ["play", "brightness"].contains(call.method) {
+      if !foreground && ["play", "brightness", "capture"].contains(call.method) {
         result(FlutterError(code: "background", message: "应用在后台，不能继续操作播放器。", details: nil))
         return
       }
@@ -613,13 +872,16 @@ final class MobilePlayer {
   private func open(_ args: [String: Any], result: @escaping FlutterResult) throws {
     guard foreground else { throw IOSPlaybackError("应用在后台，不能开始播放。") }
     guard let address = args["url"] as? String else { throw IOSPlaybackError("缺少视频地址。") }
-    let input = try IOSMediaInput(address, hls: args["hls"] as? Bool == true)
+    let bt = args["bt"] as? Bool == true
+    let input = try IOSMediaInput(address, hls: args["hls"] as? Bool == true, bt: bt, allowImported: true)
+    let torrentBytes = max(0, (args["torrentBytes"] as? NSNumber)?.int64Value ?? 0)
+    let paused = args["paused"] as? Bool == true
     let position = max(0, args["positionMs"] == nil ? 0 : try Self.number(args, "positionMs") / 1000)
     let speed = Self.speed(args["speed"] == nil ? 1 : try Self.number(args, "speed"))
     let volume = Self.level(args["volume"] == nil ? 1 : try Self.number(args, "volume"))
     let brightness = args["brightness"] == nil ? nil : Self.level(try Self.number(args, "brightness"))
     closeCurrent()
-    let session = IOSPlaybackSession(queue: queue, bt: args["bt"] as? Bool == true)
+    let session = IOSPlaybackSession(queue: queue, bt: bt)
     session.frames.setEventHandler { [weak self, weak session] in
       guard let self, let session, self.current === session else { return }
       self.registry.textureFrameAvailable(session.id)
@@ -632,7 +894,8 @@ final class MobilePlayer {
     applyBrightness(session)
     queue.async {
       do {
-        try session.start(input: input, position: position, speed: speed, volume: volume)
+        try session.start(input: input, position: position, speed: speed, volume: volume,
+                          paused: paused, torrentBytes: torrentBytes)
         DispatchQueue.main.async {
           if self.current === session { result(session.id) }
           else { result(FlutterError(code: "stale", message: "播放器会话已关闭或切换。", details: nil)) }
