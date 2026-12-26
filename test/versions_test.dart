@@ -308,12 +308,11 @@ Future<void> _routePill(WidgetTester tester, String label) async {
   final target = find.byWidgetPredicate((widget) => widget is Pill && widget.label == label);
   await tester.ensureVisible(target);
   await tester.tap(target);
-  await tester.pump();
   await tester.pumpAndSettle();
 }
 
-void _routeView(WidgetTester tester) {
-  tester.view.physicalSize = const Size(1200, 900);
+void _routeView(WidgetTester tester, {Size size = const Size(1200, 900)}) {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -556,8 +555,7 @@ void main() {
   });
 
   testWidgets('HLS 筛选不启动探测，点击后只核对指定线路，改选档位会取消', (tester) async {
-    _routeView(tester);
-    tester.view.physicalSize = const Size(800, 450);
+    _routeView(tester, size: const Size(800, 450));
     final fixture = _Fixture();
     final base = await tester.runAsync(fixture.desk);
     final master = _ordinaryRoutes().first.copyWith(
@@ -594,10 +592,7 @@ void main() {
   });
 
   testWidgets('默认全部来源，切换过滤并复用已取结果', (tester) async {
-    tester.view.physicalSize = const Size(1200, 800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    _routeView(tester, size: const Size(1200, 800));
     final fixture = _Fixture();
     final desk = await tester.runAsync(fixture.desk);
     await _open(tester, desk!);
@@ -616,10 +611,7 @@ void main() {
   });
 
   testWidgets('仅俄站范围初始不请求 YTS', (tester) async {
-    tester.view.physicalSize = const Size(1200, 800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    _routeView(tester, size: const Size(1200, 800));
     final fixture = _Fixture();
     final desk = await tester.runAsync(fixture.desk);
     await _open(tester, desk!, filter: const BtFilter(russian: true));
@@ -630,10 +622,7 @@ void main() {
   });
 
   testWidgets('画质与排除项在切换来源时保持', (tester) async {
-    tester.view.physicalSize = const Size(1200, 800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    _routeView(tester, size: const Size(1200, 800));
     final fixture = _Fixture();
     final desk = await tester.runAsync(fixture.desk);
     await _open(
@@ -653,10 +642,7 @@ void main() {
   });
 
   testWidgets('切到俄站后迟到的 YTS 响应不串入当前结果', (tester) async {
-    tester.view.physicalSize = const Size(1200, 800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    _routeView(tester, size: const Size(1200, 800));
     final fixture = _Fixture(delayYts: true);
     final desk = await tester.runAsync(fixture.desk);
     await _open(tester, desk!);
