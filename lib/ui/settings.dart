@@ -558,7 +558,7 @@ class _SettingsState extends State<Settings> {
     Hint(
       desk.paths.macOS
           ? '应用随附许可位于 Togata.app/Contents/Resources/licenses。libmpv 由本机安装提供。'
-          : '播放器和其他依赖的许可位于程序目录内的 licenses 和 media 文件夹。',
+          : '播放器和其他依赖的许可位于程序目录内的 licenses 文件夹。',
     ),
   ];
 

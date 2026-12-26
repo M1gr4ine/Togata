@@ -25,6 +25,7 @@ else:
 # A universal Android build ships both native dependency graphs.
 targets = ["aarch64-linux-android", "x86_64-linux-android"] if platform == "Android" else [target]
 packages = {}
+vendored = (repo / "stream/vendor").resolve()
 for triple in targets:
     command = [
         "cargo", "metadata", "--offline", "--locked",
@@ -43,7 +44,11 @@ for triple in targets:
         for dep in nodes[current]["deps"]:
             if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]):
                 pending.append(dep["pkg"])
-    packages.update({p["id"]: p for p in data["packages"] if p["id"] in reachable and p["source"]})
+    packages.update({
+        p["id"]: p for p in data["packages"]
+        if p["id"] in reachable
+        and (p["source"] or Path(p["manifest_path"]).resolve().is_relative_to(vendored))
+    })
 
 license_name = re.compile(
     r"^(?:licen[cs]e|unlicense|copying|copyright|notices?)(?:[._-][\w-]+)*$", re.IGNORECASE
@@ -60,7 +65,7 @@ if core:
     }
 out = [
     f"Togata {platform} {'core' if core else 'stream'} - third-party notices",
-    "Source: Cargo.lock and Cargo.toml metadata from the local crates.io cache.",
+    "Source: Cargo.lock and Cargo.toml metadata from the local crates.io cache and stream/vendor.",
     f"Target: {', '.join(targets)}, default features, normal and build dependencies.",
     "Generated from Cargo metadata --offline --locked --filter-platform.",
     "The license expressions below describe the packages; individual source files",
@@ -116,6 +121,12 @@ for package in sorted(packages.values(), key=lambda p: (p["name"], p["version"])
                 notices.append((path, f"upstream/{file['name']}", file["url"].format(revision=revision), file["sha256"]))
     if not notices:
         warnings.append(f"{name} {version}: no license or notice text found")
+    if not package["source"]:
+        changes = (root / "TOGATA.md").resolve()
+        if changes.is_relative_to(root) and changes.is_file():
+            notices.append((changes, "TOGATA.md", None, None))
+        else:
+            warnings.append(f"{name} {version}: vendored changes notice missing")
     out += [
         "=" * 78,
         f"{name} {version}",
