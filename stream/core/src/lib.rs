@@ -5,10 +5,15 @@ mod bridge;
 mod cached_speech;
 #[cfg(any(test, windows, target_os = "android", target_vendor = "apple"))]
 mod discovery;
+mod dual_stack;
+mod hybrid;
 mod manifest;
+mod peer_pool;
+mod recovery;
 mod safety;
 mod storage;
 mod v2;
+mod webseed;
 use manifest::Identity;
 #[cfg(test)]
 mod tests;
@@ -39,8 +44,8 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -81,10 +86,41 @@ struct Open {
     directory: bool,
     #[serde(default)]
     probe: bool,
+    #[serde(flatten)]
+    network: BtNetwork,
     #[cfg(test)]
     peer: Option<SocketAddr>,
     #[cfg(test)]
     probe_bytes: Option<u64>,
+}
+
+// These are session permissions, never properties of a torrent or of a cached
+// manifest. A background probe must not publish a port or contact a mirror.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct BtNetwork {
+    listen: bool,
+    upnp: bool,
+    holepunch: bool,
+    web_seed: bool,
+    web_seed_urls: Vec<String>,
+}
+
+impl BtNetwork {
+    fn for_open(mut self, probe: bool) -> Result<Self> {
+        if probe {
+            return Ok(Self::default());
+        }
+        self.upnp &= self.listen;
+        if !self.web_seed {
+            self.web_seed_urls.clear();
+        }
+        ensure!(
+            self.web_seed_urls.len() <= 8 && self.web_seed_urls.iter().all(|s| s.len() <= 8192),
+            "BT 镜像数量或地址长度超限"
+        );
+        Ok(self)
+    }
 }
 
 struct Transfer {
@@ -96,10 +132,13 @@ struct Transfer {
     keep: AtomicBool,
     recent: Mutex<Option<(Identity, RecentSource)>>,
     scan_declined: Arc<AtomicBool>,
+    webseed: OnceLock<Arc<webseed::WebSeeds>>,
+    served: AtomicU64,
 }
 
 #[derive(Clone)]
 struct RecentSource {
+    network: u64,
     metadata: Vec<u8>,
     peers: Vec<SocketAddr>,
 }
@@ -175,7 +214,8 @@ impl Transfer {
         })
     }
 
-    fn start(request: Open) -> Result<String> {
+    fn start(mut request: Open) -> Result<String> {
+        request.network = request.network.for_open(request.probe)?;
         let mut random = [0; 24];
         getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("无法生成播放标识"))?;
         let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -198,6 +238,8 @@ impl Transfer {
             keep: AtomicBool::new(false),
             recent: Mutex::default(),
             scan_declined: Arc::new(AtomicBool::new(false)),
+            webseed: OnceLock::new(),
+            served: AtomicU64::new(0),
         });
         {
             let mut active = OPEN.lock().unwrap();
@@ -431,23 +473,30 @@ impl Transfer {
             };
             return v2::play(self, &video, layout, pool, storage).await;
         }
-        let make_options = |peers| AddTorrentOptions {
+        if peer.is_none() && (network.listen || network.holepunch) {
+            session.cancellation_token().cancel();
+            session = Session::new_with_opts(folder.clone(), make_options(true))
+                .await
+                .context("无法启动 BT 正片传输")?;
+        }
+        let options = AddTorrentOptions {
             only_files: Some(vec![video.index]),
-            initial_peers: Some(peers),
-            trackers: Some(trackers.clone()),
-            storage_factory: Some(storage.clone().boxed()),
+            initial_peers: Some(video.peers.clone()),
+            trackers: Some(trackers),
+            storage_factory: Some(storage.boxed()),
             ..Default::default()
         };
-        let torrent = add_video(&session, &video, make_options(video.peers.clone())).await?;
+        let torrent = add_video(&session, &video, options).await?;
         {
             let mut state = self.state.lock().unwrap();
+            state["inbound"] = json!(session.inbound_status());
+            state["portMapping"] = json!(session.port_mapping_status());
             state["stage"] = json!("video");
             state["pieceBytes"] = json!(video.piece);
             state["bytes"] = json!(video.bytes);
         }
         #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-        let read =
-            self.head_with_discovery(&session, &torrent, &video, lookup, make_options, &folder);
+        let read = self.head_with_discovery(&torrent, &video, lookup, &folder);
         #[cfg(not(any(windows, target_os = "android", target_vendor = "apple")))]
         let read = async {
             self.prepare(&torrent, &video, &folder).await?;
@@ -467,12 +516,23 @@ impl Transfer {
             loop {
                 tick.tick().await;
                 storage::check_space(&folder)?;
+                if network.upnp {
+                    self.state.lock().unwrap()["portMapping"] =
+                        json!(session.port_mapping_status());
+                }
                 self.update_stats(&torrent, self.keep.load(Ordering::Relaxed))?;
             }
         };
         tokio::select! {
             result = media => result,
             result = monitor => result,
+            _ = recovery::watch(
+                self,
+                &session,
+                &torrent,
+                dht.generation(),
+                peer.is_none() && magnet.is_some() && (cfg!(target_os = "android") || request.directory),
+            ), if !request.probe => Ok(()),
         }
     }
 
@@ -804,6 +864,12 @@ pub fn command(input: &[u8]) -> Result<Value> {
         Some("btStats") => {
             let mut state = transfer.state.lock().unwrap().clone();
             transfer.connection_stats(&mut state);
+            state["videoServedBytes"] = json!(transfer.served.load(Ordering::Relaxed));
+            if let Some(seeds) = transfer.webseed.get()
+                && let Value::Object(fields) = seeds.stats()
+            {
+                state.as_object_mut().unwrap().extend(fields);
+            }
             let waiting = transfer.read.lock().unwrap().waiting;
             state["waitSeconds"] = json!(waiting.map_or(0., |at| at.elapsed().as_secs_f64()));
             Ok(state)

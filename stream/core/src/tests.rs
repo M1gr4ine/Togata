@@ -26,8 +26,38 @@ pub(crate) fn test_transfer() -> Arc<Transfer> {
         keep: AtomicBool::new(false),
         recent: Mutex::default(),
         scan_declined: Arc::new(AtomicBool::new(false)),
+        webseed: OnceLock::new(),
+        served: AtomicU64::new(0),
     })
 }
+
+#[test]
+fn network_permissions_are_opt_in_and_disabled_for_every_probe() -> Result<()> {
+    let original: Open = serde_json::from_value(json!({"input":"original"}))?;
+    let defaults = original.network.for_open(false)?;
+    assert!(!defaults.listen && !defaults.holepunch && !defaults.upnp && !defaults.web_seed);
+    let options = json!({
+        "input":"example", "listen":true, "upnp":true,
+        "holepunch":true, "webSeed":true, "webSeedUrls":["https://cdn.example/movie.mp4"]
+    });
+    let open: Open = serde_json::from_value(options.clone())?;
+    let enabled = open.network.for_open(false)?;
+    assert!(enabled.listen && enabled.upnp && enabled.holepunch && enabled.web_seed);
+    assert_eq!(enabled.web_seed_urls.len(), 1);
+    let probe = enabled.for_open(true)?;
+    assert!(!probe.listen && !probe.upnp && !probe.holepunch && !probe.web_seed);
+    assert!(probe.web_seed_urls.is_empty());
+
+    let no_listener: Open = serde_json::from_value(json!({"input":"sample","upnp":true}))?;
+    assert!(!no_listener.network.for_open(false)?.upnp);
+    let mut excessive = options;
+    excessive["webSeedUrls"] = json!(vec!["https://cdn.example/video.mp4"; 9]);
+    let request: Open = serde_json::from_value(excessive)?;
+    assert!(request.network.for_open(false).is_err());
+    Ok(())
+}
+
+mod webseed_playback;
 
 #[test]
 fn seek_interrupts_only_the_captured_read() {
