@@ -155,6 +155,26 @@ void main() {
     expect(library.profile.imports, isEmpty);
   });
 
+  test('删除个人影片时保留共享副本，缺失副本也可移除记录', () async {
+    final file = await imported(video).writeAsBytes([1, 2, 3]);
+    Film film(String id) => Film(
+      id: id,
+      title: id,
+      personal: true,
+      origin: 'Personal',
+      sources: [MovieSource(url: 'imports/$video')],
+    );
+    final first = film('first'), second = film('second');
+    expect(await library.addMobileImports([first, second]), 2);
+    await library.removeMobileImport(first);
+    expect(library.profile.imports.single.id, second.id);
+    expect(await file.readAsBytes(), [1, 2, 3]);
+    await file.delete();
+    await library.removeMobileImport(second);
+    expect(library.profile.imports, isEmpty);
+    expect(library.importRevision, 3);
+  });
+
   test('私有文件仅接受受控相对名称并在打开前重新验证', () async {
     final file = await imported(video).writeAsBytes([1, 2, 3]);
     final torrent = await imported(seed).writeAsString('d4:infodee');
