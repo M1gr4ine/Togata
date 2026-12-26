@@ -24,6 +24,15 @@ import ctypes
 import sys
 
 library = ctypes.CDLL(sys.argv[1])
+# Dart playback and speech decoding both look these up at runtime.
+for symbol in (
+    "mpv_client_api_version", "mpv_create", "mpv_initialize", "mpv_terminate_destroy",
+    "mpv_set_option_string", "mpv_set_property_string", "mpv_get_property", "mpv_observe_property",
+    "mpv_command_ret", "mpv_wait_event", "mpv_set_wakeup_callback", "mpv_free_node_contents", "mpv_error_string",
+):
+    if not hasattr(library, symbol):
+        sys.exit(f"缺少 Dart FFI 所需的 libmpv 符号：{symbol}")
+library.mpv_client_api_version.restype = ctypes.c_ulong
 if library.mpv_client_api_version() >> 16 != 2:
     sys.exit("需要 libmpv 2.x 接口。")
 PY
@@ -41,6 +50,8 @@ for size in 16 32 64 128 256 512 1024; do
     --out "macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_$size.png" >/dev/null
 done
 
+# Build the Rust archive and helper for the same minimum OS as Runner.
+export MACOSX_DEPLOYMENT_TARGET=12.0
 bash tool/build-apple-core.sh macos
 cargo fetch --locked --manifest-path stream/Cargo.toml
 cargo build --release --locked --manifest-path stream/Cargo.toml --target "$target" --target-dir artifacts/macos-stream
@@ -51,7 +62,10 @@ app=build/macos/Build/Products/Release/Togata.app
 binary="$app/Contents/MacOS/Togata"
 otool -L "$binary" | grep 'libmpv'
 test -x "$app/Contents/MacOS/togata-stream"
+lipo "$app/Contents/MacOS/togata-stream" -verify_arch "$(uname -m)"
 test -s "$app/Contents/Resources/content/films.json"
+test -s "$app/Contents/Resources/licenses/Core-NOTICES.txt"
+test -s "$app/Contents/Resources/licenses/Rust-THIRD-PARTY-NOTICES.txt"
 exports=$(nm -gUj "$binary")
 for symbol in listenWindow windowCommand openWebsite protectSettings cacheBudget \
               videoWindow attachVideo detachVideo togata_core_command togata_core_free; do

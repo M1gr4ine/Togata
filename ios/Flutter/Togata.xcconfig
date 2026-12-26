@@ -4,4 +4,9 @@ ENABLE_DEBUG_DYLIB = NO
 STRIP_INSTALLED_PRODUCT = NO
 COPY_PHASE_STRIP = NO
 GCC_SYMBOLS_PRIVATE_EXTERN = NO
-OTHER_LDFLAGS = $(inherited) -Wl,-export_dynamic -Wl,-u,_togata_core_command -Wl,-u,_togata_core_free "$(SRCROOT)/../artifacts/apple-core/$(PLATFORM_NAME)/libtogata_core.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -lc++ -lz -liconv -lbz2 -lresolv
+// Dart opens libmpv directly for speech decoding, including entry points
+// that Swift playback never calls. Keep those symbols in the linked image.
+TOGATA_MPV_LIFECYCLE = -Wl,-u,_mpv_client_api_version -Wl,-u,_mpv_create -Wl,-u,_mpv_initialize -Wl,-u,_mpv_terminate_destroy
+TOGATA_MPV_PROPERTIES = -Wl,-u,_mpv_set_option_string -Wl,-u,_mpv_set_property_string -Wl,-u,_mpv_get_property -Wl,-u,_mpv_observe_property
+TOGATA_MPV_COMMANDS = -Wl,-u,_mpv_command_ret -Wl,-u,_mpv_wait_event -Wl,-u,_mpv_set_wakeup_callback -Wl,-u,_mpv_free_node_contents -Wl,-u,_mpv_error_string
+OTHER_LDFLAGS = $(inherited) $(TOGATA_MPV_LIFECYCLE) $(TOGATA_MPV_PROPERTIES) $(TOGATA_MPV_COMMANDS) -Wl,-export_dynamic -Wl,-u,_togata_core_command -Wl,-u,_togata_core_free "$(SRCROOT)/../artifacts/apple-core/$(PLATFORM_NAME)/libtogata_core.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -framework CFNetwork -lc++ -lz -liconv -lbz2 -lresolv

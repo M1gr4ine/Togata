@@ -53,6 +53,8 @@ jobs:
           bash tool/prepare-apple.sh
           flutter pub get --enforce-lockfile
           dart analyze lib bench test tool
+      - name: Apple project wiring, native playback policy and privacy defaults
+        run: flutter test --no-pub test/apple_wiring_test.dart test/ultra_nativeplay_test.dart test/privacy_defaults_test.dart
       - name: Local BT seed, seek, decode and disconnect
         run: |
           export TOGATA_TEST_FFMPEG="$(command -v ffmpeg)"

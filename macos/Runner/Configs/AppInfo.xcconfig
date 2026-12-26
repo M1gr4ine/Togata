@@ -8,7 +8,7 @@ SWIFT_OBJC_BRIDGING_HEADER = Runner/Togata.h
 HEADER_SEARCH_PATHS = $(inherited) "$(TOGATA_MPV_PREFIX)/include"
 LIBRARY_SEARCH_PATHS = $(inherited) "$(TOGATA_MPV_PREFIX)/lib"
 LD_RUNPATH_SEARCH_PATHS = $(inherited) "$(TOGATA_MPV_PREFIX)/lib"
-OTHER_LDFLAGS = $(inherited) -Wl,-export_dynamic -lmpv -framework CoreVideo -framework UniformTypeIdentifiers -force_load "$(SRCROOT)/../artifacts/apple-core/macos/libtogata_core.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -lc++ -lz -liconv -lbz2 -lresolv
+OTHER_LDFLAGS = $(inherited) -Wl,-export_dynamic -lmpv -framework CoreVideo -framework UniformTypeIdentifiers -framework Network -force_load "$(SRCROOT)/../artifacts/apple-core/macos/libtogata_core.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -framework CFNetwork -lc++ -lz -liconv -lbz2 -lresolv
 
 // The desktop and transport bridges are looked up at runtime from Dart FFI.
 ENABLE_DEBUG_DYLIB = NO

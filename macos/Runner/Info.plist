@@ -44,7 +44,7 @@
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>使用本地媒体中继和连接同一网络中的 BT 节点。</string>
+	<string>跟随系统网络设置时，可能需要连接你在局域网中配置的代理来访问片库和媒体。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>
