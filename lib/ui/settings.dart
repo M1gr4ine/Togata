@@ -11,7 +11,9 @@ import '../desktop.dart';
 import '../environment.dart';
 import '../grade_index.dart';
 import '../player/translation.dart';
+import '../portable/settings.dart' show showPortableSettings;
 import '../profile.dart';
+import '../sync/settings.dart' show showSyncSettings;
 import '../update.dart';
 import 'api.dart';
 import 'theme.dart';
@@ -450,6 +452,20 @@ class _SettingsState extends State<Settings> {
   ];
 
   List<Widget> _privacy() => [
+    ActionRow(
+      '跨设备同步',
+      detail: '观看进度、想看和偏好。默认关闭，使用自己的存储空间。',
+      icon: Icons.sync_rounded,
+      onTap: () => _act(() async {
+        await showSyncSettings(context, prefs);
+      }),
+    ),
+    ActionRow(
+      '迁移翻译 API',
+      detail: '用口令保护配置，导入前核对服务地址。',
+      icon: Icons.key_rounded,
+      onTap: () => _act(() => showPortableSettings(context, desk.paths, desktop: widget.desktop)),
+    ),
     Toggle(
       '记住观看进度',
       prefs.remember,

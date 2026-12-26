@@ -94,7 +94,9 @@ extension StudioActions on StudioState {
           return;
         }
         if (movie.id.startsWith('bt-magnet:')) {
-          await _versions(movie, query: 'magnet:?xt=urn:btih:${movie.id.substring(10)}');
+          final magnet = btMagnetFromId(movie.id);
+          if (magnet == null) throw const FormatException('历史记录中的磁力标识无效，请重新打开原链接。');
+          await _versions(movie, query: magnet, position: ticket.position);
           return;
         }
         await desk.torrents();

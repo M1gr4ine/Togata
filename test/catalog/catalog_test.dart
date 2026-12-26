@@ -213,8 +213,20 @@ void main() {
       ).single.name,
       '电影站',
     );
-    final local = File(p.join(root, 'videos', 'dixie.mp4'));
-    if (local.existsSync()) expect(importMovie(local.path).sources.single.local, isTrue);
+  });
+
+  test('local movie import checks the file and records its location', () {
+    final directory = Directory.systemTemp.createTempSync('togata-import-test-');
+    try {
+      final local = File(p.join(directory.path, 'example.mp4'))..writeAsBytesSync([1]);
+      final imported = importMovie(local.path);
+      expect(imported.title, 'example');
+      expect(imported.sources.single.url, local.path);
+      expect(imported.sources.single.local, isTrue);
+      expect(() => importMovie(p.join(directory.path, 'missing.mp4')), throwsFormatException);
+    } finally {
+      directory.deleteSync(recursive: true);
+    }
   });
 
   test('online results require exact year, measured resolution and full version', () async {

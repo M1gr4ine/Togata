@@ -14,6 +14,7 @@ import '../desktop.dart';
 import '../grade_index.dart';
 import '../player/ticket.dart';
 import '../profile.dart';
+import '../sync/settings.dart' show profileSyncChanges, scheduleProfileSync, stopProfileSync;
 import '../update.dart';
 import 'artwork.dart';
 import 'player.dart';
@@ -95,6 +96,8 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    prefs.onPersisted = scheduleProfileSync;
+    profileSyncChanges(prefs).addListener(_syncChanged);
     _railMotion = _TabMotion(this, Axis.vertical);
     _libraryMotion = _TabMotion(this, Axis.horizontal);
     _heroClock = AnimationController(vsync: this, duration: _travelTime, value: 1);
@@ -193,12 +196,19 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
 
   void save() => unawaited(prefs.save().catchError(report));
 
+  void _syncChanged() {
+    if (!mounted || quitting) return;
+    widget.appearance.value = prefs.light;
+    if (desk.loaded && watching == null) setState(_refresh);
+  }
+
   Future<void> quit() async {
     if (quitting) return;
     quitting = true;
     try {
       _cancelBrowsing();
       await playerKey.currentState?.finish();
+      stopProfileSync(prefs);
       await desk.shutdown();
       desktop.close();
     } catch (e) {
@@ -209,6 +219,9 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    profileSyncChanges(prefs).removeListener(_syncChanged);
+    stopProfileSync(prefs);
+    prefs.onPersisted = null;
     HardwareKeyboard.instance.removeHandler(_keyboard);
     _cancelBrowsing();
     search.dispose();

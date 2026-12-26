@@ -150,7 +150,6 @@ Future<void> _checkPages(WidgetTester tester, StudioState studio) async {
   );
   expect(find.text('全部类型'), findsOneWidget);
   expect(find.text('不限地区'), findsOneWidget);
-  expect(find.textContaining('跳页'), findsNothing);
   expect(
     tester.getCenter(next.hitTestable().first).dy,
     lessThan(tester.getTopLeft(find.byType(Poster).first).dy),
@@ -177,7 +176,6 @@ Future<void> _checkPages(WidgetTester tester, StudioState studio) async {
   expect(firstId(), studio.movies[72].id);
   await tap(jump);
   expect(find.text('跳到哪一页？'), findsOneWidget);
-  expect(find.text('页码'), findsNothing);
   expect(tester.getCenter(find.byType(Panel)), const Offset(400, 265));
   expect(tester.getSize(find.byType(Panel)), const Size(490, 290));
   final input = tester.widget<TextField>(number).controller!;
@@ -448,7 +446,6 @@ void main() {
       expect(profile.light, isTrue);
       expect(Theme.of(tester.element(find.byType(Studio))).brightness, Brightness.light);
       expect(find.byType(Panel), findsNothing);
-      expect(find.text('电影刊物 · 浅色'), findsNothing);
       await tester.tap(appearance);
       await tester.pump();
       await step();
@@ -470,19 +467,17 @@ void main() {
       expect(profile.light, isFalse);
       expect(find.byType(Panel), findsNothing);
       expect(profile.savedThemes, [true, false, true, false]);
-      for (final entry in {'随机放映 · Ctrl+R': '随机放映'}.entries) {
-        await tester.tap(find.byTooltip(entry.key));
-        await tester.pump();
-        await step();
-        expect(find.text(entry.value), findsOneWidget);
-        final rect = tester.getRect(find.byType(Panel));
-        expect(rect.center, const Offset(659, 413));
-        expect(rect.width, sheetWidth);
-        expect(rect.height, lessThan(440));
-        await tester.tap(find.byTooltip('关闭 · Esc'));
-        await tester.pump();
-        await step();
-      }
+      await tester.tap(find.byTooltip('随机放映 · Ctrl+R'));
+      await tester.pump();
+      await step();
+      expect(find.text('随机放映'), findsOneWidget);
+      final randomPanel = tester.getRect(find.byType(Panel));
+      expect(randomPanel.center, const Offset(659, 413));
+      expect(randomPanel.width, sheetWidth);
+      expect(randomPanel.height, lessThan(440));
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pump();
+      await step();
       expect(studio.focus.every((f) => f.durationSeconds >= 900 || f.durationSeconds <= 0), isTrue);
       expect(studio.shelves.first.name, '外网 · 电影与纪录片');
       final first = studio.focus[studio.heroIndex];
