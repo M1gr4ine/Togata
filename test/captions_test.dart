@@ -280,7 +280,7 @@ void main() {
       expect(engine.commands.where((args) => args.contains('ass-events')), isEmpty);
     });
 
-    test('API 失败恢复原文并提示，不再重试或启动本地服务', () async {
+    test('API 失败后提示并恢复原文，后续播放不自动重试', () async {
       await session.changeApi(api);
       await session.select(sub, translate: true);
       session.onState(playing);
@@ -561,6 +561,34 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(service.requests, isEmpty);
     });
+  });
+
+  test('BT 片头超时区分节点发现、连接、协议流量、正片和已校验分片', () {
+    final data = <String, dynamic>{
+      'stage': 'video',
+      'discovered': 0,
+      'peers': 0,
+      'received': 456,
+      'payload': 0,
+      'verifiedPieces': 0,
+    };
+    expect(BtStats.startup({...data, 'discovery': 'https'}), contains('HTTPS'));
+    expect(BtStats.headerTimeout(data), contains('未发现节点'));
+    data['discovered'] = 5;
+    expect(BtStats.headerTimeout(data), contains('没有可用连接'));
+    data['observedTcp'] = false;
+    expect(BtStats.headerTimeout({...data, 'discovered': 534, 'connecting': 11}), contains('未观察到 TCP 连通'));
+    expect(BtStats.headerTimeout({...data, 'discovery': 'unavailable'}), contains('补充查找也失败了'));
+    data['observedTcp'] = true;
+    expect(BtStats.headerTimeout(data), contains('未观察到 BT 握手成功'));
+    data['observedHandshake'] = true;
+    expect(BtStats.headerTimeout(data), contains('连接已断开'));
+    data['peers'] = 2;
+    expect(BtStats.headerTimeout(data), contains('未收到正片数据'));
+    data['payload'] = 9012;
+    expect(BtStats.headerTimeout(data), contains('尚无完整分片'));
+    data['verifiedPieces'] = 1;
+    expect(BtStats.headerTimeout(data), contains('缺少片头'));
   });
 
   test('BT 按累计有效载荷计算近十秒下载，跳转和暂停不计入卡顿', () {

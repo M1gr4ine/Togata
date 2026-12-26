@@ -28,62 +28,45 @@ class _Vault extends Fake implements Vault {
   }
 }
 
-void main() {
-  testWidgets('字幕 API 配置保留文字翻译设置，无本地听译开关', (tester) async {
-    tester.view.physicalSize = const Size(1000, 700);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+Future<_Vault> _openProfile(WidgetTester tester, {Size size = const Size(1000, 700)}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
 
-    final vault = _Vault();
-    vault.currentId = vault.profiles.single.id;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: magazineTheme(false),
-        home: Scaffold(
-          body: Builder(
-            builder: (context) =>
-                TextButton(onPressed: () => showApiSettings(context, vault), child: const Text('打开设置')),
-          ),
+  final vault = _Vault();
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: magazineTheme(false),
+      home: Scaffold(
+        body: Builder(
+          builder: (context) =>
+              TextButton(onPressed: () => showApiSettings(context, vault), child: const Text('打开设置')),
         ),
       ),
-    );
-    await tester.tap(find.text('打开设置'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('未启用 API 时显示原字幕'), findsOneWidget);
-    await tester.tap(find.text('电影字幕'));
-    await tester.pumpAndSettle();
+    ),
+  );
+  await tester.tap(find.text('打开设置'));
+  await tester.pumpAndSettle();
+  expect(find.textContaining('未启用 API 时显示原字幕'), findsOneWidget);
+  await tester.tap(find.text('电影字幕'));
+  await tester.pumpAndSettle();
+  return vault;
+}
+
+void main() {
+  testWidgets('关闭文字字幕翻译后保存默认配置', (tester) async {
+    final vault = await _openProfile(tester);
     expect(find.text('对文字字幕使用 API 翻译'), findsOneWidget);
-    expect(find.textContaining('Whisper'), findsNothing);
-    expect(find.textContaining('听译'), findsNothing);
     await tester.tap(find.text('对文字字幕使用 API 翻译'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存并设为默认'));
     await tester.pumpAndSettle();
     expect(vault.profiles.single.enabled, isFalse);
+    expect(vault.currentId, vault.profiles.single.id);
   });
   testWidgets('供应商和模型菜单跟随触发控件并保留筛选及自定义', (tester) async {
-    tester.view.physicalSize = const Size(1000, 700);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final vault = _Vault();
-    vault.currentId = vault.profiles.single.id;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: magazineTheme(false),
-        home: Scaffold(
-          body: Builder(
-            builder: (context) =>
-                TextButton(onPressed: () => showApiSettings(context, vault), child: const Text('打开设置')),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('打开设置'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('电影字幕'));
-    await tester.pumpAndSettle();
+    await _openProfile(tester);
     final provider = find.ancestor(of: find.text('模型供应商'), matching: find.byType(ActionRow)).first;
     await tester.ensureVisible(provider);
     final providerBounds = tester.getRect(provider);
@@ -122,27 +105,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
   testWidgets('窗口较矮时模型菜单会向上展开', (tester) async {
-    tester.view.physicalSize = const Size(800, 450);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final vault = _Vault();
-    vault.currentId = vault.profiles.single.id;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: magazineTheme(false),
-        home: Scaffold(
-          body: Builder(
-            builder: (context) =>
-                TextButton(onPressed: () => showApiSettings(context, vault), child: const Text('打开设置')),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('打开设置'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('电影字幕'));
-    await tester.pumpAndSettle();
+    await _openProfile(tester, size: const Size(800, 450));
     final trigger = find.byTooltip('选择模型');
     await Scrollable.ensureVisible(tester.element(trigger), alignment: 1);
     await tester.pumpAndSettle();

@@ -520,6 +520,12 @@ class CaptionSession {
     if (_display.isNotEmpty) unawaited(_show(_display, reposition: true));
   }
 
+  // Route speech through the existing escaped mpv overlay so that the
+  // Windows child video window cannot obscure it. Never replace a text track.
+  Future<void> showSpeech(String label) async {
+    if (mode == CaptionMode.original && !_resetting) await _show(label);
+  }
+
   Future<void> _show(String label, {bool reposition = false}) async {
     if (_display == label && !reposition) return;
     _display = label;
