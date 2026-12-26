@@ -142,16 +142,12 @@ class _Decoder extends Fake implements Engine {
   Future<void> dispose() => _events.close();
 }
 
-class _Desk extends FilmDesk {
-  _Desk(Paths paths) : super(paths, Profile(paths));
+class _BtFixture {
   final calls = <String>[], requests = <Message>[];
-  final relayAttempts = <String>[];
-  List<MovieSource>? playbackRoutes;
-  String? failRelayFor;
   String? audioUrl = _audio;
-  bool limited = false, stale = false, failRelay = false;
+  bool limited = false, stale = false;
   int polls = 0;
-  late final _rust = RustBt.forTesting((op, body) {
+  late final transport = RustBt.forTesting((op, body) {
     calls.add(op);
     if (op == 'btOpen') {
       requests.add(body);
@@ -174,9 +170,16 @@ class _Desk extends FilmDesk {
     if (op != 'btKeep' && op != 'btClose') throw StateError(op);
     return {};
   });
+}
 
-  @override
-  MediaTransport btTransport(BtOption option, {bool probe = false}) => _rust;
+class _Desk extends FilmDesk {
+  factory _Desk(Paths paths) => _Desk._(paths, _BtFixture());
+  _Desk._(Paths paths, this.btFixture) : super(paths, Profile(paths), media: btFixture.transport);
+  final _BtFixture btFixture;
+  final relayAttempts = <String>[];
+  List<MovieSource>? playbackRoutes;
+  String? failRelayFor;
+  bool failRelay = false;
 
   @override
   Film current(Film film) => playbackRoutes == null ? super.current(film) : film;
@@ -205,12 +208,6 @@ class _Desk extends FilmDesk {
             }),
       () async {},
     );
-  }
-
-  @override
-  Future<void> shutdown() async {
-    await _rust.dispose();
-    await super.shutdown();
   }
 }
 
@@ -278,10 +275,10 @@ void main() {
       expect(decoder.lastStart, 135);
       expect(decoder.lastPaused, isTrue);
       expect(decoder.lastSpeed, 1.5);
-      expect(desk.calls.where((op) => op == 'btKeep'), hasLength(1));
+      expect(desk.btFixture.calls.where((op) => op == 'btKeep'), hasLength(1));
       expect(desk.profile.measurements.single.fingerprint, _edition.measurement.fingerprint);
-      expect(desk.requests.every((request) => request['probe'] == false), isTrue);
-      expect(desk.requests.every((request) => request['input'] == _hybrid), isTrue);
+      expect(desk.btFixture.requests.every((request) => request['probe'] == false), isTrue);
+      expect(desk.btFixture.requests.every((request) => request['input'] == _hybrid), isTrue);
       decoder.emit('ended', 7200);
       expect(session.speechBtUrl, isNull);
       expect(jsonEncode(desk.profile.toJson()), isNot(contains('127.0.0.1')));
@@ -335,12 +332,12 @@ void main() {
     expect(session.ready, isTrue, reason: session.error);
     decoder.emit('state', 1781);
     decoder.emit('error', 1781);
-    for (var i = 0; i < 100 && (!session.ready || desk.requests.length < 2); i++) {
+    for (var i = 0; i < 100 && (!session.ready || desk.btFixture.requests.length < 2); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     expect(session.ready, isTrue, reason: session.error);
-    expect(desk.requests, hasLength(2));
-    expect(desk.requests.last['input'], _hybrid);
+    expect(desk.btFixture.requests, hasLength(2));
+    expect(desk.btFixture.requests.last['input'], _hybrid);
     expect(decoder.seeks, contains(1781));
     expect(session.hadFrame, isTrue);
     decoder.emit('state', 1782);
@@ -350,7 +347,7 @@ void main() {
     expect(session.hadFrame, isTrue);
     expect(session.retryTicket.position, 1782);
     await Future<void>.delayed(const Duration(milliseconds: 30));
-    expect(desk.requests, hasLength(2));
+    expect(desk.btFixture.requests, hasLength(2));
   });
 
   test('BT 提前结束会原地重连，片尾结束正常停止', () async {
@@ -360,15 +357,15 @@ void main() {
     await session.start();
     decoder.emit('state', 1781);
     decoder._events.add(PlaybackEvent(decoder.generation, 'ended', const PlaybackSnapshot()));
-    for (var i = 0; i < 100 && (!session.ready || desk.requests.length < 2); i++) {
+    for (var i = 0; i < 100 && (!session.ready || desk.btFixture.requests.length < 2); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     expect(session.ready, isTrue, reason: session.error);
     expect(decoder.seeks, contains(1781));
-    expect(desk.requests, hasLength(2));
+    expect(desk.btFixture.requests, hasLength(2));
     decoder.emit('ended', 7199);
     expect(session.finished, isTrue);
-    expect(desk.requests, hasLength(2));
+    expect(desk.btFixture.requests, hasLength(2));
   });
 
   test('BT 结束时没有可靠的位置不会自动跳回片头', () async {
@@ -379,7 +376,7 @@ void main() {
     decoder._events.add(PlaybackEvent(decoder.generation, 'ended', const PlaybackSnapshot()));
     expect(session.finished, isFalse);
     expect(session.error, contains('无法确认'));
-    expect(desk.requests, hasLength(1));
+    expect(desk.btFixture.requests, hasLength(1));
   });
 
   test('观看记录保存成功播放的版本，切换失败不覆盖', () async {
@@ -467,13 +464,13 @@ void main() {
     expect(session.error, contains('标识'));
     expect(session.ready, isFalse);
     expect(session.speechBtUrl, isNull);
-    expect(desk.calls, ['btOpen', 'btStats', 'btClose']);
+    expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btClose']);
     expect(desk.profile.measurements, isEmpty);
   });
 
   test('其他剪辑不套用保存的进度，未提供独立音频缓存时不复用 BT 播放地址', () async {
-    final desk = await _desk()
-      ..audioUrl = _video;
+    final desk = await _desk();
+    desk.btFixture.audioUrl = _video;
     final decoder = _Decoder()..duration = 7400;
     desk.profile.record(_film, 1500, 7200);
     final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
@@ -533,7 +530,7 @@ void main() {
     expect((await desk.torrentRequest(input(_hybrid))).containsKey('metadata'), isFalse);
     expect((await desk.torrentRequest(input('magnet:?xt=$_v2'))).containsKey('metadata'), isFalse);
     expect(calls, 3);
-    expect(desk.calls, isEmpty);
+    expect(desk.btFixture.calls, isEmpty);
   });
 
   for (final (limit, stale, detail) in [
@@ -543,7 +540,8 @@ void main() {
   ]) {
     test('批量静音核验 · $detail · 仅通过后才允许短时缓存，最后关闭同一会话', () async {
       final success = !limit && !stale;
-      final desk = await _desk()
+      final desk = await _desk();
+      desk.btFixture
         ..limited = limit
         ..stale = stale;
       desk.bt = await _catalog(desk, (uri, maxBytes) async {
@@ -557,10 +555,10 @@ void main() {
       final progress = <String>[];
       final batch = ProbeBatch(desk, progress.add, createEngine: () async => _Decoder()..probe = true);
       await batch.run([BtTarget(title, 1080, false)]).timeout(const Duration(seconds: 5));
-      expect(desk.calls, ['btOpen', 'btStats', 'btStats', if (success) 'btKeep', 'btClose']);
-      expect(desk.requests.single['probe'], isTrue);
-      expect(desk.requests.single['directory'], isTrue);
-      expect(desk.requests.single['input'], _hybrid);
+      expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btStats', if (success) 'btKeep', 'btClose']);
+      expect(desk.btFixture.requests.single['probe'], isTrue);
+      expect(desk.btFixture.requests.single['directory'], isTrue);
+      expect(desk.btFixture.requests.single['input'], _hybrid);
       expect(desk.profile.measurements, hasLength(success ? 1 : 0));
       expect(progress.last, contains(detail));
       if (success) expect((await desk.option(_edition)).magnet, _hybrid);

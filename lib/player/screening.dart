@@ -61,7 +61,6 @@ class Screening extends ChangeNotifier {
   StreamSubscription<OnlineUpdate>? _results;
   late final StreamSubscription<Message> _relayEvents;
   StreamSubscription<Message>? _mediaEvents;
-  late MediaTransport _btTransport;
   Completer<void>? _resolved;
   Object? _lookupIssue;
   int _lookupDeadline = 0, _clicked = 0;
@@ -206,7 +205,7 @@ class Screening extends ChangeNotifier {
       if (captions != null) captions!.clear(),
       if (stop) _engine!.stop(),
       if (relay != null && desk.streams.active) desk.streams.call('close', {'stream': relay}),
-      if (peer != null && _btTransport.active) _btTransport.call('btClose', {'stream': peer}),
+      if (peer != null && desk.media.active) desk.media.call('btClose', {'stream': peer}),
     ]);
   }
 
@@ -523,7 +522,7 @@ class Screening extends ChangeNotifier {
     if (!_current(revision)) return;
     progress = '查找节点 · ${option.provider}';
     notifyListeners();
-    final transport = _btTransport = desk.btTransport(option);
+    final transport = desk.media;
     _mediaEvents = transport.events.listen(_mediaEvent);
     final Message reply;
     try {
@@ -591,7 +590,7 @@ class Screening extends ChangeNotifier {
 
   Future<void> _poll(String peer, int revision) async {
     try {
-      final latest = await _btTransport.call('btStats', {'stream': peer});
+      final latest = await desk.media.call('btStats', {'stream': peer});
       if (!_current(revision) || _peer != peer) return;
       stats = _btStats(latest);
       if (latest['payload'] is int)
@@ -642,7 +641,7 @@ class Screening extends ChangeNotifier {
         volume: prefs.volume,
         muted: prefs.muted,
         speed: speed,
-        transport: bytes > 0 ? _btTransport : desk.streams,
+        transport: bytes > 0 ? desk.media : desk.streams,
         stream: _peer ?? _relay,
         torrentBytes: bytes,
         budgetMiB: window.budget,

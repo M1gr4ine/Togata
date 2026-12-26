@@ -173,7 +173,7 @@ void main() {
   });
 
   for (final macOS in [false, true]) {
-    test('${macOS ? 'macOS' : 'Windows'} 的目录、本地、纯 V2、混合磁力与严格核验共用同一个 Rust 实例', () async {
+    test('${macOS ? 'macOS' : 'Windows'} 的目录、本地、纯 V2 和混合磁力分别构造播放与核验请求', () async {
       final root = p.absolute('_work', 'ultra-desktop');
       final paths = Paths(root, p.join(root, 'sandbox'), macOS: macOS);
       final desk = FilmDesk(paths, Profile(paths));
@@ -187,8 +187,6 @@ void main() {
         _option(file, '本机'),
       ]) {
         for (final probe in [true, false]) {
-          expect(desk.btTransport(option, probe: probe), same(desk.media));
-          expect(desk.media, isA<RustBt>());
           expect(await desk.torrentRequest(option, probe: probe), {
             'input': cleanMagnet(option.magnet) ?? file,
             'folder': p.join(paths.profile, 'bt'),

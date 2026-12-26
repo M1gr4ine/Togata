@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:togata/catalog/catalog.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
@@ -16,23 +15,6 @@ import 'package:togata/ui/theme.dart';
 class _Window extends Fake implements Desktop {}
 
 void main() {
-  test('Windows 播放、按流量核验、本地种子与 V2 都复用共享 Rust 核心', () {
-    final paths = Paths(p.absolute('_work', 'windows-port'), p.absolute('_work', 'windows-port', 'profile'));
-    final desk = FilmDesk(paths, Profile(paths));
-    addTearDown(desk.shutdown);
-    BtOption input(String address) =>
-        BtOption(name: '影片', provider: '磁力', quality: '1080p', magnet: address);
-    final v1 = input('magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567');
-    expect(desk.btTransport(v1), isA<RustBt>());
-    final probe = desk.btTransport(v1, probe: true);
-    expect(probe, same(desk.media));
-    expect(desk.btTransport(input(r'D:\电影\影片.torrent')), same(probe));
-    final v2 = 'urn:btmh:1220' + 'a' * 64;
-    expect(desk.btTransport(input('magnet:?xt=$v2')), same(probe));
-    expect(desk.btTransport(input('${v1.magnet}&xt=${Uri.encodeComponent(v2)}')), same(probe));
-    expect(desk.btTransport(v1), same(desk.media));
-  });
-
   test('Mac 应用包只提供片库和中继，资料跨版本保留并支持 --profile', () async {
     final root = Directory(p.absolute('_work', 'macos-port'))..createSync(recursive: true);
     final home = await root.createTemp('用户 ');

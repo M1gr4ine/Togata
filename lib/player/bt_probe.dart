@@ -86,7 +86,7 @@ class ProbeBatch {
       if (stopped) return;
       final request = await desk.torrentRequest(option, probe: true);
       if (stopped) return;
-      final transport = desk.btTransport(option, probe: true);
+      final transport = desk.media;
       final opening = _opening = transport.begin('btOpen', request);
       final Message stream;
       try {

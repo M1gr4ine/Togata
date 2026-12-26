@@ -154,12 +154,8 @@ class _MockDesktopBt implements MediaTransport {
 }
 
 class _TestDesk extends FilmDesk {
-  _TestDesk(super.paths, super.profile, {required this.customBt});
-
-  final MediaTransport customBt;
-
-  @override
-  MediaTransport btTransport(BtOption option, {bool probe = false}) => customBt;
+  _TestDesk(Paths paths, Profile profile, {required MediaTransport customBt})
+    : super(paths, profile, media: customBt);
 
   @override
   Future<Message> torrentRequest(BtOption option, {bool probe = false}) async => {
@@ -426,7 +422,7 @@ void main() {
     });
   });
 
-  group('桌面端传输分流与 Screening 状态刷新', () {
+  group('桌面端 Screening 状态刷新', () {
     late Directory sandbox;
     setUp(() async {
       final root = Directory(p.absolute('.', '_work', 'bt-swarm-client'));
@@ -435,49 +431,6 @@ void main() {
     });
     tearDown(() async {
       if (await sandbox.exists()) await sandbox.delete(recursive: true);
-    });
-
-    test('Windows 与 macOS 的核验、本地种子和混合磁力都走同一共享核心', () async {
-      final winPaths = Paths(Directory.current.path, p.join(sandbox.path, 'win'));
-      await Directory(winPaths.profile).create(recursive: true);
-      final winDesk = FilmDesk(winPaths, await Profile.open(winPaths));
-      addTearDown(winDesk.shutdown);
-
-      const v1 = BtOption(
-        name: 'V1 Verified',
-        provider: 'YTS',
-        quality: '1080p',
-        magnet: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
-      );
-      const unverified = BtOption(
-        name: 'Local Or Unverified',
-        provider: '本机',
-        quality: '1080p',
-        magnet: 'C:\\sample.torrent',
-      );
-      const hybrid = BtOption(
-        name: 'Hybrid V2',
-        provider: 'Rutor',
-        quality: '1080p',
-        magnet:
-            'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567'
-            '&xt=urn:btmh:1220abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
-      );
-
-      expect(identical(winDesk.btTransport(v1), winDesk.media), isTrue);
-      expect(winDesk.btTransport(v1, probe: true), same(winDesk.media));
-      expect(winDesk.btTransport(unverified), same(winDesk.media));
-      expect(winDesk.btTransport(hybrid), same(winDesk.media));
-
-      final macPaths = Paths(Directory.current.path, p.join(sandbox.path, 'mac'), macOS: true);
-      await Directory(macPaths.profile).create(recursive: true);
-      final macDesk = FilmDesk(macPaths, await Profile.open(macPaths));
-      addTearDown(macDesk.shutdown);
-
-      expect(identical(macDesk.btTransport(v1), macDesk.media), isTrue);
-      expect(identical(macDesk.btTransport(v1, probe: true), macDesk.media), isTrue);
-      expect(identical(macDesk.btTransport(unverified), macDesk.media), isTrue);
-      expect(identical(macDesk.btTransport(hybrid), macDesk.media), isTrue);
     });
 
     test('Screening 同步等待阶段文案，失败保留最后统计并格式化超时，快速打开立即同步最终状态', () async {

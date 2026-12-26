@@ -14,8 +14,9 @@ import 'transport.dart';
 import 'worker.dart';
 
 class FilmDesk {
-  FilmDesk(this.paths, this.profile)
-    : net = CatalogWeb(profile.networkRules, paths.cache, vpnRoutes: RustRelay.vpnRoutes),
+  FilmDesk(this.paths, this.profile, {MediaTransport? media})
+    : media = media ?? RustBt(),
+      net = CatalogWeb(profile.networkRules, paths.cache, vpnRoutes: RustRelay.vpnRoutes),
       streams = Worker(paths.exe(paths.macOS ? 'togata-stream' : 'togata-stream.exe'), [
         '--catalog',
         paths.content,
@@ -25,7 +26,8 @@ class FilmDesk {
   final Profile profile;
   final CatalogWeb net;
   final Worker streams;
-  final media = RustBt();
+  // Playback and strict probes share Rust's short-lived, verified source cache.
+  final MediaTransport media;
   bool _closing = false;
   void Function()? _arrivalsChanged;
 
@@ -62,9 +64,6 @@ class FilmDesk {
       // A stopped relay builds its own fresh pools on the next request.
     }
   }
-
-  // Playback and strict probes share Rust's short-lived, verified source cache.
-  MediaTransport btTransport(BtOption option, {bool probe = false}) => media;
 
   late final Catalog catalog;
   BtCatalog? bt;
