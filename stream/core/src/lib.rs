@@ -765,6 +765,11 @@ async fn read_range(
             };
             chunk.truncate(n);
             left -= n as u64;
+            // HTTP body bytes, including re-reads. Never count the separate speech reader.
+            transfer.served.fetch_add(n as u64, Ordering::Relaxed);
+            if let Some(window) = &window {
+                window.advance(start + (size - left));
+            }
             yield Ok(chunk);
         }
     };

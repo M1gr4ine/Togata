@@ -119,6 +119,58 @@ impl PeerStates {
         })
     }
 
+    // Snapshot one shard at a time. Never acquire a second DashMap guard
+    // while iterating or hold a guard while sending to the connection queue.
+    pub(super) fn requeue_verified(&self, limit: usize) -> Vec<SocketAddr> {
+        use std::{cmp::Reverse, sync::atomic::Ordering::Relaxed};
+
+        fn eligible(p: &Peer) -> bool {
+            !p.rejected
+                && p.punch.is_none()
+                && p.outgoing_address == Some(p.addr)
+                && matches!(p.get_state(), PeerState::Dead | PeerState::NotNeeded)
+                && p.stats.counters.outgoing_connections.load(Relaxed) != 0
+                && p.stats.counters.downloaded_and_checked_pieces.load(Relaxed) != 0
+        }
+
+        let mut candidates: Vec<_> = self.states.iter().filter_map(|entry| {
+            let peer = entry.value();
+            if !eligible(peer) {
+                return None;
+            }
+            let counters = &peer.stats.counters;
+            let rank = (
+                counters.errors.load(Relaxed),
+                Reverse(counters.downloaded_and_checked_bytes.load(Relaxed)),
+                peer.addr,
+            );
+            Some((rank, counters.outgoing_connection_attempts.load(Relaxed), counters.clone()))
+        }).collect();
+        candidates.sort_unstable_by_key(|(rank, _, _)| *rank);
+        let mut queued = Vec::new();
+        for ((_, _, addr), attempt, counters) in candidates {
+            if queued.len() == limit {
+                break;
+            }
+            let claimed = self.with_peer_mut(addr, "recover_verified", |peer| {
+                // The ordinary backoff, BEP 55 or an incoming connection may
+                // have won. Do not reset backoff or replace its counters.
+                if !Arc::ptr_eq(&peer.stats.counters, &counters)
+                    || counters.outgoing_connection_attempts.load(Relaxed) != attempt
+                    || !eligible(peer)
+                {
+                    return false;
+                }
+                peer.set_state(PeerState::Queued, self);
+                true
+            });
+            if claimed == Some(true) {
+                queued.push(addr);
+            }
+        }
+        queued
+    }
+
     pub fn mark_peer_connecting(&self, h: PeerHandle) -> anyhow::Result<(PeerRx, PeerTx)> {
         let rx = self
             .with_peer_mut(h, "mark_peer_connecting", |peer| {

@@ -1,0 +1,457 @@
+//! V1 recovery is scoped to a pending foreground body read. Never replace
+//! the torrent, its storage, the reader or the loopback listener.
+use crate::{Transfer, dual_stack, peer_pool};
+use futures_util::{StreamExt, future::BoxFuture, stream};
+use librqbit::{ManagedTorrent, Session};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
+};
+use tokio::time::{MissedTickBehavior, interval, timeout};
+
+const RETRY_GAPS: [Duration; 2] = [Duration::from_secs(8), Duration::from_secs(20)];
+const SEARCH_LIMIT: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Progress {
+    ticket: u64,
+    served: u64,
+    network: u64,
+}
+
+// Only the outstanding foreground read defines progress. Other peers may
+// be verifying distant pieces while the next decoder byte is still missing.
+fn pending(transfer: &Transfer) -> Option<Progress> {
+    let ticket = {
+        let read = transfer.read.lock().unwrap();
+        read.waiting?;
+        if read.cancel.is_cancelled() {
+            return None;
+        }
+        read.ticket
+    };
+    Some(Progress {
+        ticket,
+        served: transfer.served.load(Ordering::Relaxed),
+        network: peer_pool::generation(),
+    })
+}
+
+#[derive(Default)]
+struct Retry {
+    last: Option<Progress>,
+    since: Option<Instant>,
+    served: u64,
+    attempts: usize,
+    next: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Clear,
+    Wait,
+    Try,
+}
+
+impl Retry {
+    fn observe(&mut self, now: Instant, current: Option<Progress>, live: usize) -> Step {
+        // Changing the read or network cancels the pending search. Only
+        // serving data to the decoder replenishes the retry budget.
+        if self.last != current {
+            self.last = current;
+            self.since = current.map(|_| now);
+            if let Some(p) = current
+                && p.served != self.served
+            {
+                self.served = p.served;
+                self.attempts = 0;
+            }
+            return Step::Clear;
+        }
+        let Some(since) = self.since else {
+            return Step::Clear;
+        };
+        let grace = Duration::from_secs(if live == 0 { 3 } else { 8 });
+        if self.served == 0
+            || now.duration_since(since) < grace
+            || self.attempts > RETRY_GAPS.len()
+            || self.next.is_some_and(|t| t > now)
+        {
+            return Step::Wait;
+        }
+        let gap = RETRY_GAPS
+            .get(self.attempts)
+            .copied()
+            .unwrap_or(RETRY_GAPS[1]);
+        self.next = Some(now + gap);
+        self.attempts += 1;
+        Step::Try
+    }
+}
+
+struct Status<'a>(&'a Transfer, Option<&'static str>);
+
+impl Status<'_> {
+    fn set(&mut self, phase: Option<&'static str>) {
+        if self.1 == phase {
+            return;
+        }
+        self.1 = phase;
+        let mut state = self.0.state.lock().unwrap();
+        if let Some(phase) = phase {
+            state["recovery"] = phase.into();
+        } else if let Some(fields) = state.as_object_mut() {
+            fields.remove("recovery");
+        }
+    }
+}
+
+impl Drop for Status<'_> {
+    fn drop(&mut self) {
+        self.set(None);
+    }
+}
+
+pub(crate) async fn watch(
+    transfer: &Transfer,
+    session: &Arc<Session>,
+    torrent: &Arc<ManagedTorrent>,
+    initial_network: u64,
+    allow_https: bool,
+) {
+    if transfer.quota.is_some() {
+        transfer.stop.cancelled().await;
+        return;
+    }
+    let mut status = Status(transfer, None);
+    let mut retry = Retry::default();
+    let mut search: Option<BoxFuture<'_, ()>> = None;
+    // Allow the initial discovery to settle. HTTP retries never inherit a
+    // fresh budget merely because the player abandoned a range or sought.
+    let mut https_after = Instant::now() + Duration::from_secs(60);
+    let mut tick = interval(Duration::from_millis(300));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = transfer.stop.cancelled() => return,
+            _ = tick.tick() => {}
+            _ = async { search.as_mut().unwrap().await }, if search.is_some() => search = None,
+        }
+        let now = Instant::now();
+        let Some((progress, live)) =
+            pending(transfer).and_then(|progress| Some((progress, torrent.live()?)))
+        else {
+            search = None;
+            retry.observe(now, None, 0);
+            status.set(None);
+            continue;
+        };
+        let stats = live.stats_snapshot();
+        let mut queued = 0;
+        match retry.observe(now, Some(progress), stats.peer_stats.live) {
+            Step::Clear => {
+                search = None;
+                status.set(None);
+                continue;
+            }
+            Step::Wait if status.1.is_none() => continue,
+            Step::Wait => {}
+            Step::Try => {
+                if pending(transfer) != Some(progress) || transfer.stop.is_cancelled() {
+                    continue;
+                }
+                if progress.network == initial_network {
+                    queued = live.reconnect_verified_peers(4);
+                }
+                // Give previously useful peers first chance. Offline fixtures
+                // and disabled DHT sessions must never initiate network lookup.
+                if (queued == 0 || retry.attempts > 1)
+                    && session.get_dht().is_some()
+                    && !live.info().private
+                {
+                    let https = allow_https && now >= https_after;
+                    if https {
+                        https_after = now + Duration::from_secs(600);
+                    }
+                    search = Some(Box::pin(async move {
+                        let _ =
+                            timeout(SEARCH_LIMIT, find(transfer, torrent, progress, https)).await;
+                    }));
+                }
+            }
+        }
+        status.set(Some(if queued != 0 || stats.peer_stats.connecting != 0 {
+            "reconnecting"
+        } else if search.is_some() {
+            "searching"
+        } else {
+            "waiting"
+        }));
+    }
+}
+
+async fn find(transfer: &Transfer, torrent: &Arc<ManagedTorrent>, progress: Progress, https: bool) {
+    if transfer.stop.is_cancelled() || pending(transfer) != Some(progress) {
+        return;
+    }
+    let hash = torrent.info_hash();
+    // Reacquire rather than using a session's cancelled pre-switch DHT.
+    // No new UDP tracker announces or listener ports are needed here.
+    let v4 = async_stream::stream! {
+        if let Ok(lease) = peer_pool::acquire(true).await
+            && lease.generation() == progress.network
+            && let Some(dht) = lease.handle()
+        {
+            let mut peers = dht.get_peers(hash, None);
+            while let Some(peer) = peers.next().await {
+                yield peer;
+            }
+        }
+    };
+    let v6 = dual_stack::discover(hash, &[], transfer.stop.clone());
+    let ordinary = stream::select(v4, v6);
+    #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+    let ordinary = stream::select(
+        ordinary,
+        async_stream::stream! {
+            if https {
+                let size = transfer.state.lock().unwrap()["bytes"].as_u64().unwrap_or(1);
+                let verified = torrent.live().map_or(0, |live| live.get_downloaded_bytes());
+                if let Ok(peers) = crate::discovery::supplemental_peers(
+                    &hash.0, size.saturating_sub(verified)
+                ).await {
+                    for peer in peers {
+                        yield peer;
+                    }
+                }
+            }
+        },
+    );
+    #[cfg(not(any(windows, target_os = "android", target_vendor = "apple")))]
+    let _ = https;
+    let mut peers = ordinary.take(128).boxed();
+    let mut added = 0;
+    while let Some(addr) = peers.next().await {
+        if !dual_stack::public_peer(addr) {
+            continue;
+        }
+        let Some(live) = torrent.live() else { return };
+        if transfer.stop.is_cancelled() || pending(transfer) != Some(progress) {
+            return;
+        }
+        match live.add_peer_if_not_seen(addr) {
+            Ok(true) => added += 1,
+            Ok(false) => continue,
+            Err(_) => return,
+        }
+        if added == 24 {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::{Context, Result, ensure};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use librqbit::{CreateTorrentOptions, Magnet, create_torrent};
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+
+    #[test]
+    fn retry_needs_an_uninterrupted_stall_and_cannot_be_reset_by_seeks() {
+        let start = Instant::now();
+        let mut retry = Retry::default();
+        let mut p = Progress {
+            ticket: 1,
+            served: 0,
+            network: 1,
+        };
+        let mut at = |secs, p, live| retry.observe(start + Duration::from_secs(secs), p, live);
+        assert_eq!(at(0, None, 0), Step::Clear);
+        assert_eq!(at(1, Some(p), 0), Step::Clear);
+        assert_eq!(at(20, Some(p), 0), Step::Wait);
+        p.served = 8192;
+        assert_eq!(at(21, Some(p), 0), Step::Clear);
+        assert_eq!(at(23, Some(p), 0), Step::Wait);
+        assert_eq!(at(24, Some(p), 1), Step::Wait);
+        assert_eq!(at(28, Some(p), 1), Step::Wait);
+        assert_eq!(at(36, Some(p), 1), Step::Try);
+        assert_eq!(at(43, Some(p), 0), Step::Wait);
+        assert_eq!(at(44, Some(p), 0), Step::Try);
+        assert_eq!(at(45, None, 0), Step::Clear);
+        p.ticket += 1;
+        assert_eq!(at(46, Some(p), 0), Step::Clear);
+        assert_eq!(at(63, Some(p), 0), Step::Wait);
+        assert_eq!(at(64, Some(p), 0), Step::Try);
+        p.network += 1;
+        assert_eq!(at(65, Some(p), 0), Step::Clear);
+        assert_eq!(at(130, Some(p), 0), Step::Wait);
+        p.served += 8192;
+        assert_eq!(at(131, Some(p), 0), Step::Clear);
+        assert_eq!(at(134, Some(p), 0), Step::Try);
+    }
+
+    #[test]
+    fn background_downloads_do_not_reset_a_stalled_read_or_cancel_its_search() {
+        let transfer = crate::tests::test_transfer();
+        transfer.served.store(8192, Ordering::Relaxed);
+        let body = transfer.begin_body();
+        let read = transfer.begin_read(&body).unwrap();
+        let stalled = pending(&transfer).unwrap();
+        let mut retry = Retry::default();
+        let start = Instant::now();
+        for second in 0..=12 {
+            {
+                let mut state = transfer.state.lock().unwrap();
+                state["received"] = json!(second * 65536);
+                state["verifiedPieces"] = json!(second);
+            }
+            let current = pending(&transfer);
+            assert!(current == Some(stalled));
+            let step = retry.observe(start + Duration::from_secs(second), current, 2);
+            assert_eq!(
+                step,
+                match second {
+                    0 => Step::Clear,
+                    8 => Step::Try,
+                    _ => Step::Wait,
+                }
+            );
+        }
+        drop(read);
+        assert!(pending(&transfer).is_none());
+        let _next = transfer.begin_read(&body).unwrap();
+        assert!(pending(&transfer) != Some(stalled));
+    }
+
+    // Each connection offers exactly one piece. The second one must be
+    // requested from the same address, with piece zero still in local storage.
+    async fn send_piece(mut socket: TcpStream, index: u8, data: &[u8]) -> Result<TcpStream> {
+        let mut handshake = [0; 68];
+        socket.read_exact(&mut handshake).await?;
+        ensure!(&handshake[..20] == b"\x13BitTorrent protocol");
+        handshake[20..28].fill(0);
+        handshake[48..].copy_from_slice(b"-TG0001-123456789012");
+        socket.write_all(&handshake).await?;
+        socket
+            .write_all(&[0, 0, 0, 2, 5, 0x80 >> index, 0, 0, 0, 1, 1])
+            .await?;
+        loop {
+            let len = socket.read_u32().await? as usize;
+            ensure!((1..=64).contains(&len));
+            let mut message = vec![0; len];
+            socket.read_exact(&mut message).await?;
+            if message[0] != 6 {
+                continue;
+            }
+            ensure!(len == 13 && message[1..5] == u32::from(index).to_be_bytes());
+            ensure!(message[5..9] == [0; 4] && message[9..] == (data.len() as u32).to_be_bytes());
+            socket.write_u32(data.len() as u32 + 9).await?;
+            socket.write_u8(7).await?;
+            socket.write_all(&message[1..9]).await?;
+            socket.write_all(data).await?;
+            return Ok(socket);
+        }
+    }
+
+    async fn read(
+        client: &reqwest::Client,
+        url: &str,
+        start: usize,
+        expected: &[u8],
+    ) -> Result<()> {
+        let response = client
+            .get(url)
+            .header(
+                "Range",
+                format!("bytes={start}-{}", start + expected.len() - 1),
+            )
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        ensure!(response.status() == 206);
+        let body = response
+            .bytes()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        ensure!(body.as_ref() == expected);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verified_supplier_returns_without_reopening_or_losing_the_first_piece() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("recovery.mp4");
+        let mut head = vec![27; 16 * 1024];
+        head[..16].copy_from_slice(b"\0\0\0\x10ftypisom\0\0\0\0");
+        let tail = vec![63; 8192];
+        std::fs::write(&path, [&head[..], &tail[..]].concat())?;
+        let torrent = create_torrent(
+            &path,
+            CreateTorrentOptions {
+                piece_length: Some(head.len() as u32),
+                ..Default::default()
+            },
+        )
+        .await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let call = |msg: Value| crate::command(msg.to_string().as_bytes());
+        let open = call(json!({
+            "op":"btOpen",
+            "input":Magnet::from_id20(torrent.info_hash(), vec![], None).to_string(),
+            "metadata":STANDARD.encode(torrent.as_bytes()?),
+            "peer": listener.local_addr()?,
+            "folder":root.path().join("cache"),
+        }))?;
+        let id = open["stream"].as_str().context("missing stream")?;
+        let stats = || call(json!({"op":"btStats","stream":id}));
+        let result = timeout(Duration::from_secs(14), async {
+            let first = send_piece(listener.accept().await?.0, 0, &head).await?;
+            let url = loop {
+                let state = stats()?;
+                ensure!(state["failure"].is_null());
+                if let Some(url) = state["url"].as_str() {
+                    break url.to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let client = reqwest::Client::builder().no_proxy().build()?;
+            read(&client, &url, 0, &head).await?;
+            drop(first);
+            let return_to_swarm = async {
+                let (second, _) = listener.accept().await?;
+                let before = stats()?;
+                ensure!(before["url"] == url && before["verifiedPieces"] == 1);
+                ensure!(
+                    before["recovery"].is_string() && before["waitSeconds"].as_f64().unwrap() >= 3.
+                );
+                send_piece(second, 1, &tail).await
+            };
+            let (second, ()) =
+                tokio::try_join!(return_to_swarm, read(&client, &url, head.len(), &tail))?;
+            drop(second);
+            read(&client, &url, 0, &head).await?;
+            loop {
+                let after = stats()?;
+                ensure!(after["url"] == url && after["failure"].is_null());
+                if after["recovery"].is_null() && after["verifiedPieces"] == 2 {
+                    ensure!(
+                        after["handshakes"] == 2 && after["received"] == head.len() + tail.len()
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        call(json!({"op":"btClose","stream":id}))?;
+        result?
+    }
+}
