@@ -115,7 +115,7 @@ void main() {
     }
   });
 
-  test('Android VPN routes only synthetic DNS answers for bundled HTTPS sources, BT and covers', () async {
+  test('VPN routes only synthetic DNS answers for bundled HTTPS sources, BT and covers', () async {
     final fake = InternetAddress('198.18.0.7');
     final v6 = InternetAddress('2001:2::33');
     var answers = [v6, fake];

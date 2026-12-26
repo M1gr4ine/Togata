@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetManager;
 import android.net.ConnectivityManager;
-import android.net.Network;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -48,13 +47,9 @@ public final class MainActivity extends FlutterActivity {
     private MethodChannel channel;
     private MobilePlayer mobilePlayer;
     private MobileUpdate mobileUpdate;
+    private final MobileImports mobileImports = new MobileImports();
     private boolean playerFullscreen;
-    private final ConnectivityManager.NetworkCallback networkChanges = new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(Network network) {
-            networkChanged();
-            if (channel != null) channel.invokeMethod("networkAvailable", null);
-        }
-    };
+    private MobileDns.Changes networkChanges;
 
     @Override public void configureFlutterEngine(@NonNull FlutterEngine engine) {
         super.configureFlutterEngine(engine);
@@ -107,13 +102,22 @@ public final class MainActivity extends FlutterActivity {
                     result.notImplemented();
             }
         });
-        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(
-            networkChanges, new Handler(Looper.getMainLooper()));
+        Handler networkHandler = new Handler(Looper.getMainLooper());
+        networkChanges = new MobileDns.Changes(networkHandler, available -> {
+            networkChanged();
+            if (channel != null) channel.invokeMethod(available ? "networkAvailable" : "networkChanged", null);
+        });
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networkChanges, networkHandler);
     }
 
     @Override public void cleanUpFlutterEngine(@NonNull FlutterEngine engine) {
-        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkChanges);
+        if (networkChanges != null) {
+            networkChanges.close();
+            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkChanges);
+            networkChanges = null;
+        }
         MobileExtras.detach(this);
+        mobileImports.detach();
         mobileUpdate.detach();
         mobileUpdate = null;
         if (mobilePlayer != null) {

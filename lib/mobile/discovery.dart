@@ -7,6 +7,7 @@ import '../catalog/catalog.dart';
 import '../ui/theme.dart';
 import 'browser.dart';
 import 'library.dart';
+import 'quality.dart';
 import 'widgets.dart';
 
 /// A scrollable discovery page. The surrounding app owns navigation and safe areas.
@@ -80,7 +81,9 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
         final featured = library.catalog.featured;
         final online =
             library.coversEnabled &&
-            library.catalog.enabledRules(library.enabled).any((rule) => !rule.isStation);
+            library.catalog
+                .enabledRules(library.enabled, custom: library.profile.custom)
+                .any((rule) => !rule.isStation);
         // Deal five slides and six posters. The first slide stays local even on a slow network.
         final local = order.deal(library.catalog.spotlight, online ? 1 : 11);
         final wideFilms = online
@@ -281,64 +284,64 @@ class _HeroDeckState extends State<_HeroDeck> {
       ].join(' · ');
       final left = sideBySide ? 24.0 : 18.0;
       final bottom = sideBySide ? 12.0 : 0.0;
-      return SizedBox(
-        height: height,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            PageView.builder(
-              key: const PageStorageKey('mobile.discovery.heroes'),
-              controller: pages,
-              onPageChanged: (next) => setState(() => widget.order.heroPage = next),
-              itemBuilder: (context, index) => _feature(
-                context,
-                widget.films[index % widget.films.length],
-                sideBySide,
-                left,
-                bottom,
+      return MobileWarmCandidate(
+        library: widget.library,
+        film: film,
+        source: rankSources(film.sources, preferredTier: widget.library.profile.tier).firstOrNull,
+        child: SizedBox(
+          height: height,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              PageView.builder(
+                key: const PageStorageKey('mobile.discovery.heroes'),
+                controller: pages,
+                onPageChanged: (next) => setState(() => widget.order.heroPage = next),
+                itemBuilder: (context, index) =>
+                    _feature(context, widget.films[index % widget.films.length], sideBySide, left, bottom),
               ),
-            ),
-            Positioned(
-              left: left,
-              right: 12,
-              bottom: bottom,
-              height: 48,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: IgnorePointer(
-                      child: AnimatedSwitcher(
-                        duration: MediaQuery.disableAnimationsOf(context)
-                            ? Duration.zero
-                            : const Duration(milliseconds: 150),
-                        child: Align(
-                          key: ValueKey(metadata),
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            metadata,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 13, color: context.ink.withValues(alpha: .84)),
+              Positioned(
+                left: left,
+                right: 12,
+                bottom: bottom,
+                height: 48,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: IgnorePointer(
+                        child: AnimatedSwitcher(
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : const Duration(milliseconds: 150),
+                          child: Align(
+                            key: ValueKey(metadata),
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              metadata,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 13, color: context.ink.withValues(alpha: .84)),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  if (widget.films.length > 1)
-                    GestureDetector(
-                      // Keep horizontal drags on the fixed controls in the carousel, not the tab bar.
-                      onHorizontalDragStart: (details) {
-                        indicatorDrag = pages.position.drag(details, () => indicatorDrag = null);
-                      },
-                      onHorizontalDragUpdate: (details) => indicatorDrag?.update(details),
-                      onHorizontalDragEnd: (details) => indicatorDrag?.end(details),
-                      onHorizontalDragCancel: () => indicatorDrag?.cancel(),
-                      child: _indicators(context, page, slot),
-                    ),
-                ],
+                    if (widget.films.length > 1)
+                      GestureDetector(
+                        // Keep horizontal drags on the fixed controls in the carousel, not the tab bar.
+                        onHorizontalDragStart: (details) {
+                          indicatorDrag = pages.position.drag(details, () => indicatorDrag = null);
+                        },
+                        onHorizontalDragUpdate: (details) => indicatorDrag?.update(details),
+                        onHorizontalDragEnd: (details) => indicatorDrag?.end(details),
+                        onHorizontalDragCancel: () => indicatorDrag?.cancel(),
+                        child: _indicators(context, page, slot),
+                      ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     },

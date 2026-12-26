@@ -60,7 +60,11 @@ import UIKit
       }
     }
     network.pathUpdateHandler = { path in
-      if path.status == .satisfied { mobile.invokeMethod("networkAvailable", arguments: nil) }
+      if path.status == .satisfied {
+        mobile.invokeMethod("networkAvailable", arguments: nil)
+      } else {
+        mobile.invokeMethod("networkChanged", arguments: nil)
+      }
     }
     network.start(queue: .main)
   }

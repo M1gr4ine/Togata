@@ -41,7 +41,7 @@ class MobileLibrary extends ChangeNotifier {
       profile.networkRules,
       paths.cache,
       vpnRoutes: Platform.isIOS
-          ? null
+          ? RustRelay.vpnRoutes
           : (address) async => await channel.invokeMethod<bool>('vpnRoutes', address.rawAddress) == true,
     );
     try {

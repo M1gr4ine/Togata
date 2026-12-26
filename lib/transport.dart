@@ -48,11 +48,38 @@ abstract final class _Core {
   }
 }
 
+abstract final class PortableBridge {
+  static String call(String op, Map<String, dynamic> args) => _Core.command(op, args)['value'] as String;
+}
+
 final class RustRelay {
   RustRelay._(this.uri);
 
+  static Future<bool> vpnRoutes(InternetAddress address) async {
+    try {
+      return _Core.command('vpnRoutes', {'address': address.address})['routed'] == true;
+    } on WorkerProblem {
+      return false;
+    } on ArgumentError {
+      // A missing native library cannot establish a trusted route.
+      return false;
+    }
+  }
+
+  static String Function(String url, bool hls)? mediaMode;
+
+  static Future<String> systemProxy(String origin) =>
+      Isolate.run(() => _Core.command('systemProxy', {'origin': origin})['proxy'] as String);
+
+  static void networkChanged() => _Core.command('networkChanged', const {});
+
   factory RustRelay.open(String url, {required bool hls, bool vodOnly = false}) {
-    final reply = _Core.command('relayOpen', {'url': url, 'hls': hls, 'vodOnly': vodOnly});
+    final reply = _Core.command('relayOpen', {
+      'url': url,
+      'hls': hls,
+      'vodOnly': vodOnly,
+      'mode': mediaMode?.call(url, hls) ?? 'system',
+    });
     return RustRelay._(Uri.parse(reply['url']));
   }
 

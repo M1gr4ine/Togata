@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../transport.dart' show RustRelay;
 import 'models.dart';
 import 'windows_proxy.dart';
 
@@ -37,10 +38,11 @@ bool publicAddress(InternetAddress address) {
   if (bytes.length == 16) {
     final mapped = bytes.take(10).every((byte) => byte == 0) && bytes[10] == 255 && bytes[11] == 255;
     if (mapped) return publicAddress(InternetAddress.fromRawAddress(Uint8List.fromList(bytes.sublist(12))));
-    return bytes[0] & 0xe0 == 0x20 &&
-        !(bytes[0] == 0x20 &&
-            bytes[1] == 1 &&
-            (bytes[2] == 0 && bytes[3] == 2 || bytes[2] == 13 && bytes[3] == 184));
+    final first = bytes[0] << 8 | bytes[1], second = bytes[2] << 8 | bytes[3];
+    return first >= 0x2000 &&
+        first < 0x3fff &&
+        first != 0x2002 &&
+        !(first == 0x2001 && (second <= 0x01ff || second == 0x0db8));
   }
   final a = bytes[0], b = bytes[1];
   return a > 0 &&
@@ -75,6 +77,7 @@ final class CatalogWeb {
     WebTransport? transport,
     Future<List<InternetAddress>> Function(String) lookup = InternetAddress.lookup,
     Future<bool> Function(InternetAddress)? vpnRoutes,
+    Future<String> Function(String origin)? systemProxy,
     DateTime Function()? clock,
     int memoryBytes = 88 * 1024 * 1024,
     int diskBytes = 96 * 1024 * 1024,
@@ -82,6 +85,7 @@ final class CatalogWeb {
        _clock = clock ?? DateTime.now,
        _lookup = lookup,
        _vpnRoutes = vpnRoutes,
+       _systemProxy = systemProxy ?? _nativeProxy(),
        _override = transport,
        _memoryLimit = memoryBytes,
        _diskLimit = diskBytes;
@@ -91,6 +95,9 @@ final class CatalogWeb {
   final DateTime Function() _clock;
   final Future<List<InternetAddress>> Function(String) _lookup;
   final Future<bool> Function(InternetAddress)? _vpnRoutes;
+  final Future<String> Function(String origin)? _systemProxy;
+  final _proxyQueries = <String, Future<String>>{};
+  int _networkVersion = 0;
   final WebTransport? _override;
   final int _memoryLimit, _diskLimit;
   final _windows = WindowsProxy();
@@ -161,23 +168,65 @@ final class CatalogWeb {
   static bool canTunnelFakeIp(Uri uri, String? proxyHost, List<InternetAddress> answers) =>
       (proxyHost == '127.0.0.1' || proxyHost == '::1') && _bundledFakeIp(uri, answers);
 
-  // Separate proxy endpoints, but share one real DIRECT pool when Windows
-  // and the explicit direct route resolve to exactly the same transport.
-  _Pool _acquire(String proxy) {
+  static Future<String> Function(String)? _nativeProxy() {
+    if (Platform.isAndroid || Platform.isIOS) return RustRelay.systemProxy;
+    if (Platform.isMacOS &&
+        !Platform.environment.keys.any(
+          (key) => const {'http_proxy', 'https_proxy'}.contains(key.toLowerCase()),
+        ))
+      return RustRelay.systemProxy;
+    return null;
+  }
+
+  // Native proxy selection sees no path, query or credentials. Coalesce
+  // simultaneous lookups only. A new default network invalidates pending work.
+  Future<String> _systemRoute(Uri uri) async {
+    final resolve = _systemProxy;
+    if (resolve == null) {
+      final windows = Platform.isWindows ? await _windows.resolve(uri) : null;
+      return windows ?? HttpClient.findProxyFromEnvironment(uri);
+    }
+    final origin = uri.origin;
+    return _proxyQueries.putIfAbsent(origin, () {
+      late final Future<String> pending;
+      pending = Future.sync(() => resolve(origin))
+          .then((choice) {
+            if (choice == 'DIRECT') return choice;
+            final match = RegExp(r'^PROXY ([a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\]):([0-9]{1,5})$')
+                .firstMatch(choice);
+            final port = int.tryParse(match?.group(2) ?? '') ?? 0;
+            if (port == 0 || port > 65535) throw const HttpException('不支持该系统代理。');
+            return choice;
+          })
+          .whenComplete(() {
+            if (identical(_proxyQueries[origin], pending)) _proxyQueries.remove(origin);
+          });
+      return pending;
+    });
+  }
+
+  // Never let a direct trial borrow a socket connected to a synthetic VPN
+  // answer. Plain HTTP proxy connections also need per-origin validation.
+  _Pool _acquire(String proxy, Uri uri, {required bool allowVpn}) {
+    final key = proxy == 'DIRECT'
+        ? (allowVpn && _vpnRoutes != null ? 'SYSTEM' : 'DIRECT')
+        : uri.scheme == 'http'
+        ? '$proxy ${uri.origin}'
+        : proxy;
     if (_disposed) throw StateError('网络客户端已经关闭。');
     final pool =
-        _clients.remove(proxy) ??
+        _clients.remove(key) ??
         _Pool(
           HttpClient()
             ..connectionTimeout = const Duration(seconds: 6)
             ..idleTimeout = const Duration(minutes: 5)
             ..maxConnectionsPerHost = 8
             ..userAgent = 'Togata/3.0'
-            ..connectionFactory = _connect
+            ..connectionFactory = ((uri, host, port) => _connect(uri, host, port, allowVpn: allowVpn))
             ..findProxy = (_) => proxy,
         );
     if (_clients.length >= 8) _retire(_clients.remove(_clients.keys.first)!);
-    _clients[proxy] = pool;
+    _clients[key] = pool;
     pool.active++;
     return pool;
   }
@@ -195,6 +244,8 @@ final class CatalogWeb {
       _retire(pool);
     }
     _clients.clear();
+    _networkVersion++;
+    _proxyQueries.clear();
     _windows.clear();
     _routes.clear();
     _dns.clear();
@@ -216,10 +267,12 @@ final class CatalogWeb {
 
   // A VOD API and its HLS CDN usually have different hosts. Only an
   // explicit media rule can opt unlisted playlists into a direct route.
-  String mediaMode(MovieSource source) {
-    final uri = Uri.parse(source.url);
+  String mediaMode(MovieSource source) => mediaRoute(source.url, source.hls);
+
+  String mediaRoute(String url, bool hls) {
+    final uri = Uri.parse(url);
     if (uri.scheme != 'https') return 'system';
-    if (source.hls && !_groupFor.containsKey(uri.host)) return _mode(rules[hlsRule]);
+    if (hls && !_groupFor.containsKey(uri.host)) return _mode(rules[hlsRule]);
     return mode(uri.host);
   }
 
@@ -256,7 +309,8 @@ final class CatalogWeb {
     final tcp = route?.connection;
     if (routeMode == 'direct') return tcp ?? '下次建立直连时优选地址';
     if (route?.systemDirect == true) {
-      return '系统已直连 · 共用连接池${tcp == null ? '' : '\n$tcp'}';
+      if (route?.systemVpn == true) return '系统 VPN · 已核验虚拟地址路由';
+      return '系统未使用代理 · ${route!.system.label}${tcp == null ? '' : '\n$tcp'}';
     }
     final system = route?.system.label ?? '待测', direct = route?.direct.label ?? '待测';
     return '系统 $system  ·  直连 $direct  ·  当前优先${route?.preferDirect == true ? '直连' : '系统'}${tcp == null ? '' : '\n$tcp'}';
@@ -295,6 +349,7 @@ final class CatalogWeb {
   }
 
   Future<WebResponse> _request(Uri uri, int limit, Duration timeout) async {
+    final version = _networkVersion;
     final routeMode = uri.scheme == 'https' ? mode(uri.host) : 'system';
     final route = routeMode == 'system' ? null : _routes.putIfAbsent(uri.host, _RouteRead.new);
     var (direct, sample) = routeMode == 'auto' ? route!.begin(_clock()) : (routeMode == 'direct', false);
@@ -323,15 +378,19 @@ final class CatalogWeb {
           headers: {for (final entry in response.headers.entries) entry.key.toLowerCase(): entry.value},
         );
       }
-      final windows = !direct && Platform.isWindows ? await _windows.resolve(uri) : null;
+      final proxy = direct ? 'DIRECT' : await _systemRoute(uri);
       if (timedOut) throw TimeoutException('请求超时');
-      final proxy = direct ? 'DIRECT' : windows ?? HttpClient.findProxyFromEnvironment(uri);
+      if (version != _networkVersion) throw const HttpException('线路已切换。');
       if (routeMode == 'auto' && !direct) route!.systemDirect = proxy == 'DIRECT';
       if (fallback != null && proxy == 'DIRECT') throw fallback;
-      final pool = _acquire(proxy);
+      final pool = _acquire(proxy, uri, allowVpn: !direct);
       try {
         final outgoing = await pool.client.getUrl(uri);
         request = outgoing;
+        if (version != _networkVersion) {
+          outgoing.abort();
+          throw const HttpException('线路已切换。');
+        }
         if (timedOut) {
           outgoing.abort();
           throw TimeoutException('请求超时');
@@ -428,7 +487,13 @@ final class CatalogWeb {
     });
   }
 
-  Future<ConnectionTask<Socket>> _connect(Uri uri, String? proxyHost, int? proxyPort) async {
+  Future<ConnectionTask<Socket>> _connect(
+    Uri uri,
+    String? proxyHost,
+    int? proxyPort, {
+    bool allowVpn = false,
+  }) async {
+    final version = _networkVersion;
     final host = uri.host;
     final routeMode = mode(host);
     final fast = proxyHost == null && uri.scheme == 'https' && routeMode != 'system';
@@ -444,12 +509,25 @@ final class CatalogWeb {
     }
     final usable = addresses.where(publicAddress).toSet().toList();
     final vpnRoutes = _vpnRoutes;
-    if (vpnRoutes != null && proxyHost == null && routeMode != 'direct' && _bundledFakeIp(uri, addresses)) {
+    if (allowVpn &&
+        vpnRoutes != null &&
+        proxyHost == null &&
+        routeMode != 'direct' &&
+        _bundledFakeIp(uri, addresses)) {
       for (final address in addresses.toSet()) {
         if (await vpnRoutes(address)) usable.add(address);
       }
     }
-    if (_disposed || directRoute != null && directRoute != _routes[host]) throw const HttpException('线路已切换。');
+    if (_disposed || version != _networkVersion || directRoute != null && directRoute != _routes[host]) {
+      throw const HttpException('线路已切换。');
+    }
+    if (proxyHost != null &&
+        (proxyHost.toLowerCase() == host.toLowerCase() ||
+            proxyPort == null ||
+            proxyPort <= 0 ||
+            proxyPort > 65535)) {
+      throw const HttpException('代理目标无效。');
+    }
     if (proxyHost != null && usable.isEmpty && canTunnelFakeIp(uri, proxyHost, addresses)) {
       return Socket.startConnect(proxyHost, proxyPort!);
     }
@@ -460,10 +538,15 @@ final class CatalogWeb {
       throw error;
     }
     if (usable.isEmpty) throw const SocketException('没有可连接的公网地址。');
-    if (proxyHost != null) return Socket.startConnect(proxyHost, proxyPort!);
+    if (proxyHost != null) {
+      if (!addresses.every(publicAddress)) throw const HttpException('代理目标含非公开地址。');
+      return Socket.startConnect(proxyHost, proxyPort!);
+    }
 
     // A VPN mapping is not a reusable direct-route measurement.
-    final route = _fakeIp(usable.first) ? null : directRoute;
+    final synthetic = _fakeIp(usable.first);
+    if (allowVpn) directRoute?.systemVpn = synthetic;
+    final route = synthetic ? null : directRoute;
     final now = _clock();
     final prior = route?.previous;
     final warm =
@@ -833,6 +916,8 @@ final class CatalogWeb {
     }
     _clients.clear();
     _retiring.clear();
+    _networkVersion++;
+    _proxyQueries.clear();
     _windows.clear();
     _dns.clear();
     _answers.clear();
@@ -898,7 +983,7 @@ final class _Sample {
 
 final class _RouteRead {
   final system = _Sample(), direct = _Sample();
-  bool preferDirect = false, systemDirect = false, racing = false;
+  bool preferDirect = false, systemDirect = false, systemVpn = false, racing = false;
   DateTime? cooldown;
   (InternetAddress, DateTime)? previous, failedAddress;
   String? connection;

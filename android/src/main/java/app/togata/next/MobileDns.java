@@ -7,8 +7,18 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.os.Build;
+import android.os.Handler;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * 标题：Android 片源地址校验
@@ -24,7 +34,12 @@ final class MobileDns {
     }
 
     boolean vpnRoutes(byte[] address) throws UnknownHostException {
-        return vpnRoutes(InetAddress.getByAddress(address));
+        if (address == null) return false;
+        boolean synthetic = address.length == 4 && (address[0] & 255) == 198 &&
+                (address[1] == 18 || address[1] == 19)
+            || address.length == 16 && address[0] == 0x20 && address[1] == 1 &&
+                address[2] == 0 && address[3] == 2 && address[4] == 0 && address[5] == 0;
+        return synthetic && vpnRoutes(InetAddress.getByAddress(address));
     }
 
     // Only the calling app's default VPN can own a synthetic DNS answer.
@@ -36,13 +51,144 @@ final class MobileDns {
         if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false;
         LinkProperties link = networks.getLinkProperties(active);
         if (link == null) return false;
-        RouteInfo best = null;
+        int longest = -1;
+        boolean allowed = false;
         for (RouteInfo route : link.getRoutes()) {
-            if (route.matches(address) && (best == null ||
-                route.getDestination().getPrefixLength() > best.getDestination().getPrefixLength())) {
-                best = route;
+            if (!route.matches(address)) continue;
+            int length = route.getDestination().getPrefixLength();
+            if (length < longest) continue;
+            boolean unicast = Build.VERSION.SDK_INT < 33 || route.getType() == RouteInfo.RTN_UNICAST;
+            // Reject conflicting equal-length routes regardless of iteration order.
+            allowed = unicast && (length > longest || allowed);
+            longest = length;
+        }
+        return allowed && active.equals(networks.getActiveNetwork());
+    }
+
+    // Invoked from Rust on a worker thread. Only the bare origin is passed
+    // to Android's selector, including any system-managed PAC implementation.
+    String systemProxy(String origin) {
+        return systemProxy(origin, ProxySelector.getDefault());
+    }
+
+    static String systemProxy(String origin, ProxySelector selector) {
+        if (selector == null) return "";
+        try {
+            URI url = URI.create(origin);
+            if (!("https".equals(url.getScheme()) || "http".equals(url.getScheme()))
+                    || url.getHost() == null || url.getPort() != -1 || url.getUserInfo() != null
+                    || url.getRawQuery() != null || url.getRawFragment() != null
+                    || !"".equals(url.getRawPath())) return "";
+            List<Proxy> routes = selector.select(url);
+            if (routes == null || routes.isEmpty()) return "";
+            Proxy first = routes.get(0);
+            if (first == Proxy.NO_PROXY) return "DIRECT";
+            if (first.type() != Proxy.Type.HTTP || !(first.address() instanceof InetSocketAddress)) return "";
+            InetSocketAddress endpoint = (InetSocketAddress) first.address();
+            String host = endpoint.getHostString();
+            if (host.isEmpty() || host.length() > 253 || endpoint.getPort() == 0) return "";
+            if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+            if (host.contains(":")) {
+                if (!host.matches("[0-9A-Fa-f:.]+")) return "";
+                host = "[" + host + "]";
+            } else if (!host.matches("[a-zA-Z0-9.-]+")) {
+                return "";
+            }
+            return "http://" + host + ":" + endpoint.getPort();
+        } catch (RuntimeException error) {
+            return "";
+        }
+    }
+
+    // All callbacks run on the supplied main handler. Track only the default
+    // network. A late onLost(A) must not invalidate the new default B.
+    static final class Changes extends ConnectivityManager.NetworkCallback {
+        private final Handler handler;
+        private final Consumer<Boolean> changed;
+        private Network current;
+        private List<Object> link;
+        private int capabilities = -1;
+        private boolean closed, pending, available;
+        private final Runnable flush = this::flush;
+
+        Changes(Handler handler, Consumer<Boolean> changed) {
+            this.handler = handler;
+            this.changed = changed;
+        }
+
+        private void schedule() {
+            // Coalesce a bounded burst. Continuous notifications must not
+            // postpone a necessary refresh indefinitely.
+            if (!pending) {
+                pending = true;
+                handler.postDelayed(flush, 160);
             }
         }
-        return best != null && (Build.VERSION.SDK_INT < 33 || best.getType() == RouteInfo.RTN_UNICAST);
+
+        private void flush() {
+            if (closed) return;
+            pending = false;
+            boolean becameAvailable = available;
+            available = false;
+            changed.accept(becameAvailable);
+        }
+
+        @Override public void onAvailable(Network network) {
+            if (closed || network.equals(current)) return;
+            current = network;
+            link = null;
+            capabilities = -1;
+            available = true;
+            schedule();
+        }
+
+        @Override public void onLost(Network network) {
+            if (closed || !network.equals(current)) return;
+            current = null;
+            link = null;
+            capabilities = -1;
+            available = false;
+            schedule();
+        }
+
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties info) {
+            if (closed || !network.equals(current)) return;
+            List<Object> next = Arrays.asList(info.getInterfaceName(), info.getDomains(),
+                new ArrayList<>(info.getDnsServers()), new HashSet<>(info.getRoutes()),
+                new HashSet<>(info.getLinkAddresses()), info.getHttpProxy(), info.getMtu(),
+                Build.VERSION.SDK_INT >= 28 && info.isPrivateDnsActive(),
+                Build.VERSION.SDK_INT >= 28 ? info.getPrivateDnsServerName() : null,
+                Build.VERSION.SDK_INT >= 30 ? info.getNat64Prefix() : null);
+            if (!next.equals(link)) {
+                link = next;
+                schedule();
+            }
+        }
+
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+            if (closed || !network.equals(current)) return;
+            // Ignore signal strength, metering and bandwidth fluctuations.
+            int next = (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? 1 : 0)
+                | (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? 2 : 0)
+                | (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? 4 : 0)
+                | (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? 8 : 0)
+                | (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ? 16 : 0)
+                | (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ? 32 : 0)
+                | (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) ? 64 : 0)
+                | (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ? 128 : 0)
+                | (Build.VERSION.SDK_INT >= 28 &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) ? 256 : 0);
+            if (next != capabilities) {
+                capabilities = next;
+                schedule();
+            }
+        }
+
+        void close() {
+            closed = true;
+            handler.removeCallbacks(flush);
+            current = null;
+            link = null;
+        }
     }
 }
