@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 
 /**
  * 标题：Android libmpv 播放地址校验
- * 功能：只接受应用随附视频或 Rust 中继的本机会话地址。
+ * 功能：只接受应用随附视频、私有目录中经导入的视频或 Rust 中继的本机会话地址。
  * 作者：Togata contributors
  * 创建日期：2026-12-25 16:40:00
  */
@@ -15,6 +15,9 @@ final class LoopbackMedia {
     private static final Pattern LOOPBACK = Pattern.compile(
         "http://127\\.0\\.0\\.1:([1-9][0-9]{3,4})/[a-f0-9]{48}/[A-Za-z0-9]+(?:\\.[A-Za-z0-9]+)?");
     private static final Pattern MEDIA = Pattern.compile("(?i).+\\.(mp4|m4v|mkv|webm|mov)$");
+    private static final Pattern IMPORT = Pattern.compile(
+        "[a-f0-9]{32}\\.(mp4|m4v|mkv|webm|mov|avi|flv|mpeg|mpg|m2ts|ts|wmv|ogv|vob)");
+    private static final long MAX_IMPORT_BYTES = 16L << 30;
 
     private LoopbackMedia() {}
 
@@ -28,6 +31,19 @@ final class LoopbackMedia {
             }
             File folder = new File(files, "catalog/content/videos").getCanonicalFile();
             File file = candidate.getCanonicalFile();
+            // Flutter resolves the stored relative import name before invoking
+            // mpv. Do not follow links from the private import area or let a
+            // local playlist take the loopback HLS/BT path.
+            File imports = new File(files.getCanonicalFile(), "profile/imports");
+            if (imports.equals(file.getParentFile()) && imports.equals(candidate.getParentFile())
+                    && !hls && !bt && address.equals(file.getAbsolutePath())
+                    && IMPORT.matcher(file.getName()).matches() && file.isFile()) {
+                long size = file.length();
+                if (size > 0 && size <= MAX_IMPORT_BYTES) return file.getPath();
+            }
+            if (imports.equals(candidate.getParentFile())) {
+                throw new IOException("本机影片不在已导入的文件中。");
+            }
             if (hls || bt || !file.toPath().startsWith(folder.toPath()) || !file.isFile()
                     || !MEDIA.matcher(file.getName()).matches()) {
                 throw new IOException("本地视频不在允许的目录。");

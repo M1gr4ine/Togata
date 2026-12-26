@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../player/engine.dart';
 import '../worker.dart';
@@ -95,7 +97,12 @@ class AndroidMpv {
         'demuxer-max-bytes': '64MiB',
         'demuxer-max-back-bytes': '16MiB',
       });
-      final session = _active = _Playback(id, engine, args['volume'] as double? ?? 1);
+      final session = _active = _Playback(
+        id,
+        engine,
+        args['volume'] as double? ?? 1,
+        surface['filesDir'] as String?,
+      );
       session.events = engine.events.listen(
         (event) {
           session.snapshot = event.state;
@@ -112,7 +119,8 @@ class AndroidMpv {
           session.error = '播放线程异常退出，请重新打开影片。';
         },
       );
-      session.playing = surface['foreground'] == true && await _focus(session, true);
+      session.playing =
+          args['paused'] != true && surface['foreground'] == true && await _focus(session, true);
       await engine.load(
         url,
         generation: id,
@@ -204,19 +212,37 @@ class AndroidMpv {
         await session.engine.seek((args['positionMs'] as int) / 1000);
       case 'speed':
         await session.engine.set('speed', args['speed']!);
+      case 'capture':
+        await session.capture(args['path']);
+      case 'subtitleDelay':
+        final seconds = args['seconds'];
+        if (seconds is! num || !seconds.isFinite) {
+          throw PlatformException(code: 'input', message: '字幕时间无效。');
+        }
+        await session.engine.set('sub-delay', seconds.toDouble().clamp(-600.0, 600.0));
       case 'audio':
       case 'subtitle':
         final audio = name == 'audio';
         final key = args['id'] as String;
         if (!audio && key.isEmpty) {
+          await session.engine.set('sub-visibility', false);
           await session.engine.set('sid', 'no');
+          await session.engine.set('file-local-options/hr-seek-demuxer-offset', 0.0);
           return;
         }
         final track = session.snapshot.tracks
-            .where((t) => (audio ? t.type == 'audio' : t.text) && t.id.toString() == key)
+            .where((t) => t.type == (audio ? 'audio' : 'sub') && t.id.toString() == key)
             .firstOrNull;
         if (track == null) throw PlatformException(code: 'track', message: '该轨道已不可用。');
+        // Hide before switching away from a bitmap so the first text cue
+        // cannot flash on the Surface underneath Flutter's translated text.
+        if (!audio && !track.image) await session.engine.set('sub-visibility', false);
         await session.engine.set(audio ? 'aid' : 'sid', track.id);
+        // lavf can otherwise start at a keyframe after the bitmap's display
+        // set. Limit the extra second of preroll to active image subtitles.
+        if (!audio)
+          await session.engine.set('file-local-options/hr-seek-demuxer-offset', track.image ? 1.0 : 0.0);
+        if (track.image) await session.engine.set('sub-visibility', true);
       default:
         throw ArgumentError.value(name);
     }
@@ -235,8 +261,13 @@ class AndroidMpv {
     final buffering = !session.ended && (!session.started || current.buffering);
     List<Map<String, Object>> tracks(bool audio) => [
       for (final track in current.tracks)
-        if (audio ? track.type == 'audio' : track.text)
-          {'id': track.id.toString(), 'label': track.label, 'selected': track.selected},
+        if (track.type == (audio ? 'audio' : 'sub'))
+          {
+            'id': track.id.toString(),
+            'label': track.label,
+            'selected': track.selected,
+            if (!audio) 'image': track.image,
+          },
     ];
     return {
       'playing': session.playing && !session.ended && !buffering && !current.paused,
@@ -245,8 +276,14 @@ class AndroidMpv {
       'positionMs': (current.position * 1000).round(),
       'durationMs': (current.duration * 1000).round(),
       'bufferedMs': ((current.position + current.buffer) * 1000).round(),
+      'recovery': current.recovery,
+      'frameReady': current.frameReady,
+      'width': current.width,
+      'height': current.height,
       if (current.displayAspect > 0) 'aspect': current.displayAspect,
       'subtitle': current.subtitle,
+      'subtitleStartMs': current.subtitleStartMs,
+      'subtitleEndMs': current.subtitleEndMs,
       'audioTracks': tracks(true),
       'textTracks': tracks(false),
       'error': session.error,
@@ -255,12 +292,55 @@ class AndroidMpv {
 }
 
 class _Playback {
-  _Playback(this.id, this.engine, this.volume);
+  _Playback(this.id, this.engine, this.volume, this.filesDir);
   final int id;
   final Engine engine;
+  final String? filesDir;
   late final StreamSubscription<PlaybackEvent> events;
   PlaybackSnapshot snapshot = const PlaybackSnapshot();
   bool started = false, playing = false, resume = false, ended = false;
   String error = '';
   double volume;
+
+  static final _frameName = RegExp(r'^Togata-[0-9]{8}-[0-9]{6}-[0-9]{3}\.png$');
+
+  Future<void> capture(Object? path) async {
+    if (!snapshot.frameReady || ended || snapshot.buffering || error.isNotEmpty) {
+      throw PlatformException(code: 'capture', message: '请在画面就绪后留影。');
+    }
+    final root = filesDir;
+    final invalid = PlatformException(code: 'capture', message: '留影路径无效。');
+    if (root == null || !p.isAbsolute(root) || path is! String) throw invalid;
+    final profile = p.join(root, 'profile');
+    final folder = p.join(profile, 'screenshots');
+    final name = p.basename(path);
+    if (!_frameName.hasMatch(name) || path != p.join(folder, name)) throw invalid;
+    final file = File(path);
+    try {
+      for (final dir in [profile, folder]) {
+        final type = await FileSystemEntity.type(dir, followLinks: false);
+        if (type == FileSystemEntityType.notFound) {
+          await Directory(dir).create();
+        } else if (type != FileSystemEntityType.directory) {
+          throw invalid;
+        }
+      }
+      final canonical = await Directory(root).resolveSymbolicLinks();
+      if (await Directory(folder).resolveSymbolicLinks() != p.join(canonical, 'profile', 'screenshots')) {
+        throw invalid;
+      }
+      // mpv overwrites its destination. Reserve this name exclusively first,
+      // including against a dangling link or an existing history entry.
+      await file.create(exclusive: true);
+      try {
+        await engine.command(['screenshot-to-file', path, 'subtitles']);
+        if (await file.length() < 45) throw const FileSystemException();
+      } catch (_) {
+        if (await file.exists()) await file.delete();
+        rethrow;
+      }
+    } on FileSystemException {
+      throw PlatformException(code: 'capture', message: '无法保存留影，请检查剩余空间或重试。');
+    }
+  }
 }

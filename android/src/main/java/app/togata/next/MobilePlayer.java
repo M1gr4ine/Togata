@@ -95,6 +95,8 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
                     opened.put("height", session.texture.getHeight());
                     opened.put("foreground", foreground);
                     opened.put("url", address);
+                    // The player derives its screenshot directory from the host, never from open arguments.
+                    opened.put("filesDir", context.getFilesDir().getAbsolutePath());
                     result.success(opened);
                     return;
                 }

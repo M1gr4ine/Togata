@@ -111,18 +111,25 @@ final class MobileExtras {
                         new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
                     if (c != null && c.moveToFirst() && !c.isNull(0)) name = c.getString(0);
                 }
+                // Providers often report ASS and SSA as generic binary files.
+                // Keep the picker broad, then verify the extension and content.
+                String lower = name.toLowerCase(Locale.ROOT);
+                if (lower.contains(".") && !lower.endsWith(".srt") && !lower.endsWith(".vtt")
+                        && !lower.endsWith(".ass") && !lower.endsWith(".ssa")) throw new IOException();
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 byte[] chunk = new byte[8192];
                 for (int n; (n = stream.read(chunk)) != -1;) {
                     if (bytes.size() + n > 2 * 1024 * 1024) throw new IOException();
+                    for (int i = 0; i < n; i++) if (chunk[i] == 0) throw new IOException();
                     bytes.write(chunk, 0, n);
                 }
+                if (bytes.size() == 0) throw new IOException();
                 Map<String,Object> response = new HashMap<>();
                 response.put("name", name);
                 response.put("data", bytes.toByteArray());
                 UI.post(() -> result.success(response));
             } catch (Exception error) {
-                UI.post(() -> result.error("subtitle", "请选取不超过 2 MB 的 SRT 或 VTT 字幕。", null));
+                UI.post(() -> result.error("subtitle", "请选取不超过 2 MB 的 UTF-8 SRT、WebVTT、ASS 或 SSA 字幕。", null));
             }
         });
         return true;
