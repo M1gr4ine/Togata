@@ -63,7 +63,29 @@ void main() {
     expect(HistorySource.fromJson({'bt': true, 'fingerprint': option.magnet, 'tier': 2160}), isNull);
   });
 
-  test('旧 BT 历史只认唯一相符的本机核验，不能猜测同片长的版本', () {
+  test('异常非有限时长不能恢复已记录的线路，零时长仍可识别来源', () async {
+    final film = movie(1);
+    final sources = [
+      HistorySource.capture(MovieSource(provider: 'Studio', url: 'https://fixture.invalid/video.mp4'))!,
+      HistorySource.capture(MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'A' * 40}'))!,
+    ];
+    for (final source in sources) {
+      final stored = Profile(data)..record(film, 321, 5400, source: source);
+      for (final value in ['1e999', '-1e999']) {
+        final snapshot = stored.toJson();
+        ((snapshot['history'] as List).single as Map<String, dynamic>)['duration'] = 'nonfinite';
+        final json = jsonEncode(snapshot).replaceFirst('"duration":"nonfinite"', '"duration":$value');
+        await File(data.library).writeAsString(json);
+        final restored = Profile.read(data);
+        expect(restored.last(film)!.duration.isFinite, isFalse);
+        expect(restored.resumeSource(film), isNull);
+      }
+      stored.record(film, 321, 0, source: source);
+      expect(stored.resumeSource(film)?.fingerprint, source.fingerprint);
+    }
+  });
+
+  test('旧 BT 历史只认观看前唯一相符的本机核验，不能猜测同片长的版本', () async {
     const listing = BtListing(
       title: '样片 1',
       originalTitle: 'Sample',
@@ -76,7 +98,7 @@ void main() {
     );
     final film = movie(1).copyWith(id: 'bt-film:${stableId(listing.url)}');
     final profile = Profile(data);
-    BtMeasurement check(String hex) => BtMeasurement.observe(
+    BtMeasurement check(String hex, {DateTime? at}) => BtMeasurement.observe(
       listing,
       BtOption(
         name: 'Sample',
@@ -87,8 +109,10 @@ void main() {
       width: 3840,
       height: 2160,
       seconds: 5400,
+      now: at,
     )!;
-    final a = check('A'), b = check('B');
+    final measured = DateTime.now().subtract(const Duration(minutes: 5));
+    final a = check('A', at: measured), b = check('B', at: measured.add(const Duration(minutes: 1)));
     profile.measure(a);
     profile.record(film, 321, 5400.03);
     expect(profile.resumeSource(film)?.fingerprint, a.fingerprint);
@@ -96,6 +120,21 @@ void main() {
     expect(profile.resumeSource(film), isNull);
     profile.record(movie(1), 322, 5400);
     expect(profile.resumeSource(movie(1)), isNull);
+
+    final watched = DateTime.now().subtract(const Duration(minutes: 2));
+    final earlier = check('A', at: watched.subtract(const Duration(minutes: 1)));
+    final later = check('B', at: watched.add(const Duration(minutes: 1)));
+    final stored = Profile(data)
+      ..record(film, 321, 5400)
+      ..measure(earlier)
+      ..measure(later);
+    final snapshot = stored.toJson();
+    ((snapshot['history'] as List).single as Map<String, dynamic>)['updated'] = watched.toUtc().toIso8601String();
+    await File(data.library).writeAsString(jsonEncode(snapshot));
+    final restored = Profile.read(data);
+    expect(restored.resumeSource(film)?.fingerprint, earlier.fingerprint);
+    restored.blocked.add(earlier.fingerprint);
+    expect(restored.resumeSource(film), isNull, reason: '不能用观看后核验的不同版本替代已撤销的原版本');
   });
 
   test('便携启动在 exe 同级落盘；绝对路径参数覆盖绑定而不更改绑定', () async {

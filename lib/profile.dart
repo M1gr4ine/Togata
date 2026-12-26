@@ -42,8 +42,10 @@ final class HistorySource {
     return fingerprint == (bt ? btFingerprint(route.url) : _routeKey(route));
   }
 
-  bool matchesEdition(BtEdition edition) =>
-      bt && fingerprint == edition.measurement.fingerprint && (tier == 0 || tier == edition.measurement.tier);
+  bool matchesEdition(BtEdition edition) => _matchesMeasurement(edition.measurement);
+
+  bool _matchesMeasurement(BtMeasurement row) =>
+      bt && fingerprint == row.fingerprint && (tier == 0 || tier == row.tier);
 
   static HistorySource? fromJson(Object? data) {
     if (data case {'bt': bool bt, 'fingerprint': String key, 'tier': int tier}) {
@@ -479,13 +481,13 @@ class Profile {
   HistorySource? resumeSource(Film film) {
     if (!remember) return null;
     final entry = last(film);
-    if (entry == null) return null;
+    if (entry == null || !entry.duration.isFinite) return null;
     if (entry.source != null) return entry.source;
 
     // Older BT bookmarks stored the title, not the release. A regular library
     // entry or an ambiguous set of local checks cannot identify a BT release.
     final movie = entry.film;
-    if (!movie.id.startsWith('bt-film:') || !entry.duration.isFinite || entry.duration <= 0) return null;
+    if (!movie.id.startsWith('bt-film:') || entry.duration <= 0) return null;
     final names = {movie.titleKey, movie.originalKey}..remove('');
     final now = DateTime.now();
     BtMeasurement? match;
@@ -520,14 +522,12 @@ class Profile {
     if (title == null) return null;
     final now = DateTime.now();
     for (final row in measurements) {
-      if (row.fingerprint != source.fingerprint ||
+      if (!source._matchesMeasurement(row) ||
           !sameRendition(entry.duration.round(), row.seconds) ||
           !sameCut(title.durationSeconds, row.seconds))
         continue;
       for (final listing in title.listings) {
-        if (!row.valid(listing, now)) continue;
-        final edition = BtEdition(listing, row);
-        if (source.matchesEdition(edition)) return edition;
+        if (row.valid(listing, now)) return BtEdition(listing, row);
       }
     }
     return null;
