@@ -100,18 +100,21 @@ void main() {
 
   // The policy is pure Swift. Run the production type on a Mac without
   // starting an iOS Simulator, a Flutter texture, a network or a real clock.
-  test('iOS 的 BT 停顿、低速恢复、稳定播放及拖动目标', () async {
-    const source = 'ios/Runner/MobilePlayer.swift';
-    final syntax = await Process.run('xcrun', ['swiftc', '-frontend', '-parse', source]);
-    expect(syntax.exitCode, 0, reason: syntax.stderr.toString());
-    final swift = await File(source).readAsString();
-    final start = swift.indexOf('private struct IOSBTRecovery {');
-    expect(start, greaterThanOrEqualTo(0));
-    final policy = swift.substring(start, swift.indexOf('\n}', start) + 2);
-    final check = await Process.run('xcrun', [
-      'swift',
-      '-e',
-      '''
+  test(
+    'iOS 的 BT 停顿、低速恢复、稳定播放及拖动目标',
+    () async {
+      const source = 'ios/Runner/MobilePlayer.swift';
+      final syntax = await Process.run('xcrun', ['swiftc', '-frontend', '-parse', source]);
+      expect(syntax.exitCode, 0, reason: syntax.stderr.toString());
+      final swift = await File(source).readAsString();
+      final start = swift.indexOf('private struct IOSBTRecovery {');
+      expect(start, greaterThanOrEqualTo(0));
+      final policy = swift.substring(start, swift.indexOf('\n}', start) + 2);
+      // On a fresh Mac, Swift may have to build the Foundation module cache.
+      final check = await Process.run('xcrun', [
+        'swift',
+        '-e',
+        '''
 import Foundation
 $policy
 func checkRecovery() {
@@ -138,9 +141,12 @@ func checkRecovery() {
 }
 checkRecovery()
 ''',
-    ]);
-    expect(check.exitCode, 0, reason: check.stderr.toString());
-  }, skip: Platform.isMacOS ? false : '需要 Mac 上的 Swift 工具链');
+      ]);
+      expect(check.exitCode, 0, reason: check.stderr.toString());
+    },
+    skip: Platform.isMacOS ? false : '需要 Mac 上的 Swift 工具链',
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 
   group('离线 libmpv 与 Android 播放通道', skip: available ? false : '需要本机 libmpv 和 FFmpeg', () {
     late Directory work;
@@ -309,10 +315,7 @@ checkRecovery()
       await player.control(id, 'pause', {});
       await until(id, (s) => s['playing'] == false && s['bufferedMs'] >= 3000);
       await player.control(id, 'seek', {'positionMs': 3000});
-      await until(
-        id,
-        (s) => s['buffering'] == false && (s['positionMs'] - 3000).abs() < 50 && s['recovery'] == .5,
-      );
+      await until(id, (s) => s['buffering'] == false && (s['positionMs'] - 3000).abs() < 50 && s['recovery'] == .5);
       expect(await engine.call('get', 'cache-pause-wait'), .5);
       expect(transport.calls, ['btSeekArm']);
       await player.control(id, 'play', {});
