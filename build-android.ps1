@@ -116,7 +116,7 @@ try {
             '--ks-pass',"file:$secret",'--v4-signing-enabled','false','--out',$signed,$unsigned[0].FullName)
         Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'verify',$signed)
         $manifest = & "$android/aapt2.exe" dump badging $signed
-        if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='26' versionName='3\.1\.0' ") -or
+        if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='27' versionName='3\.2\.0' ") -or
             !($manifest -match "^launchable-activity: name='app\.togata\.next\.MainActivity'")) {
             throw "Unexpected Android package or launcher in $($package.Name)."
         }

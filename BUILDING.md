@@ -1,6 +1,6 @@
 # Togata · 构建与测试
 
-> **本地工作树，尚未发布。** 版本号仍为 3.1.0。本文中的共享核心、更新包结构和新功能对应当前源码，不能用旧版安装目录验证。
+> 本文对应 Togata 3.2.0 的源码与构建流程。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
 
 四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出通用包 `outputs/Togata-Android.apk` 和 ARM64 包 `outputs/Togata-Android-arm64-v8a.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
