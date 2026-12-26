@@ -1162,21 +1162,6 @@ final class BtCatalog {
     return data;
   }
 
-  List<BtEdition> verifiedFor(
-    Film film, {
-    Iterable<BtMeasurement> additional = const [],
-    Iterable<String> blocked = const [],
-    DateTime? now,
-  }) {
-    if (film.personal || film.durationSeconds < 3600) return [];
-    final timestamp = now ?? DateTime.now();
-    return verifiedIndex(
-      additional: additional,
-      blocked: blocked,
-      now: timestamp,
-    ).forFilm(film, now: timestamp);
-  }
-
   BtVerifiedIndex verifiedIndex({
     Iterable<BtMeasurement> additional = const [],
     Iterable<String> blocked = const [],
@@ -1217,58 +1202,6 @@ final class BtCatalog {
 
   BtListing? listingFor(BtTitle title, BtOption option) =>
       title.listings.where((row) => row.provider == option.provider && row.has(option.tier)).firstOrNull;
-
-  List<BtTarget> verificationQueue({
-    Iterable<BtMeasurement> verified = const [],
-    Iterable<String> blocked = const [],
-    Iterable<(Film, int)>? grades,
-    Iterable<Film>? library,
-    DateTime? now,
-  }) {
-    return verifiedIndex(
-      additional: verified,
-      blocked: blocked,
-      library: library,
-      now: now,
-    ).plan(grades: grades, now: now);
-  }
-
-  List<BtTarget> plan({
-    Iterable<BtMeasurement> verified = const [],
-    Iterable<String> blocked = const [],
-    Iterable<(Film, int)>? grades,
-    Iterable<Film>? library,
-    DateTime? now,
-  }) => verificationQueue(verified: verified, blocked: blocked, grades: grades, library: library, now: now);
-}
-
-List<BtOption> btAlternatives(
-  MovieSource current,
-  Iterable<BtOption> options, {
-  bool separateProviders = false,
-}) {
-  final excluded = current.url.startsWith('bt-verified:')
-      ? current.url.substring(12)
-      : btFingerprint(current.url);
-  final tier = current.tier;
-  final candidates = options.where((row) => row.fingerprint != null && row.fingerprint != excluded).toList();
-  int group(int candidate) => tier == 0 || candidate == tier
-      ? 0
-      : candidate > 0 && candidate < tier
-      ? 1
-      : candidate > tier
-      ? 2
-      : 3;
-  candidates.sort((a, b) {
-    final diff = group(a.tier) - group(b.tier);
-    if (diff != 0) return diff;
-    if (group(a.tier) == 1 && a.tier != b.tier) return b.tier - a.tier;
-    return (b.seeds ?? 0) - (a.seeds ?? 0);
-  });
-  final seen = <(String?, String)>{};
-  return candidates
-      .where((row) => seen.add((row.fingerprint, separateProviders ? row.provider : '')))
-      .toList();
 }
 
 typedef _BtData = ({

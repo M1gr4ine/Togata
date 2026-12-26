@@ -161,14 +161,7 @@ void main() {
       expect(row.matches(option('$_hybrid&tr=$_tracker')), isTrue);
       expect(row.matches(option(_v1)), isFalse);
       expect(row.matches(option(_v2)), isFalse);
-      final others = btAlternatives(BtEdition(listing, row).route, [
-        option(_hybrid),
-        option(_v1),
-        option(_v2),
-        option('$_v2&tr=$_tracker'),
-        option('$_v1&xt=bad'),
-      ]);
-      expect(others.map((o) => o.magnet), unorderedEquals([_v1, _v2]));
+      expect(row.matches(option('$_hybrid&xt=bad')), isFalse);
     });
   });
 

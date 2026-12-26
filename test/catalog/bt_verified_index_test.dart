@@ -116,6 +116,7 @@ void main() {
     expect(index.activeFilms(now: time).single, same(movie));
     final mixed = index.activeFilms(now: time, withRoutes: true).single;
     expect(mixed.id, movie.id);
+    expect(mixed.sources, hasLength(3));
     expect(mixed.sources.first, same(direct));
     expect(verifiedGrades(mixed), [2160, 1440, 1080]);
     expect(index.forFilm(movie, now: time), hasLength(2));
@@ -250,7 +251,7 @@ void main() {
   });
 
   test(
-    'old match hash stays unchanged; compatibility cache invalidates on edits and exposes any saved listing',
+    '精选影片对应的 BT 版本稳定，实测记录变更后刷新索引，书签定位到原版本',
     () async {
       final catalog = await Catalog.open(root);
       final bt = await catalog.loadBt();
@@ -274,23 +275,21 @@ void main() {
       expect(different.identity, isNot(directCut.identity));
       expect(seeded.forFilm(directCut, now: now), isEmpty);
       expect(bt.titleForBookmark(different)?.imdb, 'tt9218128');
-      final built = bt.verifiedFor(movie, now: now);
+      final built = seeded.forFilm(movie, now: now);
       expect(built, isNotEmpty);
       final blocked = built.map((edition) => edition.measurement.fingerprint).toSet();
-      expect(bt.verifiedFor(movie, blocked: blocked, now: now), isEmpty);
+      expect(bt.verifiedIndex(blocked: blocked, now: now).forFilm(movie, now: now), isEmpty);
       final listing = title.listings.firstWhere(
         (listing) => listing.has(2160) && listing.durationSeconds > 0,
       );
       final temporary = _measured(listing, hash: 'e', seconds: movie.durationSeconds, checkedAt: now);
       final added = [temporary];
-      final index = bt.verifiedIndex(additional: added, blocked: blocked, now: now);
-      expect(bt.verifiedIndex(additional: added, blocked: blocked, now: now), same(index));
-      expect(
-        bt.verifiedFor(movie, additional: added, blocked: blocked, now: now).single.measurement,
-        same(temporary),
-      );
+      BtVerifiedIndex current() => bt.verifiedIndex(additional: added, blocked: blocked, now: now);
+      final index = current();
+      expect(current(), same(index));
+      expect(index.forFilm(movie, now: now).single.measurement, same(temporary));
       added.clear();
-      expect(bt.verifiedFor(movie, additional: added, blocked: blocked, now: now), isEmpty);
+      expect(current().forFilm(movie, now: now), isEmpty);
       final multi = bt.titles.firstWhere((title) => title.listings.length > 1);
       final secondary = multi.listings.last;
       final bookmark = multi.film.copyWith(

@@ -125,7 +125,7 @@ void main() {
     expect(merged.director, '海平');
     expect(merged.poster, 'https://images.example.org/film.jpg');
     expect(merged.indexed, isTrue);
-    expect(merged.sources.every((route) => !route.verified && !route.knownSize), isTrue);
+    expect(merged.sources, isEmpty);
     expect(catalog.grades(merged, enabled: {one.id, two.id}), isEmpty);
     expect(catalog.routes(merged, enabled: {one.id, two.id}), isEmpty);
     expect(

@@ -17,7 +17,7 @@ void main() {
     bt = await catalog.loadBt();
   });
 
-  test('bundled catalog, featured cards and default stations match 2.0.0', () async {
+  test('随附片库、精选卡片和默认站点的目录数据完整', () async {
     expect(catalog.spotlight, hasLength(18));
     expect(catalog.featured, hasLength(1562));
     expect(
@@ -133,9 +133,11 @@ void main() {
     expect(bt.browse(const BtFilter(query: 'Dune Part Two 2021')), isEmpty);
     expect(bt.match(catalog.search('Dune Part Two 2024').first)?.imdb, 'tt15239678');
     final known = catalog.search('Oppenheimer 2023').first;
-    expect(bt.verifiedFor(known, now: DateTime.utc(2026, 12, 24)), isNotEmpty);
-    expect(bt.verifiedFor(known, now: DateTime.utc(2027, 3)), isEmpty);
-    expect(bt.verificationQueue(now: DateTime.utc(2026, 12, 24)).first.upgrade, isTrue);
+    final now = DateTime.utc(2026, 12, 24);
+    final verified = bt.verifiedIndex(now: now);
+    expect(verified.forFilm(known, now: now), isNotEmpty);
+    expect(verified.forFilm(known, now: DateTime.utc(2027, 3)), isEmpty);
+    expect(verified.plan(now: now).first.upgrade, isTrue);
   });
 
   test('BT parsing preserves labels without trusting unrelated hashes or comments', () async {
