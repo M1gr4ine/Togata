@@ -59,7 +59,21 @@ class _MobileHomeState extends State<_MobileHome> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    library.profile.onPersisted = scheduleProfileSync;
+    profileSyncChanges(library.profile).addListener(_syncChanged);
+  }
+
+  void _syncChanged() {
+    if (mounted) library.refreshAfterSync();
+  }
+
+  @override
   void dispose() {
+    profileSyncChanges(library.profile).removeListener(_syncChanged);
+    stopProfileSync(library.profile);
+    library.profile.onPersisted = null;
     discovery.dispose();
     saved.dispose();
     settingsScroll.dispose();

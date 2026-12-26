@@ -334,6 +334,22 @@ class Profile {
     return f.copyWith(sources: f.sources.where((s) => s.provider != 'BT').toList());
   }
 
+  /// Merge an already validated snapshot without changing timestamps or replaying
+  /// progress events. The caller persists both lists as a single transaction.
+  void replaceSyncedLists(List<Film> saved, List<Viewed> viewed) {
+    if (viewed.length > 300) throw ArgumentError('观看记录超过上限。');
+    final nextSaved = List<Film>.of(saved);
+    final nextViewed = List<Viewed>.of(viewed);
+    _watchlist
+      ..clear()
+      ..addAll(nextSaved);
+    _history
+      ..clear()
+      ..addAll(nextViewed);
+    _indexSaved();
+    _invalidateProgress();
+  }
+
   void _indexSaved() {
     _savedIds
       ..clear()
@@ -554,6 +570,9 @@ class Profile {
   };
 
   bool _dirty = false;
+  // Activated by the application after opening the local profile. Background
+  // imports, verification tools and previews must never start a network sync.
+  void Function(Profile)? onPersisted;
   Future<void>? _writer;
   Future<void> save() {
     _dirty = true;
@@ -568,6 +587,7 @@ class Profile {
         final bytes = await Isolate.run(() => utf8.encode(jsonEncode(snapshot)));
         await atomicWrite(paths.library, bytes);
       }
+      onPersisted?.call(this);
     } finally {
       _writer = null;
     }
@@ -576,6 +596,7 @@ class Profile {
   Future<void> settle() async => await _writer;
 
   Future<void> close() async {
+    onPersisted = null;
     await settle();
     await _lock?.close();
     _lock = null;
