@@ -55,6 +55,19 @@ class MobileBrowserState extends State<MobileBrowser> with SingleTickerProviderS
 
   void toTop({bool focus = false}) => pages[tabs.index].currentState?.toTop(focus);
 
+  void showArrivals() {
+    tabs.index = 0;
+    final page = pages[0].currentState;
+    if (page != null) {
+      page.showArrivals();
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) pages[0].currentState?.showArrivals();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   bool handleBack() {
     if (pages[tabs.index].currentState?.closeSearch() ?? false) return true;
     if (tabs.index == 0) return false;
@@ -123,7 +136,7 @@ class _LibraryPage extends StatefulWidget {
   State<_LibraryPage> createState() => _LibraryPageState();
 }
 
-const _regular = ['全部', '精选', '片源目录', '典藏', '随附片库', '外网', '个人片库', '已核验 BT'];
+const _regular = ['全部', '最近上新', '精选', '片源目录', '典藏', '随附片库', '外网', '个人片库', '已核验 BT'];
 const _btGrades = [
   '不限画质',
   '只看实测',
@@ -150,6 +163,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   int page = 1;
   List<Film> films = const [];
   Set<String> sources = const {};
+  late List<Film> arrivals = widget.library.catalog.arrivals.films;
   int importRevision = 0;
   MobileQuality get quality => mobileQuality(widget.library);
   late int pinned = widget.library.profile.filterTier;
@@ -211,12 +225,28 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     swipe?.update(details);
   }
 
+  void showArrivals() {
+    debounce?.cancel();
+    input.clear();
+    if (scroll.hasClients) scroll.jumpTo(0);
+    setState(() {
+      query = '';
+      filters.clear();
+      filters['范围'] = '最近上新';
+      page = 1;
+      _refresh();
+    });
+  }
+
   Future<void> _syncDirectory() async {
     final selected = widget.library.enabled;
-    if (setEquals(sources, selected) && importRevision == widget.library.importRevision) return;
+    final sameSources = setEquals(sources, selected);
+    final next = widget.library.catalog.arrivals.films;
+    if (sameSources && importRevision == widget.library.importRevision && identical(arrivals, next)) return;
+    arrivals = next;
     importRevision = widget.library.importRevision;
     sources = selected;
-    if (selected.isNotEmpty) {
+    if (!sameSources && selected.isNotEmpty) {
       try {
         await widget.library.catalog.prepareDirectory(selected);
       } on Exception {
@@ -224,7 +254,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机片源目录加载失败。')));
       }
     }
-    if (!mounted || selected != sources) return;
+    if (!mounted || !setEquals(selected, sources)) return;
     setState(() {
       _refresh();
       page = page.clamp(1, math.max(1, pages));

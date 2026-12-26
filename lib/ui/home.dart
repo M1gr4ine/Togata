@@ -80,6 +80,13 @@ extension _FrontPage on StudioState {
       () => _move(PageMode.history),
       personal: true,
     );
+    shelf(
+      '最近上新',
+      catalog.arrivals.films,
+      false,
+      () => _channel('最近上新'),
+      personal: true,
+    );
     if (!prefs.locked) {
       if (live) {
         final heroIds = focus.map((f) => f.identity).toSet();

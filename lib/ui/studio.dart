@@ -111,6 +111,10 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || quitting) return;
       desk.paths.log('flutter first frame dpi=${(View.of(context).devicePixelRatio * 96).round()}');
+      desk.configureArrivals(() {
+        desk.net.approveCovers(desk.catalog.arrivals.films.map((film) => film.poster));
+        if (watching == null) change(_refresh);
+      });
       if (watching != null) return;
       unawaited(_index());
       if (widget.previousName case final previous?) {

@@ -16,6 +16,7 @@ class MobileDiscovery extends StatefulWidget {
     required this.library,
     required this.onFilm,
     required this.onLibrary,
+    this.onArrivals,
     required this.controller,
     this.masthead,
     this.refreshKey,
@@ -25,6 +26,7 @@ class MobileDiscovery extends StatefulWidget {
   final MobileLibrary library;
   final ValueChanged<Film> onFilm;
   final VoidCallback onLibrary;
+  final VoidCallback? onArrivals;
   final ScrollController controller;
   final Widget? masthead;
   final GlobalKey<RefreshIndicatorState>? refreshKey;
@@ -195,6 +197,15 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
             if (heroes.isEmpty)
               const SliverToBoxAdapter(
                 child: Padding(padding: EdgeInsets.fromLTRB(20, 12, 20, 24), child: Text('片库暂无影片。')),
+              ),
+            if (library.catalog.arrivals.films.isNotEmpty)
+              SliverToBoxAdapter(
+                child: _ShelfView(
+                  library: library,
+                  shelf: _Shelf('最近上新', library.catalog.arrivals.films.take(16).toList()),
+                  onFilm: widget.onFilm,
+                  onMore: widget.onArrivals,
+                ),
               ),
             // Keep the first screen swipeable even with several personal shelves.
             for (final shelf in recommendations.take(1)) ...grid(shelf, first: true),
@@ -532,10 +543,11 @@ class _HeroProgress extends CustomPainter {
 }
 
 class _ShelfView extends StatelessWidget {
-  const _ShelfView({required this.library, required this.shelf, required this.onFilm});
+  const _ShelfView({required this.library, required this.shelf, required this.onFilm, this.onMore});
   final MobileLibrary library;
   final _Shelf shelf;
   final ValueChanged<Film> onFilm;
+  final VoidCallback? onMore;
 
   @override
   Widget build(BuildContext context) {
@@ -547,7 +559,16 @@ class _ShelfView extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(shelf.name, style: headline(21)),
+            child: Row(
+              children: [
+                Expanded(child: Text(shelf.name, style: headline(21))),
+                if (onMore != null)
+                  TextButton(
+                    onPressed: onMore,
+                    child: Text('查看更多', style: TextStyle(color: context.muted)),
+                  ),
+              ],
+            ),
           ),
           const SizedBox(height: 10),
           SizedBox(

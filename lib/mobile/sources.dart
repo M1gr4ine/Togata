@@ -188,7 +188,7 @@ class _SourceChoicesState extends State<_SourceChoices> {
               children: [
                 const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 20),
-                  child: Text('查找时会向勾选的站点发送片名。新增、编辑和删除都在保存后生效。'),
+                  child: Text('保存后会向勾选的普通站点请求最新片目。查找未编目影片的线路时会发送片名，已编目影片会发送编号。新增、编辑和删除都在保存后生效。'),
                 ),
                 Wrap(
                   children: [

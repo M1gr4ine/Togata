@@ -36,6 +36,16 @@ class _StudioProfile extends Profile {
 class _DelayedDirectoryDesk extends FilmDesk {
   _DelayedDirectoryDesk(super.paths, super.profile);
 
+  // Enable the normal site selection for the bundled directory, but keep
+  // automatic catalogue requests offline and independent of the wall clock.
+  @override
+  final CatalogWeb net = CatalogWeb(
+    {},
+    '',
+    diskBytes: 0,
+    transport: (_, _, _) async => throw const SocketException('Offline fixture'),
+  );
+
   final _directoryReady = Completer<void>();
   final _btReady = Completer<BtCatalog>();
 

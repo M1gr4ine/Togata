@@ -140,7 +140,7 @@ class _SitesState extends State<_Sites> {
           chosen: archive,
           onTap: () => setState(() => archive = !archive),
         ),
-        const Hint('在线搜索、封面和预读会产生网络请求。清空后只查随附片库，远程影片仍需联网。'),
+        const Hint('启用片源后会自动检查上新。在线搜索、封面和预读也会产生网络请求。清空后只查随附片库，远程影片仍需联网。'),
       ],
       header: problem.isEmpty
           ? null

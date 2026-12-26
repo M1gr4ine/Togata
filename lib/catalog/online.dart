@@ -2,13 +2,18 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
 
 import 'imports.dart';
 import 'models.dart';
 import 'quality.dart';
 import 'web.dart' show CatalogHttpException;
+
+part 'arrivals.dart';
 
 typedef CatalogFetch = Future<Uint8List> Function(Uri uri, int maxBytes);
 typedef MediaProbe = Future<MovieSource> Function(MovieSource source, int targetHeight);
@@ -201,50 +206,10 @@ JsonMap _document(Uint8List data) {
   return raw;
 }
 
-final class _MacCms {
-  _MacCms(this.fetch, this.rule) : endpoint = Uri.parse(rule.url);
-
-  final CatalogFetch fetch;
+class _MovieParser {
+  _MovieParser(this.rule) : endpoint = Uri.parse(rule.url);
   final SourceRule rule;
   final Uri endpoint;
-
-  Uri _address(Map<String, String> params) => endpoint.removeFragment().replace(
-    queryParameters: {
-      for (final entry in endpoint.queryParameters.entries)
-        if (!const {'ac', 'pg', 'wd', 'ids', 't'}.contains(entry.key.toLowerCase())) entry.key: entry.value,
-      ...params,
-    },
-  );
-
-  Future<List<JsonMap>> _rows(Map<String, String> query, {bool details = false}) async {
-    final mode = endpoint.queryParameters['ac']?.toLowerCase();
-    final modes = [
-      if (!details && mode == 'list') 'list',
-      if (mode == 'videolist') 'videolist',
-      'detail',
-      if (mode != 'videolist') 'videolist',
-      if (!details && mode != 'list') 'list',
-    ];
-    for (final (i, action) in modes.indexed) {
-      final retry = i + 1 < modes.length;
-      final JsonMap body;
-      try {
-        body = _document(await readLimited(fetch, _address({'ac': action, ...query})));
-      } on CatalogHttpException catch (error) {
-        if (retry && const {400, 404, 405, 422}.contains(error.statusCode)) continue;
-        rethrow;
-      }
-      if (!const {'1', '200', ''}.contains(_str(body, 'code')) || body['list'] is! List) {
-        final error = _str(body, 'msg');
-        if (retry && !_paid.hasMatch(error) && _unsupported.hasMatch(error)) continue;
-        throw const FormatException('接口未返回 MacCMS V10 的 JSON 影片列表。');
-      }
-      final rows = (body['list'] as List).take(24).whereType<JsonMap>().toList();
-      if (details && retry && rows.every((row) => _str(row, 'vod_play_url').isEmpty)) continue;
-      return rows;
-    }
-    return [];
-  }
 
   bool _eligible(JsonMap row) {
     final name = _str(row, 'vod_name');
@@ -387,6 +352,49 @@ final class _MacCms {
         );
       }
     }
+  }
+}
+
+final class _MacCms extends _MovieParser {
+  _MacCms(this.fetch, super.rule);
+  final CatalogFetch fetch;
+
+  Uri _address(Map<String, String> params) => endpoint.removeFragment().replace(
+    queryParameters: {
+      for (final entry in endpoint.queryParameters.entries)
+        if (!const {'ac', 'pg', 'wd', 'ids', 't'}.contains(entry.key.toLowerCase())) entry.key: entry.value,
+      ...params,
+    },
+  );
+
+  Future<List<JsonMap>> _rows(Map<String, String> query, {bool details = false}) async {
+    final mode = endpoint.queryParameters['ac']?.toLowerCase();
+    final modes = [
+      if (!details && mode == 'list') 'list',
+      if (mode == 'videolist') 'videolist',
+      'detail',
+      if (mode != 'videolist') 'videolist',
+      if (!details && mode != 'list') 'list',
+    ];
+    for (final (i, action) in modes.indexed) {
+      final retry = i + 1 < modes.length;
+      final JsonMap body;
+      try {
+        body = _document(await readLimited(fetch, _address({'ac': action, ...query})));
+      } on CatalogHttpException catch (error) {
+        if (retry && const {400, 404, 405, 422}.contains(error.statusCode)) continue;
+        rethrow;
+      }
+      if (!const {'1', '200', ''}.contains(_str(body, 'code')) || body['list'] is! List) {
+        final error = _str(body, 'msg');
+        if (retry && !_paid.hasMatch(error) && _unsupported.hasMatch(error)) continue;
+        throw const FormatException('接口未返回 MacCMS V10 的 JSON 影片列表。');
+      }
+      final rows = (body['list'] as List).take(24).whereType<JsonMap>().toList();
+      if (details && retry && rows.every((row) => _str(row, 'vod_play_url').isEmpty)) continue;
+      return rows;
+    }
+    return [];
   }
 
   Future<List<Film>> search(String title, {Map<String, SiteRow>? wanted}) async {
@@ -785,13 +793,14 @@ final class _Slots {
 }
 
 final class OnlineCatalog {
-  OnlineCatalog(this._fetch, this._probe, this._sites, this._ensureSites);
+  OnlineCatalog(this._fetch, this._probe, this._sites, this._ensureSites, this._arrivals);
 
+  final CatalogArrivals _arrivals;
   final CatalogFetch? _fetch;
   final MediaProbe? _probe;
   final Map<String, SiteRows> _sites;
   final Future<void> Function() _ensureSites;
-  final _searches = _Shared<(String, String, int, bool), List<Film>>(const Duration(minutes: 3), 64);
+  final _searches = _Shared<(String, String, int, bool, int), List<Film>>(const Duration(minutes: 3), 64);
   final _checks = _Shared<(String, int), MovieSource>(const Duration(seconds: 55), 256);
   final _categories = _Shared<String, Map<String, int>>(const Duration(minutes: 4), 48);
   final _pages = _Shared<(String, String, int, int), FeedPage>(const Duration(minutes: 4), 72);
@@ -894,17 +903,25 @@ final class OnlineCatalog {
       final index = rule == null ? null : _sites[rule.url];
       final mac = rule == null ? null : _MacCms(fetch, rule);
       Future<List<Film>> lookup(String title) => _searches.get(
-        (rule?.id ?? archiveProviderId, title, year, exact != null),
+        (rule?.id ?? archiveProviderId, title, year, exact != null, _arrivals._revision),
         () => _lookupSlots.run(() async {
           if (rule == null) return _archive(fetch, title);
-          if (index == null) return rule.directoryOnly ? [] : mac!.search(title);
+          final byNumber = index != null || rule.directoryOnly;
+          if (!byNumber && exact == null) return mac!.search(title);
           final wanted = <String, SiteRow>{};
-          for (final row in index.matching(title, year, exact: exact != null)) {
+          for (final row in [
+            ...?_arrivals._indices[rule.id]?.matching(title, year, exact: exact != null),
+            ...?index?.matching(title, year, exact: exact != null),
+          ]) {
             for (final id in row.ids) {
-              if (wanted.length < 12) wanted['$id'] = row;
+              if (wanted.length < 12) wanted.putIfAbsent('$id', () => row);
             }
           }
-          return mac!.search(title, wanted: wanted);
+          if (byNumber || wanted.isNotEmpty) {
+            final results = await mac!.search(title, wanted: wanted);
+            if (byNumber || results.isNotEmpty) return results;
+          }
+          return mac!.search(title);
         }),
         keep: (films) => films.isNotEmpty || exact != null,
       );

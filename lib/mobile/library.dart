@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -175,6 +176,28 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Set<String> get enabled => {...profile.enabled, if (profile.online && profile.archive) archiveProviderId};
+  bool _arrivalsStarted = false;
+
+  void startArrivals() {
+    _arrivalsStarted = true;
+    _configureArrivals();
+  }
+
+  void _configureArrivals() {
+    if (!_arrivalsStarted) return;
+    unawaited(
+      catalog.arrivals.configure(
+        enabled: enabled,
+        custom: profile.custom.toList(),
+        cacheDirectory: paths.cache,
+        onChanged: () {
+          net.approveCovers(catalog.arrivals.films.map((film) => film.poster));
+          notifyListeners();
+        },
+      ),
+    );
+  }
+
   Future<void> setSources(Set<String> values) => saveMobileSources(values, profile.custom.toList());
 
   Future<void> saveMobileSources(Set<String> values, List<SourceRule> custom) async {
@@ -284,6 +307,7 @@ class MobileLibrary extends ChangeNotifier {
   bool _savingImports = false;
 
   void refreshAfterSync() {
+    _configureArrivals();
     _importRevision++;
     notifyListeners();
   }
@@ -461,6 +485,8 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    _arrivalsStarted = false;
+    catalog.arrivals.dispose();
     await _historyWriter;
     await _preferencesWriter;
     await profile.close();

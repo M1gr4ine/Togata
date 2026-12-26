@@ -27,6 +27,25 @@ class FilmDesk {
   final Worker streams;
   final media = RustBt();
   bool _closing = false;
+  void Function()? _arrivalsChanged;
+
+  void configureArrivals(void Function() onChanged) {
+    _arrivalsChanged = onChanged;
+    _configureArrivals();
+  }
+
+  void _configureArrivals() {
+    final onChanged = _arrivalsChanged;
+    if (!loaded || _closing || onChanged == null) return;
+    unawaited(
+      catalog.arrivals.configure(
+        enabled: profile.selectedSites == null ? const {} : enabled,
+        custom: profile.custom.toList(),
+        cacheDirectory: paths.cache,
+        onChanged: onChanged,
+      ),
+    );
+  }
 
   void networkChanged() {
     if (_closing) return;
@@ -86,6 +105,7 @@ class FilmDesk {
     net.approveCovers(catalog.bundledCoverUrls);
     profile.bind(catalog);
     loaded = true;
+    _configureArrivals();
     paths.log('catalog ready ${catalog.films.length} featured ${catalog.featured.length}');
   }
 
@@ -481,6 +501,8 @@ class FilmDesk {
 
   Future<void> shutdown() async {
     _closing = true;
+    if (loaded) catalog.arrivals.dispose();
+    _arrivalsChanged = null;
     try {
       await cancelWarmup();
     } finally {

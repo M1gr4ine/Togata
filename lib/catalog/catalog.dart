@@ -14,7 +14,8 @@ import 'quality.dart';
 export 'bt.dart';
 export 'imports.dart';
 export 'models.dart';
-export 'online.dart' show archiveProviderId, CatalogFetch, MediaProbe, OnlineUpdate, FeedPage;
+export 'online.dart'
+    show archiveProviderId, CatalogArrivals, CatalogFetch, MediaProbe, OnlineUpdate, FeedPage;
 export 'quality.dart';
 export 'web.dart';
 
@@ -120,6 +121,7 @@ final class Catalog {
   final List<JsonMap> _samples;
   final CatalogFetch? _fetch;
   final MediaProbe? _probe;
+  late final arrivals = CatalogArrivals(_fetch, enabledRules, featured);
   late OnlineCatalog _online;
   bool _rememberOnline;
   int _rememberEpoch = 0;
@@ -155,7 +157,7 @@ final class Catalog {
     return catalog;
   }
 
-  OnlineCatalog _onlineClient() => OnlineCatalog(_fetch, _probe, _sites, () => _hydrateSites(null));
+  OnlineCatalog _onlineClient() => OnlineCatalog(_fetch, _probe, _sites, () => _hydrateSites(null), arrivals);
 
   void setRememberOnline(bool enabled) {
     if (enabled == _rememberOnline) return;
@@ -437,7 +439,13 @@ final class Catalog {
         )
         .map((entry) => entry.$1);
     final Iterable<Film> base = switch (filter.scope) {
-      '全部' => [..._filmPostings.candidates(key), ...stations, ..._directoryPostings(enabled).candidates(key)],
+      '全部' => [
+        ...arrivals.forSelection(enabled),
+        ..._filmPostings.candidates(key),
+        ...stations,
+        ..._directoryPostings(enabled).candidates(key),
+      ],
+      '最近上新' => arrivals.forSelection(enabled),
       '随附' || '随附片库' => _bundled,
       '精选' => _featuredPostings.candidates(key).followedBy(additions),
       '片源目录' => _directoryPostings(enabled).candidates(key),
@@ -455,13 +463,14 @@ final class Catalog {
       _ =>
         search
             ? [
+                ...arrivals.forSelection(enabled),
                 ..._filmPostings.candidates(key),
                 ...stations,
                 ..._directoryPostings(enabled).candidates(key),
                 ...recent,
                 ...additions,
               ]
-            : [...films, ...stations, ...recent, ...additions],
+            : [...arrivals.forSelection(enabled), ...films, ...stations, ...recent, ...additions],
     };
     final currentYear = filter.period == '近两年' ? DateTime.now().year : null;
     final selected = base.where(

@@ -57,6 +57,7 @@ extension _Library on StudioState {
 
   List<String> get _channels => [
     _defaultChannel,
+    if (desk.catalog.arrivals.films.isNotEmpty) '最近上新',
     if (_hasLive || _hasDirectory) '精选',
     if (_hasLive && !prefs.locked) '在线',
     if (_hasDirectory) '片源目录',
@@ -157,7 +158,7 @@ extension _Library on StudioState {
           enabled: desk.enabled,
           limit: 500,
         );
-        final available = _hasLive || _hasDirectory;
+        final available = _hasLive || _hasDirectory || desk.catalog.arrivals.films.isNotEmpty;
         movies = mergeFilms([
           ...online,
           ...local.where((f) => !f.indexed || available),

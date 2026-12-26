@@ -68,6 +68,7 @@ class _MobileHomeState extends State<_MobileHome> {
   @override
   void initState() {
     super.initState();
+    library.startArrivals();
     library.profile.onPersisted = scheduleProfileSync;
     profileSyncChanges(library.profile).addListener(_syncChanged);
   }
@@ -127,6 +128,13 @@ class _MobileHomeState extends State<_MobileHome> {
     FocusManager.instance.primaryFocus?.unfocus();
     returnTab = 0;
     setState(() => tab = next);
+  }
+
+  Future<void> _showArrivals() async {
+    await _select(1);
+    if (!mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) browser.currentState?.showArrivals();
   }
 
   void _detail(Film film, {BtTitle? torrent}) {
@@ -237,6 +245,7 @@ class _MobileHomeState extends State<_MobileHome> {
       library: library,
       onFilm: _detail,
       onLibrary: () => _select(1),
+      onArrivals: _showArrivals,
       controller: discovery,
       masthead: _masthead(),
       refreshKey: refresh,
