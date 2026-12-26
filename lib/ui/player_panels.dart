@@ -106,6 +106,7 @@ extension _Menus on PlayerViewState {
               detail: item.codec,
               chosen: item.selected,
               onTap: () async {
+                if (!item.selected) speech.stop();
                 await session.audio(item.id);
                 if (ctx.mounted) Navigator.pop(ctx);
               },
@@ -155,7 +156,10 @@ extension _Menus on PlayerViewState {
     );
   });
 
-  Future<void> _captionMenu() => _menu(_subtitleButton, (ctx) => _Captions(session));
+  Future<void> _captionMenu() {
+    _syncSpeech();
+    return _menu(_subtitleButton, (ctx) => _Captions(session, speech));
+  }
 }
 
 class PlaybackRoutes extends StatefulWidget {
@@ -511,7 +515,10 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
           sourceName(entry.route),
           detail: sourceDetail(entry.route),
           onTap: () async {
-            if (await confirmEdition(context, desk, entry) && mounted) _choose(Ticket(movie, edition: entry));
+            if (await confirmEdition(context, desk, entry, previousSeconds: session.state.duration.round()) &&
+                mounted) {
+              _choose(Ticket(movie, edition: entry));
+            }
           },
         ),
       for (final row in other)
@@ -590,8 +597,9 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
 }
 
 class _Captions extends StatefulWidget {
-  const _Captions(this.session);
+  const _Captions(this.session, this.speech);
   final Screening session;
+  final SpeechController speech;
   @override
   State<_Captions> createState() => _CaptionsState();
 }
@@ -603,10 +611,24 @@ class _CaptionsState extends State<_Captions> {
 
   Future<void> act(Future<void> Function() action) async {
     try {
+      if (widget.speech.active) widget.speech.stop();
       await action();
       if (mounted) setState(() => issue = '');
     } catch (e) {
       if (mounted) setState(() => issue = errorText(e));
+    }
+  }
+
+  Future<void> _listen() async {
+    try {
+      final started = await widget.speech.toggle(context, profile: () => ai.api ?? ai.vault.current);
+      if (!mounted) return;
+      if (started) await ai.select(null);
+      if (mounted) setState(() => issue = '');
+    } catch (_) {
+      if (!mounted) return;
+      widget.speech.stop();
+      setState(() => issue = '无法启用语音听译，请检查服务设置。');
     }
   }
 
@@ -737,13 +759,28 @@ class _CaptionsState extends State<_Captions> {
           chosen: ai.mode == CaptionMode.text,
           onTap: () => act(() => _preview(subs)),
         ),
+        AnimatedBuilder(
+          animation: widget.speech,
+          builder: (context, _) => ActionRow(
+            widget.speech.active ? '停止语音听译' : '语音听译',
+            detail: widget.speech.status,
+            chosen: widget.speech.active,
+            onTap: _listen,
+          ),
+        ),
         if (ai.status.isNotEmpty) Hint(ai.status),
         if (issue.isNotEmpty) Hint(issue, warning: true),
-        if (ai.api != null) const Hint('只发送当前进度附近的短文本，服务商可能计费。') else const Hint('请先选择或配置翻译 API。未启用时显示原字幕。'),
+        if (ai.api != null)
+          const Hint('文字预译发送字幕片段，语音听译经确认后发送影片音频片段。服务商可能计费。')
+        else
+          const Hint('请先选择或配置翻译 API。未启用时显示原字幕。'),
         const Section('字幕轨'),
         ActionRow(
           '关闭字幕',
-          chosen: ai.mode == CaptionMode.original && session.state.selected('sub') == null,
+          chosen:
+              !widget.speech.active &&
+              ai.mode == CaptionMode.original &&
+              session.state.selected('sub') == null,
           onTap: () => act(() => ai.select(null)),
         ),
         if (subs.isEmpty && ai.pending.isEmpty) const Hint('没有字幕轨。可以导入字幕文件。'),

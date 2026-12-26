@@ -1,6 +1,7 @@
 #import "Togata.h"
 #import "Video.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <Network/Network.h>
 
 typedef void (*WindowListener)(int32_t event, const uint16_t *text);
 static WindowListener listener;
@@ -9,6 +10,8 @@ static FlutterEngine *engine;
 static TogataVideo *video;
 static id displayActivity;
 static NSMutableArray<NSURL *> *pendingFiles;
+static nw_path_monitor_t networkMonitor;
+static uint64_t networkEpoch;
 
 static void onMain(dispatch_block_t work) {
   if (NSThread.isMainThread) work();
@@ -73,6 +76,26 @@ static void browse(int32_t command) {
 void listenWindow(WindowListener callback) {
   onMain(^{
     listener = callback;
+    if (!callback) {
+      ++networkEpoch;
+      if (networkMonitor) {
+        nw_path_monitor_cancel(networkMonitor);
+        networkMonitor = nil;
+      }
+    } else if (!networkMonitor) {
+      const uint64_t epoch = ++networkEpoch;
+      networkMonitor = nw_path_monitor_create();
+      if (networkMonitor) {
+        // Handler and listener replacement are serialized on the main queue.
+        // A queued callback from a cancelled monitor cannot reach a new listener.
+        nw_path_monitor_set_update_handler(networkMonitor, ^(nw_path_t path) {
+          (void)path;
+          if (epoch == networkEpoch) notifyWindow(13);
+        });
+        nw_path_monitor_set_queue(networkMonitor, dispatch_get_main_queue());
+        nw_path_monitor_start(networkMonitor);
+      }
+    }
     if (callback && pendingFiles.count) {
       openFiles(pendingFiles, NO);
       [pendingFiles removeAllObjects];

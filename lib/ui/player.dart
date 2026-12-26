@@ -8,11 +8,13 @@ import 'package:flutter/services.dart';
 import '../catalog/catalog.dart';
 import '../desk.dart';
 import '../desktop.dart';
+import '../player/bt_stats.dart';
 import '../player/captions.dart';
 import '../player/engine.dart';
 import '../player/screening.dart';
 import '../player/ticket.dart';
 import '../player/translation.dart';
+import '../speech/speech.dart';
 import '../worker.dart';
 import 'api.dart';
 import 'artwork.dart';
@@ -44,6 +46,8 @@ class PlayerView extends StatefulWidget {
 
 class PlayerViewState extends State<PlayerView> {
   late final Screening session;
+  late final SpeechController speech;
+  String _spoken = '';
   Desktop get window => widget.desktop;
   FilmDesk get desk => widget.desk;
   bool controls = true, panel = false, remaining = false, exiting = false;
@@ -59,12 +63,52 @@ class PlayerViewState extends State<PlayerView> {
   void initState() {
     super.initState();
     session = Screening(desk, window, widget.ticket, notify);
+    speech = SpeechController(library: desk.dll, notice: notify)..addListener(_speechChanged);
     session.addListener(_update);
     unawaited(session.start());
   }
 
+  void _speechChanged() {
+    if (!mounted || exiting) return;
+    final line = speech.active ? speech.text : '';
+    if (_spoken != line) {
+      _spoken = line;
+      final captions = session.captions;
+      if (captions != null) {
+        unawaited(
+          captions.showSpeech(line).catchError((Object _) {
+            if (mounted && !exiting && line.isNotEmpty && speech.active) {
+              speech.stop();
+              notify('听译字幕未能显示，已停止听译。');
+            }
+          }),
+        );
+      }
+    }
+  }
+
+  void _syncSpeech() {
+    final s = session.state;
+    final bt = session.bt;
+    final source = bt ? session.speechBtUrl : session.resolvedMedia;
+    int millis(double seconds) => seconds.isFinite ? (seconds * 1000).round() : 0;
+    speech.update(
+      media: session.ready && !session.finished && session.error.isEmpty ? source : null,
+      relay: bt ? source != null : session.speechRelay,
+      btReader: bt && source != null,
+      hls: !bt && session.source?.hls == true,
+      bt: bt,
+      audioId: s.selected('audio')?.id,
+      positionMs: millis(s.position),
+      durationMs: millis(s.duration),
+      playing: session.playing && !s.buffering,
+      seeking: session.seeking || dragging != null,
+    );
+  }
+
   void _update() {
     if (!mounted || exiting) return;
+    _syncSpeech();
     if (!session.playing || session.state.buffering || session.seeking) {
       _fade?.cancel();
       _fade = null;
@@ -113,15 +157,21 @@ class PlayerViewState extends State<PlayerView> {
     if (mounted) setState(() {});
   }
 
-  Future<void> replace(Ticket ticket) => session.play(ticket);
+  Future<void> replace(Ticket ticket) {
+    speech.stop();
+    return session.play(ticket);
+  }
+
   Future<void> importMovie() => _overlay(widget.open);
   Future<void> addSubtitle(String path) async {
+    speech.stop();
     if (!session.ready) throw StateError('请等待影片打开后添加字幕。');
     await session.captions!.add(path);
     notify('已载入字幕');
   }
 
   Future<void> finish() async {
+    speech.stop();
     exiting = true;
     _fade?.cancel();
     _toast?.cancel();
@@ -141,6 +191,8 @@ class PlayerViewState extends State<PlayerView> {
 
   @override
   void dispose() {
+    speech.removeListener(_speechChanged);
+    speech.dispose();
     _fade?.cancel();
     _toast?.cancel();
     session.removeListener(_update);
@@ -210,9 +262,9 @@ class PlayerViewState extends State<PlayerView> {
     else if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
       session.toggle();
     } else if (key == LogicalKeyboardKey.keyJ || key == LogicalKeyboardKey.arrowLeft) {
-      session.seek(session.at - 10);
+      session.seekBy(-10);
     } else if (key == LogicalKeyboardKey.keyL || key == LogicalKeyboardKey.arrowRight) {
-      session.seek(session.at + 10);
+      session.seekBy(10);
     } else if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
       session.volume(s.volume + (key == LogicalKeyboardKey.arrowUp ? 5 : -5));
     } else if (key == LogicalKeyboardKey.keyM) {
@@ -358,6 +410,7 @@ class PlayerViewState extends State<PlayerView> {
                     enabled: session.canSeek && !session.finished,
                     change: (value) => setState(() {
                       dragging = value;
+                      if (value != null && speech.active) speech.pause();
                       session.choosing = value != null || panel;
                     }),
                     jump: (value) {
@@ -435,7 +488,7 @@ class PlayerViewState extends State<PlayerView> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
-                        onPressed: session.canSeek ? () => session.seek(session.at - 10) : null,
+                        onPressed: session.canSeek ? () => session.seekBy(-10) : null,
                         tooltip: '后退 10 秒 · J',
                         icon: const Icon(Icons.replay_10_rounded, size: 30),
                       ),
@@ -460,7 +513,7 @@ class PlayerViewState extends State<PlayerView> {
                       ),
                       const SizedBox(width: 12),
                       IconButton(
-                        onPressed: session.canSeek ? () => session.seek(session.at + 10) : null,
+                        onPressed: session.canSeek ? () => session.seekBy(10) : null,
                         tooltip: '前进 10 秒 · L',
                         icon: const Icon(Icons.forward_10_rounded, size: 30),
                       ),
@@ -513,13 +566,7 @@ class PlayerViewState extends State<PlayerView> {
     );
   }
 
-  String _stats(Map<String, dynamic> data) {
-    final connection = desk.paths.macOS ? '连接中' : '握手成功';
-    return [
-      '发现 ${data['discovered']}   ·   $connection ${data['handshakes']}   ·   当前连接 ${data['peers']}',
-      '已收 ${readableBytes(data['received'])}   ·   ${readableBytes(data['rate'])}/s   ·   已校验 ${data['verifiedPieces']} 片',
-    ].join('\n');
-  }
+  String _stats(Map<String, dynamic> data) => BtStats.desktopSummary(data, readableBytes);
 
   Widget _status() {
     final failed = session.error.isNotEmpty;

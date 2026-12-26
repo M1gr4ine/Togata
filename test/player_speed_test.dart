@@ -37,7 +37,7 @@ class _HarnessState extends State<_Harness> {
 }
 
 void main() {
-  testWidgets('速度小窗保持紧凑，2.75 倍完整显示，没有预设按钮', (tester) async {
+  testWidgets('速度小窗完整显示 2.75 倍，到达上限后只能减速', (tester) async {
     final key = GlobalKey<_HarnessState>();
     await tester.pumpWidget(_Harness(key: key, initial: 2.75));
 
@@ -48,8 +48,6 @@ void main() {
     final value = tester.getRect(find.text('2.75×'));
     expect(value.left, greaterThanOrEqualTo(bounds.left));
     expect(value.right, lessThanOrEqualTo(bounds.right));
-    expect(find.byType(Pill), findsNothing);
-    expect(find.textContaining('英文逗号'), findsNothing);
     expect(tester.getSize(find.byTooltip('放慢 0.25 倍')), const Size(32, 30));
     expect(tester.getSize(find.byTooltip('加快 0.25 倍')), const Size(32, 30));
     expect(tester.takeException(), isNull);

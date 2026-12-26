@@ -2,7 +2,10 @@
 #define NOMINMAX
 #define UNICODE
 #define _UNICODE
+#include <winsock2.h>
 #include <windows.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <commctrl.h>
@@ -29,6 +32,29 @@ WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 constexpr DWORD frameStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr UINT command = WM_APP + 1;
 constexpr UINT layout = WM_APP + 2;
+constexpr UINT networkChanged = WM_APP + 3;
+HANDLE interfaceChanges = nullptr, routeChanges = nullptr;
+
+void CALLBACK interfaceChanged(PVOID context, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) {
+  PostMessage(static_cast<HWND>(context), networkChanged, 0, 0);
+}
+
+void CALLBACK routeChanged(PVOID context, PMIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE) {
+  PostMessage(static_cast<HWND>(context), networkChanged, 0, 0);
+}
+
+void startNetworkMonitor(HWND target) {
+  // Both callbacks only enqueue a window message. They never call Dart or UI.
+  NotifyIpInterfaceChange(AF_UNSPEC, interfaceChanged, target, FALSE, &interfaceChanges);
+  NotifyRouteChange2(AF_UNSPEC, routeChanged, target, FALSE, &routeChanges);
+}
+
+void stopNetworkMonitor() {
+  // Cancel outside callbacks and without listenerMutex. Windows waits for
+  // in-flight callbacks, which only post to the still-live window.
+  if (auto old = std::exchange(interfaceChanges, nullptr)) CancelMibChangeNotify2(old);
+  if (auto old = std::exchange(routeChanges, nullptr)) CancelMibChangeNotify2(old);
+}
 struct Cutout { int left, top, right, bottom, diameter; };
 struct Bounds {
   int left, top, width, height, clipTop, clipBottom, clipRight;
@@ -214,7 +240,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (!notify(2)) PostQuitMessage(0);
       return 0;
     case WM_DESTROY:
+      stopNetworkMonitor();
       PostQuitMessage(0);
+      return 0;
+    case networkChanged:
+      notify(13);
       return 0;
     case layout: {
       std::unique_ptr<Bounds> bounds(reinterpret_cast<Bounds*>(lp));
@@ -360,6 +390,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
       WS_CHILD | WS_DISABLED | WS_CLIPCHILDREN | SS_BLACKRECT,
       0, 0, width, height, view, nullptr, instance, nullptr);
   if (!surface) return 5;
+  startNetworkMonitor(window);
   FlutterDesktopEngineSetNextFrameCallback(engine, [](void*) {
     if (background) {
       SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0,
@@ -375,6 +406,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
     TranslateMessage(&message);
     DispatchMessage(&message);
   }
+  stopNetworkMonitor();
   listenWindow(nullptr);
   // Flutter's Windows view destroys its accessibility bridge before its
   // window binding. Close the HWND while the view and bridge are still alive

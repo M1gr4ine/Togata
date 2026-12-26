@@ -71,7 +71,9 @@ class _Sources extends FilmDesk {
 }
 
 void main() {
-  final install = p.normalize(p.absolute('outputs', 'Togata'));
+  final install = p.normalize(
+    p.absolute(Platform.environment['TOGATA_TEST_INSTALL'] ?? p.join('outputs', 'Togata')),
+  );
   late Directory work;
   late _Sources desk;
   late List<MovieSource> sources;
@@ -222,10 +224,29 @@ void main() {
     expect(desk.attempts, ['离线', '待机线路', '首选线路']);
   });
 
-  test('HTTP 直链拒绝压缩传输并保留暂停定位能力', () async {
+  test('HTTP 直链保留暂停定位，连续快进后从当前播放进度后退', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
-    final bytes = await File(sources.first.url).readAsBytes();
+    final ffmpeg =
+        Platform.environment['TOGATA_TEST_FFMPEG'] ??
+        p.absolute('.', '.tools', 'engine', 'ffmpeg', 'ffmpeg.exe');
+    final movie = p.join(work.path, 'loop.mp4');
+    final loop = await Process.run(ffmpeg, [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-stream_loop',
+      '4',
+      '-i',
+      sources.first.url,
+      '-c',
+      'copy',
+      '-movflags',
+      '+faststart',
+      movie,
+    ]);
+    expect(loop.exitCode, 0, reason: loop.stderr);
+    final bytes = await File(movie).readAsBytes();
     final encodings = <String?>[];
     server.listen((req) async {
       encodings.add(req.headers.value(HttpHeaders.acceptEncodingHeader));
@@ -251,6 +272,18 @@ void main() {
     await session.seek(5);
     await waitFor(() => !session.seeking && (session.at - 5).abs() < .05, '直连定位');
     expect(session.state.paused, isTrue);
+    await Future.wait([session.seekBy(10), session.seekBy(10)]);
+    await waitFor(() => !session.seeking && (session.at - 25).abs() < .1, '连续快进累计两次');
+    await session.toggle();
+    await waitFor(() => session.at > 25.5, '继续放映');
+    final from = session.at;
+    await session.seekBy(-10);
+    await waitFor(() => !session.seeking, '播放中后退');
+    expect(session.at, closeTo(from - 10, .35));
+    expect(session.playing, isTrue);
+    await session.seekBy(10);
+    await waitFor(() => !session.seeking, '播放中快进');
+    expect(session.at, closeTo(from, .6));
   });
 
   test('HLS 首选字幕失败后使用下一轨；更换默认服务立即撤下旧自动 API，保留手选服务', () async {

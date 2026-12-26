@@ -9,6 +9,7 @@ import '../catalog/catalog.dart';
 import '../desk.dart';
 import '../desktop.dart';
 import '../profile.dart';
+import '../transport.dart';
 import '../worker.dart';
 import 'bt_stats.dart';
 import 'captions.dart';
@@ -16,10 +17,11 @@ import 'engine.dart';
 import 'ticket.dart';
 
 class Screening extends ChangeNotifier {
-  Screening(this.desk, this.window, this.ticket, this.message) : film = ticket.film {
+  Screening(this.desk, this.window, this.ticket, this.message, {Future<Engine> Function()? createEngine})
+    : film = ticket.film {
     _relayEvents = desk.streams.events.listen(_relayEvent);
     if (desk.paths.macOS) window.onVideoFailure = _fail;
-    engine = Future.sync(() => Engine.create(desk.dll, window.video));
+    engine = Future.sync(createEngine ?? () => Engine.create(desk.dll, window.video));
   }
 
   final FilmDesk desk;
@@ -50,6 +52,8 @@ class Screening extends ChangeNotifier {
   int? _stallAt;
   int get elapsed => _clock.elapsedMilliseconds;
   String? _relay, _peer;
+  String? resolvedMedia, speechBtUrl;
+  bool get speechRelay => _relay != null && !bt;
   WorkerCall? _opening;
   Timer? _timeout, _statTimer;
   StreamSubscription<PlaybackEvent>? _playerEvents;
@@ -71,6 +75,13 @@ class Screening extends ChangeNotifier {
   int get tier => videoTier(state.width, state.height);
   double get at => destination ?? state.position;
   bool _current(int request) => !_closed && _revision == request;
+
+  void _clearMedia() {
+    resolvedMedia = speechBtUrl = null;
+  }
+
+  Message _btStats(Message state) =>
+      {...state}..removeWhere((key, _) => key == 'url' || key == 'audioUrl' || key == 'stream');
 
   Future<void> start() async {
     try {
@@ -104,6 +115,7 @@ class Screening extends ChangeNotifier {
     if (!sameFilm(film, request.film)) speed = 1;
     _savePosition();
     ready = finished = seeking = false;
+    _clearMedia();
     error = '';
     progress = request.torrent ? '准备 BT 版本' : '正在打开';
     window.showVideo(Rect.zero);
@@ -141,6 +153,7 @@ class Screening extends ChangeNotifier {
   });
 
   Future<void> _release() async {
+    _clearMedia();
     _timeout?.cancel();
     _statTimer?.cancel();
     ++_generation;
@@ -335,6 +348,7 @@ class Screening extends ChangeNotifier {
     );
     _savePosition();
     ready = seeking = false;
+    _clearMedia();
     destination = null;
     progress = direct ? '缓存连接中断，正在直连原片' : '正在切换同版线路';
     window.showVideo(Rect.zero);
@@ -352,6 +366,7 @@ class Screening extends ChangeNotifier {
   }
 
   Future<void> _dropRoute() async {
+    _clearMedia();
     final stream = _relay;
     _relay = null;
     ++_generation;
@@ -445,7 +460,7 @@ class Screening extends ChangeNotifier {
       desk.index.observe(updated);
       desk.index.remember(film);
     }
-    _accept(played, external, hls: route.hls ? Uri.parse(url) : null);
+    _accept(played, external, url: url, hls: route.hls ? Uri.parse(url) : null);
   }
 
   Iterable<Caption> _bundledSubtitles() sync* {
@@ -462,6 +477,9 @@ class Screening extends ChangeNotifier {
     final version = ticket.edition;
     final option = ticket.bt ?? await desk.option(version!);
     if (!_current(revision)) return;
+    if (version != null && !version.matches(option)) {
+      throw const WorkerProblem('BT 标识与已核验版本不符，请重新选择。');
+    }
     torrent = option;
     final request = await desk.torrentRequest(option);
     if (!_current(revision)) return;
@@ -469,11 +487,20 @@ class Screening extends ChangeNotifier {
     notifyListeners();
     final transport = _btTransport = desk.btTransport(option);
     _mediaEvents = transport.events.listen(_mediaEvent);
-    final reply = await _wait(transport.begin('btOpen', request));
+    final Message reply;
+    try {
+      reply = await _wait(transport.begin('btOpen', request));
+    } on WorkerProblem catch (e) {
+      if (e.code == 'bt-head-timeout' && stats.isNotEmpty) {
+        throw WorkerProblem(BtStats.headerTimeout(stats), e.code);
+      }
+      rethrow;
+    }
     if (!_current(revision)) {
       await transport.call('btClose', {'stream': reply['stream']});
       return;
     }
+    stats = _btStats(reply);
     final peer = _peer = reply['stream'];
     rates = BtStats(reply['bytes']);
     source = version?.route ?? MovieSource(label: option.name, provider: 'BT', bytes: reply['bytes']);
@@ -521,25 +548,25 @@ class Screening extends ChangeNotifier {
       measured: true,
     );
     final match = matchingTimeline(film.durationSeconds, played.duration.round());
-    _accept(played, match ? _bundledSubtitles().toList() : []);
+    _accept(played, match ? _bundledSubtitles().toList() : [], audioUrl: RustBt.speechReader(reply));
   }
 
   Future<void> _poll(String peer, int revision) async {
     try {
       final latest = await _btTransport.call('btStats', {'stream': peer});
       if (!_current(revision) || _peer != peer) return;
-      stats = latest;
-      rates!.sample(_clock.elapsedMilliseconds, latest['payload']);
-      if (latest['failure'] != null) {
+      stats = _btStats(latest);
+      if (latest['payload'] case final int payload) rates!.sample(_clock.elapsedMilliseconds, payload);
+      if (RustBt.failure(latest) case final problem?) {
         final measurement =
             ticket.edition?.measurement ??
             prefs.measurements.where((m) => torrent != null && m.matches(torrent!)).firstOrNull;
-        if (measurement != null && latest['failure'].toString().contains('防护')) {
+        if (measurement != null && problem.message.contains('防护')) {
           desk.revoke(measurement);
           await prefs.save();
           if (!_current(revision) || _peer != peer) return;
         }
-        _fail(WorkerProblem(latest['failure']));
+        _fail(problem);
       } else {
         notifyListeners();
       }
@@ -624,7 +651,29 @@ class Screening extends ChangeNotifier {
     }
   }
 
-  void _accept(PlaybackSnapshot decoded, List<Caption> subtitles, {Uri? hls}) {
+  // Expose only the accepted local file or this session's loopback endpoint.
+  // A direct network source (even a user-supplied loopback URL) is ineligible.
+  String? _resolvedMedia(String url) {
+    if (_relay == null) {
+      return source!.local && isDesktopFile(url, macOS: desk.paths.macOS) ? url : null;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.scheme != 'http' ||
+        uri.host != '127.0.0.1' ||
+        uri.userInfo.isNotEmpty ||
+        !uri.hasPort ||
+        uri.port < 1024 ||
+        uri.port > 65535 ||
+        uri.hasQuery ||
+        uri.hasFragment)
+      return null;
+    return url;
+  }
+
+  void _accept(PlaybackSnapshot decoded, List<Caption> subtitles, {Uri? hls, String? url, String? audioUrl}) {
+    resolvedMedia = !bt && url != null ? _resolvedMedia(url) : null;
+    speechBtUrl = bt ? audioUrl : null;
     state = decoded;
     _stallAt = null;
     ready = true;
@@ -653,13 +702,8 @@ class Screening extends ChangeNotifier {
     if (event['event'] == 'disconnected') {
       _fail(WorkerProblem(event['error']));
     } else if (event['event'] == 'btProgress' && _opening?.id == event['request']) {
-      stats = event;
-      progress = switch (event['stage']) {
-        'metadata' => '等待种子清单',
-        'video' => '等待正片数据',
-        'decode' => '片头已到，等待出画',
-        _ => '正在连接 BT 节点',
-      };
+      stats = _btStats(event);
+      progress = BtStats.startup(event);
       notifyListeners();
     }
   }
@@ -693,6 +737,7 @@ class Screening extends ChangeNotifier {
       rates?.observe(elapsed, next, positioning: true);
       _savePosition(end: true);
       finished = true;
+      _clearMedia();
       _wake(false);
       unawaited(captions!.clear());
       notifyListeners();
@@ -735,6 +780,7 @@ class Screening extends ChangeNotifier {
     final failed = source;
     if (failed != null && !bt && !failed.local) desk.forget(failed.url);
     ready = seeking = false;
+    _clearMedia();
     error = reason.toString();
     progress = '';
     window.showVideo(Rect.zero);
@@ -760,6 +806,9 @@ class Screening extends ChangeNotifier {
       await _engine!.set('pause', !state.paused);
     }
   }
+
+  // Follow the pending target during keyboard auto-repeat, then the live clock.
+  Future<void> seekBy(double delta) => seek(at + delta);
 
   Future<void> seek(double seconds) async {
     if (!canSeek) return;
@@ -854,6 +903,7 @@ class Screening extends ChangeNotifier {
       );
     }
     _closed = true;
+    _clearMedia();
     if (desk.paths.macOS) window.onVideoFailure = null;
     _savePosition();
     _wake(false);

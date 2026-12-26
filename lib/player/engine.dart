@@ -27,8 +27,18 @@ class MediaTrack {
   final String type, language, title, codec;
   final bool selected, external, cc, forced;
 
-  bool get text =>
-      type == 'sub' && !{'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub'}.contains(codec);
+  bool get image =>
+      type == 'sub' &&
+      const {
+        'hdmv_pgs_subtitle',
+        'dvd_subtitle',
+        'dvb_subtitle',
+        'xsub',
+        'pgssub',
+        'dvdsub',
+        'dvbsub',
+      }.contains(codec.toLowerCase());
+  bool get text => type == 'sub' && !image;
   String get label => [
     '#$id',
     if (language != title && !title.startsWith('$language · ')) language,
@@ -52,6 +62,9 @@ class PlaybackSnapshot {
     this.buffering = false,
     this.eof = false,
     this.subtitle = '',
+    this.subtitleStartMs = 0,
+    this.subtitleEndMs = 0,
+    this.frameReady = false,
     this.displayAspect = 0,
     this.width = 0,
     this.height = 0,
@@ -66,8 +79,9 @@ class PlaybackSnapshot {
   });
 
   final double position, duration, buffer, volume, speed, delay, fps, recovery;
-  final bool paused, muted, buffering, eof;
+  final bool paused, muted, buffering, eof, frameReady;
   final String subtitle;
+  final int subtitleStartMs, subtitleEndMs;
   final double displayAspect;
   final int width, height, dropped;
   final String decoder, codec, audio, color;
@@ -321,6 +335,7 @@ class _EngineHost {
   double _target = 0;
   bool _relay = false;
   bool _loaded = false, _started = false, _seeking = false;
+  bool _frameReady = false;
   bool _seekEvent = false, _closed = false;
   bool _dirty = true;
   double _lastPosition = 0;
@@ -485,6 +500,7 @@ class _EngineHost {
     }
     _timer?.cancel();
     _loaded = _started = _seeking = _seekEvent = false;
+    _frameReady = false;
     _interrupt = null;
     _relay = options['relay'];
     _lastPosition = 0;
@@ -585,7 +601,11 @@ class _EngineHost {
           } else if (_seekEvent) {
             // An old restart may already be queued when the last seek is sent.
             final tolerance = _fps > 0 ? (2 / _fps).clamp(.08, .5) : .25;
-            if ((api.number('time-pos', -1) - _target).abs() > tolerance) continue;
+            // During playback the clock can already be several frames ahead
+            // when a restart arrives, especially at higher playback speeds.
+            final ahead = api.flag('pause') ? 0.0 : .1 * api.number('speed', 1);
+            final offset = api.number('time-pos', -1) - _target;
+            if (offset < -tolerance || offset > tolerance + ahead) continue;
             _seeking = _seekEvent = false;
             _publish('seeked');
           }
@@ -640,7 +660,21 @@ class _EngineHost {
       policy.observe(now ~/ 1000, _lastPosition, duration, waiting);
       if (old != policy.seconds) api.set('file-local-options/cache-pause-wait', policy.seconds);
     }
+    // A loaded demuxer, audio restart or advertised resolution isn't proof of
+    // a decoded picture. Even progressive frames expose interlaced == false.
+    if (mobile && !_frameReady && _started && _videoWidth > 0 && _videoHeight > 0) {
+      _frameReady =
+          api.property('video-frame-info/interlaced') is bool &&
+          !api.flag('current-tracks/video/albumart') &&
+          !api.flag('current-tracks/video/image');
+    }
     final subtitle = mobile && _tracks.any((track) => track.text && track.selected) ? _text('sub-text') : '';
+    int cueTime(String property) {
+      if (subtitle.isEmpty) return 0;
+      final value = api.number(property);
+      return value.isFinite && value > 0 && value <= 1e9 ? (value * 1000).round() : 0;
+    }
+
     final state = PlaybackSnapshot(
       position: _lastPosition,
       duration: duration,
@@ -648,7 +682,10 @@ class _EngineHost {
       buffering: waiting || mobile && api.flag('seeking'),
       eof: mobile && api.flag('eof-reached'),
       displayAspect: _displayAspect,
+      frameReady: _frameReady,
       subtitle: subtitle.length <= 4096 ? subtitle : subtitle.substring(0, 4096),
+      subtitleStartMs: cueTime('sub-start'),
+      subtitleEndMs: cueTime('sub-end'),
       buffer: api.number('demuxer-cache-duration'),
       dropped: api.number('frame-drop-count').toInt(),
       speed: api.number('speed', 1),

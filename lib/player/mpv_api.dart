@@ -85,7 +85,7 @@ class MpvApi implements Finalizable {
 
   final DynamicLibrary _dll;
   late final Handle _handle;
-  late final _version = _dll.lookupFunction<Uint32 Function(), int Function()>('mpv_client_api_version');
+  late final _version = _dll.lookupFunction<UnsignedLong Function(), int Function()>('mpv_client_api_version');
   late final _create = _dll.lookupFunction<Handle Function(), Handle Function()>('mpv_create');
   late final _initialize = _dll.lookupFunction<Int32 Function(Handle), int Function(Handle)>(
     'mpv_initialize',
