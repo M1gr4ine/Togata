@@ -14,7 +14,7 @@ def data(path):
 
 def tier(row):
     w, h = row["width"], row["height"]
-    if not 0 < w <= 16384 or not 0 < h <= 16384 or w >= 7680 or h >= 4320:
+    if not 0 < w < 7680 or not 0 < h < 4320:
         return 0
     if w >= 3840 or h >= 2160:
         return 2160
