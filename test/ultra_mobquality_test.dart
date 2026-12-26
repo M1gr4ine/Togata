@@ -333,6 +333,7 @@ void main() {
     await check.run(targets);
     expect(check.done, hasLength(6));
     expect(fetches, 6);
+    expect(sessions, hasLength(6));
     expect(sessions.every((s) => !s.active && !s.commands.contains('btKeep')), isTrue);
     expect(profile.measurements, isEmpty);
     expect(reports.last, contains('连续 6 项'));
@@ -380,6 +381,7 @@ void main() {
     expect(calls.map((call) => call.method), ['probe', 'probe', 'cancelProbe']);
     expect(calls.last.arguments, {'btStream': _token});
     expect((calls.first.arguments as Map)['hls'], isFalse);
+    expect(sessions, hasLength(2));
     expect(sessions.every((s) => !s.active), isTrue);
   });
 

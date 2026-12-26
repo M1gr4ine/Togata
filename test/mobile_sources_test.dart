@@ -137,6 +137,7 @@ void main() {
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
     expect(fetches, 0);
+    expect(find.byType(CheckboxListTile), findsWidgets);
     expect(
       tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile)).every((item) => item.value == false),
       isTrue,

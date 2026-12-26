@@ -49,7 +49,10 @@ void main() {
   test('系统播放只接收允许的地址，成功后记录打开而不伪造进度', () async {
     final film = Film(id: 'test', title: '测试', origin: 'Studio');
     final local = MovieSource(url: 'videos/dailydweebs.mp4');
-    expect(library.playableUrl(film, local), isNotNull);
+    expect(
+      library.playableUrl(film, local),
+      File(p.join(library.paths.content, local.url)).resolveSymbolicLinksSync(),
+    );
     expect(library.playableUrl(film, MovieSource(url: p.join(library.paths.content, 'films.json'))), isNull);
     expect(library.playableUrl(film, MovieSource(url: 'videos/../films.json')), isNull);
     expect(library.playableUrl(film, MovieSource(url: library.paths.content)), isNull);
