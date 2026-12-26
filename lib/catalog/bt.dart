@@ -277,7 +277,7 @@ final class BtListing {
   );
 }
 
-final class BtTitle {
+final class BtTitle implements CatalogItem {
   BtTitle({
     required this.title,
     required this.originalTitle,
@@ -947,24 +947,7 @@ final class BtCatalog {
                   : title.includes(filter.tier, russian: filter.russian)),
         )
         .toList();
-    if (filter.sort == CatalogSort.recommended) return filtered;
-    final ordered = filtered.indexed.toList()
-      ..sort((a, b) {
-        final x = a.$2, y = b.$2;
-        final diff = switch (filter.sort) {
-          CatalogSort.newest => y.year - x.year,
-          CatalogSort.oldest => x.year - y.year,
-          CatalogSort.title => x.title.compareTo(y.title),
-          CatalogSort.duration || CatalogSort.shortest =>
-            (x.durationSeconds > 0 ? x.durationSeconds : 2147483647) -
-                (y.durationSeconds > 0 ? y.durationSeconds : 2147483647),
-          CatalogSort.longest => y.durationSeconds - x.durationSeconds,
-          CatalogSort.quality => y.grades - x.grades,
-          CatalogSort.recommended => 0,
-        };
-        return diff == 0 ? a.$1 - b.$1 : diff;
-      });
-    return ordered.map((row) => row.$2).toList();
+    return filter.sort.order(filtered, qualityOf: (title) => title.grades);
   }
 
   BtTitle? match(Film film, {bool upgrade = false}) {

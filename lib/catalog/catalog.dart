@@ -19,7 +19,31 @@ export 'online.dart'
 export 'quality.dart';
 export 'web.dart';
 
-enum CatalogSort { recommended, newest, oldest, title, duration, quality, shortest, longest }
+enum CatalogSort {
+  recommended, newest, oldest, title, quality, shortest, longest;
+
+  List<T> order<T extends CatalogItem>(List<T> items, {required int Function(T) qualityOf}) {
+    // Compute each key once. Equal keys keep the catalogue's recommendation order.
+    List<T> by<K extends Comparable<K>>(K Function(T) key) {
+      final ranked = items.indexed.map((row) => (row.$1, key(row.$2))).toList()
+        ..sort((a, b) {
+          final order = a.$2.compareTo(b.$2);
+          return order != 0 ? order : a.$1.compareTo(b.$1);
+        });
+      return [for (final (index, _) in ranked) items[index]];
+    }
+
+    return switch (this) {
+      recommended => items,
+      newest => by((item) => -item.year),
+      oldest => by((item) => item.year),
+      title => by((item) => item.title),
+      quality => by((item) => -qualityOf(item)),
+      shortest => by<num>((item) => item.durationSeconds > 0 ? item.durationSeconds : double.infinity),
+      longest => by((item) => -item.durationSeconds),
+    };
+  }
+}
 
 final class CatalogFilter {
   const CatalogFilter({
@@ -397,7 +421,7 @@ final class Catalog {
       enabled,
       search: false,
       observedGrades: observedGrades,
-    ).toList();
+    );
   }
 
   List<Film> search(
@@ -411,7 +435,7 @@ final class Catalog {
     return _select(query, filter, additions, enabled, search: true).take(limit).toList();
   }
 
-  Iterable<Film> _select(
+  List<Film> _select(
     String query,
     CatalogFilter filter,
     Iterable<Film> additions,
@@ -495,26 +519,10 @@ final class Catalog {
       final sources = activeSources(film, enabled: enabled).toList();
       return sources.length == film.sources.length ? film : film.copyWith(sources: sources);
     });
-    final result = mergeFilms(available, query: query);
-    if (filter.sort == CatalogSort.recommended) return result;
-    final ordered = result.indexed.toList()
-      ..sort((a, b) {
-        final x = a.$2, y = b.$2;
-        final order = switch (filter.sort) {
-          CatalogSort.newest => y.year - x.year,
-          CatalogSort.oldest => x.year - y.year,
-          CatalogSort.title => x.title.compareTo(y.title),
-          CatalogSort.duration || CatalogSort.shortest =>
-            (x.durationSeconds == 0 ? 2147483647 : x.durationSeconds) -
-                (y.durationSeconds == 0 ? 2147483647 : y.durationSeconds),
-          CatalogSort.longest => y.durationSeconds - x.durationSeconds,
-          CatalogSort.quality =>
-            (availableGrades(y).firstOrNull ?? 0) - (availableGrades(x).firstOrNull ?? 0),
-          CatalogSort.recommended => 0,
-        };
-        return order == 0 ? a.$1 - b.$1 : order;
-      });
-    return ordered.map((row) => row.$2);
+    return filter.sort.order(
+      mergeFilms(available, query: query),
+      qualityOf: (film) => availableGrades(film).firstOrNull ?? 0,
+    );
   }
 
   List<Film> _external(Iterable<Film> stations, CatalogFilter filter) {

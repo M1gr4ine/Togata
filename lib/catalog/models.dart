@@ -298,7 +298,13 @@ final class MovieSource {
   );
 }
 
-final class Film {
+abstract interface class CatalogItem {
+  String get title;
+  int get year;
+  int get durationSeconds;
+}
+
+final class Film implements CatalogItem {
   Film({
     this.id = '',
     this.title = '',

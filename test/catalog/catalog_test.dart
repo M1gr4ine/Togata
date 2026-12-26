@@ -61,6 +61,34 @@ void main() {
     );
   });
 
+  test('同档保留推荐顺序，未知片长排在已知片长之后', () {
+    final films = [
+      Film(title: 'C', year: 2022, indexed: true),
+      Film(title: 'B', year: 2021, durationSeconds: 7200, indexed: true),
+      Film(title: 'D', year: 2020, durationSeconds: 4800, indexed: true),
+      Film(title: 'A', year: 2021, durationSeconds: 5400, indexed: true),
+    ];
+    Iterable<String> titles(CatalogSort sort) => catalog
+        .browse(
+          filter: CatalogFilter(scope: '在线', sort: sort),
+          additions: films,
+          observedGrades: (film) => switch (film.title) {
+            'C' => [720],
+            'A' => [1080],
+            _ => [2160, 1080],
+          },
+        )
+        .map((film) => film.title);
+
+    expect(titles(CatalogSort.recommended), ['C', 'B', 'D', 'A']);
+    expect(titles(CatalogSort.quality), ['B', 'D', 'A', 'C']);
+    expect(titles(CatalogSort.oldest), ['D', 'B', 'A', 'C']);
+    expect(titles(CatalogSort.newest), ['C', 'B', 'A', 'D']);
+    expect(titles(CatalogSort.title), ['A', 'B', 'C', 'D']);
+    expect(titles(CatalogSort.shortest), ['D', 'A', 'B', 'C']);
+    expect(titles(CatalogSort.longest), ['B', 'A', 'D', 'C']);
+  });
+
   test('title, year and tested resolution drive results and routes', () {
     final offered = catalog.search('Interstellar 2014');
     expect(offered.first.title, '星际穿越');
