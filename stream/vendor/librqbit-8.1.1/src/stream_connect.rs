@@ -1,6 +1,10 @@
-use std::net::SocketAddr;
-
 use anyhow::Context;
+use std::{net::SocketAddr, time::Duration};
+
+#[path = "utp.rs"]
+mod utp;
+
+type Connection = (crate::mse::Reader, crate::mse::Writer, bool);
 
 #[derive(Debug, Clone)]
 pub(crate) struct SocksProxyConfig {
@@ -59,6 +63,10 @@ impl SocksProxyConfig {
 #[derive(Debug, Default)]
 pub(crate) struct StreamConnector {
     pub proxy_config: Option<SocksProxyConfig>,
+    pub utp: utp::Sockets,
+    pub enable_holepunch: bool,
+    pub loopback_only: bool,
+    pub peer_allowed: Option<fn(std::net::IpAddr) -> bool>,
     pub stats: std::sync::Arc<crate::HandshakeStats>,
     pub quota: Option<std::sync::Arc<crate::PeerQuota>>,
     pub stop: tokio_util::sync::CancellationToken,
@@ -101,22 +109,130 @@ impl StreamConnector {
         }
     }
 
-    pub async fn connect(
+    fn allowed(&self, addr: SocketAddr) -> bool {
+        if let SocketAddr::V6(v6) = addr {
+            if v6.ip().to_ipv4_mapped().is_some() || v6.scope_id() != 0 {
+                return false;
+            }
+        }
+        let ip = addr.ip();
+        addr.port() != 0
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+            && ip != std::net::Ipv4Addr::BROADCAST
+            && (!self.loopback_only || ip.is_loopback())
+            && self.peer_allowed.is_none_or(|allow| allow(ip))
+    }
+
+    pub(crate) fn utp_available(&self, addr: SocketAddr) -> bool {
+        // A userspace uTP stack queues datagrams before PeerIo can charge the
+        // stream. Strict probes therefore stay on the original metered path.
+        self.quota.is_none()
+            && self.proxy_config.is_none()
+            && !self.stop.is_cancelled()
+            && self.allowed(addr)
+    }
+
+    async fn dial_utp(
         &self,
         addr: SocketAddr,
-    ) -> anyhow::Result<(crate::mse::Reader, crate::mse::Writer)> {
-        if let Some(q) = &self.quota {
-            q.check()?;
-        }
-        if let Some(proxy) = self.proxy_config.as_ref() {
-            let (r, w) = proxy.connect(addr).await?;
-            return Ok(self.peer_io(r, w));
-        }
+        rendezvous: Option<bool>,
+    ) -> anyhow::Result<Connection> {
+        let stream = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.utp.connect(addr, &self.stop, rendezvous),
+        )
+        .await
+        .context("uTP connect timeout")??;
+        let (r, w) = stream.split();
+        Ok((Box::new(r), Box::new(w), true))
+    }
 
-        let (r, w) = tokio::net::TcpStream::connect(addr)
-            .await
-            .context("error connecting")?
-            .into_split();
-        Ok(self.peer_io(r, w))
+    // Only BEP 55 rendezvous may accept the opposite direction. Regular
+    // fallback never accepts incoming streams, even with holepunch enabled.
+    pub(crate) async fn connect_utp(
+        &self,
+        addr: SocketAddr,
+        prefer_incoming: bool,
+    ) -> anyhow::Result<Connection> {
+        anyhow::ensure!(
+            self.enable_holepunch && self.utp_available(addr),
+            "uTP rendezvous disabled"
+        );
+        tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => anyhow::bail!("cancelled"),
+            result = self.dial_utp(addr, Some(prefer_incoming)) => result,
+        }
+    }
+
+    async fn dial_tcp(&self, addr: SocketAddr) -> anyhow::Result<Connection> {
+        let (read, write) = if let Some(proxy) = self.proxy_config.as_ref() {
+            let (r, w) = proxy.connect(addr).await?;
+            self.peer_io(r, w)
+        } else {
+            let socket = tokio::net::TcpStream::connect(addr)
+                .await
+                .context("error connecting")?;
+            socket.set_nodelay(true)?;
+            let (r, w) = socket.into_split();
+            self.peer_io(r, w)
+        };
+        Ok((read, write, false))
+    }
+
+    async fn dial(&self, addr: SocketAddr) -> anyhow::Result<Connection> {
+        anyhow::ensure!(self.allowed(addr), "peer address not allowed");
+        let tcp = self.dial_tcp(addr);
+        if !self.utp_available(addr) {
+            return tcp.await;
+        }
+        // Keep the original TCP dial alive when its head start expires.
+        // Dropping the losing future cancels the pending socket request.
+        tokio::pin!(tcp);
+        tokio::select! {
+            biased;
+            result = &mut tcp => return match result {
+                Ok(connection) => Ok(connection),
+                Err(_) => self.dial_utp(addr, None).await,
+            },
+            _ = tokio::time::sleep(Duration::from_millis(350)) => {}
+        }
+        let utp = self.dial_utp(addr, None);
+        tokio::pin!(utp);
+        tokio::select! {
+            biased;
+            result = &mut tcp => match result {
+                Ok(connection) => Ok(connection),
+                Err(_) => utp.await,
+            },
+            result = &mut utp => match result {
+                Ok(connection) => Ok(connection),
+                Err(_) => tcp.await,
+            },
+        }
+    }
+
+    pub async fn connect(&self, addr: SocketAddr) -> anyhow::Result<Connection> {
+        tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => anyhow::bail!("cancelled"),
+            result = self.until_quota(self.dial(addr)) => result,
+        }
     }
 }
+
+impl crate::Session {
+    /// Dial a peer using this session's cancellation, proxy and quota policy.
+    /// The last value is true for uTP. The two halves are already metered.
+    pub async fn connect_peer(
+        &self,
+        addr: SocketAddr,
+    ) -> anyhow::Result<(crate::WireReader, crate::WireWriter, bool)> {
+        self.connector.connect(addr).await
+    }
+}
+
+#[cfg(test)]
+#[path = "utp_tests.rs"]
+mod utp_tests;

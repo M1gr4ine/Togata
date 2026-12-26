@@ -23,6 +23,7 @@ impl HandshakeStats {
 #[serde(rename_all = "camelCase")]
 pub struct HandshakeCounts {
     pub tcp_connections: u64,
+    pub utp_connections: u64,
     pub handshakes: u64,
     pub handshake_eof: u64,
     pub handshake_partial: u64,

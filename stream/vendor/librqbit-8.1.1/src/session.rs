@@ -628,7 +628,12 @@ impl Session {
                 builder.build().context("error building HTTP(S) client")?
             };
 
+            let direct = proxy_config.is_none() && opts.peer_quota.is_none();
             let stream_connector = Arc::new(StreamConnector {
+                utp: Default::default(),
+                loopback_only: opts.listen_loopback_only,
+                enable_holepunch: direct && opts.enable_holepunch,
+                peer_allowed: opts.peer_allowed,
                 proxy_config,
                 stats: opts.handshake_stats.clone(),
                 quota: opts.peer_quota.clone(),

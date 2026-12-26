@@ -76,6 +76,10 @@ path = "src/lib.rs"
 name = "togata"
 path = "tests/togata.rs"
 
+[[test]]
+name = "utp_swarm"
+path = "src/utp_swarm.rs"
+
 [[example]]
 name = "custom_storage"
 path = "examples/custom_storage.rs"
@@ -190,6 +194,10 @@ default-features = false
 [dependencies.librqbit-upnp]
 version = "1"
 
+[dependencies.librqbit-utp]
+version = "=0.5.6"
+default-features = false
+
 [dependencies.lru]
 version = "0.14"
 optional = true
@@ -212,6 +220,10 @@ version = "0.12"
 version = "4.3"
 default-features = false
 package = "librqbit-peer-protocol"
+
+[dependencies.quick-xml]
+version = "0.37"
+features = ["serialize"]
 
 [dependencies.rand]
 version = "0.9"
@@ -251,6 +263,9 @@ package = "librqbit-sha1-wrapper"
 
 [dependencies.size_format]
 version = "1"
+
+[dependencies.socket2]
+version = "0.6"
 
 [dependencies.sqlx]
 version = "0.8"
@@ -327,6 +342,13 @@ features = ["v4"]
 
 [dependencies.walkdir]
 version = "2.5.0"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"]
+
+[target.'cfg(target_vendor = "apple")'.dependencies.libc]
+version = "0.2"
 
 [dev-dependencies.tempfile]
 version = "3"

@@ -246,12 +246,16 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     }
                     bail!("connection deadline reached")
                 }
-                connection = with_timeout(connect_timeout, self.connector.connect(self.addr)) =>
+                connection = with_timeout(connect_timeout, connect) =>
                     connection.context("error connecting")
                         .map_err(|e| if negotiate { e.context(StopRetry) } else { e })?,
             };
-            counts.lock().tcp_connections += 1;
-            self.handler.on_connected(now.elapsed());
+            if is_utp {
+                counts.lock().utp_connections += 1;
+            } else {
+                counts.lock().tcp_connections += 1;
+            }
+            self.handler.on_connected(now.elapsed(), is_utp);
             let result = tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Err(anyhow::anyhow!("cancelled").context(StopRetry)),
