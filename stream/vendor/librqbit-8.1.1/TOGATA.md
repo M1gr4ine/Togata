@@ -35,18 +35,36 @@ must stop its own external tasks and local media endpoints. The local
 `PeerQuotaExceeded` error is distinct from a peer closing the connection.
 
 Streaming requests use the current file-relative cursor, including after
-seeks. A peer can take over a stalled cursor piece after 1.5 seconds without
-progress, at most once per reservation. Other available pieces continue
-downloading. Only a peer advertising the piece can take it over. Cancellation
+seeks. The request window adapts to verified throughput and reader demand.
+Stalled pieces near the cursor can move to another peer advertising them.
+Ordinary playback allows a second rescue by a different proven supplier.
+Probes allow one handoff. A seek can release a full request window. Cancellation
 returns request slots, and disconnects release only the departing peer's
 reservations. A piece stays protected against reassignment until its checksum
 has been checked.
 
+Multiple active suppliers start with short queues. A measured fast peer with
+high latency can grow from 128 to 192 or 256 requests during playback. A CHOKE
+releases outstanding reservations. A connection that supplied verified data
+can idle for up to 150 seconds while the playback buffer is full. Outstanding
+requests still use the active read timeout. A late upload request for a
+verified piece evicted from rolling storage is skipped without terminating
+the connection. Other malformed requests and storage errors remain errors.
+
 `ManagedTorrent::read_verified_at` synchronously copies cached bytes from
 one verified piece without registering a stream, scheduling work or changing
 the player cursor. A cache miss is an error. It can be called on a blocking
-worker for a separate audio reader.
+worker for a separate audio reader. The optional rolling cache pins the
+piece during reads and clears availability before reusing a storage slot.
+WebSeed injection uses whole pieces, validates the data before and after
+storage, and shares the normal publication and request cancellation paths.
+
+Sessions can share a foreground DHT and merge an additional peer stream.
+The outgoing connector prefers TCP and can fall back to librqbit-utp.
+Strict peer quotas and proxies disable uTP. Optional inbound TCP, limited
+gateway leases and BEP 55 support are controlled independently by the core.
+Inbound checks and hole punching use the supplied peer address policy.
 
 The `togata` integration test target uses synthetic data and loopback peers
 with DHT and trackers disabled. With the crate's dependencies cached, run
-`cargo test --offline --no-default-features --features rust-tls --test togata`.
+`cargo test --offline --no-default-features --features rust-tls --test togata --test utp_swarm`.

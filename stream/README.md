@@ -1,6 +1,6 @@
 # 媒体中继与共享传输核心
 
-> 本文描述未发布的本地工作树，版本号仍为 3.1.0。四端的 BT 播放和核验都由 [Rust 核心](core/)处理。Windows 首次迁移需[并排安装](../使用说明.md#首次迁移)，不要将两代文件混装。
+> 本文描述 Togata 3.2.0 的传输核心。四端的 BT 播放和核验都由 [Rust 核心](core/)处理。Windows 从 3.0.0 或 3.1.0 首次升级需[并排安装](../使用说明.md#首次迁移)，不要将两代文件混装。
 
 桌面用独立进程（Windows 的 `togata-stream.exe`、macOS 的 `togata-stream`）核验普通 HLS、预热分片，给 libmpv 提供只绑定本机的播放地址。远程单文件只有精确命中内置目录，才使用分段读取。桌面普通媒体缓冲在内存中，本机视频由播放器直接打开。手机在应用内调用 [Rust 回环中继](src/mobile.rs)。BT 正片另用会话临时缓存。
 
@@ -64,14 +64,21 @@ Android 和 iOS 通过 [Dart FFI](../lib/transport.dart) 的 `RustRelay.open` �
 Windows、macOS、iOS 和 Android 都由 [RustBt](../lib/transport.dart) 调用 [stream/core](core/src/lib.rs)。桌面从 [FilmDesk](../lib/desk.dart) 进入，手机从 [播放器](../lib/mobile/player.dart) 或[静音核验](../lib/mobile/media.dart)进入。Windows 的 `media/togata_core.dll`、Android 的 `libtogata_core.so` 和苹果两端静态链接的 `libtogata_core.a` 提供同一套 FFI。桌面中继的逐行 JSON 协议只用于普通媒体。
 
 - **输入与选片。** [清单检查](core/src/manifest.rs)接受 V1、V2 和混合磁力，以及本机 `.torrent` 文件。清单最多 8 MiB。拒绝私有种子、危险路径、链接与特殊文件，需要能选出唯一正片。Windows 保留 AMSI 检查。V1 使用[本地维护的 librqbit](vendor/librqbit-8.1.1/TOGATA.md)。
-- **V2 范围。** [V2 传输](core/src/v2/)使用支持 BEP 52 的 TCP 节点。磁力的 V2 标识采用 `btmh:1220` 加完整的十六进制 SHA-256。文件树最多 2,048 个文件，分片长度为 16 KiB 至 64 MiB 之间的 2 的幂。多分片文件的本地种子须带完整分片层，磁力缺少分片层时需要节点提供可验证的哈希证明。混合种子的两套文件布局、顺序与填充必须一致，数据分片还会校验 V1 摘要。缺少证明、数据异常或对端只支持 V1 时不能保证播放，不会因校验失败降级到 V1。
+- **V2 范围。** [V2 传输](core/src/v2/)通过共享的 TCP 和 uTP 连接器并发调度最多 6 个 BEP 52 节点。磁力的 V2 标识采用 `btmh:1220` 加完整的十六进制 SHA-256。文件树最多 2,048 个文件，分片长度为 16 KiB 至 64 MiB 之间的 2 的幂。多分片文件的本地种子须带完整分片层，磁力缺少分片层时需要节点提供可验证的哈希证明。混合种子的两套文件布局、顺序与填充必须一致，数据分片还会校验 V1 摘要。缺少证明、数据异常或对端只支持 V1 时不能保证播放，不会因校验失败降级到 V1。
+- **发现与调度。** [DHT 租约](core/src/peer_pool.rs)在活跃会话间共享，最后一次关闭后停止任务，路由表只在内存中保留最多 90 秒。收到网络变更通知后清空旧路由与地址。已确认的候选节点按种子身份保留，最多 8 组，每组最多 6 个，最长 10 分钟。V1 补充查找直接向已有传输追加节点。可用 IPv6 路由上会并行执行[双栈发现](core/src/dual_stack.rs)。
+- **可选连接。** `btOpen` 的 `listen`、`upnp`、`holepunch`、`webSeed` 均默认关闭，核验强制停用这四项且只走 TCP。前三项仅用于已验证的 V1 普通播放，端口映射还要求开启监听。使用系统默认路由，映射限于确认过的局域网默认网关。入站与映射状态分别见 `inbound`、`portMapping`。
+- **文件镜像。** [WebSeed](core/src/webseed.rs)接受原始清单的 `url-list`、磁力中的 `ws` 或 `as`，以及本次传入的 `webSeedUrls`（最多 8 条同文件直链）。只接受标准端口 HTTP(S) 公网域名，拒绝重定向、私网、混合合成地址及不精确的范围响应。V1 的[补片逻辑](core/src/hybrid.rs)按整片校验，包括跨文件的字节。V2 仍需分片层或有效证明，混合种子保留双重校验。
+- **镜像路由。** 只有[受信 HTTPS 域名](src/net.rs)的解析结果全部为公网地址或全部为 Fake-IP 时，才查询现有系统路由。只把源站交给代理决策，不传文件名和查询参数。系统首选本机 HTTP(S) 代理时走 CONNECT，系统选择直连时固定已验证的公网地址或确认经过 VPN 的合成地址。不能确认路由就拒绝。其他域名按原规则检查每个解析结果。每个来源的连接池按网络代次隔离，合成地址例外不扩展到 BT 节点。
+- **播放断流。** [V1 恢复](core/src/recovery.rs)仅在已有播放数据交付且当前读请求持续停滞时启动。无活动连接时等 3 秒，有活动连接时等 8 秒。先尝试已供过校验片的节点，按需补充发现，最多 3 轮。V2 和混合路径也只对已验证的供片节点作有界重拨。换读和退出会取消旧任务。恢复时复用原回环地址与缓存，`recovery` 可能为 `reconnecting`、`searching` 或 `waiting`，恢复后移除。核验不参与。
+- **播放缓存。** 每次播放使用 1 GiB 滚动分片预算。拖动会更新请求优先级，缺失的数据须重新取回并校验。释放存储槽时同步撤销可读状态，独立听译不能把已淘汰的分片重新加入下载。
 - **核验预算。** `btOpen` 带 `probe: true` 时，单个版本一次核验的全部节点共用 **64 MiB 接收总预算**。按实际读入的节点字节累计，包含握手、协议控制、节点提供的清单、重试、被拒绝的数据及正片载荷。内部重建不重置预算。上传单独计数，DHT、Tracker、代理建连和网络开销不计入。限额触发时 `probeLimit` 为 `true`，`failureCode` 为 `bt-probe-limit`，停止会话。正常点播不使用该预算。
 - **成功条件。** 核验要求片头已确认、未到限额、回环会话与本次打开结果一致，还要通过静音解码、画质及片长检查。站点标称画质不能替代实测。成功时可用 `btKeep` 短暂保留匹配的清单与候选节点，结束仍需 `btClose`。
 - **独立听译读取。** [听译通道](core/src/cached_speech.rs)只读已验证的 BT 缓存，不发起新分片请求，不改变播放器位置。播放器只有在用户明确同意本次听译后才向识别服务发送短音频，见[数据范围](../使用说明.md#文字预译与语音听译)。
 
 `btStats` 与 `btProgress` 保持既有字段语义：`peers` 为当前活动连接数，`handshakes` 为累计有效 BT 握手事件（不去重），`observedTcp` 与 `observedHandshake` 保持“曾观察到”的布尔语义。Rust 正片阶段（`video` / `decode`）另提供以下可选诊断项：
 
-- 非负整数累计计数：`tcpConnections`、`handshakeEof`（未收到首个字节即断开）、`handshakePartial`（不足一帧即 EOF）、`handshakeTimeout`、`handshakeRejected`（协议或身份校验拒绝）、`negotiationAttempts`、`negotiatedHandshakes`（经协议协商且身份校验通过），以及可选的 `handshakeNoData`（完成有效握手后未收到正片数据即断开）。
+- 非负整数累计计数：`tcpConnections`、`utpConnections`、`handshakeEof`（未收到首个字节即断开）、`handshakePartial`（不足一帧即 EOF）、`handshakeTimeout`、`handshakeRejected`（协议或身份校验拒绝）、`negotiationAttempts`、`negotiatedHandshakes`（经协议协商且身份校验通过），以及可选的 `handshakeNoData`（完成有效握手后未收到正片数据即断开）。
+- `payload` 与 `rate` 只计算节点载荷。`webSeedCount` 是候选源数，`webSeedBytes` 和 `webSeedRate` 统计 HTTP 完整交付的待校验字节和近 3 秒速率。`webSeedAttempts` 计入重试及跨文件请求，`webSeedLastError` 仅保留最近一次失败类别。`webSeedRoute` 记录上次成功响应的路径类型（`direct`、`systemProxy` 或 `tunnel`）。`webSeedVerifiedBytes` 只统计由镜像实际交付并通过校验后发布的分片，整片可能含相邻文件和填充。节点先完成或校验失败时不计入。`videoServedBytes` 统计交给播放器回环响应的已验证数据，包含重复读，排除听译通道。
 - `headerReady`：仅在实际读到视频文件开头且容器封装校验匹配后才为 `true`，用来区分“已校验其他分片但仍缺片头”和“真实片头已就绪”。
 - 阶段与缺省约束：清单阶段（`metadata`）单独计数，不计入正片握手成功；启动期内部重建保留当次会话已累计的正片计数，失败路径在返回前做最后一次状态刷新。不同协议或阶段可能缺少部分诊断字段，调用方不得把缺省当成 `0` 或 `false`。日志与错误文本不得包含节点地址、握手原文或访问参数。
 
