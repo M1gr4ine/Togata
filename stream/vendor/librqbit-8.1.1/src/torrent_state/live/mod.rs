@@ -1101,6 +1101,16 @@ impl PeerConnectionHandler for &PeerHandler {
         handshake: &mut ExtendedHandshake<ByteBuf>,
     ) -> anyhow::Result<()> {
         let info_bytes = &self.state.metadata.info_bytes;
+        // BEP 10 'p' is the actual TCP listener, never the uTP socket.
+        if !self.state.metadata.info.private && self.state.shared.connector.quota.is_none() {
+            handshake.p = self.state.shared.session.upgrade()
+                .and_then(|session| session.tcp_listen_port())
+                .map(u32::from);
+        }
+        if self.punch_allowed(self.addr) {
+            use crate::peer_connection::holepunch::{LOCAL_ID, NAME};
+            handshake.m.insert(ByteBuf(NAME), LOCAL_ID);
+        }
         if !info_bytes.is_empty() {
             if let Ok(len) = info_bytes.len().try_into() {
                 handshake.metadata_size = Some(len);

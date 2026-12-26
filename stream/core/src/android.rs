@@ -167,6 +167,20 @@ fn system_proxy(origin: &str) -> Option<String> {
     }).ok()
 }
 
+pub(crate) fn default_gateway() -> Option<std::net::Ipv4Addr> {
+    let (vm, dns) = NETWORK.get()?;
+    let address = vm.attach_current_thread(|env| -> Result<String> {
+        let result = env.call_method(
+            dns,
+            jni_str!("defaultGateway"),
+            jni_sig!(() -> JString),
+            &[],
+        )?.l()?;
+        env.cast_local::<JString>(result)?.try_to_string(env)
+    }).ok()?;
+    address.parse().ok()
+}
+
 fn vpn_routes(address: IpAddr) -> bool {
     let (vm, dns) = NETWORK.get().unwrap();
     let result = vm.attach_current_thread(|env| -> Result<bool> {

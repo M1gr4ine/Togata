@@ -41,7 +41,7 @@ use dht::{Dht, DhtBuilder, DhtConfig, Id20, PersistentDht, PersistentDhtConfig};
 use futures::{
     future::BoxFuture,
     stream::{BoxStream, FuturesUnordered},
-    FutureExt, Stream, StreamExt, TryFutureExt,
+    FutureExt, Stream, StreamExt,
 };
 use itertools::Itertools;
 use librqbit_core::{
@@ -56,13 +56,19 @@ use librqbit_core::{
 use parking_lot::RwLock;
 use peer_binary_protocol::Handshake;
 use serde::{Deserialize, Serialize};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::Notify,
-};
+use tokio::{net::TcpStream, sync::Notify};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, error, error_span, info, trace, warn, Instrument, Span};
 use tracker_comms::{TrackerComms, UdpTrackerClient};
+
+#[path = "inbound.rs"]
+mod inbound;
+
+#[cfg(test)]
+#[path = "inbound_session_tests.rs"]
+mod inbound_session_tests;
+
+type PeerSource = Arc<dyn Fn(Id20) -> BoxStream<'static, SocketAddr> + Send + Sync>;
 
 pub const SUPPORTED_SCHEMES: [&str; 3] = ["http:", "https:", "magnet:"];
 
@@ -103,11 +109,12 @@ pub struct Session {
 
     // Network
     peer_id: Id20,
-    tcp_listen_port: Option<u16>,
+    inbound: inbound::Inbound,
     dht: Option<Dht>,
+    extra_peers: Option<PeerSource>,
     pub(crate) connector: Arc<StreamConnector>,
     reqwest_client: reqwest::Client,
-    udp_tracker_client: UdpTrackerClient,
+    udp_tracker_client: Option<UdpTrackerClient>,
 
     // Lifecycle management
     cancellation_token: CancellationToken,
@@ -402,10 +409,17 @@ pub struct SessionOptions {
     /// Configure default peer connection options. Can be overriden per torrent.
     pub peer_opts: Option<PeerConnectionOptions>,
 
+    /// Explicit TCP opt-in. 0..1 requests a system-assigned port.
     pub listen_port_range: Option<std::ops::Range<u16>>,
-    /// Restrict an explicitly enabled listener to loopback for offline tests.
+    /// Offline fixtures only. Restrict listening to loopback and skip
+    /// tracker/DHT discovery (including their wildcard UDP sockets).
     pub listen_loopback_only: bool,
+    /// Opt in separately to a short-lived TCP mapping on the default gateway.
     pub enable_upnp_port_forwarding: bool,
+    /// Platform default gateway lookup (Android ConnectivityManager).
+    pub default_gateway: Option<fn() -> Option<std::net::Ipv4Addr>>,
+    pub enable_holepunch: bool,
+    pub peer_allowed: Option<fn(std::net::IpAddr) -> bool>,
 
     // If you set this to something, all writes to disk will happen in background and be
     // buffered in memory up to approximately the given number of megabytes.
@@ -433,25 +447,6 @@ pub struct SessionOptions {
 
     #[cfg(feature = "disable-upload")]
     pub disable_upload: bool,
-}
-
-async fn create_tcp_listener(
-    port_range: std::ops::Range<u16>,
-    loopback_only: bool,
-) -> anyhow::Result<(TcpListener, u16)> {
-    let ip = if loopback_only { "127.0.0.1" } else { "0.0.0.0" };
-    for port in port_range.clone() {
-        match TcpListener::bind((ip, port)).await {
-            Ok(l) => {
-                let bound = l.local_addr()?.port();
-                return Ok((l, bound));
-            }
-            Err(e) => {
-                debug!("error listening on port {port}: {e:#}")
-            }
-        }
-    }
-    bail!("no free TCP ports in range {port_range:?}");
 }
 
 fn torrent_file_from_info_bytes(info_bytes: &[u8], trackers: &[url::Url]) -> anyhow::Result<Bytes> {
@@ -490,7 +485,7 @@ struct InternalAddResult {
 impl Session {
     /// Create a new session with default options.
     /// The passed in folder will be used as a default unless overriden per torrent.
-    /// It will run a DHT server/client, a TCP listener and .
+    /// Starts DHT by default. Inbound TCP and port mapping require explicit options.
     #[inline(never)]
     pub fn new(default_output_folder: PathBuf) -> BoxFuture<'static, anyhow::Result<Arc<Self>>> {
         Self::new_with_opts(default_output_folder, SessionOptions::default())
@@ -649,10 +644,24 @@ impl Session {
                 blocklist::Blocklist::empty()
             };
 
-            let udp_tracker_client = UdpTrackerClient::new(token.clone())
-                .await
-                .context("error creating UDP tracker client")?;
+            let udp_tracker_client = if opts.listen_loopback_only {
+                None
+            } else {
+                Some(
+                    UdpTrackerClient::new(token.clone())
+                        .await
+                        .context("error creating UDP tracker client")?,
+                )
+            };
 
+            // Retain the existing loopback-only quota test fixture. A quota or
+            // SOCKS session must never expose a peer listener on the network.
+            let (inbound, listeners) = inbound::Inbound::bind(
+                opts.listen_port_range
+                    .filter(|_| !token.is_cancelled() && (direct || opts.listen_loopback_only)),
+                opts.listen_loopback_only,
+                opts.enable_upnp_port_forwarding,
+            );
             let session = Arc::new(Self {
                 persistence,
                 bitv_factory,
@@ -665,7 +674,8 @@ impl Session {
                 db: RwLock::new(Default::default()),
                 _cancellation_token_drop_guard: token.clone().drop_guard(),
                 cancellation_token: token,
-                tcp_listen_port,
+                inbound,
+                extra_peers: opts.extra_peers,
                 disk_write_tx,
                 default_storage_factory: opts.default_storage_factory,
                 reqwest_client,
@@ -705,20 +715,14 @@ impl Session {
                 );
             }
 
-            if let Some(tcp_listener) = tcp_listener {
+            if let Some(listeners) = listeners {
                 session.spawn(
-                    error_span!(parent: session.rs(), "tcp_listen", port = tcp_listen_port),
-                    session.clone().task_tcp_listener(tcp_listener),
+                    error_span!(parent: session.rs(), "tcp_listen"),
+                    session.clone().task_tcp_listener(listeners),
                 );
-            }
-
-            if let Some(listen_port) = tcp_listen_port {
-                if opts.enable_upnp_port_forwarding {
-                    session.spawn(
-                        error_span!(parent: session.rs(), "upnp_forward", port = listen_port),
-                        Self::task_upnp_port_forwarder(listen_port),
-                    );
-                }
+                session
+                    .inbound
+                    .start_mapping(session.cancellation_token.clone(), opts.default_gateway);
             }
 
             if let Some(persistence) = session.persistence.as_ref() {
@@ -775,13 +779,23 @@ impl Session {
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let incoming_ip = addr.ip();
-        if self.blocklist.is_blocked(incoming_ip) {
+        if self
+            .connector
+            .peer_allowed
+            .is_some_and(|allow| !allow(incoming_ip))
+            || self.blocklist.is_blocked(incoming_ip)
+        {
             bail!("incoming peer is in blocklist");
         }
 
         let mut stream = crate::PeerIo::new(stream, self.connector.quota.clone());
         let mut read_buf = ReadBuf::new();
-        let counts = &self.connector.stats.video;
+        // Pending handshakes must not keep a dropped session (or its lease)
+        // alive, even under a continuous stream of connections.
+        let stats = self.connector.stats.clone();
+        let weak = Arc::downgrade(&self);
+        drop(self);
+        let counts = &stats.video;
         counts.lock().tcp_connections += 1;
         let h = tokio::time::timeout(rwtimeout, read_buf.read_handshake(&mut stream))
             .await
@@ -795,12 +809,13 @@ impl Session {
                 }
             })?;
 
-        if h.peer_id == self.peer_id.0 {
+        let session = weak.upgrade().context("session ended")?;
+        if h.peer_id == session.peer_id.0 {
             counts.lock().handshake_rejected += 1;
             bail!("seems like we are connecting to ourselves, ignoring");
         }
 
-        for (id, torrent) in self.db.read().torrents.iter() {
+        for (id, torrent) in session.db.read().torrents.iter() {
             if torrent.info_hash().0 != h.info_hash {
                 continue;
             }
@@ -830,45 +845,29 @@ impl Session {
         bail!("didn't find a matching torrent")
     }
 
-    async fn task_tcp_listener(self: Arc<Self>, l: TcpListener) -> anyhow::Result<()> {
-        let mut futs = FuturesUnordered::new();
-        let session = Arc::downgrade(&self);
+    async fn task_tcp_listener(
+        self: Arc<Self>,
+        listeners: inbound::Listeners,
+    ) -> anyhow::Result<()> {
+        let weak = Arc::downgrade(&self);
         drop(self);
-
-        loop {
-            tokio::select! {
-                r = l.accept() => {
-                    match r {
-                        Ok((stream, addr)) => {
-                            let session = session.upgrade().context("session is dead")?;
-                            let span = error_span!(parent: session.rs(), "incoming");
-                            futs.push(
-                                session.check_incoming_connection(addr, stream)
-                                    .map_err(|e| {
-                                        debug!("error checking incoming connection");
-                                        e
-                                    })
-                                    .instrument(span)
-                            );
-                        }
-                        Err(e) => {
-                            error!("error accepting: {e:#}");
-                            continue;
+        let session = &weak;
+        listeners
+            .serve(|stream, addr| async move {
+                let Some(session) = session.upgrade() else {
+                    return;
+                };
+                match session.check_incoming_connection(addr, stream).await {
+                    Ok((live, checked)) => {
+                        if live.add_incoming_peer(checked).is_err() {
+                            debug!("incoming peer rejected");
                         }
                     }
-                },
-                Some(Ok((live, checked))) = futs.next(), if !futs.is_empty() => {
-                    if let Err(e) = live.add_incoming_peer(checked) {
-                        warn!("error handing over incoming connection: {e:#}");
-                    }
-                },
-            }
-        }
-    }
-
-    async fn task_upnp_port_forwarder(port: u16) -> anyhow::Result<()> {
-        let pf = librqbit_upnp::UpnpPortForwarder::new(vec![port], None)?;
-        pf.run_forever().await
+                    Err(_) => debug!("error checking incoming connection"),
+                }
+            })
+            .await;
+        Ok(())
     }
 
     pub fn get_dht(&self) -> Option<&Dht> {
@@ -920,8 +919,11 @@ impl Session {
             }
         }
         self.cancellation_token.cancel();
-        // this sucks, but hopefully will be enough
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // Keep the existing drain interval and allow outstanding lease cleanup.
+        tokio::join!(
+            tokio::time::sleep(Duration::from_secs(1)),
+            self.inbound.wait_for_cleanup(),
+        );
     }
 
     /// Run a callback given the currently managed torrents.
@@ -1387,20 +1389,22 @@ impl Session {
             trackers.extend(self.trackers.iter().cloned());
         }
 
-        let tracker_rx_stats = PeerRxTorrentInfo {
-            info_hash,
-            session: self.clone(),
-        };
-        let tracker_rx = TrackerComms::start(
-            info_hash,
-            self.peer_id,
-            trackers.into_iter().collect(),
-            Box::new(tracker_rx_stats),
-            force_tracker_interval,
-            announce_port,
-            self.reqwest_client.clone(),
-            self.udp_tracker_client.clone(),
-        );
+        let tracker_rx = self.udp_tracker_client.as_ref().and_then(|udp| {
+            let stats = PeerRxTorrentInfo {
+                info_hash,
+                session: self.clone(),
+            };
+            TrackerComms::start(
+                info_hash,
+                self.peer_id,
+                trackers.into_iter().collect(),
+                Box::new(stats),
+                force_tracker_interval,
+                announce_port,
+                self.reqwest_client.clone(),
+                udp.clone(),
+            )
+        });
 
         let initial_peers_rx = if initial_peers.is_empty() {
             None
@@ -1445,7 +1449,23 @@ impl Session {
     }
 
     pub fn tcp_listen_port(&self) -> Option<u16> {
-        self.tcp_listen_port
+        self.inbound
+            .port
+            .filter(|_| !self.cancellation_token.is_cancelled())
+    }
+
+    /// Local socket state only, not a reachability test.
+    pub fn inbound_status(&self) -> &'static str {
+        if self.cancellation_token.is_cancelled() {
+            "off"
+        } else {
+            self.inbound.status
+        }
+    }
+
+    /// Only "mapped" means the gateway confirmed this session's own lease.
+    pub fn port_mapping_status(&self) -> &'static str {
+        self.inbound.mapping_status()
     }
 
     async fn resolve_magnet(
