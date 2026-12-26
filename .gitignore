@@ -1,5 +1,8 @@
 .tools/
 /_work/
+/cache/fastresume/
+/cache/metadata/
+/platform/android/.gradle/
 artifacts/
 outputs/
 **/bin/
