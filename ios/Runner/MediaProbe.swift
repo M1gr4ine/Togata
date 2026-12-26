@@ -116,13 +116,16 @@ final class MediaProbe {
         ended = ended || event.event_id == MPV_EVENT_END_FILE
         if event.event_id == MPV_EVENT_PLAYBACK_RESTART { job.started = core.number("time-pos") ?? 0 }
       }
-      let codec = core.text("video-format") ?? ""
       let position = core.number("time-pos") ?? 0
-      let decoded = job.btStream == nil || (!ended && !codec.isEmpty && position >= 0.35 &&
+      let decoded = job.btStream == nil || (!ended && position >= 0.35 &&
         job.started.map { position - $0 >= 0.25 } == true && (core.number("audio-params/samplerate") ?? 0) > 0)
+      // mpv publishes track and decoder properties independently during startup.
+      // Poll again if dimensions are ready before the selected codec.
       if decoded, let width = core.integer("video-params/w"), width > 0,
          let height = core.integer("video-params/h"), height > 0,
-         let duration = core.number("duration"), duration >= 1, duration < Double(Int32.max) {
+         let duration = core.number("duration"), duration >= 1, duration < Double(Int32.max),
+         let codec = core.text("video-format") ?? core.text("current-tracks/video/codec"),
+         !codec.isEmpty {
         complete(job, with: [
           "width": width, "height": height, "duration": Int64(duration), "codec": codec,
           "decoded": job.btStream != nil,
