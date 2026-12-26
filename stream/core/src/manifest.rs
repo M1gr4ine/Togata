@@ -1,4 +1,4 @@
-use crate::{TRACKERS, safety::MediaSafety};
+use crate::{TRACKERS, safety::MediaSafety, v2};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use librqbit::{
@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
-const MAX_METADATA: usize = 8 << 20;
+pub(crate) const MAX_METADATA: usize = 8 << 20;
 pub const MAX_PREFETCHED_METADATA: usize = 2 << 20;
 const EXTRAS: &[&str] = &[
     "sample",
@@ -46,12 +46,43 @@ static EXCERPT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(^|[. _\-\[(])(sample|trailer|teaser|preview|featurette|样片|樣片|预告|預告|花絮)[\])]?$").unwrap()
 });
 
+// Never use the 20-byte wire prefix as the cache key for a v2 magnet.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Identity {
+    V1(Id20),
+    V2 { hash: v2::Hash, v1: Option<Id20> },
+}
+
+impl Identity {
+    pub fn wire(self) -> Id20 {
+        match self {
+            Self::V1(id) => id,
+            Self::V2 { hash, .. } => Id20::new(hash[..20].try_into().unwrap()),
+        }
+    }
+
+    pub fn matches(self, info: &[u8]) -> bool {
+        match self {
+            Self::V1(id) => v2::sha1(info) == id.0,
+            Self::V2 { hash, v1 } => {
+                v2::sha256(info) == hash && v1.is_none_or(|id| v2::sha1(info) == id.0)
+            }
+        }
+    }
+}
+
 pub struct MagnetInput {
-    pub id: Id20,
+    pub id: Identity,
     pub trackers: Vec<String>,
 }
 
 impl MagnetInput {
+    pub fn address(&self) -> String {
+        // librqbit 8 reads AddTorrentOptions.trackers only for torrent bytes.
+        // A magnet must carry the approved trackers in its own query.
+        Magnet::from_id20(self.id.wire(), self.trackers.clone(), None).to_string()
+    }
+
     pub fn parse(input: &str, directory: bool) -> Result<Option<Self>> {
         if !input
             .get(..7)
@@ -62,6 +93,7 @@ impl MagnetInput {
         ensure!(input.len() <= 8192, "磁力链接太长");
         let url = url::Url::parse(input).context("磁力链接格式不正确")?;
         let mut hash = None;
+        let mut v2 = None;
         let mut trackers = Vec::new();
         for (key, value) in url.query_pairs() {
             if key.eq_ignore_ascii_case("xt")
@@ -73,6 +105,18 @@ impl MagnetInput {
                     "磁力链接包含多个不同的 BT 标识"
                 );
                 hash = Some(parsed);
+            }
+            if key.eq_ignore_ascii_case("xt")
+                && let Some(token) = value.to_ascii_uppercase().strip_prefix("URN:BTMH:")
+            {
+                let encoded = token.strip_prefix("1220").context("不支持的 V2 磁力标识")?;
+                let mut parsed = [0; 32];
+                hex::decode_to_slice(encoded, &mut parsed).context("无效的 V2 磁力标识")?;
+                ensure!(
+                    v2.is_none_or(|old| old == parsed),
+                    "磁力链接包含多个不同的 V2 标识"
+                );
+                v2 = Some(parsed);
             }
             if key.eq_ignore_ascii_case("tr")
                 && !directory
@@ -86,7 +130,13 @@ impl MagnetInput {
             trackers = TRACKERS.into_iter().map(str::to_owned).collect();
         }
         Ok(Some(Self {
-            id: hash.context("共享 BT 内核需要 v1 磁力标识")?,
+            id: match v2 {
+                Some(hash2) => Identity::V2 {
+                    hash: hash2,
+                    v1: hash,
+                },
+                None => Identity::V1(hash.context("缺少有效的 BT 磁力标识")?),
+            },
             trackers,
         }))
     }
@@ -100,6 +150,7 @@ pub struct Video {
     pub piece: u32,
     pub torrent: Vec<u8>,
     pub peers: Vec<SocketAddr>,
+    pub v2: Option<v2::Layout>,
 }
 
 pub async fn fetch(
@@ -107,15 +158,17 @@ pub async fn fetch(
     magnet: &MagnetInput,
     peers: Vec<SocketAddr>,
 ) -> Result<(Vec<u8>, Vec<SocketAddr>)> {
-    let address = Magnet::from_id20(magnet.id, vec![], None).to_string();
+    ensure!(
+        matches!(magnet.id, Identity::V1(_)),
+        "V2 清单必须使用文件树传输"
+    );
     let options = AddTorrentOptions {
         list_only: true,
-        trackers: Some(magnet.trackers.clone()),
         initial_peers: Some(peers),
         ..Default::default()
     };
     let AddTorrentResponse::ListOnly(list) = session
-        .add_torrent(AddTorrent::from_url(address), Some(options))
+        .add_torrent(AddTorrent::from_url(magnet.address()), Some(options))
         .await?
     else {
         anyhow::bail!("未取得种子清单")
@@ -141,6 +194,7 @@ pub async fn read_local(input: &str) -> Result<Vec<u8>> {
     ensure!(
         path.is_absolute()
             && !input.starts_with(r"\\")
+            && !input.starts_with("//")
             && path
                 .extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("torrent")),
@@ -162,9 +216,19 @@ pub async fn read_local(input: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(test)]
 pub fn validate(
     data: &[u8],
     expected: Option<Id20>,
+    peers: Vec<SocketAddr>,
+    safety: &MediaSafety,
+) -> Result<Video> {
+    validate_request(data, expected.map(Identity::V1), peers, safety)
+}
+
+pub fn validate_request(
+    data: &[u8],
+    expected: Option<Identity>,
     peers: Vec<SocketAddr>,
     safety: &MediaSafety,
 ) -> Result<Video> {
@@ -173,13 +237,28 @@ pub fn validate(
         "种子清单大小或编码异常"
     );
     safety.inspect(data, "metadata.torrent")?;
-    validate_encoding(data)?;
-    let parsed = torrent_from_bytes_ext::<ByteBuf>(data)?;
+    let (end, raw) = encoding_prefix(data, false)?;
+    ensure!(end == data.len(), "种子清单末尾有多余内容");
+    let raw = raw.context("种子缺少文件清单")?;
     ensure!(
-        expected.is_none_or(|id| id == parsed.meta.info_hash),
+        expected.is_none_or(|id| id.matches(raw)),
         "BT 清单与磁力链接不一致"
     );
-    validate_other_paths(parsed.info_bytes.0)?;
+    let value = dyn_from_bytes::<ByteBuf>(data).context("种子编码异常")?;
+    let top = dictionary(&value)?;
+    let fields = dictionary(top.get(&ByteBuf(b"info")).context("缺少清单")?)?;
+    if fields.contains_key(&ByteBuf(b"file tree")) || fields.contains_key(&ByteBuf(b"meta version"))
+    {
+        encoding_prefix(raw, true)?;
+        return v2::layout(top, fields, raw, expected, peers);
+    }
+    ensure!(
+        !matches!(expected, Some(Identity::V2 { .. })),
+        "V2 磁力与种子版本不一致"
+    );
+    validate_other_paths(fields)?;
+    let parsed = torrent_from_bytes_ext::<ByteBuf>(data).context("V1 清单字段错误")?;
+    ensure!(parsed.info_bytes.0 == raw, "BT 清单范围异常");
     let info = parsed.meta.info;
     ensure!(
         info.length.is_some() != info.files.is_some()
@@ -212,33 +291,9 @@ pub fn validate(
         if attrs.padding {
             continue;
         }
-        let name = parts[parts.len() - 1];
-        let path = Path::new(name);
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(
-            ext.as_str(),
-            "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "ts" | "m2ts" | "flv"
-        ) || item.len < 12
-        {
+        let Some((name, ext)) = candidate(&parts, item.len)? else {
             continue;
-        }
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .context("影片名无效")?;
-        if BAD_SUFFIX.is_match(stem)
-            || (DOUBLE_SUFFIX.is_match(stem) && !WEB_DOMAIN.is_match(stem))
-            || EXCERPT.is_match(stem)
-            || parts[..parts.len() - 1]
-                .iter()
-                .any(|part| EXTRAS.iter().any(|name| name.eq_ignore_ascii_case(part)))
-        {
-            continue;
-        }
+        };
         if item.len > largest {
             largest = item.len;
             best = Some((index, name.to_owned(), ext));
@@ -262,10 +317,42 @@ pub fn validate(
         piece: info.piece_length,
         torrent,
         peers,
+        v2: None,
     })
 }
 
-fn segment(value: &str) -> Result<()> {
+pub(crate) fn candidate<'a>(parts: &[&'a str], length: u64) -> Result<Option<(&'a str, String)>> {
+    let name = parts[parts.len() - 1];
+    let path = Path::new(name);
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "ts" | "m2ts" | "flv"
+    ) || length < 12
+    {
+        return Ok(None);
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("影片名无效")?;
+    if BAD_SUFFIX.is_match(stem)
+        || (DOUBLE_SUFFIX.is_match(stem) && !WEB_DOMAIN.is_match(stem))
+        || EXCERPT.is_match(stem)
+        || parts[..parts.len() - 1]
+            .iter()
+            .any(|part| EXTRAS.iter().any(|name| name.eq_ignore_ascii_case(part)))
+    {
+        return Ok(None);
+    }
+    Ok(Some((name, ext)))
+}
+
+pub(crate) fn segment(value: &str) -> Result<()> {
     ensure!(
         !value.is_empty()
             && value.encode_utf16().count() <= 240
@@ -279,17 +366,17 @@ fn segment(value: &str) -> Result<()> {
     Ok(())
 }
 
-type Entry<'a> = BencodeValue<ByteBuf<'a>>;
-type Dictionary<'a> = std::collections::HashMap<ByteBuf<'a>, Entry<'a>>;
+pub(crate) type Entry<'a> = BencodeValue<ByteBuf<'a>>;
+pub(crate) type Dictionary<'a> = std::collections::HashMap<ByteBuf<'a>, Entry<'a>>;
 
-fn dictionary<'a, 'b>(entry: &'b Entry<'a>) -> Result<&'b Dictionary<'a>> {
+pub(crate) fn dictionary<'a, 'b>(entry: &'b Entry<'a>) -> Result<&'b Dictionary<'a>> {
     match entry {
         Entry::Dict(value) => Ok(value),
         _ => anyhow::bail!("种子文件条目异常"),
     }
 }
 
-fn text<'a>(entry: &Entry<'a>) -> Result<&'a str> {
+pub(crate) fn text<'a>(entry: &Entry<'a>) -> Result<&'a str> {
     match entry {
         Entry::Bytes(bytes) => Ok(std::str::from_utf8(bytes.0)?),
         _ => anyhow::bail!("种子文件名不是有效字符串"),
@@ -297,13 +384,13 @@ fn text<'a>(entry: &Entry<'a>) -> Result<&'a str> {
 }
 
 #[derive(Default)]
-struct Paths {
+pub(crate) struct Paths {
     files: HashSet<String>,
     folders: HashSet<String>,
 }
 
 impl Paths {
-    fn insert(&mut self, parts: &[&str]) -> Result<()> {
+    pub(crate) fn insert(&mut self, parts: &[&str]) -> Result<()> {
         ensure!(!parts.is_empty() && parts.len() <= 32, "种子路径布局异常");
         for part in parts {
             segment(part)?;
@@ -322,9 +409,7 @@ impl Paths {
     }
 }
 
-fn validate_other_paths(input: &[u8]) -> Result<()> {
-    let value = dyn_from_bytes::<ByteBuf>(input)?;
-    let info = dictionary(&value)?;
+fn validate_other_paths(info: &Dictionary<'_>) -> Result<()> {
     if let Some(name) = info.get(&ByteBuf(b"name.utf-8")) {
         segment(text(name)?)?;
     }
@@ -342,71 +427,21 @@ fn validate_other_paths(input: &[u8]) -> Result<()> {
             paths.insert(&path.iter().map(text).collect::<Result<Vec<_>>>()?)?;
         }
     }
-    // A v1 magnet can describe a hybrid torrent even when its URL omits
-    // btmh. We only stream the v1 projection, but still validate the other tree.
-    if let Some(tree) = info.get(&ByteBuf(b"file tree")) {
-        ensure!(
-            matches!(info.get(&ByteBuf(b"meta version")), Some(Entry::Integer(2))),
-            "BT 文件树版本异常"
-        );
-        let Some(Entry::Integer(piece)) = info.get(&ByteBuf(b"piece length")) else {
-            anyhow::bail!("BT 文件树缺少分片大小");
-        };
-        ensure!(
-            (16384..=64 << 20).contains(piece) && (*piece as u64).is_power_of_two(),
-            "BT 文件树分片大小异常"
-        );
-        let mut paths = Paths::default();
-        let bytes = walk_tree(dictionary(tree)?, &mut Vec::new(), &mut paths)?;
-        ensure!(bytes != 0, "BT 文件树为空");
-    }
     Ok(())
 }
 
-fn walk_tree<'a>(
-    tree: &Dictionary<'a>,
-    parts: &mut Vec<&'a str>,
-    paths: &mut Paths,
-) -> Result<u64> {
-    ensure!(parts.len() <= 32 && !tree.is_empty(), "BT 文件树布局异常");
-    let mut total = 0u64;
-    for (name, value) in tree {
-        let name = std::str::from_utf8(name.0)?;
-        let child = dictionary(value)?;
-        if name.is_empty() {
-            ensure!(
-                tree.len() == 1 && paths.files.len() < 2048,
-                "BT 文件树布局异常"
-            );
-            paths.insert(parts)?;
-            let Some(Entry::Integer(length)) = child.get(&ByteBuf(b"length")) else {
-                anyhow::bail!("种子缺少有效的大小字段");
-            };
-            let flags = child
-                .get(&ByteBuf(b"attr"))
-                .map(text)
-                .transpose()?
-                .unwrap_or("");
-            ensure!(
-                (0..=4 << 40).contains(length)
-                    && !flags.contains('l')
-                    && !child.contains_key(&ByteBuf(b"symlink path")),
-                "种子含非法大小或链接文件"
-            );
-            total += *length as u64;
-        } else {
-            segment(name)?;
-            parts.push(name);
-            total += walk_tree(child, parts, paths)?;
-            parts.pop();
-        }
-        ensure!(total <= 16 << 40, "种子总容量超限");
-    }
-    Ok(total)
+pub fn validate_encoding(data: &[u8]) -> Result<()> {
+    ensure!(
+        encoding_prefix(data, false)?.0 == data.len(),
+        "种子清单末尾有多余内容"
+    );
+    Ok(())
 }
 
-pub fn validate_encoding(data: &[u8]) -> Result<()> {
-    fn string<'a>(data: &mut &'a [u8]) -> Result<&'a [u8]> {
+// Return exact slices of the original bencoding. BEP 9 data messages have a
+// binary suffix, and re-encoding an info dictionary could change its identity.
+pub(crate) fn encoding_prefix(data: &[u8], canonical: bool) -> Result<(usize, Option<&[u8]>)> {
+    fn string<'a>(data: &mut &'a [u8], canonical: bool) -> Result<&'a [u8]> {
         let end = data
             .iter()
             .take(9)
@@ -416,28 +451,49 @@ pub fn validate_encoding(data: &[u8]) -> Result<()> {
             end > 0 && data[..end].iter().all(u8::is_ascii_digit),
             "种子的字符串编码异常"
         );
+        ensure!(
+            !canonical || end == 1 || data[0] != b'0',
+            "V2 字符串长度编码异常"
+        );
         let size = std::str::from_utf8(&data[..end])?.parse::<usize>()?;
         ensure!(size <= data.len() - end - 1, "种子的字符串不完整");
         let (value, rest) = data[end + 1..].split_at(size);
         *data = rest;
         Ok(value)
     }
-    fn value(data: &mut &[u8], depth: usize, tokens: &mut usize) -> Result<()> {
+    fn value<'a>(
+        data: &mut &'a [u8],
+        depth: usize,
+        tokens: &mut usize,
+        canonical: bool,
+        info: &mut Option<&'a [u8]>,
+    ) -> Result<()> {
         *tokens += 1;
         ensure!(depth <= 38 && *tokens <= 200_000, "种子编码超出限制");
         match data.first().copied().context("种子编码提前结束")? {
             marker @ (b'd' | b'l') => {
                 *data = &data[1..];
                 let mut keys = HashSet::new();
+                let mut previous = None;
                 while data.first() != Some(&b'e') {
+                    let mut capture = false;
                     if marker == b'd' {
-                        let key = string(data)?;
+                        let key = string(data, canonical)?;
+                        if canonical {
+                            ensure!(previous.is_none_or(|last| last < key), "V2 清单键顺序异常");
+                            previous = Some(key);
+                        }
+                        capture = depth == 0 && key == b"info";
                         ensure!(
                             key.len() <= 1024 && keys.insert(key),
                             "种子字典键异常或重复"
                         );
                     }
-                    value(data, depth + 1, tokens)?;
+                    let before = *data;
+                    value(data, depth + 1, tokens, canonical, info)?;
+                    if capture {
+                        *info = Some(&before[..before.len() - data.len()]);
+                    }
                 }
                 *data = &data[1..];
             }
@@ -447,20 +503,22 @@ pub fn validate_encoding(data: &[u8]) -> Result<()> {
                     .take(22)
                     .position(|&byte| byte == b'e')
                     .context("种子的整数编码异常")?;
-                std::str::from_utf8(&data[1..end])?.parse::<i64>()?;
+                let repr = std::str::from_utf8(&data[1..end])?;
+                let n = repr.parse::<i64>()?;
+                ensure!(!canonical || n.to_string() == repr, "V2 整数编码异常");
                 *data = &data[end + 1..];
             }
             b'0'..=b'9' => {
-                string(data)?;
+                string(data, canonical)?;
             }
             _ => anyhow::bail!("种子编码异常"),
         }
         Ok(())
     }
     let mut remaining = data;
-    value(&mut remaining, 0, &mut 0)?;
-    ensure!(remaining.is_empty(), "种子清单末尾有多余内容");
-    Ok(())
+    let mut info = None;
+    value(&mut remaining, 0, &mut 0, canonical, &mut info)?;
+    Ok((data.len() - remaining.len(), info))
 }
 
 pub fn matches_container(ext: &str, bytes: &[u8]) -> bool {
