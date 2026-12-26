@@ -58,7 +58,8 @@ try {
         Remove-Item -LiteralPath $existing.FullName -Force -Recurse
     }
     New-Item -ItemType Directory -Force -Path "$stage/assets","$stage/res/drawable-nodpi" | Out-Null
-    Copy-Item -LiteralPath 'build/android-aot/flutter_assets',"$root/content" -Destination "$stage/assets" -Recurse
+    Copy-Item -LiteralPath 'build/android-aot/flutter_assets' -Destination "$stage/assets" -Recurse
+    & "$root/tool/stage-content.ps1" -Destination "$stage/assets/content"
     Copy-Item -LiteralPath 'resources/Eri.png' -Destination "$stage/res/drawable-nodpi/eri.png"
     Copy-Item -LiteralPath "$root/LICENSE" -Destination "$stage/assets/Togata-GPL-3.0.txt"
     Copy-Item -LiteralPath "$env:FLUTTER_ROOT/LICENSE" -Destination "$stage/assets/Flutter.txt"
@@ -87,7 +88,8 @@ try {
     $objcopy = "$ndk/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-objcopy.exe"
     $engines = @{'arm64-v8a'='android-arm64-release'; 'x86_64'='android-x64-release'}
     foreach ($abi in $engines.Keys) {
-        Copy-Item -LiteralPath "build/android-aot/$abi/app.so" -Destination "$stage/jni/$abi/libapp.so"
+        # Keep Flutter's unstripped AOT output locally for debugging.
+        Invoke-BuildTool $objcopy @('--strip-unneeded', "build/android-aot/$abi/app.so", "$stage/jni/$abi/libapp.so")
         $jar = "$env:FLUTTER_ROOT/bin/cache/artifacts/engine/$($engines[$abi])/flutter.jar"
         if (!(Test-Path -LiteralPath $jar)) { throw 'Run flutter precache --android before building.' }
         $archive = [IO.Compression.ZipFile]::OpenRead($jar)
@@ -101,38 +103,50 @@ try {
     $options = @('-p','android','--console','plain','--no-daemon','-Djava.net.useSystemProxies=true')
     if ($Offline) { $options += '--offline' }
     Invoke-BuildTool $gradle ($options + 'assembleRelease')
-    $unsigned = Get-ChildItem 'build/android-host/outputs/apk/release' -Filter '*-unsigned.apk' -File
-    if (@($unsigned).Count -ne 1) { throw 'Expected a single universal APK.' }
     $android = "$env:ANDROID_HOME/build-tools/35.0.0"
-    $signed = "$stage/Togata-Android.apk"
-    Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'sign','--ks',$keyStore,
-        '--ks-pass',"file:$secret",'--v4-signing-enabled','false','--out',$signed,$unsigned.FullName)
-    $apk = Get-Item -LiteralPath $signed
-    Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'verify',$apk.FullName)
-    $manifest = & "$android/aapt2.exe" dump badging $apk.FullName
-    if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='26' versionName='3\.1\.0' ") -or
-        !($manifest -match "^launchable-activity: name='app.togata.next.MainActivity'")) {
-        throw 'Unexpected Android package or launcher.'
-    }
-    $zip = [IO.Compression.ZipFile]::OpenRead($apk.FullName)
-    try {
-        foreach ($abi in $engines.Keys) {
-            foreach ($name in $mpvLock.abis[$abi].libraries.Keys) {
-                if (!$zip.GetEntry("lib/$abi/$name")) { throw "Missing $name ($abi) in APK." }
+    $packages = @(
+        @{ Filter = '*-universal-release-unsigned.apk'; Name = 'Togata-Android.apk'; Abis = @('arm64-v8a','x86_64') }
+        @{ Filter = '*-arm64-v8a-release-unsigned.apk'; Name = 'Togata-Android-arm64-v8a.apk'; Abis = @('arm64-v8a') }
+    )
+    foreach ($package in $packages) {
+        $unsigned = @(Get-ChildItem 'build/android-host/outputs/apk/release' -Filter $package.Filter -File)
+        if ($unsigned.Count -ne 1) { throw "Expected one unsigned APK matching $($package.Filter)." }
+        $signed = Join-Path $stage $package.Name
+        Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'sign','--ks',$keyStore,
+            '--ks-pass',"file:$secret",'--v4-signing-enabled','false','--out',$signed,$unsigned[0].FullName)
+        Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'verify',$signed)
+        $manifest = & "$android/aapt2.exe" dump badging $signed
+        if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='26' versionName='3\.1\.0' ") -or
+            !($manifest -match "^launchable-activity: name='app\.togata\.next\.MainActivity'")) {
+            throw "Unexpected Android package or launcher in $($package.Name)."
+        }
+        $zip = [IO.Compression.ZipFile]::OpenRead($signed)
+        try {
+            $actualAbis = @($zip.Entries | Where-Object { $_.FullName -match '^lib/([^/]+)/[^/]+\.so$' } |
+                ForEach-Object { $_.FullName.Split('/')[1] } | Sort-Object -Unique)
+            if (Compare-Object $package.Abis $actualAbis) { throw "Unexpected native ABIs in $($package.Name)." }
+            foreach ($abi in $package.Abis) {
+                $libraries = @('libtogata_core.so','libapp.so','libflutter.so') + @($mpvLock.abis[$abi].libraries.Keys)
+                foreach ($name in $libraries) {
+                    if (!$zip.GetEntry("lib/$abi/$name")) { throw "Missing $name ($abi) in $($package.Name)." }
+                }
             }
-        }
-        foreach ($path in @('assets/MPV-LICENSES.txt','assets/MPV-SOURCES.txt','assets/mpv.lock.json',
-            'assets/content/films.json','assets/content/stations/bt-features.json',
-            'assets/content/videos/dailydweebs.mp4','assets/flutter_assets/AssetManifest.bin',
-            'assets/Togata-GPL-3.0.txt','assets/Rust-THIRD-PARTY-NOTICES.txt','assets/NOTICES.txt',
-            'lib/arm64-v8a/libtogata_core.so','lib/x86_64/libtogata_core.so',
-            'lib/arm64-v8a/libapp.so','lib/arm64-v8a/libflutter.so',
-            'lib/x86_64/libapp.so','lib/x86_64/libflutter.so')) {
-            if (!$zip.GetEntry($path)) { throw "Missing $path in APK." }
-        }
-    } finally { $zip.Dispose() }
+            foreach ($path in @('assets/MPV-LICENSES.txt','assets/MPV-SOURCES.txt','assets/mpv.lock.json',
+                'assets/content/films.json','assets/content/stations/bt-features.json',
+                'assets/content/fonts/OFL.txt','assets/flutter_assets/AssetManifest.bin',
+                'assets/flutter_assets/assets/SmileySans-Oblique.ttf',
+                'assets/Togata-GPL-3.0.txt','assets/Rust-THIRD-PARTY-NOTICES.txt','assets/NOTICES.txt')) {
+                if (!$zip.GetEntry($path)) { throw "Missing $path in $($package.Name)." }
+            }
+            foreach ($path in @('assets/content/fonts/SmileySans-Oblique.ttf','assets/content/videos/dailydweebs.mp4')) {
+                if ($zip.GetEntry($path)) { throw "Unexpected $path in $($package.Name)." }
+            }
+        } finally { $zip.Dispose() }
+    }
     New-Item -Type Directory -Force -Path "$root/outputs" | Out-Null
-    $result = "$root/outputs/Togata-Android.apk"
-    Copy-Item -LiteralPath $apk.FullName -Destination $result -Force
-    Get-FileHash -LiteralPath $result | Format-List
+    foreach ($package in $packages) {
+        $result = Join-Path "$root/outputs" $package.Name
+        Copy-Item -LiteralPath (Join-Path $stage $package.Name) -Destination $result -Force
+        Get-FileHash -LiteralPath $result | Format-List
+    }
 } finally { Pop-Location }
