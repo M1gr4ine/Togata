@@ -16,6 +16,7 @@ import '../profile.dart';
 import '../sync/settings.dart' show showSyncSettings;
 import '../update.dart';
 import 'api.dart';
+import 'bt_network.dart';
 import 'theme.dart';
 
 Future<bool?> showSites(BuildContext context, FilmDesk desk, {List<SourceRule> additions = const []}) =>
@@ -602,6 +603,7 @@ class _NetworkPanel extends StatefulWidget {
 
 class _NetworkPanelState extends State<_NetworkPanel> {
   late final rules = {...widget.desk.profile.networkRules};
+  late BtNetwork bt = widget.desk.profile.btNetwork;
   final expanded = <String>{};
   static const names = ['跟随系统', '自动择优', '直连'];
   final failures = <String, String>{};
@@ -628,7 +630,7 @@ class _NetworkPanelState extends State<_NetworkPanel> {
   Future<void> _save() async {
     setState(() => saving = true);
     try {
-      await widget.desk.saveNetworkRules({...rules});
+      await widget.desk.saveNetworkRules({...rules}, bt: bt);
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted)
@@ -729,6 +731,7 @@ class _NetworkPanelState extends State<_NetworkPanel> {
       ],
       _row(CatalogWeb.hlsRule, '其他 HLS'),
       const Hint('适用于未列出域名的播放清单，包括自定义来源。后续分片和字幕沿用清单线路。'),
+      BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
     ],
     footer: Column(
       mainAxisSize: MainAxisSize.min,

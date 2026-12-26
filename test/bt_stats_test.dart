@@ -200,6 +200,64 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('共享 BT 统计契约与状态诊断', () {
+    test('已开播后节点断开时显示恢复阶段，只接受已知状态和路由', () {
+      final state = <String, dynamic>{
+        'peers': 0,
+        'discovered': 588,
+        'verifiedPieces': 46,
+        'headerReady': true,
+        'recovery': 'searching',
+        'webSeedCount': 1,
+        'webSeedBytes': 100,
+        'webSeedVerifiedBytes': 64,
+        'webSeedRoute': 'tunnel',
+      };
+      final text = BtStats.desktopSummary(state, (n) => '${n}B');
+      expect(text, contains('正在重新查找节点'));
+      expect(text, contains('镜像已校验 64B'));
+      expect(text, contains('VPN 隧道'));
+      expect(BtStats.parse(state).incomingBytes, 100);
+      state['webSeedRoute'] = state['recovery'] = 'private-url';
+      expect(BtStats.desktopSummary(state, readableBytes), isNot(contains('private-url')));
+    });
+
+    test('uTP 握手与镜像流量独立显示，不推断 TCP 连接或已验片头', () {
+      final state = <String, dynamic>{
+        'stage': 'video',
+        'tcpConnections': 0,
+        'utpConnections': 2,
+        'handshakeTimeout': 1,
+        'headerReady': false,
+      };
+      expect(BtStats.parse(state).hasTcpConnection, isFalse);
+      expect(BtStats.headerTimeout(state), contains('uTP'));
+      expect(BtStats.headerTimeout(state), isNot(contains('TCP')));
+      state.addAll({
+        'payload': 4,
+        'webSeedCount': 2,
+        'webSeedBytes': 20,
+        'webSeedRate': 5,
+        'inbound': 'dual',
+        'portMapping': 'mapped',
+        'peers': 0,
+      });
+      final snapshot = BtStats.parse(state);
+      expect(snapshot.incomingBytes, 24);
+      expect(snapshot.isHeaderReady, isFalse);
+      expect(snapshot.verifiedPieces, 0);
+      final text = BtStats.desktopSummary(state, (bytes) => '${bytes}B');
+      for (final part in ['uTP 2', '镜像 2 个', '镜像接收 20B', '5B/s', '入站 IPv4 和 IPv6', '端口映射 已映射']) {
+        expect(text, contains(part));
+      }
+      expect(BtStats.startup(state), contains('镜像'));
+      expect(BtStats.mobileStartup(state), contains('镜像'));
+      expect(BtStats.headerTimeout(state), contains('镜像'));
+      state['webSeedLastError'] = 'dnsBlocked';
+      expect(BtStats.desktopSummary(state, readableBytes), contains('非公网地址'));
+      state['webSeedLastError'] = 'private-url';
+      expect(BtStats.desktopSummary(state, readableBytes), isNot(contains('private-url')));
+    });
+
     test('清单阶段单独计数，不把仅清单握手或连接计作正片成功', () {
       final metadataOnly = <String, dynamic>{
         'stage': 'metadata',
@@ -283,7 +341,13 @@ void main() {
       expect(rejectedMsg, isNot(contains('检查 VPN')));
 
       // 混合握手失败同时保留各阶段计数
-      final mixed = {...base, 'tcpConnections': 4, 'handshakeEof': 2, 'handshakePartial': 1, 'handshakeTimeout': 1};
+      final mixed = {
+        ...base,
+        'tcpConnections': 4,
+        'handshakeEof': 2,
+        'handshakePartial': 1,
+        'handshakeTimeout': 1,
+      };
       final mixedMsg = BtStats.headerTimeout(mixed);
       expect(mixedMsg, contains('零回包 2 次'));
       expect(mixedMsg, contains('部分握手 1 次'));

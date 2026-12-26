@@ -351,7 +351,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           setState(() => stats = BtStats.mobileStartup(event));
         });
         final opened = await bt.call('btOpen', {
-          'input': url,
+          ...widget.library.profile.btNetwork.playback(url, version),
           'folder': widget.library.btCache,
           'directory': version?.fromDirectory ?? false,
           if (metadata != null) 'metadata': base64Encode(metadata),

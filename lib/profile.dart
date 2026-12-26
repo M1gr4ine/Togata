@@ -154,10 +154,54 @@ Future<void> atomicWrite(String path, List<int> contents) async {
   await pending.rename(path);
 }
 
+/// Local, opt-in capabilities. Never include a mirror address in a profile.
+final class BtNetwork {
+  const BtNetwork({this.listen = false, bool upnp = false, this.holepunch = false, this.webSeed = false})
+    : upnp = listen && upnp;
+
+  final bool listen, upnp, holepunch, webSeed;
+
+  factory BtNetwork.fromJson(Object? value) {
+    if (value is! JsonMap) return const BtNetwork();
+    return BtNetwork(
+      listen: value['listen'] == true,
+      upnp: value['upnp'] == true,
+      holepunch: value['holepunch'] == true,
+      webSeed: value['webSeed'] == true,
+    );
+  }
+
+  BtNetwork copyWith({bool? listen, bool? upnp, bool? holepunch, bool? webSeed}) => BtNetwork(
+    listen: listen ?? this.listen,
+    upnp: upnp ?? this.upnp,
+    holepunch: holepunch ?? this.holepunch,
+    webSeed: webSeed ?? this.webSeed,
+  );
+
+  JsonMap toJson() => {'listen': listen, 'upnp': upnp, 'holepunch': holepunch, 'webSeed': webSeed};
+
+  JsonMap playback(String input, BtOption? option) => {
+    ...toJson(),
+    ...BtOption.playback(input, option, webSeed: webSeed),
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is BtNetwork &&
+      listen == other.listen &&
+      upnp == other.upnp &&
+      holepunch == other.holepunch &&
+      webSeed == other.webSeed;
+
+  @override
+  int get hashCode => Object.hash(listen, upnp, holepunch, webSeed);
+}
+
 class Profile {
   Profile(this.paths);
   final Paths paths;
   final networkRules = <String, int>{};
+  BtNetwork btNetwork = const BtNetwork();
   bool qualityPicked = false, directVerifiedBt = false;
   bool translateCaptions = true,
       warmup = true,
@@ -255,6 +299,7 @@ class Profile {
     light = data['appearance'] == 'editorial-light';
     remember = flag('remember', true);
     directVerifiedBt = flag('directVerifiedBt', false);
+    btNetwork = BtNetwork.fromJson(data['btNetwork']);
     translateCaptions = flag('translateCaptions', true);
     warmup = flag('warmup', true);
     showChineseSubtitles = flag('showChineseSubtitles', true);
@@ -459,6 +504,7 @@ class Profile {
   }
 
   Future<void> importSettings(Profile old) {
+    // Opening a port or contacting a mirror needs consent on this device.
     tier = old.tier;
     qualityPicked = old.qualityPicked;
     directVerifiedBt = old.directVerifiedBt;
@@ -550,6 +596,7 @@ class Profile {
     'directVerifiedBt': directVerifiedBt,
     'remember': remember,
     'networkRules': networkRules,
+    'btNetwork': btNetwork.toJson(),
     'translateCaptions': translateCaptions,
     'warmup': warmup,
     'showChineseSubtitles': showChineseSubtitles,

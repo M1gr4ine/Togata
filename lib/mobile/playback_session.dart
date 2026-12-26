@@ -118,6 +118,16 @@ bool mobileBtVerified(MovieSource source, Message state, Message info) {
       sameRendition(source.durationSeconds, (ms / 1000).round());
 }
 
+String mobileTransferSummary(Message info) {
+  String rate(num bytes) => '${(bytes / 1048576).toStringAsFixed(2)} MiB/s';
+  final snapshot = BtStats.parse(info);
+  return [
+    if (snapshot.recovery case final message?) message,
+    '${snapshot.peers} 个节点 · ${rate(snapshot.rate)}',
+    if (snapshot.webSeedCount > 0) '${snapshot.webSeedCount} 个镜像 · ${rate(snapshot.webSeedRate)}',
+  ].join('\n');
+}
+
 String mobileTransferDetails(Message info, int durationMs, double speed) {
   String mib(num bytes) => '${(bytes / 1048576).toStringAsFixed(2)} MiB';
   final snapshot = BtStats.parse(info);

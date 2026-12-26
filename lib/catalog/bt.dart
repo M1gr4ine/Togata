@@ -24,8 +24,7 @@ final _imdb = RegExp(r'^tt[0-9]{7,10}$');
 final _btih = RegExp(r'^urn:btih:([0-9a-f]{40}|[a-z2-7]{32})$', caseSensitive: false);
 final _btmh = RegExp(r'^urn:btmh:(1220[0-9a-f]{64})$', caseSensitive: false);
 final _magnetKey = RegExp(r'^[a-z0-9._-]+$');
-// Keep in sync with TRACKERS in stream/core. Never pass an arbitrary tracker,
-// web seed, display name or peer address from a magnet to the player.
+// Keep in sync with TRACKERS in stream/core. Mirror permissions are independent.
 const _trackers = {
   'udp://tracker.opentrackr.org:1337/announce',
   'udp://open.stealth.si:80/announce',
@@ -63,11 +62,51 @@ bool looksLikeBtInput(String value) =>
     value.toLowerCase().endsWith('.torrent') && webUri(value) == null ||
     btDirectoryHost(value).isNotEmpty;
 
+const maxBtMirrors = 8;
+const _maxAddressBytes = 8192;
+final _invalidSeed = RegExp(r'\s|%(?![0-9a-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)', caseSensitive: false);
+final _seedHost = RegExp(r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$');
+const _reservedSeedSuffixes = {'test', 'invalid', 'example', 'localdomain', 'corp'};
+
+// Rust resolves and rechecks the destination. Keep signed query strings intact.
+bool _safeMirror(String url, {required bool file}) {
+  if (url.length > _maxAddressBytes || _invalidSeed.hasMatch(url)) return false;
+  final uri = publicWeb(url);
+  if (uri == null ||
+      uri.host.length > 253 ||
+      !_seedHost.hasMatch(uri.host) ||
+      uri.host.endsWith('-') ||
+      _reservedSeedSuffixes.contains(uri.host.split('.').last))
+    return false;
+  final authority = url.substring(url.indexOf('://') + 3).split(RegExp(r'[/#?]')).first;
+  if (authority.contains('@') || authority.contains('%') || authority.endsWith(':')) return false;
+  if (file && (uri.path.isEmpty || uri.path.endsWith('/'))) return false;
+  return utf8.encode(url).length <= _maxAddressBytes && uri.toString().length <= _maxAddressBytes;
+}
+
+/// Manual mirrors target the selected file. Only magnet / manifest seeds may
+/// name a base directory. Never include the submitted URL in an error message.
+List<String> btFileMirrors(String text) {
+  final urls = <String>{};
+  for (final line in LineSplitter.split(text)) {
+    final url = line.trim();
+    if (url.isEmpty) continue;
+    if (!_safeMirror(url, file: true)) {
+      throw const FormatException('请填写公网 HTTP 或 HTTPS 文件直链，使用标准端口，不含账号或片段。');
+    }
+    urls.add(url);
+    if (urls.length > maxBtMirrors) throw const FormatException('最多填写 $maxBtMirrors 条不同的文件直链。');
+  }
+  return List.unmodifiable(urls);
+}
+
 final class _Magnet {
-  const _Magnet(this.v1, this.v2, this.trackers);
+  const _Magnet(this.v1, this.v2, this.trackers, [this.mirrors]);
 
   final String? v1, v2;
   final Set<String> trackers;
+  // Non-null even if all supplied mirrors were rejected.
+  final Set<(String, String)>? mirrors;
 
   String get link =>
       'magnet:?' +
@@ -76,6 +115,18 @@ final class _Magnet {
         if (v2 != null) 'xt=urn:btmh:$v2',
         for (final tracker in trackers) 'tr=${Uri.encodeQueryComponent(tracker)}',
       ].join('&');
+
+  String get playbackLink {
+    var result = link;
+    if (mirrors case final seeds?) {
+      for (final (key, url) in seeds) {
+        final field = '&$key=${Uri.encodeQueryComponent(url)}';
+        // Optional mirrors must never push the identity over Rust's byte limit.
+        if (result.length + field.length <= _maxAddressBytes) result += field;
+      }
+    }
+    return result;
+  }
 
   // Read every exact topic before returning. A broken or conflicting second
   // topic must never downgrade a hybrid to its first, apparently valid hash.
@@ -87,6 +138,7 @@ final class _Magnet {
       return null;
     String? v1, v2;
     final trackers = <String>{};
+    Set<(String, String)>? mirrors;
     try {
       for (final field in value.substring(8).split('&')) {
         if (field.isEmpty) continue;
@@ -96,6 +148,12 @@ final class _Magnet {
         if (!_magnetKey.hasMatch(key) || key.startsWith('xt') && key != 'xt') return null;
         final token = Uri.decodeQueryComponent(field.substring(separator + 1));
         if (_control.hasMatch(token)) return null;
+        if (key == 'ws' || key == 'as') {
+          mirrors ??= {};
+          if (mirrors.length < maxBtMirrors && _safeMirror(token, file: false)) {
+            mirrors.add((key, token));
+          }
+        }
         if (key == 'tr') {
           final tracker = token.toLowerCase();
           if (_trackers.contains(tracker)) trackers.add(tracker);
@@ -116,11 +174,14 @@ final class _Magnet {
     } on ArgumentError {
       return null;
     }
-    return v1 == null && v2 == null ? null : _Magnet(v1, v2, trackers);
+    return v1 == null && v2 == null ? null : _Magnet(v1, v2, trackers, mirrors);
   }
 }
 
-String? cleanMagnet(String value) => _Magnet.parse(value)?.link;
+String? cleanMagnet(String value, {bool webSeed = false}) {
+  final parsed = _Magnet.parse(value);
+  return webSeed ? parsed?.playbackLink : parsed?.link;
+}
 
 String _v1Hex(String hash) {
   if (hash.length == 32) {
@@ -337,20 +398,62 @@ final class BtOption {
     required this.name,
     required this.provider,
     required this.quality,
-    required this.magnet,
+    required String magnet,
     this.seeds,
     this.size,
     this.hasManifest = false,
-  });
+    this.webSeedUrls = const [],
+  }) : _input = magnet;
 
-  final String name, provider, quality, magnet;
+  final String name, provider, quality, _input;
   final int? seeds;
   final String? size;
   final bool hasManifest;
+  final List<String> webSeedUrls;
+
+  // The route, cache key and probe only see the redacted identity. The
+  // original magnet belongs to this in-memory choice, never to MovieSource.
+  String get magnet {
+    if (!_input.contains('&')) return _input;
+    final parsed = _Magnet.parse(_input);
+    return parsed != null && parsed.mirrors != null ? parsed.link : _input;
+  }
+
+  BtOption withMirrors(List<String> urls) => urls.isEmpty
+      ? this
+      : BtOption(
+          name: name,
+          provider: provider,
+          quality: quality,
+          magnet: _input,
+          seeds: seeds,
+          size: size,
+          hasManifest: hasManifest,
+          webSeedUrls: urls,
+        );
+
+  static JsonMap playback(String input, BtOption? option, {required bool webSeed}) {
+    final selected = _Magnet.parse(input);
+    final original = option == null || option._input == input ? selected : _Magnet.parse(option._input);
+    // A mirror must never replace a different route's identity or read a
+    // different file. Mobile local files have been resolved to absolute paths.
+    final matches = selected == null
+        ? original == null && option?.provider == '本机' && input.toLowerCase().endsWith('.torrent')
+        : selected.link == original?.link;
+    final useMirrors = webSeed && matches;
+    final urls = useMirrors
+        ? {...?option?.webSeedUrls}.where((url) => _safeMirror(url, file: true)).take(maxBtMirrors).toList()
+        : const <String>[];
+    final safeInput = selected?.mirrors == null ? input : selected!.link;
+    return {
+      'input': useMirrors && original?.mirrors != null ? original!.playbackLink : safeInput,
+      if (urls.isNotEmpty) 'webSeedUrls': urls,
+    };
+  }
 
   bool get fromDirectory => BtVersionSource.values.any((source) => source.includes(provider));
   int get tier => btTier(quality);
-  String? get fingerprint => btFingerprint(magnet);
+  String? get fingerprint => btFingerprint(_input);
 }
 
 int compareBtOptions(BtOption a, BtOption b) =>
@@ -1382,7 +1485,7 @@ String _capture(String text, String pattern) =>
 
 String? _uniqueMagnet(String html) {
   if (_magnetCount.allMatches(html).take(2).length != 1) return null;
-  return cleanMagnet(decodeHtml(_magnetLink.firstMatch(html)?[2] ?? ''));
+  return cleanMagnet(decodeHtml(_magnetLink.firstMatch(html)?[2] ?? ''), webSeed: true);
 }
 
 String _grade(String value) =>

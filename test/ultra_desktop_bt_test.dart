@@ -194,6 +194,7 @@ void main() {
             'folder': p.join(paths.profile, 'bt'),
             'probe': probe,
             'directory': option.provider == 'YTS',
+            if (!probe) ...{'listen': false, 'upnp': false, 'holepunch': false, 'webSeed': false},
           });
         }
       }

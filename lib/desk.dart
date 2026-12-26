@@ -151,7 +151,8 @@ class FilmDesk {
   }
 
   void note(BtMeasurement row, BtOption option) {
-    _releases[row.fingerprint] = option;
+    // A manual mirror belongs to a single play, never to a verified release.
+    if (option.webSeedUrls.isEmpty) _releases[row.fingerprint] = option;
     profile.blocked.remove(row.fingerprint);
     profile.measure(row);
     invalidateBt();
@@ -166,7 +167,7 @@ class FilmDesk {
       throw const WorkerProblem('请选择本机 .torrent 文件。');
     }
     final request = <String, dynamic>{
-      'input': input,
+      if (probe) 'input': input else ...profile.btNetwork.playback(input, option),
       'folder': p.join(paths.profile, 'bt'),
       'probe': probe,
       'directory': directory,
@@ -263,30 +264,42 @@ class FilmDesk {
         ..addAll(previous.custom);
       rethrow;
     }
-    if (changed) refreshSources();
+    if (changed) {
+      refreshSources();
+    } else {
+      _configureArrivals();
+    }
   }
 
-  Future<void> saveNetworkRules(Map<String, int> rules) async {
+  Future<void> saveNetworkRules(Map<String, int> rules, {BtNetwork? bt}) async {
     final previous = {...profile.networkRules};
-    if (previous.length == rules.length && rules.entries.every((e) => previous[e.key] == e.value)) return;
-    await cancelWarmup();
-    _warm.clear();
-    profile.networkRules
-      ..clear()
-      ..addAll(rules);
-    net.resetConnections();
+    final before = profile.btNetwork;
+    final changed = previous.length != rules.length || rules.entries.any((e) => previous[e.key] != e.value);
+    if (changed) {
+      await cancelWarmup();
+      _warm.clear();
+      profile.networkRules
+        ..clear()
+        ..addAll(rules);
+      net.resetConnections();
+    } else if (bt == null || bt == before) {
+      return;
+    }
+    profile.btNetwork = bt ?? before;
     try {
       await profile.save();
     } catch (_) {
+      profile.btNetwork = before;
       profile.networkRules
         ..clear()
         ..addAll(previous);
-      net.resetConnections();
+      if (changed) net.resetConnections();
       rethrow;
     }
   }
 
   void refreshSources() {
+    _configureArrivals();
     index.reset(catalog.publicFilms(enabled));
     catalog.clearOnlineObservations();
     _warm.clear();

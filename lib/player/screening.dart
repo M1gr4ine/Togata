@@ -556,7 +556,8 @@ class Screening extends ChangeNotifier {
       final latest = await _btTransport.call('btStats', {'stream': peer});
       if (!_current(revision) || _peer != peer) return;
       stats = _btStats(latest);
-      if (latest['payload'] case final int payload) rates!.sample(_clock.elapsedMilliseconds, payload);
+      if (latest['payload'] is int)
+        rates!.sample(_clock.elapsedMilliseconds, BtStats.parse(latest).incomingBytes);
       if (RustBt.failure(latest) case final problem?) {
         final measurement =
             ticket.edition?.measurement ??

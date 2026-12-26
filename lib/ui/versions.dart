@@ -9,6 +9,7 @@ import '../desk.dart';
 import '../player/bt_probe.dart';
 import '../player/ticket.dart';
 import 'artwork.dart';
+import 'bt_network.dart';
 import 'theme.dart';
 
 String sourceName(MovieSource source) => sentence([
@@ -223,13 +224,14 @@ class _VersionsState extends State<_Versions> {
     try {
       final catalog = await desk.torrents();
       if (!mounted || id != request) return;
-      final magnet = cleanMagnet(input);
       final film = movie;
       List<BtOption> next;
-      if (magnet != null) {
+      if (input.toLowerCase().startsWith('magnet:')) {
+        final magnet = cleanMagnet(input, webSeed: desk.profile.btNetwork.webSeed);
+        if (magnet == null) {
+          throw const FormatException('磁力链接中的 BTIH 或 BTMH 标识无效或有冲突。');
+        }
         next = [BtOption(name: film?.title ?? '磁力影片', provider: '磁力', quality: '', magnet: magnet)];
-      } else if (input.toLowerCase().startsWith('magnet:')) {
-        throw const FormatException('磁力链接中的 BTIH 或 BTMH 标识无效或有冲突。');
       } else if (p.isAbsolute(input) && input.toLowerCase().endsWith('.torrent')) {
         next = [
           BtOption(name: p.basenameWithoutExtension(input), provider: '本机', quality: '', magnet: input),
@@ -278,7 +280,8 @@ class _VersionsState extends State<_Versions> {
       final previous = widget.switching ? movie?.durationSeconds ?? 0 : 0;
       if (!await confirmEdition(context, desk, measured, previousSeconds: previous) || !mounted) return;
     } else {
-      final answer = await sideSheet<bool>(
+      List<String>? mirrors = const [];
+      final answer = await sideSheet<List<String>>(
         context,
         (ctx) => Panel.list(
           widget.switching ? '确认切换' : '确认 BT 播放',
@@ -288,14 +291,18 @@ class _VersionsState extends State<_Versions> {
             if (widget.switching) const Hint('站点标称的版本可能是不同剪辑，切换后从头播放。', warning: true),
             const Hint(_peerNote),
             Hint(desk.paths.macOS ? '多文件种子优先选择正片。' : '多文件种子优先选择正片。系统防护未放行时将停止播放。'),
+            if (desk.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
           ],
           footer: FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
+            onPressed: () {
+              if (mirrors != null) Navigator.pop(ctx, mirrors);
+            },
             child: Text(widget.switching ? '确认切换' : '开始 BT 播放'),
           ),
         ),
       );
-      if (answer != true || !mounted) return;
+      if (answer == null || !mounted) return;
+      option = option.withMirrors(answer);
     }
     final magnetId = btMagnetId(option.magnet);
     final chosenFilm =
@@ -338,6 +345,9 @@ class _VersionsState extends State<_Versions> {
       if (widget.movie != null) ...[Section(widget.movie!.title), Hint(meta(widget.movie!))],
       TextField(
         controller: search,
+        autocorrect: false,
+        enableSuggestions: false,
+        enableIMEPersonalizedLearning: false,
         decoration: const InputDecoration(hintText: '原名 年份、磁力或目录详情链接'),
         onChanged: (_) => setState(_reset),
         onSubmitted: (_) => _load(),

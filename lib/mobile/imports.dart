@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
+import '../ui/bt_network.dart';
 import 'library.dart';
 import 'player.dart';
 
@@ -110,26 +111,45 @@ class _ImportsState extends State<_Imports> {
   }
 
   Future<void> _playBt(String id, String title, String input, {required bool local}) async {
-    final consent = await showDialog<bool>(
+    List<String>? mirrors = const [];
+    final consent = await showDialog<List<String>>(
       context: context,
       builder: (dialog) => AlertDialog(
+        scrollable: true,
         title: const Text('确认 BT 播放'),
-        content: const Text('播放会连接公开 P2P 网络，其他节点可看到你的 IP，可能上传已接收的分片并消耗流量。只播放有权分享的内容。'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('播放会连接公开 P2P 网络，其他节点可看到你的 IP，可能上传已接收的分片并消耗流量。只播放有权分享的内容。'),
+            if (library.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
+          ],
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('开始播放')),
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              if (mirrors != null) Navigator.pop(dialog, mirrors);
+            },
+            child: const Text('开始播放'),
+          ),
         ],
       ),
     );
-    if (consent != true || !mounted) return;
+    if (consent == null || !mounted) return;
     final film = Film(id: id, title: title, personal: true, indexed: true, origin: 'Personal');
-    final option = BtOption(name: title, provider: local ? '本机' : '磁力', quality: '', magnet: input);
+    final option = BtOption(
+      name: title,
+      provider: local ? '本机' : '磁力',
+      quality: '',
+      magnet: input,
+      webSeedUrls: consent,
+    );
     if (!local) link.clear();
     await playMobile(
       context,
       library,
       film,
-      [MovieSource(provider: 'BT', url: input, label: option.provider)],
+      [MovieSource(provider: 'BT', url: option.magnet, label: option.provider)],
       versions: [option],
     );
   }
@@ -252,6 +272,7 @@ class _ImportsState extends State<_Imports> {
                   maxLines: 3,
                   autocorrect: false,
                   enableSuggestions: false,
+                  enableIMEPersonalizedLearning: false,
                   keyboardType: TextInputType.url,
                   decoration: const InputDecoration(labelText: '磁力链接或 HTTPS 视频网址'),
                 ),

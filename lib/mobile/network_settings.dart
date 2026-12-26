@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/web.dart';
+import '../profile.dart';
 import '../transport.dart';
+import '../ui/bt_network.dart';
 import '../ui/theme.dart';
 import 'library.dart';
 
@@ -48,22 +50,27 @@ final class MobileNetworkRules {
     values.remove(CatalogWeb.hlsRule);
   }
 
-  Future<void> save(MobileLibrary library) async {
-    if (!changed) return;
+  Future<void> save(MobileLibrary library, {BtNetwork? bt}) async {
     final profile = library.profile;
+    final routesChanged = changed;
+    final beforeBt = profile.btNetwork;
+    if (!routesChanged && (bt == null || bt == beforeBt)) return;
     final before = {...profile.networkRules};
+    profile.btNetwork = bt ?? beforeBt;
     profile.networkRules
       ..clear()
       ..addAll(values);
     try {
       await profile.save();
     } catch (_) {
+      profile.btNetwork = beforeBt;
       profile.networkRules
         ..clear()
         ..addAll(before);
-      library.resetNetwork();
+      if (routesChanged) library.resetNetwork();
       rethrow;
     }
+    if (!routesChanged) return;
     library.resetNetwork();
     if (Platform.isAndroid || Platform.isIOS) RustRelay.networkChanged();
   }
@@ -81,6 +88,7 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
   static const labels = ['跟随系统', '自动择优', '直连'];
   CatalogWeb get net => widget.library.net;
   late final draft = MobileNetworkRules(net);
+  late BtNetwork bt = widget.library.profile.btNetwork;
   final expanded = <String>{};
   final failures = <String, String>{};
   String? testing, saveError;
@@ -92,7 +100,7 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
       saveError = null;
     });
     try {
-      await draft.save(widget.library);
+      await draft.save(widget.library, bt: bt);
       if (mounted) Navigator.of(context).pop();
     } catch (_) {
       if (!mounted) return;
@@ -239,6 +247,7 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
                   const SizedBox(height: 8),
                   _options(CatalogWeb.hlsRule),
                   const Hint('未列出的 HLS 清单和相关分片使用这条线路。BT 节点传输、外部播放器和翻译 API 不受影响。'),
+                  BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
                 ],
               ),
             ),
@@ -253,7 +262,7 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
           children: [
             if (saveError != null)
               Hint(saveError!, warning: true)
-            else if (draft.changed)
+            else if (draft.changed || bt != widget.library.profile.btNetwork)
               const Hint('尚未保存。新请求和重新打开的影片会使用新线路。'),
             SizedBox(
               width: 480,
