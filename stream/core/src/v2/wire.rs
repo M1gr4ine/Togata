@@ -5,13 +5,16 @@ use crate::{
     manifest::{self, Dictionary, Entry, Identity, dictionary, encoding_prefix},
 };
 use anyhow::{Context, Result, ensure};
-use librqbit::{ByteBuf, PeerIo, Session, WireReader, WireSender, WireWriter, dht::Id20};
+use librqbit::{ByteBuf, Session, WireReader, WireSender, WireWriter, dht::Id20};
 use librqbit_bencode::dyn_from_bytes;
 use serde_json::json;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
     time::{timeout, timeout_at},
 };
 
@@ -27,6 +30,9 @@ pub(super) struct Peer {
     pub address: SocketAddr,
     metadata: bool,
     delivered: bool,
+    // Only a fully checked and published piece earns reconnect attempts.
+    // Receiving a single block or completing the handshake is insufficient.
+    pub(super) reconnects: Option<usize>,
     choked: bool,
     bitfield: Option<Vec<u8>>,
 }
@@ -35,7 +41,7 @@ impl Drop for Peer {
     fn drop(&mut self) {
         if !self.metadata {
             let mut state = self.transfer.state.lock().unwrap();
-            state["peers"] = json!(0);
+            state["peers"] = json!(state["peers"].as_u64().unwrap_or(0).saturating_sub(1));
             if !self.delivered {
                 state["handshakeNoData"] =
                     json!(state["handshakeNoData"].as_u64().unwrap_or(0) + 1);
@@ -97,20 +103,23 @@ impl Peer {
                     && !transfer.quota.as_ref().is_some_and(|q| q.exhausted()),
                 "BT 会话已结束"
             );
-            let socket = match timeout_at(deadline, TcpStream::connect(address)).await {
-                Ok(result) => result?,
-                Err(_) => {
-                    if negotiate {
-                        event("handshakeTimeout");
+            // Session applies the shared byte quota before any buffering,
+            // stream splitting or negotiation, for either transport.
+            let (read, mut write, utp) =
+                match timeout_at(deadline, session.connect_peer(address)).await {
+                    Ok(result) => result?,
+                    Err(error) => {
+                        if negotiate {
+                            event("handshakeTimeout");
+                        }
+                        return Err(error).context("BT 节点连接超时");
                     }
-                    anyhow::bail!("BT 节点连接超时");
-                }
-            };
-            socket.set_nodelay(true)?;
-            event("tcpConnections");
-            // Wrap before any negotiation, buffering or splitting.
-            let (r, w) = tokio::io::split(PeerIo::new(socket, transfer.quota.clone()));
-            let (read, mut write): (WireReader, WireWriter) = (Box::new(r), Box::new(w));
+                };
+            event(if utp {
+                "utpConnections"
+            } else {
+                "tcpConnections"
+            });
             let mut reply = [0; 68];
             let mut received = 0;
             let mut reading = false;
@@ -133,9 +142,9 @@ impl Peer {
             };
             let result = timeout_at(deadline, exchange).await;
             match result {
-                Err(_) => {
+                Err(error) => {
                     event("handshakeTimeout");
-                    anyhow::bail!("BT 节点握手超时");
+                    return Err(error).context("BT 节点握手超时");
                 }
                 Ok(Err(error)) => {
                     let closed = error.downcast_ref::<std::io::Error>().is_some_and(|err| {
@@ -162,6 +171,9 @@ impl Peer {
                     } else {
                         event("handshakeRejected");
                     }
+                    if received == 0 && closed {
+                        return Err(error.context("BT 节点握手中断"));
+                    }
                     anyhow::bail!("BT 节点握手中断");
                 }
                 Ok(Ok((read, write))) => {
@@ -181,6 +193,10 @@ impl Peer {
             }
         };
         ensure!(!metadata || extended, "节点不支持清单扩展");
+        if !metadata {
+            let mut state = transfer.state.lock().unwrap();
+            state["peers"] = json!(state["peers"].as_u64().unwrap_or(0) + 1);
+        }
         let mut peer = Self {
             reader,
             writer,
@@ -189,6 +205,7 @@ impl Peer {
             address,
             metadata,
             delivered: false,
+            reconnects: None,
             choked: true,
             bitfield: None,
         };
@@ -197,7 +214,6 @@ impl Peer {
         }
         if !metadata {
             peer.write(&[2]).await?;
-            peer.transfer.state.lock().unwrap()["peers"] = json!(1);
         }
         Ok(peer)
     }
@@ -316,11 +332,16 @@ impl Peer {
     pub async fn download(
         &mut self,
         layout: Arc<Layout>,
-        window: &mut Window,
+        window: &Mutex<Window>,
         index: u32,
     ) -> Result<Vec<u8>> {
         let piece = layout.first + index;
-        if window.known(&layout, index).is_none() {
+        // Copy the authenticated hash before yielding. Another socket may
+        // replace this proof window while we receive the actual blocks.
+        let known = window.lock().unwrap().known(&layout, index);
+        let expected = if let Some(hash) = known {
+            hash
+        } else {
             let mut msg = vec![21];
             msg.extend_from_slice(&Window::request(&layout, index));
             self.write(&msg).await?;
@@ -328,15 +349,15 @@ impl Peer {
                 let response = self.frame().await?;
                 match response[0] {
                     22 => {
-                        window.accept(&layout, index, &response[1..])?;
-                        break;
+                        let mut proof = window.lock().unwrap();
+                        proof.accept(&layout, index, &response[1..])?;
+                        break proof.known(&layout, index).context("缺少 V2 哈希证明")?;
                     }
                     23 => anyhow::bail!("节点拒绝 V2 哈希请求"),
                     _ => {}
                 }
             }
-        }
-        let expected = window.known(&layout, index).context("缺少 V2 哈希证明")?;
+        };
         while self.choked {
             self.frame().await?;
         }
@@ -364,6 +385,12 @@ impl Peer {
             }
             loop {
                 let frame = self.frame().await?;
+                if frame == [0] {
+                    // A valid choke is temporary. A malformed frame, wrong
+                    // piece, invalid handshake or failed proof never is.
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                        .context("节点暂停分片传输");
+                }
                 ensure!(!self.choked && frame[0] != 16, "节点中断分片传输");
                 if frame[0] != 7 {
                     continue;

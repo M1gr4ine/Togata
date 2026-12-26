@@ -2,6 +2,7 @@
 //! Cache entries, metadata identity and piece proofs use the full hashes.
 mod layout;
 mod merkle;
+mod scheduler;
 mod wire;
 
 pub(crate) use layout::{Layout, layout};
@@ -23,7 +24,7 @@ use librqbit_tracker_comms::{
 use ring::digest;
 use serde_json::json;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -84,16 +85,23 @@ impl Pool {
     ) -> Result<Self> {
         // A hybrid may have been discovered through a v1-only magnet. Apply
         // the same public-address filter to that peer list as to DHT results.
-        let initial: Vec<_> = initial
-            .iter()
-            .copied()
-            .filter(|addr| {
-                addr.port() != 0
-                    && (togata_stream::mobile::is_public_peer(addr.ip())
-                        || (cfg!(test) && addr.ip().is_loopback()))
-            })
-            .take(256)
-            .collect();
+        #[cfg(test)]
+        let test_peers = initial;
+        let initial = crate::dual_stack::balanced(initial.iter().copied(), 256);
+        #[cfg(test)]
+        let initial = {
+            let mut peers = initial;
+            for &address in test_peers {
+                if address.ip().is_loopback()
+                    && address.port() != 0
+                    && !peers.contains(&address)
+                    && peers.len() < 256
+                {
+                    peers.push(address);
+                }
+            }
+            peers
+        };
         let mut id = *b"-TG3100-000000000000";
         getrandom::fill(&mut id[8..]).map_err(|_| anyhow::anyhow!("无法生成 BT 节点标识"))?;
         let peer_id = Id20::new(id);
@@ -108,8 +116,13 @@ impl Pool {
         let mut sources: SelectAll<BoxStream<'static, SocketAddr>> = SelectAll::new();
         if let Some(dht) = session.get_dht() {
             sources.push(dht.get_peers(wire, None).boxed());
+            sources.push(crate::dual_stack::discover(
+                wire,
+                trackers,
+                transfer.stop.clone(),
+            ));
         }
-        if !trackers.is_empty() {
+        if session.get_dht().is_some() && !trackers.is_empty() {
             // Only the existing allowlist is eligible. Ignore announce URLs,
             // web seeds, PEX and peer addresses from untrusted metainfo.
             let urls = trackers
@@ -141,7 +154,7 @@ impl Pool {
                     _ = tx.closed() => break,
                     next = sources.next() => {
                         let Some(addr) = next else {break};
-                        if addr.port() != 0 && togata_stream::mobile::is_public_peer(addr.ip()) {
+                        if crate::dual_stack::public_peer(addr) {
                             let _ = tx.try_send(addr);
                         }
                     }
@@ -159,14 +172,20 @@ impl Pool {
         })
     }
 
-    async fn connect(&mut self, metadata: bool) -> Result<Peer> {
+    fn discover(&mut self, addr: SocketAddr) {
+        if self.known.len() < 4096 && self.known.insert(addr) {
+            self.candidates.push_back(addr);
+            self.transfer.state.lock().unwrap()["discovered"] = json!(self.known.len());
+        }
+    }
+
+    async fn metadata_peer(&mut self) -> Result<Peer> {
         let mut attempts = FuturesUnordered::new();
         let mut addresses = HashSet::new();
         let mut open = true;
         loop {
             while attempts.len() < 8 {
-                // Keep pending candidates in the queue until the attempt
-                // completes. Cancelling an old GET may also cancel this dial.
+                // Unfinished dials remain eligible for video after metadata succeeds.
                 let Some(address) = self
                     .candidates
                     .iter()
@@ -182,7 +201,7 @@ impl Pool {
                     address,
                     self.wire,
                     self.peer_id,
-                    metadata,
+                    true,
                 );
                 attempts.push(async move { (address, attempt.await) });
             }
@@ -200,10 +219,7 @@ impl Pool {
                 }
                 found = self.discovered.recv(), if open && attempts.len()<8 => {
                     let Some(addr) = found else { open=false; continue; };
-                    if self.known.len() < 4096 && self.known.insert(addr) {
-                        self.candidates.push_back(addr);
-                        self.transfer.state.lock().unwrap()["discovered"] = json!(self.known.len());
-                    }
+                    self.discover(addr);
                 }
             }
         }
@@ -211,7 +227,7 @@ impl Pool {
 
     pub async fn metadata(&mut self, id: Identity) -> Result<(Vec<u8>, SocketAddr)> {
         loop {
-            let mut peer = self.connect(true).await?;
+            let mut peer = self.metadata_peer().await?;
             let response = timeout(Duration::from_secs(20), peer.metadata(id)).await;
             if let Ok(Ok(bytes)) = response {
                 self.candidates.push_front(peer.address);
@@ -226,7 +242,8 @@ impl Pool {
 
 struct Cache {
     file: storage::PieceFile,
-    ready: Mutex<HashSet<u32>>,
+    ready: Mutex<BTreeSet<u32>>,
+    limit: usize,
     piece: u32,
     bytes: u64,
 }
@@ -237,12 +254,36 @@ impl Cache {
         Ok((offset / u64::from(self.piece)).try_into()?)
     }
 
+    // Publish only after the complete piece has passed hash and media checks.
+    // Hold the same lock through pread, discard and slot reuse. A speech read
+    // that arrived before eviction must never see a different piece.
+    fn publish(&self, index: u32, data: &[u8], focus: u32) -> Result<usize> {
+        let mut ready = self.ready.lock().unwrap();
+        let piece = u64::from(self.piece);
+        if ready.len() >= self.limit {
+            // Pin the container header and the player's current piece.
+            let mut removable = ready.iter().copied().filter(|&i| i != 0 && i != focus);
+            let first = removable.next().context("BT 缓存无法腾出空间")?;
+            let last = removable.next_back().unwrap_or(first);
+            let victim = if first.abs_diff(focus) >= last.abs_diff(focus) {
+                first
+            } else {
+                last
+            };
+            let offset = u64::from(victim) * piece;
+            ready.remove(&victim);
+            self.file
+                .discard_video(offset, piece.min(self.bytes - offset))?;
+        }
+        self.file.pwrite_all(0, u64::from(index) * piece, data)?;
+        ready.insert(index);
+        Ok(ready.len())
+    }
+
     fn read(&self, offset: u64, size: usize) -> Result<Vec<u8>> {
         let index = self.index(offset)?;
-        ensure!(
-            self.ready.lock().unwrap().contains(&index),
-            "V2 分片尚未通过校验"
-        );
+        let ready = self.ready.lock().unwrap();
+        ensure!(ready.contains(&index), "V2 分片尚未通过校验");
         let end = self
             .bytes
             .min((u64::from(index) + 1) * u64::from(self.piece));
@@ -254,6 +295,8 @@ impl Cache {
 
 struct Request {
     index: u32,
+    offset: u64,
+    playback: bool,
     done: oneshot::Sender<()>,
 }
 
@@ -271,125 +314,31 @@ impl Reader {
         tokio::task::spawn_blocking(move || cache.read(offset, size)).await?
     }
 
-    async fn read_at(&self, offset: u64, dst: &mut [u8]) -> Result<usize> {
+    async fn read_at(&self, offset: u64, size: usize, playback: bool) -> Result<Vec<u8>> {
+        // Cache hits advance the playback window too. The scheduler pins the
+        // current piece until the next GET or the next chunk takes its place.
         let index = self.cache.index(offset)?;
-        if !self.cache.ready.lock().unwrap().contains(&index) {
-            let (done, wait) = oneshot::channel();
-            self.requests
-                .send(Request { index, done })
-                .await
-                .context("BT 读取中止")?;
-            wait.await?;
-        }
-        let bytes = self.read_verified_at(offset, dst.len()).await?;
-        dst[..bytes.len()].copy_from_slice(&bytes);
-        Ok(bytes.len())
+        let (done, wait) = oneshot::channel();
+        self.requests
+            .send(Request {
+                index,
+                offset,
+                playback,
+                done,
+            })
+            .await
+            .context("BT 读取中止")?;
+        wait.await?;
+        self.read_verified_at(offset, size).await
     }
 
     pub async fn read(&self, offset: u64, dst: &mut [u8]) -> std::io::Result<usize> {
-        self.read_at(offset, dst)
+        let bytes = self
+            .read_at(offset, dst.len(), true)
             .await
-            .map_err(std::io::Error::other)
-    }
-}
-
-struct Download {
-    pool: Pool,
-    peer: Option<Peer>,
-    layout: Arc<Layout>,
-    window: merkle::Window,
-    cache: Arc<Cache>,
-}
-
-impl Download {
-    async fn fetch(&mut self, index: u32) -> Result<()> {
-        if self.cache.ready.lock().unwrap().contains(&index) {
-            return Ok(());
-        }
-        let data = loop {
-            let reused = self.peer.is_some();
-            if !reused {
-                self.peer = Some(self.pool.connect(false).await?);
-            }
-            let peer = self.peer.as_mut().unwrap();
-            match timeout(
-                Duration::from_secs(65),
-                peer.download(self.layout.clone(), &mut self.window, index),
-            )
-            .await
-            {
-                Ok(Ok(data)) => break data,
-                Ok(Err(err)) if reused && err.is::<std::io::Error>() => {
-                    // Paused players may outlive a peer's idle timeout.
-                    // Retry a previously verified connection once on I/O loss.
-                    self.pool.candidates.push_back(peer.address);
-                    self.peer = None;
-                }
-                _ => {
-                    // Never substitute v1 transport on hash or protocol failure.
-                    self.peer = None;
-                    if self.pool.discovered.is_closed() && self.pool.candidates.is_empty() {
-                        anyhow::bail!("V2 分片接收或校验失败");
-                    }
-                }
-            }
-        };
-        let cache = self.cache.clone();
-        let offset = u64::from(index) * u64::from(cache.piece);
-        let count = tokio::task::spawn_blocking(move || {
-            cache.file.pwrite_all(0, offset, &data)?;
-            let mut ready = cache.ready.lock().unwrap();
-            ready.insert(index);
-            Ok::<_, anyhow::Error>(ready.len())
-        })
-        .await??;
-        let transfer = &self.pool.transfer;
-        transfer.state.lock().unwrap()["verifiedPieces"] = json!(count);
-        let address = self.peer.as_ref().unwrap().address;
-        if togata_stream::mobile::is_public_peer(address.ip())
-            && let Some((_, source)) = transfer.recent.lock().unwrap().as_mut()
-            && !source.peers.contains(&address)
-        {
-            if source.peers.len() == 6 {
-                source.peers.remove(0);
-            }
-            source.peers.push(address);
-        }
-        Ok(())
-    }
-
-    async fn serve(&mut self, mut requests: mpsc::Receiver<Request>) -> Result<()> {
-        while let Some(mut req) = requests.recv().await {
-            if req.done.is_closed() {
-                continue;
-            }
-            let finished = {
-                let fetch = self.fetch(req.index);
-                tokio::pin!(fetch);
-                tokio::select! {
-                    result = &mut fetch => { result?; true }
-                    _ = req.done.closed() => {
-                        // A decoder commonly abandons an open-ended GET just
-                        // as the next piece arrives. Keep fast peers alive
-                        // without waiting on a stalled previous range.
-                        match timeout(Duration::from_millis(120), &mut fetch).await {
-                            Ok(result) => {result?; true}
-                            Err(_) => false,
-                        }
-                    }
-                }
-            };
-            if finished {
-                let _ = req.done.send(());
-            } else {
-                self.pool.transfer.state.lock().unwrap()["connecting"] = json!(0);
-                if let Some(peer) = self.peer.take() {
-                    // Drop a socket with partial frames before reusing its address.
-                    self.pool.candidates.push_front(peer.address);
-                }
-            }
-        }
-        Ok(())
+            .map_err(std::io::Error::other)?;
+        dst[..bytes.len()].copy_from_slice(&bytes);
+        Ok(bytes.len())
     }
 }
 
@@ -403,6 +352,7 @@ pub(crate) async fn play(
     let cache = Arc::new(Cache {
         file: storage.create_cache(vec![video.bytes])?,
         ready: Mutex::default(),
+        limit: (1 << 30) / video.piece as usize,
         piece: video.piece,
         bytes: video.bytes,
     });
@@ -412,31 +362,22 @@ pub(crate) async fn play(
         state["pieceBytes"] = json!(video.piece);
         state["bytes"] = json!(video.bytes);
     }
-    let mut download = Download {
-        pool,
-        peer: None,
-        layout: Arc::new(layout),
-        window: Default::default(),
-        cache: cache.clone(),
-    };
+    let (requests, rx) = mpsc::channel(4);
+    let download = scheduler::Download::new(pool, layout, cache.clone());
     let run = async {
-        timeout(Duration::from_secs(80), download.fetch(0))
+        let reader = Reader { requests, cache };
+        let head = timeout(Duration::from_secs(80), reader.read_at(0, 8192, false))
             .await
             .with_context(|| {
                 transfer.state.lock().unwrap()["failureCode"] = json!("bt-head-timeout");
                 "等待 BT 片头超时"
             })??;
         ensure!(
-            manifest::matches_container(&video.extension, &cache.read(0, 8192)?),
+            manifest::matches_container(&video.extension, &head),
             "视频片头与封装不一致"
         );
         transfer.state.lock().unwrap()["headerReady"] = json!(true);
-        let (requests, rx) = mpsc::channel(4);
-        let reader = Reader { requests, cache };
-        tokio::select! {
-            result = transfer.expose(video,Source::V2(reader)) => result,
-            result = download.serve(rx) => result,
-        }
+        transfer.expose(video, Source::V2(reader)).await
     };
     let monitor = async {
         let mut tick = tokio::time::interval(Duration::from_millis(300));
@@ -459,7 +400,11 @@ pub(crate) async fn play(
             }
         }
     };
-    tokio::select! {result = run => result, result = monitor => result}
+    tokio::select! {
+        result = run => result,
+        result = download.serve(rx) => result,
+        result = monitor => result,
+    }
 }
 
 #[cfg(test)]
@@ -477,6 +422,7 @@ async fn verified_reader_does_not_queue_or_cross_a_piece() -> Result<()> {
     let cache = Arc::new(Cache {
         file,
         ready: Mutex::default(),
+        limit: 3,
         piece: BLOCK as u32,
         bytes: BLOCK as u64 * 2,
     });
@@ -495,5 +441,57 @@ async fn verified_reader_does_not_queue_or_cross_a_piece() -> Result<()> {
         rx.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn rolling_cache_pins_header_and_focus_then_requires_refetch() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let bytes = (BLOCK * 6 + 17) as u64;
+    let file = storage::SelectedStorage {
+        folder: folder.path().to_owned(),
+        video: 0,
+        name: "fixture.mp4".into(),
+        safety: Arc::new(crate::safety::MediaSafety::new()?),
+        declined: Arc::default(),
+    }
+    .create_cache(vec![bytes])?;
+    let cache = Arc::new(Cache {
+        file,
+        ready: Mutex::default(),
+        limit: 3,
+        piece: BLOCK as u32,
+        bytes,
+    });
+    let (requests, mut rx) = mpsc::channel(1);
+    let reader = Reader {
+        requests,
+        cache: cache.clone(),
+    };
+    for i in 0..3 {
+        cache.publish(i, &vec![i as u8; BLOCK], 1)?;
+    }
+    // Reuse the farthest slot for a short tail without retaining its suffix.
+    assert_eq!(cache.publish(6, &[6; 17], 1)?, 3);
+    assert_eq!(cache.read(0, 1)?, [0]);
+    assert_eq!(cache.read(BLOCK as u64, 1)?, [1]);
+    assert_eq!(cache.read(bytes - 17, BLOCK)?, [6; 17]);
+    let offset = 2 * BLOCK as u64;
+    assert!(reader.read_verified_at(offset, 1).await.is_err());
+    assert!(cache.file.pread_exact(0, offset, &mut [0]).is_err());
+    assert!(rx.try_recv().is_err());
+    let refill = async {
+        let request = rx.recv().await.unwrap();
+        assert_eq!(request.index, 2);
+        assert!(!cache.ready.lock().unwrap().contains(&request.index));
+        assert_eq!(cache.publish(2, &vec![2; BLOCK], request.index)?, 3);
+        request.done.send(()).unwrap();
+        Ok::<_, anyhow::Error>(())
+    };
+    let (read, result) = tokio::join!(reader.read_at(offset, 1, true), refill);
+    result?;
+    assert_eq!(read?, [2]);
+    assert!(reader.read_verified_at(bytes - 1, 1).await.is_err());
     Ok(())
 }

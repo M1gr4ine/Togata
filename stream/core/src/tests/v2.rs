@@ -191,6 +191,16 @@ impl Fixture {
     }
 
     async fn serve(&self, listener: &TcpListener, proof: bool, fault: Fault) -> Result<()> {
+        self.serve_observed(listener, proof, fault, |_| {}).await
+    }
+
+    async fn serve_observed(
+        &self,
+        listener: &TcpListener,
+        proof: bool,
+        fault: Fault,
+        observe: impl Fn(usize),
+    ) -> Result<()> {
         let mut socket = self.accept(listener).await?;
         ensure!(frame(&mut socket).await? == [2]);
         let pieces = 1 + self.data.len().div_ceil(PIECE);
@@ -229,6 +239,12 @@ impl Fixture {
             ensure!(global > 0 && global < pieces && begin % BLOCK == 0 && len <= BLOCK);
             let start = (global - 1) * PIECE + begin;
             ensure!(start + len <= self.data.len() && begin + len <= PIECE);
+            if begin == 0 {
+                observe(global - 1);
+            }
+            if global > 1 && fault == Fault::Disconnect {
+                return Ok(());
+            }
             if global > 1 && fault == Fault::Stall {
                 let mut tail = vec![];
                 let _ = socket.read_to_end(&mut tail).await;
@@ -249,6 +265,7 @@ enum Fault {
     Proof,
     Piece,
     Stall,
+    Disconnect,
 }
 
 async fn write(socket: &mut TcpStream, msg: &[u8]) -> Result<()> {
@@ -756,6 +773,420 @@ async fn v2_negotiation_once_only_after_zero_reply_and_with_shared_budget() -> R
                     .is_err()
             );
         }
+    }
+    Ok(())
+}
+
+// Supply multiple independent loopback peers without accepting local
+// addresses through the production btOpen candidate list.
+async fn local_driver(
+    fixture: &Fixture,
+    transfer: &Arc<Transfer>,
+    addresses: &[SocketAddr],
+    mirrors: &[String],
+) -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let safety = Arc::new(safety::MediaSafety::new()?);
+    let mut video =
+        manifest::validate_request(&fixture.torrent, Some(fixture.identity()), vec![], &safety)?;
+    if !mirrors.is_empty() {
+        let seeds = webseed::from_sources(
+            &fixture.torrent,
+            &fixture.magnet(),
+            &video,
+            mirrors,
+            transfer.stop.clone(),
+        )
+        .context("no test mirror")?;
+        assert!(transfer.webseed.set(seeds).is_ok());
+    }
+    let layout = video.v2.take().unwrap();
+    transfer.state.lock().unwrap()["stream"] = json!("v2-test");
+    let session = Session::new_with_opts(
+        folder.path().into(),
+        SessionOptions {
+            disable_dht: true,
+            disable_dht_persistence: true,
+            peer_quota: transfer.quota.clone(),
+            cancellation_token: Some(transfer.stop.child_token()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let pool = crate::v2::Pool::new(transfer, &session, layout.wire, &[], addresses).await?;
+    let storage = storage::SelectedStorage {
+        folder: folder.path().into(),
+        video: 0,
+        name: video.name.clone(),
+        safety,
+        declined: transfer.scan_declined.clone(),
+    };
+    crate::v2::play(transfer, &video, layout, pool, storage).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hybrid_parallel_read_ahead_and_slow_piece_race() -> Result<()> {
+    let fixture = Fixture::new(true, false, 12)?;
+    let slow = TcpListener::bind("127.0.0.1:0").await?;
+    let fast = TcpListener::bind("127.0.0.1:0").await?;
+    let addresses = [slow.local_addr()?, fast.local_addr()?];
+    let transfer = test_transfer();
+    let stalled = tokio::sync::Notify::new();
+    let seen = Mutex::new(Vec::new());
+    let peers = async {
+        let first = fixture.serve_observed(&slow, false, Fault::Stall, |index| {
+            if index == 1 {
+                stalled.notify_one();
+            }
+        });
+        let second = async {
+            // Never let the healthy peer take the head. Its first work must
+            // overlap a required piece still outstanding on the slow socket.
+            stalled.notified().await;
+            fixture
+                .serve_observed(&fast, false, Fault::None, |index| {
+                    seen.lock().unwrap().push(index);
+                })
+                .await
+        };
+        tokio::try_join!(first, second)?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        let url = loop {
+            if let Some(url) = transfer.state.lock().unwrap()["url"].as_str() {
+                break url.to_owned();
+            }
+            sleep(Duration::from_millis(5)).await;
+        };
+        let end = 3 * PIECE - 1;
+        let (_, body) = range(&url, &format!("{PIECE}-{end}")).await?;
+        ensure!(body == fixture.data[PIECE..=end]);
+        let requests = seen.lock().unwrap();
+        ensure!(requests.first() == Some(&2));
+        ensure!(requests.iter().filter(|&&i| i == 1).count() == 1);
+        ensure!(requests.iter().filter(|&&i| i == 2).count() == 1);
+        Ok(())
+    };
+    tokio::select! {
+        result = local_driver(&fixture, &transfer, &addresses, &[]) => {
+            result?;
+            anyhow::bail!("V2 driver stopped before playback")
+        }
+        result = peers => {
+            result?;
+            anyhow::bail!("loopback peers exited early")
+        }
+        result = timeout(Duration::from_secs(5), client) => result?,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_peer_recovers_after_a_second_disconnect_mid_playback() -> Result<()> {
+    for hybrid in [false, true] {
+        let fixture = Fixture::new(hybrid, false, 16)?;
+        let transfer = test_transfer();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addresses = [listener.local_addr()?];
+        let peers = async {
+            // The only source vanishes after the head, then its first
+            // replacement socket also closes before delivering a block.
+            fixture.serve(&listener, false, Fault::Disconnect).await?;
+            fixture.serve(&listener, false, Fault::Disconnect).await?;
+            fixture.serve(&listener, false, Fault::None).await
+        };
+        let client = async {
+            let url = loop {
+                if let Some(url) = transfer.state.lock().unwrap()["url"].as_str() {
+                    break url.to_owned();
+                }
+                sleep(Duration::from_millis(5)).await;
+            };
+            let offset = fixture.data.len() / 2;
+            let (_, bytes) = range(&url, &format!("{offset}-{}", offset + 31)).await?;
+            ensure!(bytes == fixture.data[offset..offset + 32]);
+            let state = transfer.state.lock().unwrap();
+            assert_eq!(state["handshakes"], 3);
+            assert!(state["recovery"].is_null());
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result = local_driver(&fixture, &transfer, &addresses, &[]) => {
+                result?;
+                anyhow::bail!("V2 driver exited before recovery")
+            }
+            result = peers => {
+                result?;
+                anyhow::bail!("recovered peer exited early")
+            }
+            result = timeout(Duration::from_secs(6), client) => result??,
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seek_cancels_a_redial_and_probes_never_redial() -> Result<()> {
+    let _permit = CLIENTS.acquire().await?;
+    let fixture = Fixture::new(false, false, 17)?;
+    let seed = tempfile::tempdir()?;
+    let path = seed.path().join("fixture.torrent");
+    std::fs::write(&path, &fixture.torrent)?;
+    for probe in [false, true] {
+        let cache = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let session = Active::open(
+            cache.path(),
+            listener.local_addr()?,
+            path.to_str().unwrap(),
+            probe.then_some(64 << 20),
+        );
+        let client = async {
+            let state = session.ready().await?;
+            let url = state["url"].as_str().context("missing loopback URL")?;
+            let _ = range(url, "131072-131087").await;
+            Ok::<_, anyhow::Error>(())
+        };
+        let server = async {
+            fixture.serve(&listener, false, Fault::Disconnect).await?;
+            if !probe {
+                // Hold the reconnect handshake until the old GET is cancelled.
+                let (mut socket, _) = handshake::accept(&listener).await?;
+                assert_eq!(session.status()["recovery"], "reconnecting");
+                let ticket = ffi(json!({"op":"btSeekArm","stream":session.0}))["ticket"].clone();
+                ensure!(ticket.is_u64());
+                ensure!(
+                    ffi(json!({"op":"btSeek","stream":session.0,"ticket":ticket}))["interrupted"]
+                        == true
+                );
+                let closed = socket.read(&mut [0]).await;
+                ensure!(matches!(closed, Ok(0) | Err(_)));
+            }
+            ensure!(
+                timeout(Duration::from_millis(550), listener.accept())
+                    .await
+                    .is_err()
+            );
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(6), async {
+            tokio::try_join!(client, server)
+        })
+        .await??;
+        let state = session.status();
+        ensure!(state["recovery"].is_null() && state["connecting"] == 0);
+        assert_eq!(state["verifiedPieces"], 1);
+        assert_eq!(state["tcpConnections"], if probe { 1 } else { 2 });
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v2_reconnect_stops_on_corruption_or_after_three_attempts() -> Result<()> {
+    let _permit = CLIENTS.acquire().await?;
+    let fixture = Fixture::new(true, false, 18)?;
+    let seed = tempfile::tempdir()?;
+    let path = seed.path().join("fixture.torrent");
+    std::fs::write(&path, &fixture.torrent)?;
+    for (fault, connections) in [(Fault::Piece, 2), (Fault::Disconnect, 4)] {
+        let cache = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let session = Active::open(
+            cache.path(),
+            listener.local_addr()?,
+            path.to_str().unwrap(),
+            None,
+        );
+        let server = async {
+            fixture.serve(&listener, false, Fault::Disconnect).await?;
+            for _ in 1..connections {
+                fixture.serve(&listener, false, fault).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let client = async {
+            let state = session.ready().await?;
+            let url = state["url"].as_str().context("missing loopback URL")?;
+            let _ = range(url, "131072-131087").await;
+            while !session.status()["failure"].is_string() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(8), async {
+            tokio::try_join!(client, server)
+        })
+        .await??;
+        let state = session.status();
+        assert_eq!(state["handshakes"], connections);
+        assert_eq!(state["verifiedPieces"], 1);
+        ensure!(state["recovery"].is_null() && state["connecting"] == 0);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v2_corrupt_peer_replaced_before_publication() -> Result<()> {
+    let fixture = Fixture::new(false, false, 13)?;
+    let bad = TcpListener::bind("127.0.0.1:0").await?;
+    let good = TcpListener::bind("127.0.0.1:0").await?;
+    let addresses = [bad.local_addr()?, good.local_addr()?];
+    let transfer = test_transfer();
+    let peers = async {
+        fixture.serve(&bad, false, Fault::Piece).await?;
+        {
+            let state = transfer.state.lock().unwrap();
+            ensure!(state["url"].is_null() && state["verifiedPieces"].as_u64().unwrap_or(0) == 0);
+        }
+        fixture.serve(&good, false, Fault::None).await
+    };
+    let client = async {
+        loop {
+            {
+                let state = transfer.state.lock().unwrap();
+                if state["url"].is_string() {
+                    ensure!(state["headerReady"] == true && state["verifiedPieces"] == 1);
+                    ensure!(state["handshakes"] == 2 && state["peers"] == 1);
+                    return Ok(());
+                }
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        result = local_driver(&fixture, &transfer, &addresses, &[]) => {
+            result?;
+            anyhow::bail!("V2 driver stopped before recovery")
+        }
+        result = peers => {
+            result?;
+            anyhow::bail!("loopback peers exited early")
+        }
+        result = timeout(Duration::from_secs(5), client) => result?,
+    }
+}
+
+async fn serve_web_piece(
+    listener: &TcpListener,
+    data: &[u8],
+    start: usize,
+    corrupt: bool,
+) -> Result<()> {
+    let (mut socket, addr) = listener.accept().await?;
+    ensure!(addr.ip().is_loopback());
+    let mut request = vec![];
+    while !request.ends_with(b"\r\n\r\n") {
+        ensure!(request.len() < 4096);
+        request.push(socket.read_u8().await?);
+    }
+    let end = (start + PIECE).min(data.len());
+    let expected = format!("range: bytes={start}-{}", end - 1);
+    ensure!(
+        String::from_utf8(request)?
+            .lines()
+            .any(|s| s.eq_ignore_ascii_case(&expected))
+    );
+    let mut block = data[start..end].to_vec();
+    if corrupt {
+        block[17] ^= 1;
+    }
+    let headers = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        end - 1,
+        data.len(),
+        block.len(),
+    );
+    socket.write_all(headers.as_bytes()).await?;
+    socket.write_all(&block).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hybrid_webseed_checks_both_hashes_and_selected_file_offsets() -> Result<()> {
+    for (bad_v1, corrupt) in [(false, false), (false, true), (true, false)] {
+        let fixture = Fixture::new(true, bad_v1, 14)?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let seed = webseed::test_source(listener.local_addr()?);
+        let mirrors = [format!("{}video.mp4", seed.url())];
+        let transfer = test_transfer();
+        let run = async {
+            let client = async {
+                serve_web_piece(&listener, &fixture.data, 0, corrupt).await?;
+                let url = loop {
+                    if let Some(url) = transfer.state.lock().unwrap()["url"].as_str() {
+                        break url.to_owned();
+                    }
+                    sleep(Duration::from_millis(5)).await;
+                };
+                let tail = fixture.data.len() - 1;
+                let span = format!("{tail}-{tail}");
+                let (http, media) = tokio::join!(
+                    serve_web_piece(&listener, &fixture.data, tail / PIECE * PIECE, false),
+                    range(&url, &span),
+                );
+                http?;
+                ensure!(media?.1 == fixture.data[tail..]);
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::select! {
+                result = local_driver(&fixture, &transfer, &[], &mirrors) => {
+                    ensure!((bad_v1 || corrupt) && result.is_err());
+                    let state = transfer.state.lock().unwrap();
+                    ensure!(state["url"].is_null() && state["verifiedPieces"].as_u64().unwrap_or(0) == 0);
+                }
+                result = client => {
+                    result?;
+                    ensure!(!bad_v1 && !corrupt);
+                }
+            }
+            let stats = transfer.webseed.get().context("missing mirror")?.stats();
+            ensure!(stats["webSeedBytes"].as_u64().unwrap() >= PIECE as u64);
+            let accepted = if bad_v1 || corrupt {
+                0
+            } else {
+                PIECE + (fixture.data.len() - 1) % PIECE + 1
+            };
+            assert_eq!(stats["webSeedVerifiedBytes"], accepted);
+            ensure!(
+                transfer.state.lock().unwrap()["payload"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    == 0
+            );
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(5), run).await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn v2_requires_a_proof_and_non_probe_playback_to_contact_a_mirror() -> Result<()> {
+    for probe in [false, true] {
+        let mut fixture = Fixture::new(false, false, 15)?;
+        let mut transfer = test_transfer();
+        if probe {
+            Arc::get_mut(&mut transfer).unwrap().quota =
+                Some(Arc::new(librqbit::PeerQuota::new(64 << 20)));
+        } else {
+            // Multi-piece magnet metadata has no authenticated piece layer.
+            fixture.torrent = dict(vec![(b"info", fixture.info.clone())]);
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let seed = webseed::test_source(listener.local_addr()?);
+        let mirrors = [format!("{}video.mp4", seed.url())];
+        let result = timeout(
+            Duration::from_secs(3),
+            local_driver(&fixture, &transfer, &[], &mirrors),
+        )
+        .await?;
+        ensure!(result.is_err() && transfer.webseed.get().is_some());
+        ensure!(transfer.state.lock().unwrap()["url"].is_null());
+        ensure!(
+            timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
     }
     Ok(())
 }
