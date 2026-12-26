@@ -317,9 +317,19 @@ final class WindowsUpdate extends _PackageUpdate {
     if (p.dirname(target).toLowerCase() != p.dirname(old).toLowerCase() ||
         target.toLowerCase() == old.toLowerCase() ||
         !await _regular(target, FileSystemEntityType.directory) ||
-        !await _regular(executable, FileSystemEntityType.file) ||
+        !await _regular(p.join(target, 'media'), FileSystemEntityType.directory) ||
+        !await _regular(p.join(target, 'data'), FileSystemEntityType.directory) ||
+        !await _regular(p.join(target, Paths.profileLinkName), FileSystemEntityType.file) ||
         !await _regular(p.join(target, 'data', 'app.so'), FileSystemEntityType.file)) {
       throw const FileSystemException('新版文件已移动或不完整。');
+    }
+    for (final name in _windowsBinaries) {
+      if (!await _regular(p.join(target, name), FileSystemEntityType.file)) {
+        throw const FileSystemException('新版文件已移动或不完整。');
+      }
+    }
+    if (await Directory(p.join(target, 'media')).list(followLinks: false).length != 1) {
+      throw const FileSystemException('新版传输目录混有其他文件，请重新下载。');
     }
     final next = Paths.fromArgs([], executable: executable);
     if (!next.linkedProfile || !next.sameProfile(paths)) {
@@ -503,15 +513,22 @@ final class _Operation {
   }
 }
 
-const windowsUpdateRequiredFiles = <String>{
+// The transport library keeps its FFI path. No other files belong in media/.
+const _windowsBinaries = <String>{
   'Togata.exe',
   'flutter_windows.dll',
   'libmpv-2.dll',
   'togata-stream.exe',
+  'media/togata_core.dll',
+};
+
+const windowsUpdateRequiredFiles = <String>{
+  ..._windowsBinaries,
   'data/app.so',
   'data/icudtl.dat',
   'data/flutter_assets/AssetManifest.bin',
   'data/flutter_assets/FontManifest.json',
+  'data/flutter_assets/NOTICES.Z',
   'data/flutter_assets/assets/Eri.png',
   'data/flutter_assets/assets/SmileySans-Oblique.ttf',
   'content/CREDITS.md',
@@ -540,15 +557,14 @@ const windowsUpdateRequiredFiles = <String>{
   'content/stations/world.json',
   'licenses/Togata-GPL-3.0.txt',
   'licenses/Flutter.txt',
-  'media/Togata.Media.exe',
-  'media/Togata.Media.dll',
-  'media/Togata.Media.deps.json',
-  'media/Togata.Media.runtimeconfig.json',
-  'media/hostfxr.dll',
-  'media/hostpolicy.dll',
-  'media/coreclr.dll',
-  'media/MonoTorrent.dll',
-  'media/togata_core.dll',
+  'licenses/Rust-THIRD-PARTY-NOTICES.txt',
+  'licenses/Core-NOTICES.txt',
+  'licenses/libmpv/FFmpeg-COPYING.GPLv3.txt',
+  'licenses/libmpv/FFmpeg-COPYING.LGPLv3.txt',
+  'licenses/libmpv/FFmpeg-LICENSE.md.txt',
+  'licenses/libmpv/LGPL-2.1.txt',
+  'licenses/libmpv/mpv-Copyright.txt',
+  'licenses/libmpv/NOTICE.txt',
 };
 
 final _device = RegExp(r'^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$', caseSensitive: false);
@@ -618,10 +634,6 @@ bool _allowedFile(String name) {
   if (name.startsWith('data/flutter_assets/'))
     return const {'.bin', '.json', '.txt', '.png', '.ttf', '.otf', '.frag'}.contains(extension) ||
         name.endsWith('/NOTICES.Z');
-  if (name.startsWith('licenses/')) return const {'.txt', '.md', '.json'}.contains(extension);
-  if (name == 'media/createdump.exe') return true;
-  if (name.startsWith('media/'))
-    return const {'.dll', '.json', '.txt', '.bin', '.spm', '.md'}.contains(extension);
   return false;
 }
 
@@ -637,6 +649,9 @@ void extractWindowsBundle(
   }
 
   guard();
+  if (FileSystemEntity.typeSync(staging, followLinks: false) != FileSystemEntityType.notFound) {
+    throw const FileSystemException('更新解压需要全新的目录。');
+  }
   final input = InputFileStream(archive);
   try {
     final cd = ZipDirectory()..read(input, verify: true);
@@ -696,14 +711,7 @@ void extractWindowsBundle(
       if (output.length != entry.value.uncompressedSize) throw const FormatException('更新包内部文件不完整。');
     }
     guard();
-    for (final name in [
-      'Togata.exe',
-      'togata-stream.exe',
-      'media/Togata.Media.exe',
-      'media/togata_core.dll',
-      'flutter_windows.dll',
-      'libmpv-2.dll',
-    ]) {
+    for (final name in _windowsBinaries) {
       if (!_x64Pe(p.join(staging, name))) throw FormatException('更新包不是 Windows x64：$name');
     }
     if (inspectVersion(p.join(staging, 'Togata.exe')) != expected)

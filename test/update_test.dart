@@ -10,6 +10,8 @@ import 'package:path/path.dart' as p;
 import 'package:togata/environment.dart';
 import 'package:togata/update.dart';
 
+import '../tool/package_check.dart' show verifyWindowsBundleFiles;
+
 const _repo = 'https://github.com/M1gr4ine/Togata/releases/download';
 const _zip = 'Togata-Windows-x64.zip';
 const _version = '3.5.2';
@@ -20,9 +22,7 @@ void main() {
   late File original, profile;
 
   setUp(() async {
-    final work = Directory(p.normalize(p.absolute('.', '_work', 'win3', 'portable')));
-    await work.create(recursive: true);
-    sandbox = await work.createTemp('update-');
+    sandbox = await Directory.systemTemp.createTemp('togata-win-update-');
     installations = await Directory(p.join(sandbox.path, '安放 程序')).create();
     final old = Directory(p.join(installations.path, 'existing-install'));
     final data = Directory(p.join(sandbox.path, '单独的 资料目录'));
@@ -39,6 +39,8 @@ void main() {
 
   test('official Windows x64 release installs into a fresh sibling, launching only on request', () async {
     final bytes = _package();
+    final oldMedia = await Directory(p.join(paths.installation, 'media')).create();
+    final previous = await File(p.join(oldMedia.path, 'Togata.Media.exe')).writeAsString('legacy');
     final occupied = await Directory(p.join(installations.path, 'Togata-$_version')).create();
     final existing = await File(p.join(occupied.path, 'untouched.txt')).writeAsString('unrelated');
     final history = <Uri>[];
@@ -67,6 +69,9 @@ void main() {
     expect(installation, isNot(occupied.path));
     expect(await existing.readAsString(), 'unrelated');
     expect(await original.readAsString(), 'old executable');
+    expect(await previous.readAsString(), 'legacy');
+    final media = Directory(p.join(installation, 'media'));
+    expect(await media.list().map((entry) => p.basename(entry.path)).toList(), ['togata_core.dll']);
     expect(await profile.readAsString(), '{"theme":"light","progress":172}');
     expect(progress.last, (bytes.length, bytes.length));
     expect(await File(p.join(installation, 'data', 'app.so')).exists(), isTrue);
@@ -83,6 +88,10 @@ void main() {
     await expectLater(update.launch(), throwsA(isA<FileSystemException>()));
     expect(commands, isEmpty);
     await reference.writeAsString(paths.profile);
+    final stale = await File(p.join(media.path, 'coreclr.dll')).writeAsString('legacy');
+    await expectLater(update.launch(), throwsA(isA<FileSystemException>()));
+    expect(commands, isEmpty);
+    await stale.delete();
     await update.launch();
     expect(commands.single.$1, p.join(installation, 'Togata.exe'));
     expect(commands.single.$2, ['--updated-from', p.basename(paths.installation)]);
@@ -93,6 +102,53 @@ void main() {
       await WindowsUpdate.redirectShortcut(paths, 'other-sibling', desktop: sandbox.path, confirmed: false),
       isFalse,
     );
+  });
+
+  test('restarting the update requires the Rust core and relay to still be present', () async {
+    for (final name in ['media/togata_core.dll', 'togata-stream.exe']) {
+      final update = WindowsUpdate(
+        paths,
+        request: _fixture(_package()),
+        readVersion: (_) => _version,
+        start: (_, _, _) async => fail('Cannot launch an incomplete installation'),
+      );
+      await update.check();
+      final target = await update.download((_, _) {});
+      await File(p.join(target, name)).delete();
+      await expectLater(update.launch(), throwsA(isA<FileSystemException>()), reason: name);
+    }
+  });
+
+  test('extraction refuses to merge new files into an existing installation', () async {
+    final zip = await File(p.join(sandbox.path, _zip)).writeAsBytes(_package());
+    expect(
+      () => extractWindowsBundle(zip.path, paths.installation, _version, inspectVersion: (_) => _version),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await original.readAsString(), 'old executable');
+    expect(await Directory(paths.installation).list().length, 1);
+  });
+
+  test('package audit compares every extracted path and byte, excluding only the source profile', () async {
+    final zip = await File(p.join(sandbox.path, _zip)).writeAsBytes(_package());
+    final app = Directory(p.join(sandbox.path, 'build'));
+    final extracted = Directory(p.join(sandbox.path, 'extracted'));
+    for (final dir in [app, extracted]) {
+      extractWindowsBundle(zip.path, dir.path, _version, inspectVersion: (_) => _version);
+    }
+    await Directory(p.join(app.path, 'userdata')).create();
+    await File(p.join(app.path, 'userdata', 'library.json')).writeAsString('local');
+    await File(p.join(app.path, 'userdata.path')).writeAsString('userdata');
+    expect(await verifyWindowsBundleFiles(app, extracted), windowsUpdateRequiredFiles.length);
+    final extra = await File(p.join(app.path, 'media', 'MonoTorrent.dll')).writeAsString('legacy');
+    await expectLater(verifyWindowsBundleFiles(app, extracted), throwsStateError);
+    await extra.delete();
+    final included = await File(p.join(extracted.path, 'userdata.path')).writeAsString('userdata');
+    await expectLater(verifyWindowsBundleFiles(app, extracted), throwsStateError);
+    await included.delete();
+    final core = File(p.join(extracted.path, 'media', 'togata_core.dll'));
+    await core.writeAsBytes(_pe(false));
+    await expectLater(verifyWindowsBundleFiles(app, extracted), throwsStateError);
   });
 
   test(
@@ -179,6 +235,12 @@ void main() {
       (path: 'Togata/userdata.path', mode: 0x8000),
       (path: 'Togata/content/extra/UserData/private.txt', mode: 0x8000),
       (path: 'Togata/content/custom/library.json', mode: 0x8000),
+      (path: 'Togata/media/Togata.Media.exe', mode: 0x8000),
+      (path: 'Togata/media/Togata.Media.runtimeconfig.json', mode: 0x8000),
+      (path: 'Togata/media/coreclr.dll', mode: 0x8000),
+      (path: 'Togata/media/createdump.exe', mode: 0x8000),
+      (path: 'Togata/media/subfolder/togata_core.dll', mode: 0x8000),
+      (path: 'Togata/licenses/dotnet/THIRD-PARTY-NOTICES.TXT', mode: 0x8000),
     ]) {
       final bytes = _package(unsafe: unsafe);
       final update = WindowsUpdate(paths, request: _fixture(bytes), readVersion: (_) => _version);
@@ -188,9 +250,23 @@ void main() {
     for (final (archive, version) in [
       (_package(missing: 'libmpv-2.dll'), _version),
       (_package(missing: 'media/togata_core.dll'), _version),
+      (_package(missing: 'togata-stream.exe'), _version),
       (_package(missing: 'licenses/Togata-GPL-3.0.txt'), _version),
+      (_package(missing: 'licenses/Flutter.txt'), _version),
+      (_package(missing: 'data/flutter_assets/NOTICES.Z'), _version),
+      (_package(missing: 'licenses/Rust-THIRD-PARTY-NOTICES.txt'), _version),
+      (_package(missing: 'licenses/Core-NOTICES.txt'), _version),
+      (_package(missing: 'licenses/libmpv/NOTICE.txt'), _version),
+      (_package(missing: 'licenses/libmpv/FFmpeg-COPYING.LGPLv3.txt'), _version),
       (_package(), '3.5.1'),
-      (_package(x64: false), _version),
+      for (final name in [
+        'Togata.exe',
+        'flutter_windows.dll',
+        'libmpv-2.dll',
+        'media/togata_core.dll',
+        'togata-stream.exe',
+      ])
+        (_package(wrongArchitecture: name), _version),
     ]) {
       final update = WindowsUpdate(paths, request: _fixture(archive), readVersion: (_) => version);
       await update.check();
@@ -226,11 +302,11 @@ void main() {
   });
 }
 
-Uint8List _package({({String path, int mode})? unsafe, String? missing, bool x64 = true}) {
+Uint8List _package({({String path, int mode})? unsafe, String? missing, String? wrongArchitecture}) {
   final archive = Archive();
   for (final name in windowsUpdateRequiredFiles.where((path) => path != missing)) {
     final pe = name.endsWith('.exe') || name.endsWith('.dll');
-    final bytes = pe ? _pe(x64) : utf8.encode('Synthetic package fixture: $name');
+    final bytes = pe ? _pe(name != wrongArchitecture) : utf8.encode('Synthetic package fixture: $name');
     archive.addFile(ArchiveFile('Togata/$name', bytes.length, bytes)..mode = 0x81a4);
   }
   if (unsafe != null) {
