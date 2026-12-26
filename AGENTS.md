@@ -6,12 +6,14 @@
 
 | 要改的地方 | 从这里跟进去 |
 |---|---|
-| Windows 片库、筛选、想看 | `lib/main.dart` → `lib/ui/studio.dart`。页面和操作分在同目录的 `library.dart`、`actions.dart` 等 `part` 文件里。 |
-| Windows 放映、换线、字幕 | `lib/ui/player.dart` 和 `player_panels.dart` → `lib/player/screening.dart` → `engine.dart`、`mpv_api.dart`。窗口、拖放和视频子窗口在 `windows/runner.cpp`。 |
-| 四端网络媒体与 BT | [Rust 中继](stream/README.md)提供桌面进程和手机回环服务。[共享核心](stream/core/)由 [Dart FFI](lib/transport.dart) 调用。Windows 在 `FilmDesk.btTransport` 中为严格核验、V2（含混合磁力） 和本地种子选择[兼容服务](media/README.md)，不对失败请求重试另一套传输。 |
+| 桌面片库、筛选、想看 | `lib/main.dart` → `lib/ui/studio.dart`。页面和操作分在同目录的 `library.dart`、`actions.dart` 等 `part` 文件里。 |
+| 桌面放映、换线、字幕 | `lib/ui/player.dart` 和 `player_panels.dart` → `lib/player/screening.dart` → `engine.dart`、`mpv_api.dart`。Windows 子窗口见 `windows/runner.cpp`，macOS 纹理见 `macos/Runner/Desktop.m`。 |
+| 四端网络媒体与 BT | [Rust 中继](stream/README.md)提供桌面进程和手机回环服务。[共享核心](stream/core/)由 [Dart FFI](lib/transport.dart) 调用。V1、V2、混合磁力和本地种子都走 `RustBt`。桌面核验见 `lib/player/bt_probe.dart`，手机见 `lib/mobile/media.dart`，每项的 64 MiB 节点接收预算由 Rust 统一执行。 |
+| 手机片库与放映 | `lib/mobile/bootstrap.dart` → `app.dart`、`player.dart`。导入、画质、网络、字幕和留影分别见同目录的 `imports.dart`、`quality.dart`、`network_settings.dart`、`subtitle_session.dart` 和 `frames.dart`。 |
 | Android | `lib/main_android.dart` → `lib/mobile/`。原生通道在 [MainActivity.java](android/src/main/java/app/togata/next/MainActivity.java) 注册。播放从 `android_mpv.dart` 进入 `lib/player/engine.dart`，静音核验在 `android_probe.dart`。`app.togata/player` 只接 `MobilePlayer.java` 的 Surface、音频焦点和系统控制，回环地址校验见 `LoopbackMedia.java`，系统 VPN 路由见 `MobileDns.java`。 |
 | iOS 和 macOS | Xcode 工程在 `ios` 和 `macos`，分别从 `lib/main_ios.dart` 和 `lib/main.dart` 启动。共用的 BT 代码在 `stream/core`。 |
 | 各端共用的逻辑 | 片库和搜索在 `lib/catalog/`，观看记录在 `lib/profile.dart`。手机端也引用 `lib/ui/theme.dart`、`lib/player/subtitles.dart` 和 `lib/player/translation.dart`，改这些文件前先查桌面和手机两端调用。 |
+| 同步、迁移和听译 | 跨设备同步见 `lib/sync/`，翻译 API 加密迁移见 `lib/portable/`，语音听译与单次授权见 `lib/speech/`，BT 独立读取见 `stream/core/src/cached_speech.rs`。 |
 
 ## 改动时留意
 
@@ -36,15 +38,16 @@ flutter pub get --enforce-lockfile
 |---|---|
 | 文档 | 核对相对链接、锚点、图片和命令，执行 `git diff --check`。不用为纯文档改动打包。 |
 | Dart / Flutter | `dart analyze lib bench test tool`，再选对应的测试，如 `flutter test --no-pub test/profile_test.dart`。改共用逻辑时也跑相关的 `test/mobile_*_test.dart`。 |
-| Windows 播放 | 完整构建并备好测试用 FFmpeg 后，运行 `flutter test --no-pub --reporter expanded test tool/screening_test.dart`。该测试从 `outputs/Togata` 加载播放组件。 |
+| Windows 播放 | 完整构建并备好测试用 FFmpeg 后，运行 `flutter test --no-pub --reporter expanded test tool/screening_test.dart tool/speech_test.dart`。`TOGATA_TEST_INSTALL` 指向完整安装目录，默认 `outputs/Togata`。另把 `TOGATA_TEST_MPV_DLL` 指向同目录的 `libmpv-2.dll`。 |
+| Windows 构建与更新 | `./test/update_bundle.ps1` 和 `flutter test --no-pub test/update_test.dart`。完整 ZIP 由 `tool/package_check.dart` 调用正式更新解压逻辑验收。 |
 | Rust 中继 | `cargo test --locked --manifest-path stream/Cargo.toml --target-dir artifacts/win3-stream`，再加 `--features fixture` 跑离线样片。不要把 fixture 构建打进发行包。 |
-| 四端 BT | 配好 `TOGATA_TEST_FFMPEG` 后执行 `cargo test --locked --lib --manifest-path stream/core/Cargo.toml`。Windows 兼容服务另跑 `./media/Test-Offline.ps1 -MediaFolder outputs/Togata/media`。 |
-| Android 原生播放 | `python android/test/relay_android.py`。另需 Robolectric。真实 libmpv 离线测试见[复测](BUILDING.md#复测)。 |
+| 四端 BT | 配好 `TOGATA_TEST_FFMPEG` 后执行 `cargo test --locked --lib --manifest-path stream/core/Cargo.toml`。V2 和混合种子样本见 `stream/core/src/tests/v2.rs`。 |
+| Android 原生播放与导入 | `python android/test/relay_android.py` 和 `./test/ultra_imports_android.ps1`。另需 Robolectric。真实 libmpv 离线测试见[复测](BUILDING.md#复测)。 |
 
 ## 构建和交付
 
-- Windows 用 `./build.ps1`，默认入口是 `outputs/Togata/Togata.exe`。已有完整目录时，`-ClientOnly` 更新客户端，`-SkipClient` 更新中继、传输核心和兼容服务。需要便携包时再运行 `./package.ps1`。
-- Android 用 `./build-android.ps1`，生成 `outputs/Togata-Android.apk`。它会核对 `android/media.lock.json`、`android/mpv.lock.json` 并签名，签名文件留在本机。应用 ID 是 `app.togata`，Java 命名空间是 `app.togata.next`。
+- Windows 用 `./build.ps1`，默认入口是 `outputs/Togata/Togata.exe`。旧版目录不可混装，首次迁移用新目录完整构建，例如 `./build.ps1 -Folder Togata-Rust`，需要便携包时用同名参数 `./package.ps1 -Folder Togata-Rust`。已有完整新目录时，`-ClientOnly` 更新客户端，`-SkipClient` 更新 Rust 中继和 `media/togata_core.dll`。
+- Android 用 `./build-android.ps1`，生成双 ABI 通用包 `outputs/Togata-Android.apk` 和 ARM64 包 `outputs/Togata-Android-arm64-v8a.apk`。它会核对 `android/media.lock.json`、`android/mpv.lock.json` 并签名，签名文件留在本机。应用 ID 是 `app.togata`，Java 命名空间是 `app.togata.next`。
 - Windows 和 Android 构建脚本支持 `-Offline`，前提是依赖已缓存。不要改 `build/`、`artifacts/` 或 `outputs/` 里的副本来修源码。临时文件放 `_work/<任务名>/`。
 - 在 Mac 上用 `bash build-ios.sh simulator`、`bash build-ios.sh device` 或 `bash build-macos.sh`，见 [iOS 和 macOS](BUILDING.md#ios-和-macos)。
 - 保留工作区已有改动。交付时用中文说明改了什么、跑了哪些检查。区分离线测试、真机播放和公网验证。提交、推送、发布各自需要用户明确授权。

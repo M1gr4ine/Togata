@@ -1,18 +1,19 @@
-# Togata 3.1.0 · 构建与测试
+# Togata · 构建与测试
 
-四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 使用 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
+> **本地工作树，尚未发布。** 版本号仍为 3.1.0。本文中的共享核心、更新包结构和新功能对应当前源码，不能用旧版安装目录验证。
+
+四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出通用包 `outputs/Togata-Android.apk` 和 ARM64 包 `outputs/Togata-Android-arm64-v8a.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
 ## 分工
 
 | 目录 | 用途 |
 |---|---|
-| `lib/ui`、`lib/catalog` | Flutter Windows 界面、搜索与片库、片源、版本选择、设置。片库和 BT 索引分开加载。 |
-| [手机端](lib/mobile/)、[Android](android/) | 手机片库、libmpv 播放与静音核验；Android 提供 Surface、MediaCodec、音频焦点和系统网络。 |
-| `ios`、`macos` | iOS 从 `lib/main_ios.dart` 进入同一套手机界面；macOS 从 `lib/main.dart` 进入同一套桌面界面。两端用 libmpv 输出 Flutter 纹理。 |
-| [共享传输](stream/core/)、[Dart FFI](lib/transport.dart) | 四端共用 V1 磁力传输、清单检查、正片缓存和拖动。Android 和 iOS 还通过它调用 Rust 媒体中继。字节只走本机带随机令牌的 HTTP 地址。 |
-| `lib/player`、`windows` | Dart 播放会话和 libmpv FFI；Win32 负责窗口、拖放、DPAPI 与 D3D 视频子窗口。视频不经过 Dart 逐帧拷贝。 |
-| [中继](stream/README.md) | 桌面由独立进程处理探测、Range、HLS、字幕及预读；手机复用 Rust 库的地址校验、网络、缓存和回环服务。 |
-| [Windows 兼容服务](media/README.md) | 自包含 .NET 10 进程负责本地种子、V2（含混合磁力） 和严格流量核验。两条 Windows BT 路径都必须通过 AMSI 扫描。 |
+| [桌面入口](lib/main.dart)、[片库与放映](lib/ui/) | Windows 和 macOS 共用桌面界面。`lib/desk.dart` 管理中继进程和 BT 传输，`lib/player/` 负责播放、换线和字幕。Windows 在 `windows/runner.cpp` 管理 D3D 子窗口，macOS 在 `macos/Runner/Desktop.m` 使用 Flutter 纹理。 |
+| [手机端](lib/mobile/) | [Android](lib/main_android.dart) 与 [iOS](lib/main_ios.dart) 都通过 `mobile/bootstrap.dart` 启动。导入、画质、网络、留影和字幕分别见 `imports.dart`、`quality.dart`、`network_settings.dart`、`frames.dart` 和 `subtitle_session.dart`。 |
+| [Android 原生通道](android/src/main/java/app/togata/next/)、[iOS 原生通道](ios/Runner/) | Android 从 `android_mpv.dart` 调用 libmpv，`android_probe.dart` 负责静音核验。iOS 由 `MobilePlayer.swift` 和 `MediaProbe.swift` 处理播放及核验。 |
+| [共享传输](stream/core/)、[Dart FFI](lib/transport.dart) | 四端的 V1、V2 和混合磁力、本地种子、BT 核验与按需读取都走 Rust。Windows 加载 `media/togata_core.dll`，Android 加载 `libtogata_core.so`，苹果两端静态链接 `libtogata_core.a`。Windows 的种子与媒体数据仍需经过 AMSI 检查。 |
+| [中继](stream/README.md) | 桌面运行随包的 `togata-stream.exe` 或 `togata-stream`，处理普通媒体探测、Range、HLS、字幕与预读。手机在共享库中调用进程内中继，播放器读取带会话令牌的回环地址。 |
+| [片库](lib/catalog/)、[迁移](lib/portable/)、[同步](lib/sync/)、[听译](lib/speech/) | 四端共用片库和搜索。迁移翻译配置与同步观看资料分开。字幕翻译只发文字，听译默认关闭，每次开启需先确认音频发送范围。 |
 | `lib/profile.dart`、`lib/update.dart` | 独立资料目录、按项导入 2.0、更新校验与并排解包。 |
 | `test` | Flutter 默认测试目录。依赖 Windows 播放组件的测试单独运行，见[复测](#复测)。 |
 | `tool` | 构建、打包和播放检查脚本。片库采集与校验脚本放在 `tool/catalog`，从仓库根目录运行。 |
@@ -22,7 +23,7 @@
 
 ## 网络加速
 
-Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组、单站覆盖和独立的「其他 HLS」开关，详见[线路与读数](使用说明.md#网络加速)。Android 在「我的」启用在线海报后可以设置海报线路。默认不启用额外的直连测试。
+桌面从「片源与设置 → 片源 → 网络加速」进入，手机从「我的 → 网络加速」进入。两端都能按分组、域名或「其他 HLS」选线，详见[线路与读数](使用说明.md#网络加速)。直连测试由用户手动触发。
 
 - 片库请求按实际代理地址复用连接池，系统返回直连时可共用已有直连连接。Windows 静态配置保留 5 秒，同批 PAC 请求逐个按完整 URL 判断。保存规则会重置片库连接池和读数，保留有效的海报缓存。
 - 自动择优使用同站不同请求比较响应头时间。内置站点的直连优选最多同时建两条 TCP 连接，只有胜出的地址进行原域名 TLS 校验。校验成功的地址在后续解析仍包含它时优先使用，最长 5 分钟。仅对这些直连复用全部为公网地址的短期解析结果，最长 30 秒。
@@ -32,18 +33,21 @@ Windows 的「片源与设置 → 片源 → 网络加速」提供内置分组�
 
 ## Windows 构建
 
-在仓库根目录打开 PowerShell 7。使用 Windows x64、MSVC x64 和 Windows SDK（含 C++/WinRT）、Flutter Windows、Rust stable MSVC、.NET 10 SDK、Python 3。实测工具链为 Flutter 3.50.4、Dart 3.14.4、.NET SDK 10.0.405。先启用 x64 开发者环境，或把 `TOGATA_VC_SETUP` 指向 x64 环境批处理。脚本优先查找仓库里的 `.tools/flutter`、`.tools/dotnet`，否则用环境里的 SDK。首次运行需可下载依赖并已缓存 Windows Flutter 引擎。
+在仓库根目录打开 PowerShell 7。使用 Windows x64、MSVC x64 和 Windows SDK（含 C++/WinRT）、Flutter Windows、Rust stable MSVC 和 Python 3.9+。本地工具链为 Flutter 3.50.4、Dart 3.14.4 和 Rust 1.95。先启用 x64 开发者环境，或把 `TOGATA_VC_SETUP` 指向 x64 环境批处理。脚本优先使用 `.tools/flutter`，否则读取 `FLUTTER_ROOT` 或 PATH。确保 `cargo`、`rustc` 和 `python` 在 PATH 中，保留 [librqbit 本地修改](stream/vendor/librqbit-8.1.1/TOGATA.md)。首次构建需能下载依赖并准备好 Windows Flutter 引擎。
+
+若 `outputs/Togata` 已经是旧版，**另选一个全新目录**。以下示例用 `Togata-Rust`，构建、测试和打包使用同一目录。全新仓库也可同时省略两处 `-Folder` 使用默认目录。
 
 ```powershell
-# 初次构建会按仓库固定版本准备 libmpv。
-./build.ps1
-# 已有完整依赖缓存时改用 ./build.ps1 -Offline
-./package.ps1
+# 初次构建会按仓库固定版本准备 libmpv。已有完整缓存时可加 -Offline。
+./build.ps1 -Folder Togata-Rust
+./package.ps1 -Folder Togata-Rust
 ```
 
-`-ClientOnly` 只重建 Dart/Flutter 与 Windows 窗口，`-SkipClient` 只刷新中继、共享核心和兼容服务；都用于已有完整目录。便携包和摘要在 `outputs/Togata-Windows-x64`。打包脚本会用正式更新解包逻辑检查目录、版本与 PE 架构，再逐个文件和构建目录比 SHA-256。打包仅生成本地文件。
-
-完整构建会把 .NET 运行时许可和 Windows 目标的 Rust 依赖声明写入 `licenses`。后者由 `tool/rust_notices.py` 根据已锁定的依赖和本地 Cargo 缓存生成，使用 Python 3.9 或更高版本。
+- `-ClientOnly` 只重建 Dart/Flutter 与窗口，`-SkipClient` 只刷新 Rust 中继、核心及对应许可。两者都要求已有完整的新结构目录，首次迁移请完整构建。[共用预检](windows/bundle.ps1)会拒绝旧组件、异常链接或混入的个人资料，不会清理旧目录。程序旁的 `userdata` 与 `userdata.path` 不进入 ZIP。
+- Windows 和 Android 构建通过 [stage-content.ps1](tool/stage-content.ps1) 压缩随包 JPEG，保留离线图片和原相对路径；《迪克西的日常》使用在线片源，仓库测试素材与 Apple 构建不变。脚本需要 `.tools/engine/ffmpeg/ffmpeg.exe` 或 PATH 中的 FFmpeg；Windows 在线构建会自动准备，Android 构建或离线构建前可运行 `./tool/engine-prepare.ps1 -WithFfmpeg` 准备。
+- `media/` 只放供 FFI 加载的 `togata_core.dll`。随包保留 GPL、Flutter、libmpv 和 FFmpeg 许可及 Flutter 的 `NOTICES.Z`。[许可脚本](tool/rust_notices.py)按锁定依赖、本地 Cargo 缓存及 `stream/vendor/` 中的源码分别生成 `licenses/Rust-THIRD-PARTY-NOTICES.txt` 和 `licenses/Core-NOTICES.txt`。
+- ZIP 和摘要写入 `outputs/Togata-Windows-x64`。[整包检查](tool/package_check.dart)调用[正式更新器](lib/update.dart)解压到新目录，检查路径、文件清单、许可、产品版本和 PE x64 架构，再与构建目录逐个文件核对名称及 SHA-256。打包不发布。
+- 3.0.0 和 3.1.0 的旧更新器会拒绝缺少旧组件的 ZIP。首次切换按[手动迁移](使用说明.md#首次迁移)操作，不得用占位文件拼出旧格式。以后发布时，确保 `windows/app.rc` 的产品版本与 `lib/update.dart` 的 `desktopVersion` 及正式标签一致。
 
 ## Android 构建
 
@@ -65,9 +69,9 @@ pwsh -File tool/prepare-android-mpv.ps1
 ./build-android.ps1 -Offline
 ```
 
-安装包使用应用 ID `app.togata`，最低 Android 8.0，支持 arm64-v8a 和 x86_64。脚本通过 apksigner 检查签名，并核对应用 ID、版本、入口和两种 ABI 的本机库。依赖清单和许可证在 APK 的 `assets` 目录内。
+两个安装包使用相同签名和应用 ID `app.togata`，最低 Android 8.0。通用包支持 arm64-v8a 和 x86_64，ARM64 包仅支持 arm64-v8a。脚本通过 apksigner 检查签名，并核对应用 ID、版本、入口和各包的本机库。依赖清单和许可证在 APK 的 `assets` 目录内。
 
-要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `android/build.gradle` 和 `build-android.ps1` 的版本检查。GitHub Release 里同时上传 `Togata-Android.apk` 和 `SHA256SUMS.txt`。Windows 打包脚本只生成 ZIP 的校验行，发布前把 APK 的 SHA-256 也写进同一份清单，摘要与文件名之间留两个半角空格。
+要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `android/build.gradle` 和 `build-android.ps1` 的版本检查。手机内更新使用通用包。GitHub Release 里同时上传 `Togata-Android.apk` 和 `SHA256SUMS.txt`；若另提供 ARM64 包，也将其摘要写入清单。Windows 打包脚本只生成 ZIP 的校验行，发布前把 APK 的 SHA-256 也写进同一份清单，摘要与文件名之间留两个半角空格。
 
 ## iOS 和 macOS
 
@@ -83,24 +87,28 @@ pwsh -File tool/prepare-android-mpv.ps1
 
 两端检查更新都跳到正式版发布页；发布时文件名为 `Togata-iOS.ipa` 和 `Togata-macOS.zip`，摘要沿用同一份 `SHA256SUMS.txt`。
 
-本地验证 BT 用 `TOGATA_TEST_FFMPEG="$(command -v ffmpeg)" cargo test --locked --lib --manifest-path stream/core/Cargo.toml`。测试用随包 MP4 在本机做种，关闭 DHT 和公网 Tracker，检查磁力取清单、跨分片跳读、解码和退出断开。
+本地验证 BT 用 `TOGATA_TEST_FFMPEG="$(command -v ffmpeg)" cargo test --locked --lib --manifest-path stream/core/Cargo.toml`。测试通过本机节点检查磁力取清单、本地种子、跨分片读取、解码和退出断开，不依赖公网做种。
 
 ## 复测
 
-以下命令从 Windows 完整构建的根目录执行。播放测试动态加载 Windows libmpv。用 `./tool/engine-prepare.ps1 -WithFfmpeg` 准备生成测试素材的 FFmpeg，或把 `TOGATA_TEST_FFMPEG` 指向已有的可执行文件。发行包不需要单独的 ffmpeg.exe。字幕测试使用模拟服务和本机回环，无需真实密钥。
+以下命令从 Windows 完整构建的仓库根目录执行。`TOGATA_TEST_INSTALL` 选择本次完整构建，省略时 `tool/screening_test.dart` 使用 `outputs/Togata`。用 `./tool/engine-prepare.ps1 -WithFfmpeg` 准备生成测试素材的 FFmpeg，或将 `TOGATA_TEST_FFMPEG` 指向已有的可执行文件。发行包不需要独立的 ffmpeg.exe。字幕、听译和同步测试使用合成数据、模拟服务或本机回环，无需真实密钥。
 
 ```powershell
 $env:PUB_CACHE = Join-Path $PWD '.tools/pub-cache'
 dart analyze lib bench test tool
-$env:TOGATA_TEST_MPV_DLL = (Resolve-Path 'outputs/Togata/libmpv-2.dll').Path
-flutter test --no-pub --reporter expanded test tool/screening_test.dart tool/android_playback_test.dart
+$env:TOGATA_TEST_INSTALL = (Resolve-Path 'outputs/Togata-Rust').Path
+$env:TOGATA_TEST_MPV_DLL = Join-Path $env:TOGATA_TEST_INSTALL 'libmpv-2.dll'
+./test/update_bundle.ps1
+flutter test --no-pub --reporter expanded test tool/screening_test.dart tool/android_playback_test.dart tool/speech_test.dart
 cargo test --locked --manifest-path stream/Cargo.toml --target-dir artifacts/win3-stream
-cargo test --locked --features fixture --manifest-path stream/Cargo.toml --target-dir artifacts/win3-stream
+cargo test --locked --features fixture --manifest-path stream/Cargo.toml --target-dir artifacts/win3-stream-fixture
 cargo test --locked --lib --manifest-path stream/core/Cargo.toml --target-dir artifacts/bt-check
-./media/Test-Offline.ps1 -MediaFolder outputs/Togata/media
 ```
 
-Android 运行 `python android/test/relay_android.py` 检查本地目录、回环地址和 VPN 路由。需要 Android 35 SDK 和 `.tools/android-framework/{jars,sdk}` 中的 Robolectric。上面的 Flutter 测试使用真实 Windows libmpv 和模拟的 Android 系统通道；Rust 测试覆盖 Range、HLS 和本机做种。真机播放另查首帧、`hwdec-current`、切后台暂停、音频焦点恢复和拖动。核验使用无声无窗口的独立 libmpv，不占用播放的硬解会话。
+- 只改 Windows 打包或更新时，可先运行 `./test/update_bundle.ps1` 和 `flutter test --no-pub test/update_test.dart`。它们覆盖旧组件残留、资料保留、异常 ZIP 和逐文件比对。正式交付仍要对完整构建运行 `package.ps1`。
+- BT 核验按单次、单版本共用 64 MiB 节点接收预算，参见[统计与测试范围](stream/README.md#四端共享-bt-核心与统计契约)。核心测试覆盖 V1、V2、混合种子的本机回环读取和拒绝异常数据，公网供片情况需另测。
+- Android 运行 `python android/test/relay_android.py` 检查本地目录、回环地址和 VPN 路由，运行 `./test/ultra_imports_android.ps1` 验证文件选择和导入。需要 Android 35 SDK、缓存的 Flutter Android 引擎和 `.tools/android-framework/{jars,sdk}` 中的 Robolectric。
+- 上面的 Flutter 测试使用 Windows libmpv 和模拟原生通道。Android 与 iOS 真机另查首帧、硬解、退后台、音频焦点、拖动、字幕、留影和文件选择。听译用合成音轨与模拟服务，核对未同意、暂停、换线后均不继续发送。
 
 ## 历史对照
 
