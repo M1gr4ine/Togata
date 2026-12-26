@@ -29,6 +29,75 @@ void main() {
     durationSeconds: 5400,
   );
 
+  test('历史来源在重启后仍可识别同一 BT 版本，不记录磁力、镜像或临时直链', () async {
+    final profile = Profile(data);
+    final film = movie(1);
+    final option = BtOption(
+      name: '演示',
+      provider: 'Rutor',
+      quality: '2160p',
+      magnet: 'magnet:?xt=urn:btih:${'A' * 40}&dn=private',
+      webSeedUrls: const ['https://fixture.invalid/film.mp4?token=secret'],
+    );
+    final route = MovieSource(provider: 'BT', width: 3840, height: 2160);
+    final direct = MovieSource(provider: 'Studio', url: 'https://fixture.invalid/film.mp4?token=secret');
+    profile.record(film, 1781.25, 5400, source: HistorySource.capture(route, option: option));
+    profile.record(movie(2), 90, 5400, source: HistorySource.capture(direct));
+    await profile.save();
+    final json = await File(data.library).readAsString();
+    for (final value in ['magnet:', 'A' * 40, 'fixture.invalid', 'secret']) {
+      expect(json, isNot(contains(value)));
+    }
+    final opened = Profile.read(data);
+    final source = opened.resumeSource(film)!;
+    expect(source.bt, isTrue);
+    expect(source.tier, 2160);
+    expect(source.fingerprint, option.fingerprint);
+    expect(source.matchesRoute(MovieSource(provider: 'BT', url: option.magnet)), isTrue);
+    expect(source.matchesRoute(MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'B' * 40}')), isFalse);
+    expect(source.matchesRoute(direct), isFalse);
+    expect(opened.resumeSource(movie(2))!.matchesRoute(direct), isTrue);
+    expect(resumeAt(opened.last(film)!.resume, 5400, 5400, saved: true), 1776.25);
+    opened.clearProgress();
+    expect(opened.resumeSource(film), isNull);
+    expect(HistorySource.fromJson({'bt': true, 'fingerprint': option.magnet, 'tier': 2160}), isNull);
+  });
+
+  test('旧 BT 历史只认唯一相符的本机核验，不能猜测同片长的版本', () {
+    const listing = BtListing(
+      title: '样片 1',
+      originalTitle: 'Sample',
+      year: 2024,
+      imdb: 'tt1234567',
+      url: 'https://rutor.info/torrent/123/fixture',
+      quality: '2160p',
+      provider: 'Rutor',
+      durationSeconds: 5400,
+    );
+    final film = movie(1).copyWith(id: 'bt-film:${stableId(listing.url)}');
+    final profile = Profile(data);
+    BtMeasurement check(String hex) => BtMeasurement.observe(
+      listing,
+      BtOption(
+        name: 'Sample',
+        provider: 'Rutor',
+        quality: '2160p',
+        magnet: 'magnet:?xt=urn:btih:${hex * 40}',
+      ),
+      width: 3840,
+      height: 2160,
+      seconds: 5400,
+    )!;
+    final a = check('A'), b = check('B');
+    profile.measure(a);
+    profile.record(film, 321, 5400.03);
+    expect(profile.resumeSource(film)?.fingerprint, a.fingerprint);
+    profile.measure(b);
+    expect(profile.resumeSource(film), isNull);
+    profile.record(movie(1), 322, 5400);
+    expect(profile.resumeSource(movie(1)), isNull);
+  });
+
   test('便携启动在 exe 同级落盘；绝对路径参数覆盖绑定而不更改绑定', () async {
     final install = await Directory(p.join(sandbox.path, '电影 程序')).create();
     final exe = p.join(install.path, 'Togata.exe');

@@ -88,7 +88,30 @@ extension StudioActions on StudioState {
   Future<void> _play(Ticket ticket) async {
     try {
       final movie = ticket.film;
-      if (!ticket.torrent && movie.id.startsWith('bt-')) {
+      final history = await desk.historyTicket(ticket);
+      if (!mounted || quitting) return;
+      if (history != null) {
+        final resumed = history.ticket;
+        if (resumed == null) {
+          if (history.bt) {
+            final choose = await confirm(
+              context,
+              '上次播放的 BT 版本不可用',
+              '原版本未找到或已失效。请选择 BT 版本，不会自动切换到普通片源。',
+              '选择 BT 版本',
+            );
+            if (choose && mounted) await _versions(history.film, title: desk.bookmark(history.film));
+          } else {
+            tell('上次播放的线路不可用，请在影片详情中手动选择版本。');
+          }
+          return;
+        }
+        if (resumed.edition case final edition?) {
+          if (!await confirmEdition(context, desk, edition) || !mounted) return;
+        }
+        ticket = resumed;
+      }
+      if (history == null && !ticket.torrent && movie.id.startsWith('bt-')) {
         if (movie.id.startsWith('bt-file:')) {
           desktop.pick();
           return;

@@ -16,13 +16,56 @@ const qualityModes = [0, 1080, 720, 1440, 2160];
 
 bool sameFilm(Film a, Film b) => a.id == b.id || a.identity == b.identity;
 
+/// A local lookup key, never a playable address. Only resolve it against the
+/// current catalogue and enabled sources, including normal BT consent checks.
+final class HistorySource {
+  const HistorySource._(this.bt, this.fingerprint, this.tier);
+
+  final bool bt;
+  final String fingerprint;
+  final int tier;
+
+  static HistorySource? capture(MovieSource route, {BtOption? option}) {
+    if (option != null || route.provider == 'BT') {
+      final key = option?.fingerprint ?? btFingerprint(route.url);
+      if (key == null) return null;
+      return HistorySource._(true, key, route.tier > 0 ? route.tier : option?.tier ?? 0);
+    }
+    if (route.url.isEmpty) return null;
+    return HistorySource._(false, _routeKey(route), route.tier);
+  }
+
+  static String _routeKey(MovieSource route) => stableId(jsonEncode([route.provider, route.url]));
+
+  bool matchesRoute(MovieSource route) {
+    if (route.url.isEmpty || (route.provider == 'BT') != bt) return false;
+    return fingerprint == (bt ? btFingerprint(route.url) : _routeKey(route));
+  }
+
+  bool matchesEdition(BtEdition edition) =>
+      bt && fingerprint == edition.measurement.fingerprint && (tier == 0 || tier == edition.measurement.tier);
+
+  static HistorySource? fromJson(Object? data) {
+    if (data case {'bt': bool bt, 'fingerprint': String key, 'tier': int tier}) {
+      if (tier < 0 || tier > 8640) return null;
+      if (bt ? RegExp(r'^[a-f0-9]{64}$').hasMatch(key) : RegExp(r'^[A-F0-9]{24}$').hasMatch(key)) {
+        return HistorySource._(bt, key, tier);
+      }
+    }
+    return null;
+  }
+
+  JsonMap toJson() => {'bt': bt, 'fingerprint': fingerprint, 'tier': tier};
+}
+
 class Viewed {
-  Viewed(this.film, this.position, this.duration, this.updated, this.finished);
+  Viewed(this.film, this.position, this.duration, this.updated, this.finished, {this.source});
 
   final Film film;
   final double position, duration;
   final DateTime updated;
   final bool finished;
+  final HistorySource? source;
 
   double get resume => finished || position < 3 ? 0 : position;
   double get fraction => finished
@@ -37,6 +80,7 @@ class Viewed {
     'duration': duration,
     'updated': updated.toUtc().toIso8601String(),
     'finished': finished,
+    if (source != null) 'source': source!.toJson(),
   };
 }
 
@@ -336,6 +380,7 @@ class Profile {
           (row['duration'] as num).toDouble(),
           DateTime.parse(row['updated'] as String),
           row['finished'] == true,
+          source: HistorySource.fromJson(row['source']),
         ),
       );
     }
@@ -350,7 +395,14 @@ class Profile {
     }
     for (var i = 0; i < history.length; i++) {
       final at = history[i];
-      _history[i] = Viewed(restore(at.film), at.position, at.duration, at.updated, at.finished);
+      _history[i] = Viewed(
+        restore(at.film),
+        at.position,
+        at.duration,
+        at.updated,
+        at.finished,
+        source: at.source,
+      );
     }
     _indexSaved();
     _invalidateProgress();
@@ -424,6 +476,63 @@ class Profile {
     return i < _history.length ? _history[i] : null;
   }
 
+  HistorySource? resumeSource(Film film) {
+    if (!remember) return null;
+    final entry = last(film);
+    if (entry == null) return null;
+    if (entry.source != null) return entry.source;
+
+    // Older BT bookmarks stored the title, not the release. A regular library
+    // entry or an ambiguous set of local checks cannot identify a BT release.
+    final movie = entry.film;
+    if (!movie.id.startsWith('bt-film:') || !entry.duration.isFinite || entry.duration <= 0) return null;
+    final names = {movie.titleKey, movie.originalKey}..remove('');
+    final now = DateTime.now();
+    BtMeasurement? match;
+    for (final row in measurements) {
+      if (row.year != movie.year ||
+          row.checkedAt.isAfter(entry.updated) ||
+          !row.fresh(now) ||
+          blocked.contains(row.fingerprint) ||
+          (row.seconds - entry.duration).abs() > 1 ||
+          (movie.imdb.isNotEmpty && row.imdb.isNotEmpty && movie.imdb != row.imdb))
+        continue;
+      if (movie.id != 'bt-film:${stableId(row.url)}' &&
+          !names.contains(displayKey(row.title)) &&
+          !names.contains(displayKey(row.originalTitle))) {
+        continue;
+      }
+      if (match != null && match.fingerprint != row.fingerprint) return null;
+      match = row;
+    }
+    return match == null ? null : HistorySource._(true, match.fingerprint, match.tier);
+  }
+
+  /// A catalogue merge can attach the verified release to a different card.
+  /// Revalidate the local result against the original listing in that case.
+  BtEdition? resolveBtHistory(Film film, BtCatalog catalog) {
+    final source = resumeSource(film);
+    if (source == null || !source.bt || blocked.contains(source.fingerprint)) return null;
+    final entry = last(film)!;
+    final title = entry.film.id.startsWith('bt-film:')
+        ? catalog.titleForBookmark(entry.film)
+        : catalog.match(entry.film);
+    if (title == null) return null;
+    final now = DateTime.now();
+    for (final row in measurements) {
+      if (row.fingerprint != source.fingerprint ||
+          !sameRendition(entry.duration.round(), row.seconds) ||
+          !sameCut(title.durationSeconds, row.seconds))
+        continue;
+      for (final listing in title.listings) {
+        if (!row.valid(listing, now)) continue;
+        final edition = BtEdition(listing, row);
+        if (source.matchesEdition(edition)) return edition;
+      }
+    }
+    return null;
+  }
+
   int remaining(Film film) {
     final progress = last(film);
     final duration = progress != null && progress.duration > 0 ? progress.duration : film.durationSeconds;
@@ -461,7 +570,7 @@ class Profile {
     return !had;
   }
 
-  bool record(Film film, double position, double duration, {bool finished = false}) {
+  bool record(Film film, double position, double duration, {bool finished = false, HistorySource? source}) {
     if (!remember ||
         !finished && position < 1 ||
         position < 0 ||
@@ -478,6 +587,7 @@ class Profile {
         duration,
         DateTime.now(),
         finished || duration > 60 && duration - position >= 0 && duration - position < 3,
+        source: source,
       ),
     );
     if (_history.length > 300) _history.length = 300;

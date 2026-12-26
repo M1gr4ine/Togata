@@ -59,8 +59,10 @@ class _Decoder extends Fake implements Engine {
   final _events = StreamController<PlaybackEvent>.broadcast(sync: true);
   final seeks = <double>[];
   int generation = 0;
+  int loads = 0;
   double duration = 7200, lastStart = 0, lastSpeed = 1;
-  bool lastPaused = false, probe = false;
+  double? startOverride, seekOverride;
+  bool lastPaused = false, probe = false, failNextLoad = false;
   void Function()? onLoad;
 
   @override
@@ -99,6 +101,7 @@ class _Decoder extends Fake implements Engine {
     String? stream,
   }) async {
     this.generation = generation;
+    loads++;
     lastStart = start;
     lastSpeed = speed;
     lastPaused = pause;
@@ -111,7 +114,12 @@ class _Decoder extends Fake implements Engine {
       expect(budgetMiB, 64);
     }
     onLoad?.call();
-    emit('started', start);
+    if (failNextLoad) {
+      failNextLoad = false;
+      emit('error', 0);
+      return;
+    }
+    emit('started', startOverride ?? start);
     if (probe) emit('state', .5);
   }
 
@@ -119,7 +127,7 @@ class _Decoder extends Fake implements Engine {
   Future<void> seek(double seconds, {Future<void>? prepare}) async {
     await prepare;
     seeks.add(seconds);
-    if (prepare == null) emit('seeked', seconds);
+    if (prepare == null) emit('seeked', seekOverride ?? seconds);
   }
 
   @override
@@ -137,6 +145,9 @@ class _Decoder extends Fake implements Engine {
 class _Desk extends FilmDesk {
   _Desk(Paths paths) : super(paths, Profile(paths));
   final calls = <String>[], requests = <Message>[];
+  final relayAttempts = <String>[];
+  List<MovieSource>? playbackRoutes;
+  String? failRelayFor;
   String? audioUrl = _audio;
   bool limited = false, stale = false, failRelay = false;
   int polls = 0;
@@ -168,23 +179,33 @@ class _Desk extends FilmDesk {
   MediaTransport btTransport(BtOption option, {bool probe = false}) => _rust;
 
   @override
-  WorkerCall request(String op, MovieSource source, int tier) => WorkerCall(
-    1,
-    failRelay
-        ? Future.error(const WorkerProblem('清单核验失败'))
-        : Future.value({
-            'stream': 'r',
-            'url': _relay,
-            'seconds': 7200,
-            'subtitles': [],
-            'width': 1920,
-            'height': 1080,
-            'measured': true,
-            'tiers': [],
-            'measuredTiers': [],
-          }),
-    () async {},
-  );
+  Film current(Film film) => playbackRoutes == null ? super.current(film) : film;
+
+  @override
+  List<MovieSource> routes(Film film, {int? tier, bool all = false}) =>
+      playbackRoutes ?? super.routes(film, tier: tier, all: all);
+
+  @override
+  WorkerCall request(String op, MovieSource source, int tier) {
+    relayAttempts.add(source.url);
+    return WorkerCall(
+      1,
+      failRelay || source.url == failRelayFor
+          ? Future.error(const WorkerProblem('清单核验失败'))
+          : Future.value({
+              'stream': 'r',
+              'url': _relay,
+              'seconds': 7200,
+              'subtitles': [],
+              'width': 1920,
+              'height': 1080,
+              'measured': true,
+              'tiers': [],
+              'measuredTiers': [],
+            }),
+      () async {},
+    );
+  }
 
   @override
   Future<void> shutdown() async {
@@ -264,6 +285,176 @@ void main() {
       decoder.emit('ended', 7200);
       expect(session.speechBtUrl, isNull);
       expect(jsonEncode(desk.profile.toJson()), isNot(contains('127.0.0.1')));
+    });
+  }
+
+  test('解码器忽略启动位置时，历史与显式目标分别补定位', () async {
+    final desk = await _desk();
+    final decoder = _Decoder()..startOverride = 0;
+    desk.profile.record(_film, 130, 7200);
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid), edition: _edition));
+
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    expect(decoder.lastStart, 125);
+    expect(decoder.seeks, [125]);
+    expect(session.at, 125);
+    expect(desk.profile.last(_film)?.position, 130);
+
+    await session.play(
+      Ticket(_film, bt: _option(_hybrid), edition: _edition, position: 130, previousDuration: 7200),
+    );
+    expect(session.ready, isTrue, reason: session.error);
+    expect(decoder.lastStart, 130);
+    expect(decoder.seeks, [125, 130]);
+    expect(session.at, 130);
+  });
+
+  test('启动后定位未到目标时保留原历史记录', () async {
+    final desk = await _desk();
+    final decoder = _Decoder()
+      ..startOverride = 0
+      ..seekOverride = 0;
+    desk.profile.record(_film, 130, 7200);
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid), edition: _edition));
+
+    await session.start();
+    expect(decoder.seeks, [125]);
+    expect(session.ready, isFalse);
+    expect(session.error, contains('无法定位'));
+    expect(desk.profile.last(_film)?.position, 130);
+    await session.finish();
+    expect(desk.profile.last(_film)?.position, 130);
+  });
+
+  test('BT 播放中断时同线路自动重开一次并保留进度，连续中断保留错误', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    decoder.emit('state', 1781);
+    decoder.emit('error', 1781);
+    for (var i = 0; i < 100 && (!session.ready || desk.requests.length < 2); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(session.ready, isTrue, reason: session.error);
+    expect(desk.requests, hasLength(2));
+    expect(desk.requests.last['input'], _hybrid);
+    expect(decoder.seeks, contains(1781));
+    expect(session.hadFrame, isTrue);
+    decoder.emit('state', 1782);
+    decoder.emit('error', 1782);
+    expect(session.ready, isFalse);
+    expect(session.error, isNotEmpty);
+    expect(session.hadFrame, isTrue);
+    expect(session.retryTicket.position, 1782);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(desk.requests, hasLength(2));
+  });
+
+  test('BT 提前结束会原地重连，片尾结束正常停止', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
+    await session.start();
+    decoder.emit('state', 1781);
+    decoder._events.add(PlaybackEvent(decoder.generation, 'ended', const PlaybackSnapshot()));
+    for (var i = 0; i < 100 && (!session.ready || desk.requests.length < 2); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(session.ready, isTrue, reason: session.error);
+    expect(decoder.seeks, contains(1781));
+    expect(desk.requests, hasLength(2));
+    decoder.emit('ended', 7199);
+    expect(session.finished, isTrue);
+    expect(desk.requests, hasLength(2));
+  });
+
+  test('BT 结束时没有可靠的位置不会自动跳回片头', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
+    await session.start();
+    decoder._events.add(PlaybackEvent(decoder.generation, 'ended', const PlaybackSnapshot()));
+    expect(session.finished, isFalse);
+    expect(session.error, contains('无法确认'));
+    expect(desk.requests, hasLength(1));
+  });
+
+  test('观看记录保存成功播放的版本，切换失败不覆盖', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final option = _option(_hybrid);
+    final session = _session(desk, decoder, Ticket(_film, bt: option, edition: _edition));
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    decoder.emit('state', 100);
+
+    final invalid = Ticket(_film, bt: _option('magnet:?xt=$_v2'), edition: _edition);
+    await session.play(invalid);
+    expect(session.ready, isFalse);
+    expect(desk.profile.last(_film)?.source?.bt, isTrue);
+    expect(desk.profile.last(_film)?.source?.fingerprint, option.fingerprint);
+    expect(desk.profile.last(_film)?.source?.tier, 1080);
+    expect(desk.profile.last(_film)?.position, 100);
+
+    final route = MovieSource(url: 'https://fixture.invalid/video.mp4');
+    await session.play(Ticket(_film, route: route));
+    expect(session.ready, isTrue, reason: session.error);
+    final ordinary = HistorySource.capture(session.source!);
+    expect(ordinary, isNotNull);
+    decoder.emit('state', 200);
+    await session.play(invalid);
+    expect(session.ready, isFalse);
+    expect(desk.profile.last(_film)?.source?.bt, isFalse);
+    expect(desk.profile.last(_film)?.source?.fingerprint, ordinary?.fingerprint);
+    expect(desk.profile.last(_film)?.source?.tier, 1080);
+    expect(desk.profile.last(_film)?.position, 200);
+  });
+
+  for (final failure in ['open', 'decode']) {
+    test('历史普通线路首次 $failure 失败不换版，普通播放及开播后恢复不受影响', () async {
+      final first = MovieSource(
+        url: 'https://fixture.invalid/first.mp4',
+        width: 1920,
+        height: 1080,
+        durationSeconds: 7200,
+        measured: true,
+      );
+      final second = first.copyWith(url: 'https://fixture.invalid/second.mp4');
+      final film = Film(id: 'fixture:history', title: 'Fixture', indexed: true, sources: [first, second]);
+      final desk = await _desk()
+        ..playbackRoutes = [first, second]
+        ..failRelayFor = failure == 'open' ? first.url : null;
+      final decoder = _Decoder()..failNextLoad = failure == 'decode';
+      final session = _session(desk, decoder, Ticket(film, route: first, fromHistory: true));
+
+      await session.start();
+      expect(session.ready, isFalse);
+      expect(session.error, isNotEmpty);
+      expect(desk.relayAttempts, [first.url]);
+
+      desk.relayAttempts.clear();
+      decoder.failNextLoad = failure == 'decode';
+      await session.play(Ticket(film, route: first));
+      expect(session.ready, isTrue, reason: session.error);
+      // A failed relay decode retries the same source directly before trying
+      // another route; an open failure instead proceeds to the second route.
+      expect(desk.relayAttempts, failure == 'open' ? [first.url, second.url] : [first.url]);
+      expect(session.source?.url, failure == 'open' ? second.url : first.url);
+
+      await session.play(Ticket(film, route: second, fromHistory: true));
+      expect(session.ready, isTrue, reason: session.error);
+      decoder.emit('state', 100);
+      final previousLoads = decoder.loads;
+      decoder.emit('error', 100);
+      for (var i = 0; i < 100 && (!session.ready || decoder.loads == previousLoads); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(session.ready, isTrue, reason: session.error);
+      expect(decoder.loads, previousLoads + 1);
+      expect(session.at, 100);
     });
   }
 

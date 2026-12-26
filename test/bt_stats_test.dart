@@ -188,8 +188,14 @@ class _MobileBtTestLibrary extends ChangeNotifier implements MobileLibrary {
   @override
   String? internalUrl(Film film, MovieSource route) => real.internalUrl(film, route);
   @override
-  Future<void> remember(Film film, int positionMs, int durationMs, {bool finished = false}) async {
-    real.profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished);
+  Future<void> remember(
+    Film film,
+    int positionMs,
+    int durationMs, {
+    bool finished = false,
+    HistorySource? source,
+  }) async {
+    real.profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished, source: source);
   }
 
   @override

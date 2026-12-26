@@ -295,7 +295,7 @@ class Screening extends ChangeNotifier {
         return;
       } catch (e) {
         if (!_current(revision)) return;
-        if (next.local || film.personal) rethrow;
+        if (next.local || film.personal || request.fromHistory && request.route != null) rethrow;
         lastFailure = e;
         if (duration == 0) duration = next.durationSeconds;
         direct = _relay != null && !next.hls && e is WorkerProblem && e.code == 'transport';
@@ -666,7 +666,11 @@ class Screening extends ChangeNotifier {
           wanted > 0 && previous > 0 && !sameRendition(previous.round(), decoded.duration.round());
       if (mismatch) message('版本片长不同，已从头播放。');
       final correct = mismatch ? 0.0 : wanted;
-      if (correct != start) {
+      // A load-time start is only a request to the decoder. Do not accept a
+      // first frame at the beginning and overwrite the saved progress if the
+      // backend ignored it; confirm the target with the normal seek path.
+      if (correct != start ||
+          correct > 0 && (!decoded.position.isFinite || (decoded.position - correct).abs() > 1)) {
         final settled = _engine!.events.firstWhere(
           (e) => e.generation == generation && (e.name == 'seeked' || e.name == 'error' || e.name == 'ended'),
         );
@@ -677,6 +681,9 @@ class Screening extends ChangeNotifier {
         final event = result[1] as PlaybackEvent;
         if (event.name != 'seeked') throw const WorkerProblem('无法定位到上次观看的位置。');
         decoded = event.state;
+        if (!decoded.position.isFinite || (decoded.position - correct).abs() > 1) {
+          throw const WorkerProblem('无法定位到上次观看的位置。');
+        }
       }
       if (deferred && !request.paused && generation == _generation) await _engine!.set('pause', false);
       if (request.reopened && (decoded.position - correct).abs() > 1)
@@ -822,7 +829,13 @@ class Screening extends ChangeNotifier {
   void _savePosition({bool end = false}) {
     if (!ready || finished || seeking) return;
     _savedAt = _clock.elapsedMilliseconds;
-    if (prefs.record(film, state.position, state.duration, finished: end)) {
+    if (prefs.record(
+      film,
+      state.position,
+      state.duration,
+      finished: end,
+      source: source == null ? null : HistorySource.capture(source!, option: bt ? torrent : null),
+    )) {
       unawaited(prefs.save().catchError((Object e) => message('未能保存进度：$e')));
     }
   }

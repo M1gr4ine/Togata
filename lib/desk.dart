@@ -8,6 +8,7 @@ import 'catalog/catalog.dart';
 import 'environment.dart';
 import 'grade_index.dart';
 import 'player/engine.dart' show isDesktopFile;
+import 'player/ticket.dart';
 import 'profile.dart';
 import 'transport.dart';
 import 'worker.dart';
@@ -118,6 +119,46 @@ class FilmDesk {
   );
 
   List<BtEdition> editions(Film film) => checked?.forFilm(film) ?? const [];
+
+  /// Resolve an implicit resume before applying normal source preferences.
+  /// A null ticket in a non-null result means the saved source is unavailable.
+  Future<({Ticket? ticket, bool bt, Film film})?> historyTicket(Ticket request) async {
+    final movie = request.film;
+    if (!profile.remember ||
+        request.route != null ||
+        request.tier != null ||
+        request.torrent ||
+        request.position != null ||
+        movie.personal ||
+        movie.id.startsWith('bt-magnet:') ||
+        movie.id.startsWith('bt-file:')) {
+      return null;
+    }
+    final view = profile.last(movie);
+    if (view == null || view.resume <= 0) return null;
+    final saved = profile.resumeSource(movie);
+    final oldBt = view.film.id.startsWith('bt-film:') || movie.id.startsWith('bt-film:');
+    if (saved == null && !oldBt) return null;
+    final original = view.film.id.startsWith('bt-film:') ? view.film : movie;
+    if (saved?.bt ?? true) {
+      final directory = await torrents();
+      var edition = saved == null ? null : editions(original).where(saved.matchesEdition).firstOrNull;
+      if (edition == null) {
+        final candidate = profile.resolveBtHistory(original, directory);
+        if (candidate != null && (saved == null || saved.matchesEdition(candidate))) edition = candidate;
+      }
+      return (ticket: edition == null ? null : Ticket(original, edition: edition), bt: true, film: original);
+    }
+    final source = saved!;
+    final matches = routes(current(movie), all: true).where(source.matchesRoute).toList();
+    final route =
+        matches.where((row) => source.tier > 0 && row.tier == source.tier).firstOrNull ?? matches.firstOrNull;
+    return (
+      ticket: route == null ? null : Ticket(movie, route: route, fromHistory: true),
+      bt: false,
+      film: movie,
+    );
+  }
 
   BtTitle? bookmark(Film movie) => checked?.titleFor(movie) ?? bt?.titleForBookmark(movie);
 

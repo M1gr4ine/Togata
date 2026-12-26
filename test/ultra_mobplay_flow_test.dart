@@ -57,8 +57,14 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   }, onDispose: () => btCalls.add('dispose'));
 
   @override
-  Future<void> remember(Film film, int positionMs, int durationMs, {bool finished = false}) async {
-    profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished);
+  Future<void> remember(
+    Film film,
+    int positionMs,
+    int durationMs, {
+    bool finished = false,
+    HistorySource? source,
+  }) async {
+    profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished, source: source);
   }
 
   @override

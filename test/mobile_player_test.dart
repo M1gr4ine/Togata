@@ -28,16 +28,24 @@ class _TestLibrary extends ChangeNotifier implements MobileLibrary {
   @override
   String get btCache => real.btCache;
   @override
-  MediaTransport createBtTransfer() => MockMobileBt((op, body) => switch (op) {
-    'btOpen' => {'stream': 'media', 'url': 'http://127.0.0.1:40123/${'a' * 48}/video.mp4'},
-    'btStats' => {'peers': 1, 'rate': 1048576},
-    _ => throw ArgumentError.value(op),
-  });
+  MediaTransport createBtTransfer() => MockMobileBt(
+    (op, body) => switch (op) {
+      'btOpen' => {'stream': 'media', 'url': 'http://127.0.0.1:40123/${'a' * 48}/video.mp4'},
+      'btStats' => {'peers': 1, 'rate': 1048576},
+      _ => throw ArgumentError.value(op),
+    },
+  );
   @override
   String? internalUrl(Film film, MovieSource route) => real.internalUrl(film, route);
   @override
-  Future<void> remember(Film film, int positionMs, int durationMs, {bool finished = false}) async {
-    real.profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished);
+  Future<void> remember(
+    Film film,
+    int positionMs,
+    int durationMs, {
+    bool finished = false,
+    HistorySource? source,
+  }) async {
+    real.profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished, source: source);
   }
 
   @override
@@ -217,6 +225,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       expect(events.last.method, 'close');
       expect(library.profile.last(short)?.resume, position / 1000);
+      expect(library.profile.last(short)?.source?.matchesRoute(short.sources.first), isTrue);
       await page();
       expect(events.lastWhere((call) => call.method == 'open').arguments['positionMs'], position - 5000);
       await tester.pumpWidget(const SizedBox.shrink());

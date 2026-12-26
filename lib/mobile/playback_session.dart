@@ -12,13 +12,9 @@ import '../worker.dart';
 /// Only a bookmark read from history gets the five-second lead-in. An explicit
 /// frame, a retry, and a live switch all carry an already absolute position.
 class MobilePlaybackStart {
-  MobilePlaybackStart({
-    required int positionMs,
-    required this.previousMs,
-    required int nextSeconds,
-    bool saved = false,
-  }) : targetMs = (resumeAt(positionMs / 1000, previousMs / 1000, nextSeconds, saved: saved) * 1000).round(),
-       unknownLength = nextSeconds <= 0;
+  MobilePlaybackStart({required int positionMs, required this.previousMs, required int nextSeconds, bool saved = false})
+    : targetMs = (resumeAt(positionMs / 1000, previousMs / 1000, nextSeconds, saved: saved) * 1000).round(),
+      unknownLength = nextSeconds <= 0;
 
   final int targetMs, previousMs;
   final bool unknownLength;

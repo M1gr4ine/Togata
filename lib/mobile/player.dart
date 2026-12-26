@@ -9,7 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../player/bt_stats.dart';
-import '../profile.dart' show Frame;
+import '../profile.dart' show Frame, HistorySource;
 import '../speech/speech.dart';
 import '../transport.dart';
 import '../ui/theme.dart';
@@ -198,9 +198,17 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     if (!started || position < 1000 && !ended) return;
     savedAt = position;
     unawaited(
-      widget.library.remember(widget.film, position, duration, finished: ended).catchError((Object _) {
-        if (mounted) _message('无法保存观看进度。');
-      }),
+      widget.library
+          .remember(
+            widget.film,
+            position,
+            duration,
+            finished: ended,
+            source: HistorySource.capture(route, option: choices.versions[index]),
+          )
+          .catchError((Object _) {
+            if (mounted) _message('无法保存观看进度。');
+          }),
     );
   }
 

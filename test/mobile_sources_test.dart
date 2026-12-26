@@ -181,6 +181,108 @@ void main() {
     expect(mediaCalls, isEmpty);
   });
 
+  testWidgets('继续播放优先上次的普通线路，缺失时提示重新选择', (tester) async {
+    final first = MovieSource(url: 'https://example.com/first.mp4', label: '第一条');
+    final last = MovieSource(url: 'https://example.com/last.mp4', label: '上次线路');
+    final film = Film(id: 'history-direct', title: '历史线路', personal: true, sources: [first, last]);
+    library.profile.record(film, 32, 600, source: HistorySource.capture(last));
+    const player = MethodChannel('app.togata/player');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(player, (call) async => call.method == 'open' ? 12 : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(player, null));
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续播放'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final page = tester.widget<MobilePlayerPage>(find.byType(MobilePlayerPage));
+    expect(page.routes.single.url, last.url);
+    await tester.pumpWidget(const SizedBox());
+
+    final missing = film.copyWith(sources: [first]);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, missing)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续播放'));
+    await tester.pump();
+    expect(find.byType(MobilePlayerPage), findsNothing);
+    await tester.ensureVisible(find.text('上次的线路不可用，请重新选择播放线路。'));
+    expect(find.text('上次的线路不可用，请重新选择播放线路。'), findsOneWidget);
+  });
+
+  testWidgets('上次 BT 版本缺失时不自动打开普通线路', (tester) async {
+    final direct = MovieSource(url: 'https://example.com/first.mp4', label: '普通线路');
+    final bt = MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'B' * 40}');
+    final film = Film(id: 'history-bt', title: '历史 BT', personal: true, sources: [direct]);
+    library.profile.record(film, 32, 600, source: HistorySource.capture(bt));
+    await tester.runAsync(() => fixture.torrents());
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续播放'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MobilePlayerPage), findsNothing);
+    await tester.ensureVisible(find.text('上次的 BT 版本不可用，请重新选择版本。'));
+    expect(find.text('上次的 BT 版本不可用，请重新选择版本。'), findsOneWidget);
+    expect(fetches, 0);
+  });
+
+  testWidgets('本次仍可用的上次 BT 磁力必须确认后按原版本播放', (tester) async {
+    final direct = MovieSource(url: 'https://example.com/first.mp4', label: '普通线路');
+    final bt = MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'B' * 40}', label: '上次 BT');
+    final film = Film(id: 'history-bt-available', title: '历史 BT', personal: true, sources: [direct, bt]);
+    library.profile.record(film, 32, 600, source: HistorySource.capture(bt));
+    var calls = 0;
+    fixture.transfer = () => MockMobileBt((op, body) {
+      if (op == 'btOpen') {
+        calls++;
+        return {'stream': 'media', 'url': 'http://127.0.0.1:40123/${'a' * 48}/video.mp4'};
+      }
+      if (op == 'btStats') return {'peers': 0, 'rate': 0};
+      return {};
+    });
+    const player = MethodChannel('app.togata/player');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(player, (call) async {
+      if (call.method == 'open') return 12;
+      if (call.method == 'state') return {'buffering': true};
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(player, null));
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('确认 BT 播放'), findsOneWidget);
+    expect(calls, 0);
+    await tester.tap(find.text('开始播放'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<MobilePlayerPage>(find.byType(MobilePlayerPage)).routes.single.url, bt.url);
+    expect(calls, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('旧 BT 历史合并到普通卡片后仍要求选择版本', (tester) async {
+    final direct = MovieSource(url: 'https://example.com/first.mp4', label: '普通线路');
+    final old = Film(id: 'bt-film:legacy', identity: 'merged-history', title: '旧 BT');
+    final merged = Film(
+      id: 'ordinary',
+      identity: 'merged-history',
+      title: '普通卡片',
+      personal: true,
+      sources: [direct],
+    );
+    library.profile.record(old, 32, 600);
+    await tester.runAsync(() => fixture.torrents());
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, merged)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续播放'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MobilePlayerPage), findsNothing);
+    await tester.ensureVisible(find.text('上次的 BT 版本不可用，请重新选择版本。'));
+    expect(find.text('上次的 BT 版本不可用，请重新选择版本。'), findsOneWidget);
+    expect(fetches, 0);
+  });
+
   testWidgets('普通片源和 BT 目录都连接失败时保留原因，不提示换片源', (tester) async {
     failure = const HttpException('请检查代理的 Fake-IP 设置。');
     final rule = fixture.catalog.rules.firstWhere((rule) => !rule.isStation && !rule.directoryOnly);
@@ -250,17 +352,23 @@ void main() {
       BtOption(name: '版本一', provider: 'YTS', quality: '1080p', magnet: link, hasManifest: true),
       BtOption(name: '版本二', provider: 'Rutor', quality: '1080p', magnet: link),
     ];
-    await tester.pumpWidget(MaterialApp(
-      theme: magazineTheme(false),
-      home: MobilePlayerPage(
-        library: fixture,
-        film: Film(id: 'test', title: '测试', year: 2024),
-        routes: [for (final row in versions) MovieSource(provider: 'BT', url: row.magnet, label: row.name)],
-        versions: versions,
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(
+          library: fixture,
+          film: Film(id: 'test', title: '测试', year: 2024),
+          routes: [for (final row in versions) MovieSource(provider: 'BT', url: row.magnet, label: row.name)],
+          versions: versions,
+        ),
       ),
-    ));
+    );
     await tester.pump();
     expect(requests.single, {
+      'listen': false,
+      'upnp': false,
+      'holepunch': false,
+      'webSeed': false,
       'input': link,
       'folder': library.btCache,
       'directory': true,
@@ -277,6 +385,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
     }
+
     await switchTo('版本二');
     expect(transfers.first.closed, isTrue);
     expect(requests.last['input'], link);

@@ -14,6 +14,7 @@ class Ticket {
     this.previousDuration,
     this.paused = false,
     this.reopened = false,
+    this.fromHistory = false,
   });
 
   final Film film;
@@ -23,7 +24,7 @@ class Ticket {
   final BtListing? listing;
   final int? tier;
   final double? position, previousDuration;
-  final bool paused, reopened;
+  final bool paused, reopened, fromHistory;
 
   bool get torrent => bt != null || edition != null;
 }

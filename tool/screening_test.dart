@@ -577,6 +577,22 @@ void main() {
     expect(notices.where((notice) => notice.contains('失败')), isEmpty);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
+  test('已知片长的历史续播定位到记录前五秒', () async {
+    final route = sources.first.copyWith(durationSeconds: 9);
+    final film = importMovie(route.url).copyWith(sources: [route]);
+    desk.profile.record(film, 7, 9);
+    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+
+    await session.start();
+
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.state.paused, isTrue);
+    expect(session.at, closeTo(2, .1));
+    expect(desk.profile.last(film)?.position, 7);
+    await session.finish();
+    expect(desk.profile.last(film)?.position, closeTo(2, .1));
+  });
+
   test('同片跨画质保留进度、暂停、倍速和手选字幕；关字幕后换回仍关闭', () async {
     final film = importMovie(sources.first.url).copyWith(sources: sources);
     session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);

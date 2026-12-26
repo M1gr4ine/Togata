@@ -104,7 +104,14 @@ class MobileLibrary extends ChangeNotifier {
     Film restore(Film saved) => saved.personal && saved.sources.isEmpty ? local[saved.id] ?? saved : saved;
     profile.replaceSyncedLists(profile.watchlist.map(restore).toList(), [
       for (final entry in profile.history)
-        Viewed(restore(entry.film), entry.position, entry.duration, entry.updated, entry.finished),
+        Viewed(
+          restore(entry.film),
+          entry.position,
+          entry.duration,
+          entry.updated,
+          entry.finished,
+          source: entry.source,
+        ),
     ]);
   }
 
@@ -194,11 +201,19 @@ class MobileLibrary extends ChangeNotifier {
       rethrow;
     }
     catalog.clearOnlineObservations();
+    _configureArrivals();
     notifyListeners();
   }
 
-  Future<void> remember(Film film, int positionMs, int durationMs, {bool finished = false}) async {
-    if (!profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished)) return;
+  Future<void> remember(
+    Film film,
+    int positionMs,
+    int durationMs, {
+    bool finished = false,
+    HistorySource? source,
+  }) async {
+    if (!profile.record(film, positionMs / 1000, durationMs / 1000, finished: finished, source: source))
+      return;
     await profile.save();
     notifyListeners();
   }
