@@ -361,12 +361,13 @@ impl Files {
                 // A completed fill publishes the final snapshot before its
                 // pending ticket is removed from the cache.
                 let ticket = self.ready.join(&source.id);
-                let (head, expires, failed) = {
-                    let state = source.progress.borrow();
-                    (state.head.clone(), state.expires, state.failure.is_some())
-                };
-                if !failed && expires.is_none_or(|expiry| expiry > Instant::now()) {
-                    if let (Some(head), Some(_)) = (head.clone(), expires) {
+                let state = source.progress.borrow();
+                if state.failure.is_none()
+                    && state.expires.is_none_or(|expiry| expiry > Instant::now())
+                {
+                    if let (Some(head), Some(_)) = (&state.head, state.expires) {
+                        let head = head.clone();
+                        drop(state);
                         return Ok(Selection {
                             head,
                             source,
@@ -374,9 +375,10 @@ impl Files {
                             replay: Mutex::default(),
                         });
                     }
-                    if (!open || cold || head.is_some())
+                    if (!open || cold || state.head.is_some())
                         && let Some(ticket) = ticket
                     {
+                        drop(state);
                         joined = Some((source, ticket));
                     }
                 }
