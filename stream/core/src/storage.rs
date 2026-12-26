@@ -163,12 +163,23 @@ impl Cache {
                 );
                 slot
             };
-            self.file
-                .seek(SeekFrom::Start(block.physical * self.block + start as u64))?;
-            io(&mut self.file, count)?;
-            if writing {
-                block.mark(span);
+            let position = block.physical * self.block + start as u64;
+            let result = self.file.seek(SeekFrom::Start(position)).and_then(|_| {
+                let result = io(&mut self.file, count);
+                if writing {
+                    match &result {
+                        Ok(()) => block.mark(span),
+                        // A partial overwrite invalidates even previously readable bytes.
+                        Err(_) => block.discard(span),
+                    }
+                }
+                result
+            });
+            if writing && block.written.is_empty() {
+                let block = self.blocks.remove(&key).unwrap();
+                self.free.push(block.physical);
             }
+            result?;
             offset += count as u64;
             size -= count;
         }
@@ -217,20 +228,20 @@ impl PieceFile {
 
     /// The V2 owner holds its ready lock across invalidation and reads.
     pub(crate) fn discard_video(&self, offset: u64, len: u64) -> Result<()> {
-        self.check_range(self.config.video, offset, len)?;
-        let mut slot = self.cache.lock().unwrap();
-        slot.as_mut().context("BT 缓存已释放")?.discard(offset, len);
-        Ok(())
+        self.at(self.config.video, offset, len, |cache| {
+            cache.discard(offset, len);
+            Ok(())
+        })
     }
 
     fn at<T>(
         &self,
         id: usize,
         offset: u64,
-        bytes: usize,
+        bytes: u64,
         operation: impl FnOnce(&mut Cache) -> Result<T>,
     ) -> Result<T> {
-        self.check_range(id, offset, bytes as u64)?;
+        self.check_range(id, offset, bytes)?;
         let mut slot = self.cache.lock().unwrap();
         operation(slot.as_mut().context("BT 缓存已释放")?)
     }
@@ -258,7 +269,7 @@ impl TorrentStorage for PieceFile {
     }
 
     fn pread_exact(&self, id: usize, mut offset: u64, bytes: &mut [u8]) -> Result<()> {
-        self.at(id, offset, bytes.len(), |cache| {
+        self.at(id, offset, bytes.len() as u64, |cache| {
             let mut copied = 0;
             if id == self.config.video {
                 return cache.video(offset, bytes.len(), false, |file, count| {
@@ -301,7 +312,7 @@ impl TorrentStorage for PieceFile {
                 }
             }
         }
-        self.at(id, offset, bytes.len(), |cache| {
+        self.at(id, offset, bytes.len() as u64, |cache| {
             if id == self.config.video {
                 return cache.video(offset, bytes.len(), true, |file, count| {
                     let (head, tail) = bytes.split_at(count);
@@ -475,6 +486,39 @@ fn discard_preserves_neighbours_and_recycled_slots_have_no_readable_holes() -> R
     assert!(file.at(0, 0, 0, |cache| Ok(cache.file.metadata()?.len()))? <= 3 * size);
     file.discard_video(0, length)?;
     assert!(file.at(0, 0, 0, |cache| Ok(cache.blocks.is_empty()))?);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn failed_video_writes_invalidate_overwritten_bytes_and_reuse_empty_slots() -> Result<()> {
+    let mut cache = Cache::new(tempfile::tempfile()?, 64, 0);
+    for key in 0..3 {
+        let result = cache.video(key * 64, 4, true, |file, _| {
+            file.write_all(b"xx")?;
+            Err(std::io::Error::other("simulated partial write"))
+        });
+        assert!(result.is_err());
+        assert!(cache.blocks.is_empty());
+        assert_eq!(cache.free.len(), 1);
+    }
+    assert!(cache.file.metadata()?.len() <= 64);
+
+    cache.video(0, 16, true, |file, _| file.write_all(b"abcdefghijklmnop"))?;
+    let result = cache.video(4, 4, true, |file, _| {
+        file.write_all(b"XX")?;
+        Err(std::io::Error::other("simulated partial overwrite"))
+    });
+    assert!(result.is_err());
+    let mut bytes = [0; 4];
+    cache.video(0, 4, false, |file, _| file.read_exact(&mut bytes))?;
+    assert_eq!(&bytes, b"abcd");
+    assert!(cache.video(4, 4, false, |_, _| Ok(())).is_err());
+    cache.video(8, 4, false, |file, _| file.read_exact(&mut bytes))?;
+    assert_eq!(&bytes, b"ijkl");
+    cache.video(4, 4, true, |file, _| file.write_all(b"1234"))?;
+    cache.video(4, 4, false, |file, _| file.read_exact(&mut bytes))?;
+    assert_eq!(&bytes, b"1234");
     Ok(())
 }
 

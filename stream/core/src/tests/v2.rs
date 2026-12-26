@@ -73,7 +73,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(hybrid: bool, bad_v1: bool, salt: u8) -> Result<Self> {
-        let mut data = if let Some(sample) = std::env::var_os("TOGATA_TEST_BT_SAMPLE") {
+        let data = if let Some(sample) = std::env::var_os("TOGATA_TEST_BT_SAMPLE") {
             std::fs::read(sample)?
         } else {
             let mut data: Vec<_> = (0..(PIECE * 6 + 123)).map(|i| (i % 239) as u8).collect();
@@ -103,8 +103,7 @@ impl Fixture {
         if hybrid {
             let mut bytes = attachment.to_vec();
             bytes.resize(PIECE, 0);
-            bytes.append(&mut data);
-            data = bytes[PIECE..].to_vec();
+            bytes.extend_from_slice(&data);
             let mut files = vec![
                 v1_file("a.txt", attachment.len()),
                 v1_file("pad", PIECE - attachment.len()),
