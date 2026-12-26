@@ -553,3 +553,215 @@ async fn cancelling_a_full_window_returns_capacity_and_keeps_partial_data_privat
         Ok(())
     }).await?
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seek_frees_a_full_window_without_waiting_for_the_old_piece() -> Result<()> {
+    // Backward seek leaves the old piece inside the new lookahead.
+    for target in [1u32, 0] {
+        timeout(DEADLINE, seek_with_full_window(target)).await??;
+    }
+    Ok(())
+}
+
+async fn seek_with_full_window(target: u32) -> Result<()> {
+    let old = 1 - target;
+    let offset = |id: u32| u64::from(id) * (128 * PIECE) as u64;
+    let cache = tempfile::tempdir()?;
+    let client = session(&cache, None, Default::default(), false).await?;
+    let listener = listen().await?;
+    let mut info = b"d6:lengthi4194304e4:name5:x.bin12:piece lengthi2097152e6:pieces40:".to_vec();
+    for byte in [1, 2] {
+        info.extend(digest(&vec![byte; 128 * PIECE]));
+    }
+    info.push(b'e');
+    let torrent = [b"d4:info".as_slice(), &info, b"e"].concat();
+    let opts = options(&[listener.local_addr()?]);
+    let handle = client.add_torrent(AddTorrent::from_bytes(torrent), Some(opts))
+        .await?.into_handle().context("no handle")?;
+    handle.wait_until_initialized().await?;
+    let mut stream = handle.clone().stream(0)?;
+    stream.seek(io::SeekFrom::Start(offset(old))).await?;
+    let mut peer = offer_info(&listener, 0xc0, &info).await?;
+    for _ in 0..128 {
+        let msg = message(&mut peer, 6).await?;
+        assert_eq!(msg[1..5], old.to_be_bytes());
+    }
+    // The only peer has not answered a single request. No new HAVE or
+    // block is sent to wake the requester, just the change of cursor.
+    stream.seek(io::SeekFrom::Start(offset(target))).await?;
+    let cancel = timeout(Duration::from_secs(2), message(&mut peer, 8)).await??;
+    assert_eq!(cancel[1..5], old.to_be_bytes());
+    assert_eq!(request(&mut peer).await?, target);
+    block(&mut peer, old, 0, 99).await?; // Late response to CANCEL.
+    let byte = target as u8 + 1;
+    for n in 0..128u32 {
+        if n > 0 {
+            let msg = message(&mut peer, 6).await?;
+            assert_eq!(msg[1..5], target.to_be_bytes());
+            assert_eq!(msg[5..9], (n * PIECE as u32).to_be_bytes());
+        }
+        block(&mut peer, target, n * PIECE as u32, byte).await?;
+    }
+    assert_eq!(stream.read_u8().await?, byte);
+    assert_eq!(handle.stats().progress_bytes, (128 * PIECE) as u64);
+    ensure!(handle.read_verified_at(0, offset(old), &mut [0; 1]).is_err());
+    client.cancellation_token().cancel();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sole_peer_choke_releases_missing_data_before_unchoke() -> Result<()> {
+    timeout(DEADLINE, async {
+        let cache = tempfile::tempdir()?;
+        let client = session(&cache, None, Default::default(), false).await?;
+        let listener = listen().await?;
+        let torrent = video(&client, &[listener.local_addr()?]).await?;
+        let mut stream = torrent.clone().stream(0)?;
+        let mut peer = offer(&listener, 0xc0).await?;
+        assert_eq!(request(&mut peer).await?, 0);
+        assert_eq!(request(&mut peer).await?, 1);
+        piece(&mut peer, 0, 1).await?;
+        let mut bytes = vec![0; PIECE];
+        stream.read_exact(&mut bytes).await?;
+        assert!(bytes.iter().all(|&v| v == 1));
+        // Peer discards its queued replies but keeps the connection.
+        peer.write_all(&[0, 0, 0, 1, 0]).await?;
+        assert!(timeout(Duration::from_millis(60), stream.read_u8()).await.is_err());
+        peer.write_all(&[0, 0, 0, 1, 1]).await?;
+        assert_eq!(timeout(Duration::from_secs(1), request(&mut peer)).await??, 1);
+        piece(&mut peer, 1, 2).await?;
+        assert_eq!(stream.read_u8().await?, 2);
+        assert_eq!(torrent.stats().progress_bytes, (2 * PIECE) as u64);
+        client.cancellation_token().cancel();
+        Ok(())
+    }).await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_swarm_shares_the_prefix_until_other_suppliers_choke() -> Result<()> {
+    timeout(DEADLINE, async {
+        let cache = tempfile::tempdir()?;
+        let client = session(&cache, None, Default::default(), false).await?;
+        let a = listen().await?;
+        let b = listen().await?;
+        let c = listen().await?;
+        let mut info = b"d6:lengthi524288e4:name5:x.bin12:piece lengthi65536e6:pieces160:".to_vec();
+        for n in 1..=8 {
+            info.extend(digest(&vec![n; 4 * PIECE]));
+        }
+        info.push(b'e');
+        let torrent = [b"d4:info".as_slice(), &info, b"e"].concat();
+        let opts = options(&[a.local_addr()?, b.local_addr()?, c.local_addr()?]);
+        let handle = client.add_torrent(AddTorrent::from_bytes(torrent), Some(opts))
+            .await?.into_handle().context("no handle")?;
+        handle.wait_until_initialized().await?;
+        let _stream = handle.clone().stream(0)?;
+        let mut one = offer_info(&a, 0x40, &info).await?;
+        assert_eq!(request(&mut one).await?, 1);
+        let mut two = offer_info(&b, 0x20, &info).await?;
+        assert_eq!(request(&mut two).await?, 2);
+        let mut cold = offer_info(&c, 0x9f, &info).await?;
+        // The new peer can supply 0 and 3..=7, but must leave room for
+        // other suppliers to help, even though request slots are free.
+        for id in [0u32, 3] {
+            for _ in 0..4 {
+                let msg = message(&mut cold, 6).await?;
+                assert_eq!(msg[1..5], id.to_be_bytes());
+            }
+        }
+        assert!(timeout(Duration::from_millis(80), message(&mut cold, 6)).await.is_err());
+        // Both connections stay live. Once they choke, the remaining
+        // supplier can use its full pipe without waiting for a reply.
+        for peer in [&mut one, &mut two] {
+            peer.write_all(&[0, 0, 0, 1, 0]).await?;
+        }
+        assert_eq!(timeout(Duration::from_secs(1), request(&mut cold)).await??, 4);
+        client.cancellation_token().cancel();
+        Ok(())
+    }).await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn header_gap_prefetch_yields_to_the_first_player_range() -> Result<()> {
+    timeout(DEADLINE, async {
+        let cache = tempfile::tempdir()?;
+        let client = session(&cache, None, Default::default(), false).await?;
+        let listener = listen().await?;
+        // Only file a is queued for ordinary downloads. Pieces 1..=4
+        // belong to b, so only the playback window can request them.
+        let mut info = b"d5:filesld6:lengthi16384e4:pathl5:a.bineed6:lengthi65536e4:pathl5:b.bineee4:name4:test12:piece lengthi16384e6:pieces100:".to_vec();
+        for n in 1..=5 {
+            info.extend(digest(&[n; PIECE]));
+        }
+        info.push(b'e');
+        let torrent = [b"d4:info".as_slice(), &info, b"e"].concat();
+        let mut opts = options(&[listener.local_addr()?]);
+        opts.only_files = Some(vec![0]);
+        let handle = client.add_torrent(AddTorrent::from_bytes(torrent), Some(opts))
+            .await?.into_handle().context("no handle")?;
+        handle.wait_until_initialized().await?;
+        let mut header = handle.clone().stream(1)?;
+        let mut peer = offer_info(&listener, 0x40, &info).await?;
+        assert_eq!(request(&mut peer).await?, 1);
+        piece(&mut peer, 1, 2).await?;
+        assert_eq!(header.read_u8().await?, 2);
+        drop(header);
+        peer.write_all(&[0, 0, 0, 5, 4, 0, 0, 0, 2]).await?;
+        assert_eq!(timeout(Duration::from_secs(1), request(&mut peer)).await??, 2);
+        piece(&mut peer, 2, 3).await?;
+        while handle.read_verified_at(1, PIECE as u64, &mut [0]).is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut player = handle.clone().stream(1)?;
+        player.seek(io::SeekFrom::Start(3 * PIECE as u64)).await?;
+        for id in [3, 4] {
+            peer.write_all(&[0, 0, 0, 5, 4, 0, 0, 0, id]).await?;
+        }
+        assert_eq!(timeout(Duration::from_secs(1), request(&mut peer)).await??, 4);
+        piece(&mut peer, 4, 5).await?;
+        assert_eq!(player.read_u8().await?, 5);
+        assert!(timeout(Duration::from_millis(80), request(&mut peer)).await.is_err());
+        client.cancellation_token().cancel();
+        Ok(())
+    }).await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_handshake_keeps_a_healthy_first_supplier() -> Result<()> {
+    timeout(DEADLINE, async {
+        let cache = tempfile::tempdir()?;
+        let client = session(&cache, None, Default::default(), false).await?;
+        let (a, b, c) = (listen().await?, listen().await?, listen().await?);
+        let mut info = b"d6:lengthi524288e4:name5:x.bin12:piece lengthi262144e6:pieces40:".to_vec();
+        for n in 1..=2 {
+            info.extend(digest(&vec![n; 16 * PIECE]));
+        }
+        info.push(b'e');
+        let torrent = [b"d4:info".as_slice(), &info, b"e"].concat();
+        let opts = options(&[a.local_addr()?, b.local_addr()?, c.local_addr()?]);
+        let handle = client.add_torrent(AddTorrent::from_bytes(torrent), Some(opts))
+            .await?.into_handle().context("missing torrent")?;
+        handle.wait_until_initialized().await?;
+        let mut stream = handle.clone().stream(0)?;
+        let (mut first, frame) = accept_info(&a, &info).await?;
+        // TCP connects locally. The remote BT handshake, however, incurs
+        // latency. Another supplier must not steal a normal first reply.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let mut bytes = frame.to_vec();
+        bytes.extend([0, 0, 0, 2, 5, 0x80, 0, 0, 0, 1, 1]);
+        first.write_all(&bytes).await?;
+        for _ in 0..16 {
+            assert_eq!(message(&mut first, 6).await?[1..5], 0u32.to_be_bytes());
+        }
+        let _second = offer_info(&b, 0x80, &info).await?;
+        let _third = offer_info(&c, 0x80, &info).await?;
+        assert!(timeout(Duration::from_millis(320), message(&mut first, 8)).await.is_err());
+        for n in 0..16u32 {
+            block(&mut first, 0, n * PIECE as u32, 1).await?;
+        }
+        assert_eq!(timeout(Duration::from_secs(2), stream.read_u8()).await??, 1);
+        assert_eq!(handle.stats().progress_bytes, (16 * PIECE) as u64);
+        client.cancellation_token().cancel();
+        Ok(())
+    }).await?
+}

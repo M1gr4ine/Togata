@@ -6,6 +6,7 @@ use std::{
         Arc,
     },
     task::{Poll, Waker},
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
@@ -19,12 +20,9 @@ use crate::{
     file_info::FileInfo, spawn_utils::BlockingSpawner, storage::TorrentStorage, ManagedTorrent,
 };
 
-use super::{ManagedTorrentHandle, TorrentMetadata};
+use super::{live::schedule, ManagedTorrentHandle, TorrentMetadata};
 
 type StreamId = usize;
-
-// 32 mb lookahead by default.
-const PER_STREAM_BUF_DEFAULT: u64 = 32 * 1024 * 1024;
 
 struct StreamState {
     file_id: usize,
@@ -32,6 +30,8 @@ struct StreamState {
     file_abs_offset: u64,
     position: u64,
     waker: Option<Waker>,
+    demand: schedule::Rate,
+    probe: bool,
 }
 
 impl StreamState {
@@ -42,17 +42,17 @@ impl StreamState {
         lengths.compute_current_piece(self.position, self.file_abs_offset)
     }
 
-    fn queue<'a>(&self, lengths: &'a Lengths) -> impl Iterator<Item = ValidPieceIndex> + 'a {
-        let start = self.file_abs_offset + self.position;
-        let end = (start + PER_STREAM_BUF_DEFAULT).min(self.file_abs_offset + self.file_len);
-        let dpl = lengths.default_piece_length();
-        let end_id = end.div_ceil(dpl as u64).try_into().unwrap();
-        let start_id = if start == end {
-            end_id
-        } else {
-            (start / dpl as u64).try_into().unwrap()
-        };
-        (start_id..end_id).filter_map(|i| lengths.validate_piece_index(i))
+    fn window(&self, lengths: &Lengths, now: Instant, supply: u64) -> std::ops::Range<u32> {
+        let bytes = schedule::lookahead(
+            self.demand.current(now),
+            supply,
+            lengths.default_piece_length() as u64,
+            self.probe,
+        );
+        lengths.iter_pieces_within_offset(
+            self.file_abs_offset + self.position,
+            bytes.min(self.file_len - self.position),
+        )
     }
 }
 
@@ -60,18 +60,50 @@ impl StreamState {
 pub(crate) struct TorrentStreams {
     next_stream_id: AtomicUsize,
     streams: DashMap<StreamId, StreamState>,
+    seek_epoch: AtomicUsize,
+    verified: parking_lot::Mutex<schedule::Rate>,
+    // Cover the short interval between the container check and the first
+    // player range. Never pin a second cursor alongside an actual reader.
+    startup: parking_lot::Mutex<Option<(Instant, std::ops::Range<u32>)>>,
 }
 
 impl TorrentStreams {
     fn next_id(&self) -> usize {
-        self.next_stream_id.fetch_add(1, Ordering::Relaxed)
+        let id = self.next_stream_id.fetch_add(1, Ordering::AcqRel);
+        if id != 0 {
+            self.startup.lock().take();
+        }
+        id
     }
 
-    fn register_waker(&self, stream_id: StreamId, waker: Waker) {
+    fn register_waker(&self, stream_id: StreamId, waker: Waker) -> bool {
         if let Some(mut s) = self.streams.get_mut(&stream_id) {
-            let vm = s.value_mut();
-            vm.waker = Some(waker);
+            return s.waker.replace(waker).is_none();
         }
+        false
+    }
+
+    pub(crate) fn seek_epoch(&self) -> usize {
+        self.seek_epoch.load(Ordering::Acquire)
+    }
+
+    // Snapshot ranges, not a list of potentially thousands of pieces. No
+    // stream or rate lock survives a return to the peer scheduler.
+    pub(crate) fn windows(&self, lengths: &Lengths) -> Vec<std::ops::Range<u32>> {
+        let now = Instant::now();
+        let supply = self.verified.lock().current(now);
+        let mut windows: Vec<_> = self.streams.iter().map(|s| s.window(lengths, now, supply)).collect();
+        if windows.is_empty() && self.next_stream_id.load(Ordering::Acquire) == 1 {
+            let mut startup = self.startup.lock();
+            if let Some((until, window)) = startup.as_ref() {
+                if now < *until {
+                    windows.push(window.clone());
+                } else {
+                    startup.take();
+                }
+            }
+        }
+        windows
     }
 
     // Togata: follow the actual cursor, never pin torrent piece zero. A file
@@ -110,7 +142,9 @@ impl TorrentStreams {
             }
         }
 
-        let mut all: Vec<_> = self.streams.iter().map(|s| s.queue(lengths)).collect();
+        let mut all: Vec<_> = self.windows(lengths).into_iter()
+            .map(|range| range.filter_map(|i| lengths.validate_piece_index(i)))
+            .collect();
 
         // Shuffle to decrease determinism and make queueing fairer.
         use rand::seq::SliceRandom;
@@ -124,6 +158,7 @@ impl TorrentStreams {
         piece_id: ValidPieceIndex,
         lengths: &Lengths,
     ) {
+        self.verified.lock().add(Instant::now(), lengths.piece_length(piece_id) as u64);
         for mut w in self.streams.iter_mut() {
             if w.value().current_piece(lengths).map(|p| p.id) == Some(piece_id) {
                 if let Some(waker) = w.value_mut().waker.take() {
@@ -209,15 +244,15 @@ impl AsyncRead for FileStream {
 
         // if the piece is not there, register to wake when it is
         // check if we have the piece for real
-        let have = poll_try_io!(self.torrent.with_chunk_tracker(|ct| {
+        let (have, blocked) = poll_try_io!(self.torrent.with_chunk_tracker(|ct| {
             let have = ct.get_have_pieces().as_slice()[current.id.get() as usize];
-            if !have {
-                self.streams
-                    .register_waker(self.stream_id, cx.waker().clone());
-            }
-            have
+            let blocked = !have && self.streams.register_waker(self.stream_id, cx.waker().clone());
+            (have, blocked)
         }));
         if !have {
+            if blocked {
+                self.wake_requesters();
+            }
             trace!(stream_id = self.stream_id, file_id = self.file_id, piece_id = %current.id, "poll pending, not have");
             return Poll::Pending;
         }
@@ -275,10 +310,16 @@ impl AsyncSeek for FileStream {
             ));
         }
 
-        self.as_mut().set_position(map_io_err!(new_pos.try_into())?);
-        if let Some(live) = self.torrent.live() {
-            live.new_pieces_notify.notify_waiters();
+        let pos = map_io_err!(new_pos.try_into())?;
+        self.position = pos;
+        {
+            let mut state = self.streams.streams.get_mut(&self.stream_id).unwrap();
+            state.position = pos;
+            state.waker = None;
+            state.demand = Default::default();
         }
+        self.streams.seek_epoch.fetch_add(1, Ordering::Release);
+        self.wake_requesters();
         trace!(stream_id = self.stream_id, position = self.position, "seek");
         Ok(())
     }
@@ -293,7 +334,27 @@ impl AsyncSeek for FileStream {
 
 impl Drop for FileStream {
     fn drop(&mut self) {
-        self.streams.drop_stream(self.stream_id);
+        if let Some(state) = self.streams.drop_stream(self.stream_id) {
+            if self.stream_id == 0 && !state.probe && (1..=8192).contains(&self.position)
+                && self.position < self.file_len {
+                let range = self.metadata.lengths.iter_pieces_within_offset(
+                    self.file_torrent_abs_offset + self.position,
+                    (self.file_len - self.position).min(8 * 1024 * 1024),
+                );
+                let mut startup = self.streams.startup.lock();
+                if self.streams.next_stream_id.load(Ordering::Acquire) == 1 {
+                    *startup = Some((Instant::now() + Duration::from_secs(3), range));
+                    drop(startup);
+                    self.wake_requesters();
+                }
+            }
+        }
+        // HTTP seek can open the new range before dropping the old one.
+        // Re-evaluate obsolete reservations once the old reader is gone.
+        if !self.streams.streams.is_empty() {
+            self.streams.seek_epoch.fetch_add(1, Ordering::Release);
+            self.wake_requesters();
+        }
     }
 }
 
@@ -433,6 +494,8 @@ impl ManagedTorrent {
                 file_id,
                 position: 0,
                 waker: None,
+                demand: Default::default(),
+                probe: s.torrent.shared.connector.quota.is_some(),
                 file_len: fd_len,
                 file_abs_offset: fd_offset,
             },
@@ -453,14 +516,25 @@ impl FileStream {
     }
 
     fn advance(&mut self, diff: u64) {
-        self.set_position(self.position + diff)
+        let old_pos = self.position;
+        self.position += diff;
+        {
+            let mut state = self.streams.streams.get_mut(&self.stream_id).unwrap();
+            state.position = self.position;
+            state.waker = None;
+            state.demand.add(Instant::now(), diff);
+        }
+        // A bounded prefetch window must move even if all peers are asleep.
+        // Coalesce small reads instead of waking the swarm on every read.
+        if old_pos / (512 * 1024) != self.position / (512 * 1024) {
+            self.wake_requesters();
+        }
     }
 
-    fn set_position(&mut self, new_pos: u64) {
-        self.position = new_pos;
-        let mut state = self.streams.streams.get_mut(&self.stream_id).unwrap();
-        state.position = new_pos;
-        state.waker = None;
+    fn wake_requesters(&self) {
+        if let Some(live) = self.torrent.live() {
+            live.new_pieces_notify.notify_waiters();
+        }
     }
 
     pub fn len(&self) -> u64 {

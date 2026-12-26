@@ -41,14 +41,17 @@
 
 pub mod peer;
 pub mod peers;
+pub(super) mod schedule;
+pub(crate) mod rolling;
 pub mod stats;
+mod webseed;
 
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     num::NonZeroU32,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -117,12 +120,11 @@ struct InflightPiece {
     peer: PeerHandle,
     started: Instant,
     last_progress: Instant,
-    reassigned: bool,
+    received: u64,
+    connect_ms: u64,
+    original: Option<PeerHandle>,
+    final_attempt: bool,
 }
-
-// Togata: allow one handoff of a stalled read, even to a fresh peer that
-// doesn't yet have an average download time. Never bounce it back and forth.
-const STREAM_STALL: Duration = Duration::from_millis(1500);
 
 fn make_piece_bitfield(lengths: &Lengths) -> BF {
     BF::from_boxed_slice(vec![0; lengths.piece_bitfield_bytes()].into_boxed_slice())
@@ -194,6 +196,7 @@ pub struct TorrentStateLive {
 
     // Limits how many active (occupying network resources) peers there are at a moment in time.
     peer_semaphore: Arc<Semaphore>,
+    suppliers: AtomicU32,
 
     // The queue for peer manager to connect to them.
     peer_queue_tx: UnboundedSender<SocketAddr>,
@@ -283,6 +286,7 @@ impl TorrentStateLive {
             },
             lengths,
             peer_semaphore: Arc::new(Semaphore::new(128)),
+            suppliers: AtomicU32::new(0),
             new_pieces_notify: Notify::new(),
             peer_queue_tx,
             finished_notify: Notify::new(),
@@ -942,7 +946,21 @@ impl TorrentStateLive {
     }
 }
 
+#[derive(Default)]
 struct PeerHandlerLocked {
+    verified_rate: schedule::Rate,
+    last_verified: Option<u64>,
+    connected_at: Option<Instant>,
+    handshake_ms: u64,
+    first_request: Option<Instant>,
+    first_payload_at: Option<Instant>,
+    unchoked_at: Option<Instant>,
+    first_reply_ms: Option<u64>,
+    remote_queue: Option<u32>,
+    extra_slots: usize,
+    via_utp: bool,
+    pex_started: bool,
+    last_pex: Option<Instant>,
     pub i_am_choked: bool,
 }
 
@@ -1029,7 +1047,7 @@ impl PeerConnectionHandler for &PeerHandler {
             Message::Bitfield(b) => self
                 .on_bitfield(b.clone_to_owned(None))
                 .context("on_bitfield")?,
-            Message::Choke => self.on_i_am_choked(),
+            Message::Choke => self.on_i_am_choked()?,
             Message::Unchoke => self.on_i_am_unchoked(),
             Message::Interested => self.on_peer_interested(),
             Message::Piece(piece) => self
@@ -1081,6 +1099,12 @@ impl PeerConnectionHandler for &PeerHandler {
     }
 
     fn on_handshake<B>(&self, handshake: Handshake<B>) -> anyhow::Result<()> {
+        {
+            let mut h = self.locked.write();
+            if let Some(start) = h.connected_at.take() {
+                h.handshake_ms = start.elapsed().as_millis() as u64;
+            }
+        }
         self.state.set_peer_live(self.addr, handshake);
         Ok(())
     }
@@ -1183,9 +1207,34 @@ impl PeerConnectionHandler for &PeerHandler {
 }
 
 impl PeerHandler {
+    // Both disconnect and CHOKE invalidate outstanding requests. Release
+    // ownership before touching the peer queue. A pending disk writer must
+    // still pass the owner check, and reassignment requires a free piece lock.
+    fn release_reservations(&self) -> anyhow::Result<Vec<ValidPieceIndex>> {
+        let mut g = self.state.lock_write("mark_chunk_requests_canceled");
+        let abandoned: Vec<_> = g.inflight_pieces.iter()
+            .filter_map(|(&id, p)| (p.peer == self.addr).then_some(id))
+            .collect();
+        for id in &abandoned {
+            g.inflight_pieces.remove(id);
+            g.get_chunks_mut()?.mark_piece_broken_if_not_have(*id);
+        }
+        drop(g);
+        if !abandoned.is_empty() {
+            self.state.new_pieces_notify.notify_waiters();
+        }
+        Ok(abandoned)
+    }
+
     fn on_peer_died(self, error: Option<anyhow::Error>) -> anyhow::Result<()> {
+        if !self.locked.read().i_am_choked {
+            self.state.suppliers.fetch_sub(1, Ordering::Relaxed);
+        }
         let peers = &self.state.peers;
         let handle = self.addr;
+        if self.state.shared.connector.enable_holepunch {
+            peers.holepunch.lock().forget_relay(handle);
+        }
         let mut pe = match peers.states.get_mut(&handle) {
             Some(peer) => TimedExistence::new(peer, "on_peer_died"),
             None => {
@@ -1194,24 +1243,12 @@ impl PeerHandler {
             }
         };
         let prev = pe.value_mut().take_state(peers);
+        let failed_connect = matches!(prev, PeerState::Connecting(_));
 
         match prev {
             PeerState::Connecting(_) => {}
             PeerState::Live(_) => {
-                let mut g = self.state.lock_write("mark_chunk_requests_canceled");
-                // A reservation can precede the first request. Conversely a
-                // cancelled request no longer owns the piece. Only release
-                // this connection's actual reservations, once per piece.
-                let abandoned: Vec<_> = g.inflight_pieces.iter()
-                    .filter_map(|(&id, p)| (p.peer == handle).then_some(id))
-                    .collect();
-                for id in &abandoned {
-                    g.inflight_pieces.remove(id);
-                    g.get_chunks_mut()?.mark_piece_broken_if_not_have(*id);
-                }
-                if !abandoned.is_empty() {
-                    self.state.new_pieces_notify.notify_waiters();
-                }
+                self.release_reservations()?;
             }
             PeerState::NotNeeded => {
                 // Restore it as std::mem::take() replaced it above.
@@ -1299,14 +1336,82 @@ impl PeerHandler {
         Ok(())
     }
 
+    fn scheduling_peer(&self, queued: usize, retry: &mut Duration) -> schedule::Peer {
+        let stats = &self.counters;
+        let pieces = stats.downloaded_and_checked_pieces.load(Ordering::Relaxed);
+        let bytes = stats.downloaded_and_checked_bytes.load(Ordering::Relaxed);
+        // Parallel pieces overlap in time. Count the increase in verified
+        // bytes over wall time, not the sum of per-piece latencies.
+        let now = Instant::now();
+        let mut h = self.locked.write();
+        // Counters may be shared with a previous connection to this
+        // address. Only count bytes transferred on this connection.
+        let delta = bytes.saturating_sub(h.last_verified.replace(bytes).unwrap_or(bytes));
+        h.verified_rate.add(now, delta);
+        let large_swarm = self.state.shared.connector.quota.is_none()
+            && self.state.lengths.default_piece_length() >= 256 * 1024
+            && self.state.suppliers.load(Ordering::Relaxed) > 2;
+        if delta > 0 {
+            if let Some(start) = h.first_payload_at.take() {
+                if large_swarm {
+                    h.verified_rate.first_piece(delta, now.saturating_duration_since(start));
+                }
+            }
+        }
+        if let Some(delay) = h.verified_rate.first_sample_in(now) {
+            *retry = (*retry).min(delay);
+        }
+        let verified = h.verified_rate.current(now);
+        let setbacks = stats.errors.load(Ordering::Relaxed)
+            .saturating_add(stats.times_stolen_from_me.load(Ordering::Relaxed));
+        let peer = schedule::Peer {
+            verified,
+            queued_bytes: queued as u64 * u64::from(CHUNK_SIZE),
+            setbacks: setbacks.saturating_sub(pieces / 4),
+            latency_ms: large_swarm.then_some(h.first_reply_ms.unwrap_or(0)),
+        };
+        if let Some(first_ms) = h.first_reply_ms {
+            let window = peer.request_window(
+                first_ms, h.remote_queue, self.state.shared.connector.quota.is_some(),
+            );
+            let extra = window.saturating_sub(peer::REQUEST_WINDOW);
+            if extra > h.extra_slots {
+                self.requests_sem.add_permits(extra - h.extra_slots);
+                h.extra_slots = extra;
+            } else if extra < h.extra_slots {
+                // Only reclaim free permits. Never invalidate requests that
+                // are already queued or block a writer returning a permit.
+                let released = self.requests_sem.forget_permits(h.extra_slots - extra);
+                h.extra_slots -= released;
+            }
+        }
+        peer
+    }
+
     // Togata: reserve under the peer -> torrent lock order. Release both
     // locks before touching the previous owner or sending cancellations.
     fn reserve_next_needed_piece(&self) -> anyhow::Result<(Option<ValidPieceIndex>, Duration)> {
         let mut retry = Duration::from_secs(5);
         let choice = self.state.peers.with_live(self.addr, |live| -> anyhow::Result<_> {
-            if self.locked.read().i_am_choked {
-                return Ok(None);
+            let (warming, handshake_ms) = {
+                let h = self.locked.read();
+                if h.i_am_choked {
+                    return Ok(None);
+                }
+                (h.unchoked_at.is_some_and(|t| t.elapsed() < Duration::from_millis(150)), h.handshake_ms)
+            };
+            let peer = self.scheduling_peer(live.inflight_requests.len(), &mut retry);
+            // Give other connecting suppliers a chance to claim the prefix.
+            // Beyond startup, choked connections cannot replace a supplier.
+            let mut peers = self.state.suppliers.load(Ordering::Relaxed);
+            if warming && peers <= 2 {
+                let stats = &self.state.peers.stats;
+                peers = stats.live.load(Ordering::Relaxed)
+                    + stats.connecting.load(Ordering::Relaxed)
+                    + stats.queued.load(Ordering::Relaxed);
             }
+            let probe = self.state.shared.connector.quota.is_some();
+            let rolling = self.state.files.rolling_cache().is_some();
             let mut g = self.state.lock_write("reserve_next_needed_piece");
             let tracker = g.get_chunks()?;
             let offered = |id: ValidPieceIndex| {
@@ -1322,16 +1427,30 @@ impl PeerHandler {
 
             let cursors = self.state.streams.current_pieces(&self.state.lengths);
             let urgent = cursors.iter().copied().find(|&id| {
-                if !available(id) {
+                if !offered(id) || tracker.is_piece_have(id) {
+                    return false;
+                }
+                if self.state.per_piece_locks[id.get_usize()].try_write().is_none() {
+                    retry = retry.min(Duration::from_millis(25));
                     return false;
                 }
                 let Some(p) = g.inflight_pieces.get(&id) else {
                     return true;
                 };
-                if p.peer == self.addr || p.reassigned {
+                // A fresh peer can take a stalled cursor once. Only a
+                // different, proven supplier may make a final rescue, and
+                // never during a probe. No handoff back to either owner.
+                if p.peer == self.addr || p.original == Some(self.addr) || p.final_attempt
+                    || (p.original.is_some() && (probe || !peer.proven())) {
                     return false;
                 }
-                let wait = STREAM_STALL.saturating_sub(p.last_progress.elapsed());
+                let mut wait = peer.takeover_delay(
+                    p.last_progress.elapsed(), p.started.elapsed(), p.received,
+                    self.state.lengths.piece_length(id) as u64, p.connect_ms, probe,
+                );
+                if p.original.is_some() {
+                    wait = wait.max(Duration::from_secs(1).saturating_sub(p.started.elapsed()));
+                }
                 if !wait.is_zero() {
                     retry = retry.min(wait);
                     return false;
@@ -1339,43 +1458,121 @@ impl PeerHandler {
                 true
             });
 
-            // Preserve the normal speed-based policy for other pieces, but
-            // only switch to a peer which actually advertises that piece.
+            // Leave room for a fast peer to take work instead of filling
+            // every slow peer's window with speculative reservations. Never
+            // apply this soft cap to the current cursor or within a piece.
+            let streaming = rolling || probe || !cursors.is_empty();
+            if urgent.is_none() && streaming && !peer.can_prefetch(peers) {
+                retry = retry.min(Duration::from_millis(if warming { 25 } else { 100 }));
+                return Ok(None);
+            }
+
+            // Ordinary downloads retain rqbit's recovery policy. In playback
+            // a distant, obsolete reservation must not displace a cursor.
             let slow = |factor: f64| {
+                if streaming {
+                    return None;
+                }
                 let threshold = self.counters.average_piece_download_time()?
-                    .mul_f64(factor).max(STREAM_STALL);
+                    .mul_f64(factor).max(Duration::from_millis(1500));
                 g.inflight_pieces.iter()
                     .filter(|(id, p)| {
-                        p.peer != self.addr && !p.reassigned
+                        p.peer != self.addr && p.original.is_none()
                             && p.last_progress.elapsed() >= threshold
                             && !cursors.contains(id) && available(**id)
                     })
                     .min_by_key(|(_, p)| p.last_progress)
                     .map(|(&id, _)| id)
             };
-            let queued = || {
-                self.state.streams.iter_next_pieces(&self.state.lengths)
-                    .chain(tracker.iter_queued_pieces(&g.file_priorities, &self.state.metadata.file_infos))
-                    .find(|id| !g.inflight_pieces.contains_key(id) && available(*id))
+            // Repair gaps just ahead of the cursor before playback reaches
+            // them. Only spend a handoff on a proven, lightly loaded peer.
+            let repair = || {
+                if probe || !peer.proven() || cursors.is_empty() {
+                    return None;
+                }
+                // Look up just the next few pieces, not every reservation
+                // in a large swarm while holding the torrent write lock.
+                cursors.iter().flat_map(|cursor| (1..=6).filter_map(move |n| {
+                    self.state.lengths.validate_piece_index(cursor.get().checked_add(n)?)
+                })).find(|&id| {
+                        let Some(p) = g.inflight_pieces.get(&id) else { return false };
+                        if p.peer == self.addr || p.original.is_some() || !available(id) {
+                            return false;
+                        }
+                        let grace = if p.received == 0 { 360 + p.connect_ms.min(300) } else { 850 };
+                        let delay = Duration::from_millis(grace).saturating_sub(p.last_progress.elapsed());
+                        if !delay.is_zero() {
+                            retry = retry.min(delay);
+                        }
+                        delay.is_zero()
+                    })
             };
-            let Some(id) = urgent.or_else(|| slow(10.)).or_else(queued).or_else(|| slow(3.)) else {
+            let queued = || {
+                let free = |id: &ValidPieceIndex| !g.inflight_pieces.contains_key(id) && available(*id);
+                // Keep the first few neighbours available to other peers.
+                // If no distant work is available, still fill a prefix gap.
+                let spread = peer.latency_ms.is_some() && peer.verified == 0 && peer.queued_bytes > 0;
+                let mut deferred = None;
+                let next = self.state.streams.iter_next_pieces(&self.state.lengths)
+                    .filter(free)
+                    .find(|id| {
+                        if spread && cursors.iter().any(|c| {
+                            matches!(id.get().checked_sub(c.get()), Some(1..=4))
+                        }) {
+                            deferred.get_or_insert(*id);
+                            return false;
+                        }
+                        true
+                    }).or(deferred);
+                // No whole-file fallback in the rolling cache or during a
+                // probe, including the gap between the head and HTTP reads.
+                if next.is_some() || rolling || probe
+                    || (streaming && tracker.get_hns().total() > 4 * 1024 * 1024) {
+                    return next;
+                }
+                tracker.iter_queued_pieces(&g.file_priorities, &self.state.metadata.file_infos)
+                    .find(free)
+            };
+            let Some(id) = urgent.or_else(repair).or_else(|| slow(10.)).or_else(queued).or_else(|| slow(3.)) else {
                 return Ok(None);
             };
-            let previous = g.inflight_pieces.get(&id).map(|p| p.peer);
+            if !self.state.admit_rolling_piece(&mut g, id)? {
+                retry = retry.min(Duration::from_millis(100));
+                return Ok(None);
+            }
+            let old = g.inflight_pieces.get(&id);
+            let previous = old.map(|p| p.peer);
+            let original = old.and_then(|p| p.original);
             if previous.is_some() {
                 g.get_chunks_mut()?.mark_piece_broken_if_not_have(id);
             }
             let now = Instant::now();
+            let connect_ms = self.counters.total_time_connecting_ms.load(Ordering::Relaxed)
+                / u64::from(self.counters.outgoing_connections.load(Ordering::Relaxed).max(1));
+            let connect_ms = if !probe && self.state.lengths.default_piece_length() >= 256 * 1024 {
+                schedule::response_delay(connect_ms, handshake_ms)
+            } else {
+                connect_ms
+            };
             g.inflight_pieces.insert(id, InflightPiece {
                 peer: self.addr,
                 started: now,
                 last_progress: now,
-                reassigned: previous.is_some(),
+                received: 0,
+                connect_ms,
+                original: original.or(previous),
+                final_attempt: original.is_some(),
             });
             g.get_chunks_mut()?.reserve_needed_piece(id);
             Ok(Some((id, previous)))
         }).transpose()?.flatten();
 
+        if choice.is_some() {
+            let mut h = self.locked.write();
+            if h.first_reply_ms.is_none() {
+                h.first_request.get_or_insert_with(Instant::now);
+            }
+        }
         if let Some((id, Some(from))) = choice {
             self.state.peers.on_steal(from, self.addr, id);
         }
@@ -1506,10 +1703,72 @@ impl PeerHandler {
             .await;
     }
 
+    // A seek may arrive with all 128 slots occupied by the old position.
+    // Release only this requester's obsolete reservations. Preserve other
+    // cursors and the guard of any writer or checksum.
+    fn cancel_obsolete(&self) -> anyhow::Result<bool> {
+        let mut busy = false;
+        let mut stale = Vec::new();
+        self.state.peers.with_live(self.addr, |live| -> anyhow::Result<()> {
+            let mut g = self.state.lock_write("cancel_obsolete");
+            let cursors = self.state.streams.current_pieces(&self.state.lengths);
+            let tracker = g.get_chunks()?;
+            // On a backward seek the old position may still be inside the
+            // new lookahead. If this peer can supply a missing cursor, free
+            // its speculative work even in that overlap.
+            let needed = cursors.iter().any(|&id| {
+                !tracker.is_piece_have(id) && !g.inflight_pieces.contains_key(&id)
+                    && live.bitfield.get(id.get_usize()).is_some_and(|v| *v)
+            });
+            let windows = self.state.streams.windows(&self.state.lengths);
+            for (&id, owner) in &g.inflight_pieces {
+                if owner.peer != self.addr || cursors.contains(&id)
+                    || (!needed && windows.iter().any(|w| w.contains(&id.get()))) {
+                    continue;
+                }
+                if self.state.per_piece_locks[id.get_usize()].try_write().is_none() {
+                    busy = true;
+                    continue;
+                }
+                stale.push(id);
+            }
+            for id in &stale {
+                g.inflight_pieces.remove(id);
+                g.get_chunks_mut()?.mark_piece_broken_if_not_have(*id);
+            }
+            Ok(())
+        }).transpose()?;
+        // CANCEL returns permits even if the peer never sends another byte.
+        // The requester cannot reserve another piece until these are queued.
+        for id in stale {
+            self.state.peers.cancel_piece_requests(self.addr, id);
+        }
+        Ok(!busy)
+    }
+
+    async fn request_slot(&self, epoch: &mut usize) -> anyhow::Result<OwnedSemaphorePermit> {
+        loop {
+            let changed = self.state.new_pieces_notify.notified();
+            let current = self.state.streams.seek_epoch();
+            if *epoch != current && self.cancel_obsolete()? {
+                *epoch = current;
+            }
+            if let Ok(permit) = self.requests_sem.clone().try_acquire_owned() {
+                return Ok(permit);
+            }
+            tokio::select! {
+                permit = self.requests_sem.clone().acquire_owned() => return Ok(permit?),
+                _ = changed => (),
+                _ = tokio::time::sleep(Duration::from_millis(25)), if *epoch != current => (),
+            }
+        }
+    }
+
     // The job of this is to request chunks and also to keep peer alive.
     // The moment this ends, the peer is disconnected.
     async fn task_peer_chunk_requester(&self) -> anyhow::Result<()> {
         let handle = self.addr;
+        let mut epoch = self.state.streams.seek_epoch();
         self.wait_for_bitfield().await;
 
         let mut update_interest = {
@@ -1551,7 +1810,7 @@ impl PeerHandler {
 
             // Do not claim a new piece while this peer's entire request
             // window is occupied. A seek or HAVE may change the next choice.
-            let mut first_slot = Some(self.requests_sem.clone().acquire_owned().await?);
+            let mut first_slot = Some(self.request_slot(&mut epoch).await?);
             let new_piece = self.state.new_pieces_notify.notified();
             let availability = self.on_bitfield_notify.notified();
             let (next, retry) = self.reserve_next_needed_piece()?;
@@ -1587,7 +1846,7 @@ impl PeerHandler {
 
                 let permit = match first_slot.take() {
                     Some(permit) => permit,
-                    None => self.requests_sem.clone().acquire_owned().await?,
+                    None => self.request_slot(&mut epoch).await?,
                 };
                 // Ownership may have changed while awaiting capacity. Keep the
                 // final check and enqueue together so CANCEL cannot overtake it.
@@ -1610,8 +1869,17 @@ impl PeerHandler {
         }
     }
 
-    fn on_i_am_choked(&self) {
-        self.locked.write().i_am_choked = true;
+    fn on_i_am_choked(&self) -> anyhow::Result<()> {
+        if std::mem::replace(&mut self.locked.write().i_am_choked, true) {
+            return Ok(());
+        }
+        self.state.suppliers.fetch_sub(1, Ordering::Relaxed);
+        // A choked peer can discard its entire queue without disconnecting.
+        // In particular a sole supplier must be able to restart on UNCHOKE.
+        for id in self.release_reservations()? {
+            self.state.peers.cancel_piece_requests(self.addr, id);
+        }
+        Ok(())
     }
 
     fn on_peer_interested(&self) {
@@ -1621,7 +1889,12 @@ impl PeerHandler {
 
     fn on_i_am_unchoked(&self) {
         trace!("we are unchoked");
-        self.locked.write().i_am_choked = false;
+        let mut h = self.locked.write();
+        if std::mem::replace(&mut h.i_am_choked, false) {
+            h.unchoked_at = Some(Instant::now());
+            self.state.suppliers.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(h);
         self.unchoke_notify.notify_waiters();
     }
 
@@ -1645,6 +1918,10 @@ impl PeerHandler {
         let requested = self.state.peers
             .with_live_mut(self.addr, "inflight_requests.remove", |live| {
                 if live.inflight_requests.remove(&chunk_info).is_some() {
+                    let queued = live.inflight_requests.len();
+                    if queued < 8 || queued % 8 == 0 {
+                        self.on_bitfield_notify.notify_waiters();
+                    }
                     return Ok(true);
                 }
                 if let Some(i) = live.cancelled_requests.iter().position(|c| *c == chunk_info) {
@@ -1744,6 +2021,7 @@ impl PeerHandler {
                     return Ok(());
                 }
                 owner.last_progress = Instant::now();
+                owner.received += u64::from(chunk_info.size);
                 let chunk_marking_result = g.get_chunks_mut()?.mark_chunk_downloaded(piece);
                 trace!(chunk_marking_result=?chunk_marking_result);
 

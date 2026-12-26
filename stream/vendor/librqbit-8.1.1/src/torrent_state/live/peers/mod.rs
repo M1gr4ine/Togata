@@ -156,6 +156,10 @@ impl PeerStates {
         self.stats.inc_steals();
         self.session_stats.peers.inc_steals();
 
+        self.cancel_piece_requests(from_peer, stolen_idx);
+    }
+
+    pub(crate) fn cancel_piece_requests(&self, from_peer: SocketAddr, stolen_idx: ValidPieceIndex) {
         self.with_live_mut(from_peer, "send_cancellations", |live| {
             let to_remove = live
                 .inflight_requests
@@ -165,7 +169,7 @@ impl PeerStates {
                 .collect::<Vec<_>>();
             for req in to_remove {
                 live.inflight_requests.remove(&req);
-                if live.cancelled_requests.len() == super::peer::REQUEST_WINDOW {
+                if live.cancelled_requests.len() == super::schedule::MAX_REQUESTS {
                     live.cancelled_requests.pop_front();
                 }
                 live.cancelled_requests.push_back(req);
