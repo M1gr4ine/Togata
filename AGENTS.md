@@ -46,6 +46,10 @@ flutter pub get --enforce-lockfile
 
 ## 构建和交付
 
+- 每个平台、架构和包型只保留一份最新交付物。每次构建成功后用验证过的新产物替换日常使用的版本和固定位置的旧包，不在 `outputs/` 按任务名、日期或版本号累积副本。只有明确需要便携包时才生成 Windows ZIP。
+- 构建和测速的临时副本放在 `_work/<任务名>/`。验证新版本、快捷方式和资料路径无误后，随即删除已替换的旧程序、过期安装包、配套旧校验文件以及本次临时备份和重复包。清理前逐项核对路径和内容，保留用户资料、源码、签名材料及测试报告。构建或验证失败时保留可用的旧版。测试夹具和测速对照版本不用于替换。
+- 桌面版替换前，用户已授权直接关闭待更新的 Togata 窗口，即使正在播放也无需再次确认。优先正常退出，让程序保存观看进度并释放文件。只关闭本次要替换的实例，保留原有资料目录、片库、设置和启动参数。
+- Windows 构建前先核对桌面 `Togata.lnk` 的实际目标和 `--profile`，不要假定它指向默认目录。同结构优先更新当前安装目录。旧结构不兼容时在新目录完整构建，切换快捷方式并沿用原资料路径。交付前重新读取快捷方式，核对目标、工作目录、图标和参数，确认其指向本次构建。不得删除仍存放用户资料的旧目录。
 - Windows 用 `./build.ps1`，默认入口是 `outputs/Togata/Togata.exe`。旧版目录不可混装，首次迁移用新目录完整构建，例如 `./build.ps1 -Folder Togata-Rust`，需要便携包时用同名参数 `./package.ps1 -Folder Togata-Rust`。已有完整新目录时，`-ClientOnly` 更新客户端，`-SkipClient` 更新 Rust 中继和 `media/togata_core.dll`。
 - Android 用 `./build-android.ps1`，生成双 ABI 通用包 `outputs/Togata-Android.apk` 和 ARM64 包 `outputs/Togata-Android-arm64-v8a.apk`。它会核对 `android/media.lock.json`、`android/mpv.lock.json` 并签名，签名文件留在本机。应用 ID 是 `app.togata`，Java 命名空间是 `app.togata.next`。
 - Windows 和 Android 构建脚本支持 `-Offline`，前提是依赖已缓存。不要改 `build/`、`artifacts/` 或 `outputs/` 里的副本来修源码。临时文件放 `_work/<任务名>/`。
