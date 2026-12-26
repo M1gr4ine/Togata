@@ -5,12 +5,31 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use togata_stream::mobile::{self, Relay};
 
+#[path = "portable.rs"]
+mod portable;
+
 // The tokenized loopback URL is also the handle. A stale close cannot stop a
 // replacement listener, even when the OS has already recycled the port.
 static RELAYS: LazyLock<Mutex<HashMap<String, Relay>>> = LazyLock::new(Default::default);
 
 pub fn command(data: &Value) -> Option<Result<Value>> {
     match data["op"].as_str()? {
+        "portableSeal" | "portableOpen" => Some(portable::command(data)),
+        "vpnRoutes" => {
+            let routed = data["address"]
+                .as_str()
+                .and_then(|text| text.parse().ok())
+                .is_some_and(mobile::vpn_routes);
+            Some(Ok(json!({"routed":routed})))
+        }
+        "systemProxy" => Some(
+            mobile::system_proxy(data["origin"].as_str().unwrap_or_default())
+                .map(|proxy| json!({"proxy": proxy})),
+        ),
+        "networkChanged" => {
+            mobile::network_changed();
+            Some(Ok(json!({})))
+        }
         "relayOpen" => Some(open(data)),
         "relayClose" => Some(close(data)),
         _ => None,
@@ -21,7 +40,11 @@ fn open(data: &Value) -> Result<Value> {
     let url = data["url"].as_str().context("缺少中继地址")?;
     let hls = data["hls"].as_bool().context("缺少中继类型")?;
     let _runtime = crate::RUNTIME.enter();
-    let relay = mobile::open(url, hls, data["vodOnly"] == true)?;
+    let mode = match data.get("mode") {
+        None => "system",
+        Some(value) => value.as_str().context("媒体线路格式无效")?,
+    };
+    let relay = mobile::open_with_mode(url, hls, data["vodOnly"] == true, mode)?;
     let reply = json!({"url": relay.url});
     RELAYS.lock().unwrap().insert(relay.url.clone(), relay);
     Ok(reply)
@@ -31,6 +54,14 @@ fn close(data: &Value) -> Result<Value> {
     let url = data["url"].as_str().context("缺少中继会话")?;
     RELAYS.lock().unwrap().remove(url);
     Ok(json!({}))
+}
+
+#[test]
+fn route_check_fails_closed_for_missing_or_non_synthetic_addresses() {
+    for address in ["localhost", "127.0.0.1", "192.168.1.1", "::1", "8.8.8.8", ""] {
+        let result = command(&json!({"op":"vpnRoutes", "address":address})).unwrap().unwrap();
+        assert_eq!(result, json!({"routed":false}));
+    }
 }
 
 #[test]

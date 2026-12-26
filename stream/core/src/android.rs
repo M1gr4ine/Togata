@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use jni::errors::{Result, ThrowRuntimeExAndDefault};
-use jni::objects::{Global, JClass, JObject};
+use jni::objects::{Global, JClass, JObject, JString};
 use jni::refs::Reference;
 use jni::{EnvUnowned, JValue, JavaVM, jni_mangle, jni_sig, jni_str};
 use togata_stream::mobile;
@@ -146,10 +146,25 @@ pub fn init_transport<'local>(
         let network = (env.get_java_vm()?, env.new_global_ref(dns)?);
         if NETWORK.set(network).is_ok() {
             mobile::set_vpn_route_check(vpn_routes);
+            mobile::set_system_proxy_check(system_proxy);
         }
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+fn system_proxy(origin: &str) -> Option<String> {
+    let (vm, dns) = NETWORK.get()?;
+    vm.attach_current_thread(|env| -> Result<String> {
+        let input = JString::from_str(env, origin)?;
+        let reply = env.call_method(
+            dns,
+            jni_str!("systemProxy"),
+            jni_sig!((JString) -> JString),
+            &[JValue::Object(input.as_ref())],
+        )?.l()?;
+        env.cast_local::<JString>(reply)?.try_to_string(env)
+    }).ok()
 }
 
 fn vpn_routes(address: IpAddr) -> bool {

@@ -1337,6 +1337,7 @@ dependencies = [
  "http",
  "httparse",
  "hyper-util",
+ "libc",
  "percent-encoding",
  "reqwest",
  "serde",

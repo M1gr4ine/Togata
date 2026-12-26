@@ -415,6 +415,18 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
     worker.ok(cancel);
     assert_eq!(worker.response(warm)["code"], "cancelled");
     let url = Url::parse(opened["url"].as_str().unwrap()).unwrap();
+    // A network refresh replies to its own id and leaves an outstanding
+    // segment request and the existing relay alive.
+    let mut in_flight = connect(&url.join("3.ts").unwrap(), "GET", None, None);
+    let change = worker.send(json!({"op":"networkChanged"}));
+    assert_eq!(worker.ok(change), json!({}));
+    let mut response = Vec::new();
+    in_flight.read_to_end(&mut response).unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    let invalid = worker.send(json!({"op":"networkChanged", "url":"https://fixture.example/"}));
+    assert_eq!(worker.response(invalid)["code"], "bad-request");
+    let repeated = worker.send(json!({"op":"networkChanged"}));
+    assert_eq!(worker.ok(repeated), json!({}));
     let (head, manifest) = request(&url, "GET", None, None);
     assert!(head.starts_with("HTTP/1.1 200"));
     let manifest = String::from_utf8(manifest).unwrap();
@@ -459,8 +471,13 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
     let target = worker.send(json!({"op":"seek", "stream":jumping["stream"], "seconds":14.25}));
     worker.ok(target);
     let jump = Instant::now();
-    let (head, _) = request(&jump_url.join("7.ts").unwrap(), "GET", None, None);
+    let (head, shifted) = request(&jump_url.join("7.ts").unwrap(), "GET", None, None);
     assert!(head.starts_with("HTTP/1.1 200"));
+    // This playlist reuses the opening TS file at 14 s. The relay must
+    // realign its clock even on a cold jump with no previous segment.
+    let first = fs::read(run.directory.join("0.ts")).unwrap();
+    assert_eq!(shifted.len(), first.len());
+    assert_ne!(shifted.as_slice(), first.as_slice(), "TS timestamps still start at zero");
     old_socket
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();

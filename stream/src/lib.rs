@@ -11,6 +11,10 @@ mod pac;
 mod probe;
 mod relay;
 mod transport;
+#[cfg(any(target_vendor = "apple", test))]
+mod vpn_apple;
+#[cfg(windows)]
+mod vpn_windows;
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -144,6 +148,8 @@ enum Operation {
     Cancel {
         request: i64,
     },
+    #[serde(rename = "networkChanged")]
+    NetworkChanged,
     Shutdown,
 }
 
@@ -201,6 +207,10 @@ impl Service {
                 if let Some(relay) = self.relays.lock().await.remove(&stream) {
                     relay.close();
                 }
+                return Ok(json!({}));
+            }
+            Operation::NetworkChanged => {
+                self.hls.origin.network_changed()?;
                 return Ok(json!({}));
             }
             Operation::Cancel { .. } | Operation::Shutdown => unreachable!("control operation"),
@@ -405,6 +415,14 @@ pub async fn run_cli() -> Result<()> {
                     Err(_) => { if !respond(&output, failed(0, Failure::new("bad-request", "请求不是有效的 UTF-8 JSON。"))) { break; } continue; }
                 };
                 let id = value.get("id").and_then(Value::as_i64).unwrap_or(0);
+                if value.get("op").and_then(Value::as_str) == Some("networkChanged")
+                    && value.as_object().is_none_or(|fields| {
+                        fields.keys().any(|key| key != "id" && key != "op")
+                    })
+                {
+                    if !respond(&output, failed(id, Failure::new("bad-request", "网络切换通知不接受额外参数。"))) { break; }
+                    continue;
+                }
                 let Ok(Request { id, operation }) = serde_json::from_value(value) else {
                     if !respond(&output, failed(id, Failure::new("bad-request", "请求字段无效或不支持该操作。"))) { break; }
                     continue;
@@ -415,7 +433,11 @@ pub async fn run_cli() -> Result<()> {
                         if let Some(token) = pending.get(&request) { token.cancel(); }
                         if !respond(&output, json!({"id": id, "result": {}})) { break; }
                     }
-                    operation @ (Operation::Seek { .. } | Operation::Close { .. }) => {
+                    operation @ (Operation::Seek { .. } | Operation::Close { .. } | Operation::NetworkChanged) => {
+                        if matches!(operation, Operation::NetworkChanged) && pending.contains_key(&id) {
+                            if !respond(&output, failed(id, Failure::new("busy", "请求 ID 重复。"))) { break; }
+                            continue;
+                        }
                         let result = service.clone().run(operation, CancellationToken::new()).await;
                         let message = match result {
                             Ok(data) => json!({"id": id, "result": data}),

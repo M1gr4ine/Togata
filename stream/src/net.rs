@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bytes::{Bytes, BytesMut};
-use http::{HeaderMap, StatusCode, Uri, header};
+use http::{HeaderMap, Method, StatusCode, Uri, header};
 #[cfg(not(windows))]
 use hyper_util::client::proxy::matcher::Matcher;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -180,7 +181,34 @@ fn mobile_answers(
     }
 }
 
-pub fn direct_client(mobile: bool) -> Result<Client> {
+// Preserve the desktop's existing public-address behavior, and allow a
+// synthetic address only when its specific route is a verified VPN tunnel.
+fn desktop_tunnel_answers(
+    answers: &[SocketAddr],
+    vpn_routes: impl Fn(IpAddr) -> bool,
+) -> Result<Vec<SocketAddr>> {
+    match public_answers(answers) {
+        Err(error) if error.is::<FakeIpError>() => mobile_answers(answers, vpn_routes),
+        other => other,
+    }
+}
+
+fn desktop_tunnel_allowed(
+    mode: Mode,
+    url: &Url,
+    usage: Use,
+    current_proxy: bool,
+    proxy_available: bool,
+) -> bool {
+    mode != Mode::Direct
+        && url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.host_str().is_some_and(|host| bundled_media_host(host, usage))
+        && !current_proxy
+        && !proxy_available
+}
+
+pub(crate) fn guarded_client(mobile: bool, tunnel: bool) -> Result<Client> {
     let builder = Origin::client();
     let builder = if mobile {
         builder
@@ -192,6 +220,7 @@ pub fn direct_client(mobile: bool) -> Result<Client> {
     builder
         .dns_resolver(Arc::new(GuardedDns {
             mobile,
+            tunnel,
             ..GuardedDns::default()
         }))
         .build()
@@ -199,6 +228,9 @@ pub fn direct_client(mobile: bool) -> Result<Client> {
 }
 
 async fn lookup(host: &str) -> Result<Vec<SocketAddr>> {
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, 0)]);
+    }
     Ok(tokio::net::lookup_host((host, 0))
         .await
         .context("播放源域名解析失败。")?
@@ -302,43 +334,112 @@ fn bundled_hls_host(host: &str, usage: Use) -> bool {
 
 // The loopback HTTP proxy receives the original host via CONNECT, never
 // a synthetic address. Direct requests still require a public IP.
-fn trusted_fake_ip_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> bool {
-    let bundled = matches!(
+fn bundled_media_host(host: &str, usage: Use) -> bool {
+    matches!(
         host,
         "assets.science.nasa.gov"
             | "images-assets.nasa.gov"
             | "upload.wikimedia.org"
             | "archive.org"
             | "video.blender.org"
-    );
-    let loopback = proxy
-        .host()
-        .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-        .is_some_and(|ip| {
-            ip == IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
-                || ip == IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
-        });
-    (bundled || bundled_hls_host(host, usage))
-        && loopback
+    ) || bundled_hls_host(host, usage)
+}
+
+fn loopback_connect(proxy: &Uri) -> bool {
+    proxy.host().is_some_and(|host| {
+        host == "127.0.0.1" || host.strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .and_then(|value| value.parse::<std::net::Ipv6Addr>().ok())
+            .is_some_and(|ip| ip.is_loopback())
+    })
         && matches!(proxy.scheme_str(), Some("http" | "https"))
-        && proxy
-            .authority()
-            .is_some_and(|authority| !authority.as_str().contains('@'))
+        && proxy.authority().is_some_and(|a| {
+            a.as_str() == a.host() || a.port_u16().is_some_and(|port| port > 0)
+        })
+        && proxy.authority().is_some_and(|a| !a.as_str().contains('@'))
+        && proxy.path() == "/" && proxy.query().is_none()
+}
+
+fn trusted_fake_ip_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> bool {
+    bundled_media_host(host, usage)
+        && loopback_connect(proxy)
         && !addresses.is_empty()
         && addresses.iter().all(|addr| fake_ip(addr.ip()))
+}
+
+// Tracker addresses are fixed by the application, and a synthetic DNS answer
+// is passed only to a configured loopback HTTP(S) CONNECT proxy.
+fn fixed_tracker_endpoint(url: &Url) -> bool {
+    url.as_str()
+        .split_once('?')
+        .is_some_and(|(endpoint, _)| crate::mobile::HTTPS_TRACKERS.contains(&endpoint))
+}
+
+fn tracker_fake_ip_proxy(url: &Url, proxy: &Uri, addresses: &[SocketAddr]) -> bool {
+    fixed_tracker_endpoint(url)
+        && loopback_connect(proxy)
+        && !addresses.is_empty()
+        && addresses.iter().all(|addr| fake_ip(addr.ip()))
+}
+
+impl Origin {
+    async fn tracker_proxy(&self, url: &Url, answers: &[SocketAddr]) -> Result<Incoming> {
+        ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
+        // Never expose the announce parameters to proxy auto-configuration.
+        let uri: Uri = url[..url::Position::AfterPath]
+            .parse()
+            .map_err(|_| anyhow!("BT Tracker 地址无效"))?;
+        let choices = self.system_choices(&uri).await?;
+        let proxy = choices
+            .first()
+            .and_then(Option::as_ref)
+            .context("系统未设置可用的 BT Tracker 代理")?;
+        ensure!(
+            tracker_fake_ip_proxy(url, proxy, answers),
+            "BT Tracker 代理或地址不符合安全要求"
+        );
+        let host = url.host_str().context("BT Tracker 缺少主机名")?;
+        let response = self
+            .proxy_client(Some(proxy), host)?
+            .get(url.clone())
+            .header(header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .map_err(|_| anyhow!("无法连接 BT tracker。"))?;
+        Ok(response.into())
+    }
+}
+
+/// Only the pure Fake-IP case uses the system-selected loopback proxy.
+/// Every other DNS answer retains the platform's previous direct behavior.
+pub async fn tracker_system_proxy(url: &Url) -> Result<Option<Incoming>> {
+    ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
+    let host = url.host_str().context("BT Tracker 缺少主机名")?;
+    let answers = lookup(host).await?;
+    if answers.is_empty() || !answers.iter().all(|address| fake_ip(address.ip())) {
+        return Ok(None);
+    }
+    Ok(Some(
+        Origin::network_only()?.tracker_proxy(url, &answers).await?,
+    ))
 }
 
 fn approve_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> Result<()> {
     if trusted_fake_ip_proxy(host, proxy, addresses, usage) {
         return Ok(());
     }
-    public_answers(addresses).map(|_| ())
+    // A CONNECT proxy resolves the origin independently. Unlike direct DNS
+    // we cannot pin the public subset of a mixed result at the socket.
+    public_answers(addresses)?;
+    ensure!(addresses.iter().all(|a| public_address(a.ip())), "代理目标含非公开地址。");
+    Ok(())
 }
 
 #[derive(Default)]
 struct GuardedDns {
     trusted_proxy_host: Option<String>,
     mobile: bool,
+    tunnel: bool,
 }
 
 impl Resolve for GuardedDns {
@@ -349,6 +450,7 @@ impl Resolve for GuardedDns {
                 .eq_ignore_ascii_case(name.as_str().trim_end_matches('.'))
         });
         let mobile = self.mobile;
+        let tunnel = self.tunnel;
         Box::pin(async move {
             let host = name.as_str();
             let addresses = if trusted {
@@ -358,7 +460,10 @@ impl Resolve for GuardedDns {
                     .collect::<Vec<_>>()
             } else if mobile {
                 let answers = lookup(host).await?;
-                mobile_answers(&answers, crate::mobile::vpn_routes)?
+                mobile_answers(&answers, |ip| tunnel && crate::mobile::vpn_routes(ip))?
+            } else if tunnel {
+                let answers = lookup(host).await?;
+                desktop_tunnel_answers(&answers, crate::mobile::vpn_routes)?
             } else {
                 resolve_public(host).await?
             };
@@ -440,6 +545,8 @@ impl Route {
 
 struct RouteTrial<'a> {
     routes: &'a Mutex<HashMap<String, Route>>,
+    generation: &'a AtomicU64,
+    epoch: u64,
     host: &'a str,
     direct: bool,
     started: Instant,
@@ -448,31 +555,52 @@ struct RouteTrial<'a> {
 impl RouteTrial<'_> {
     fn record(&self, result: &std::result::Result<reqwest::Response, reqwest::Error>) {
         let mut routes = self.routes.lock().unwrap();
-        routes
-            .get_mut(self.host)
-            .unwrap()
-            .record(self.direct, self.started, result);
+        if self.generation.load(Ordering::Acquire) == self.epoch
+            && let Some(route) = routes.get_mut(self.host)
+        {
+            route.record(self.direct, self.started, result);
+        }
     }
 }
 
 impl Drop for RouteTrial<'_> {
     fn drop(&mut self) {
-        self.routes
-            .lock()
-            .unwrap()
-            .get_mut(self.host)
-            .unwrap()
-            .sampling = false;
+        if let Some(route) = self.routes.lock().unwrap().get_mut(self.host) {
+            route.sampling = false;
+        }
+    }
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+pub(crate) fn environment_proxy() -> bool {
+    cfg!(target_os = "macos") && [
+        "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"
+    ].iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+struct NetworkClients {
+    direct: Client,
+    #[cfg(windows)]
+    system: Arc<OnceLock<crate::pac::SystemProxy>>,
+    #[cfg(not(windows))]
+    system: Arc<OnceLock<Matcher>>,
+    proxies: HashMap<Uri, Client>,
+}
+
+impl NetworkClients {
+    fn new(mobile: bool) -> Result<Self> {
+        Ok(Self {
+            direct: guarded_client(mobile, false)?,
+            system: Arc::new(OnceLock::new()),
+            proxies: Default::default(),
+        })
     }
 }
 
 pub struct Origin {
-    direct: Client,
-    #[cfg(windows)]
-    system: crate::pac::SystemProxy,
-    #[cfg(not(windows))]
-    system: Matcher,
-    proxies: Mutex<HashMap<Uri, Client>>,
+    mobile: bool,
+    clients: Mutex<NetworkClients>,
+    generation: AtomicU64,
     routes: Mutex<HashMap<String, Route>>,
     #[cfg(test)]
     test_choices: Option<Vec<Option<Uri>>>,
@@ -488,20 +616,11 @@ impl Origin {
     pub fn new(settings: &Settings) -> Result<Self> {
         #[cfg(not(feature = "fixture"))]
         let _ = settings;
-        Ok(Self {
-            direct: direct_client(false)?,
-            #[cfg(windows)]
-            system: crate::pac::SystemProxy::new(),
-            #[cfg(not(windows))]
-            system: Matcher::from_system(),
-            proxies: Default::default(),
-            routes: Default::default(),
-            #[cfg(test)]
-            test_choices: None,
-            #[cfg(test)]
-            test_answers: None,
-            #[cfg(feature = "fixture")]
-            fixture: settings
+        #[allow(unused_mut)]
+        let mut origin = Self::network_only()?;
+        #[cfg(feature = "fixture")]
+        {
+            origin.fixture = settings
                 .fixture
                 .as_deref()
                 .map(|path| {
@@ -512,10 +631,49 @@ impl Origin {
                         settings.fixture_trace,
                     )
                 })
-                .transpose()?,
+                .transpose()?;
+            origin.fixture_range = settings.fixture_range.clone();
+        }
+        Ok(origin)
+    }
+
+    fn network_only() -> Result<Self> {
+        Self::with_platform(false)
+    }
+
+    pub(crate) fn with_platform(mobile: bool) -> Result<Self> {
+        Ok(Self {
+            mobile,
+            clients: Mutex::new(NetworkClients::new(mobile)?),
+            generation: AtomicU64::new(0),
+            routes: Default::default(),
+            #[cfg(test)]
+            test_choices: None,
+            #[cfg(test)]
+            test_answers: None,
             #[cfg(feature = "fixture")]
-            fixture_range: settings.fixture_range.clone(),
+            fixture: None,
+            #[cfg(feature = "fixture")]
+            fixture_range: None,
         })
+    }
+
+    pub fn network_changed(&self) -> Result<()> {
+        let fresh = NetworkClients::new(self.mobile)?;
+        // Keep active samples as placeholders until their guards drop.
+        let mut routes = self.routes.lock().unwrap();
+        let mut clients = self.clients.lock().unwrap();
+        *clients = fresh;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        routes.retain(|_, route| {
+            if route.sampling {
+                *route = Route { sampling: true, ..Route::default() };
+                true
+            } else {
+                false
+            }
+        });
+        Ok(())
     }
 
     fn client() -> reqwest::ClientBuilder {
@@ -561,6 +719,8 @@ impl Origin {
             direct,
             Some(RouteTrial {
                 routes: &self.routes,
+                generation: &self.generation,
+                epoch: self.generation.load(Ordering::Acquire),
                 host,
                 direct,
                 started: now,
@@ -573,15 +733,28 @@ impl Origin {
         if let Some(choices) = &self.test_choices {
             return Ok(choices.clone());
         }
+        let system = self.clients.lock().unwrap().system.clone();
         #[cfg(windows)]
         {
-            self.system.choices(uri).await
+            system.get_or_init(crate::pac::SystemProxy::new).choices(uri).await
         }
         #[cfg(not(windows))]
         {
-            Ok(vec![
-                self.system.intercept(uri).map(|proxy| proxy.uri().clone()),
-            ])
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
+            {
+                // Use only explicit environment settings on macOS. Query the
+                // native service for each destination so bypass rules survive.
+                if !environment_proxy() {
+                    let scheme = uri.scheme_str().context("缺少媒体协议。")?;
+                    let authority = uri.authority().context("缺少媒体主机。")?;
+                    let origin = format!("{scheme}://{authority}");
+                    return tokio::task::spawn_blocking(move || {
+                        crate::mobile::proxy_choice(&origin).map(|choice| vec![choice])
+                    }).await.context("系统代理查询失败。")?;
+                }
+            }
+            Ok(vec![system.get_or_init(Matcher::from_env)
+                .intercept(uri).map(|proxy| proxy.uri().clone())])
         }
     }
 
@@ -595,13 +768,26 @@ impl Origin {
 
     fn record_route(
         &self,
+        epoch: u64,
         host: &str,
         direct: bool,
         started: Instant,
         result: &std::result::Result<reqwest::Response, reqwest::Error>,
     ) {
-        if let Some(route) = self.routes.lock().unwrap().get_mut(host) {
+        let mut routes = self.routes.lock().unwrap();
+        if self.generation.load(Ordering::Acquire) == epoch
+            && let Some(route) = routes.get_mut(host)
+        {
             route.record(direct, started, result);
+        }
+    }
+
+    fn fail_system_route(&self, epoch: u64, host: &str) {
+        let mut routes = self.routes.lock().unwrap();
+        if self.generation.load(Ordering::Acquire) == epoch
+            && let Some(route) = routes.get_mut(host)
+        {
+            route.system.failed = Some(Instant::now());
         }
     }
 
@@ -634,11 +820,32 @@ impl Origin {
             );
             mode
         };
+        let range = range.map(|(from, to)| {
+            let to = to.map_or_else(String::new, |to| to.to_string());
+            format!("bytes={from}-{to}")
+        });
+        self.send_request(url, mode, Method::GET, range.as_deref(), validator, use_case).await
+    }
+
+    pub(crate) async fn send_request(
+        &self,
+        url: &Url,
+        mode: Mode,
+        method: Method,
+        range: Option<&str>,
+        validator: Option<&str>,
+        use_case: Use,
+    ) -> Result<Incoming> {
+        if self.mobile {
+            ensure!(matches!(method, Method::GET | Method::HEAD), "手机媒体请求方式无效。");
+            resolve_mobile(url.as_str(), None)?;
+        }
         let host = url.host_str().context("播放源没有域名。")?;
         let uri: Uri = url
             .as_str()
             .parse()
             .map_err(|_| anyhow!("播放源地址不受支持。"))?;
+        let epoch = self.generation.load(Ordering::Acquire);
         let (direct, trial) = match mode {
             Mode::System => (false, None),
             Mode::Auto => self.route(host),
@@ -668,27 +875,60 @@ impl Origin {
                     .context("播放源域名解析超时。")
                     .and_then(|result| result);
                     if let Err(error) = validation {
-                        if fallback_started.is_some()
-                            && let Some(route) = self.routes.lock().unwrap().get_mut(host)
-                        {
-                            route.system.failed = Some(Instant::now());
+                        if fallback_started.is_some() {
+                            self.fail_system_route(epoch, host);
                         }
                         return Err(error);
                     }
                 }
             }
+            let use_tunnel = desktop_tunnel_allowed(
+                mode,
+                url,
+                use_case,
+                proxy.is_some(),
+                attempt.clone().any(|next| next.is_some()),
+            );
             let client = self.proxy_client(proxy.as_ref(), host)?;
-            let mut request = client
-                .get(url.clone())
-                .header(header::ACCEPT_ENCODING, "identity");
-            if let Some((from, to)) = range {
-                let to = to.map_or_else(String::new, |to| to.to_string());
-                request = request.header(header::RANGE, format!("bytes={from}-{to}"));
+            let make_request = |client: &Client| {
+                let mut request = client
+                    .request(method.clone(), url.clone())
+                    .header(header::ACCEPT_ENCODING, "identity");
+                if let Some(range) = range {
+                    request = request.header(header::RANGE, range);
+                }
+                if let Some(value) = validator {
+                    request = request.header(header::IF_RANGE, value);
+                }
+                request
+            };
+            let mut response = make_request(&client).send().await;
+            // Only a DNS rejection can be retried. A fresh client prevents
+            // reusing a connection after the verified tunnel has changed.
+            if use_tunnel && response.as_ref().is_err_and(|error| caused_by_fake_ip(error)) {
+                // Auto can initially select direct without consulting the
+                // system; preserve its configured proxy priority.
+                let no_proxy = if mode == Mode::Auto && direct {
+                    matches!(
+                        tokio::time::timeout(Duration::from_secs(6), self.system_choices(&uri)).await,
+                        Ok(Ok(choices)) if !choices.is_empty() && choices.iter().all(Option::is_none)
+                    )
+                } else {
+                    true
+                };
+                if no_proxy {
+                    let tunnel = Self::client()
+                        .pool_max_idle_per_host(0)
+                        .dns_resolver(Arc::new(GuardedDns {
+                            tunnel: true,
+                            mobile: self.mobile,
+                            ..GuardedDns::default()
+                        }))
+                        .build()
+                        .context("无法初始化隧道线路。")?;
+                    response = make_request(&tunnel).send().await;
+                }
             }
-            if let Some(value) = validator {
-                request = request.header(header::IF_RANGE, value);
-            }
-            let response = request.send().await;
             // A rejected Fake-IP answer or a confirmed TCP connect failure
             // happens before TLS and before an HTTP request is sent.
             // Retry only through an approved configured proxy.
@@ -700,7 +940,7 @@ impl Origin {
                     .as_ref()
                     .is_err_and(|error| caused_by_fake_ip(error) || tcp_connect_failed(error))
             {
-                self.record_route(host, true, direct_started, &response);
+                self.record_route(epoch, host, true, direct_started, &response);
                 direct_recorded = true;
                 let started = Instant::now();
                 if let Ok(picks) = self.system_choices(&uri).await
@@ -722,12 +962,14 @@ impl Origin {
                     continue;
                 }
             }
-            if attempt.peek().is_none() || !response.as_ref().is_err_and(connection_unavailable) {
+            // A reset during TLS or an HTTP error is not evidence that
+            // replaying the request on another system route is safe.
+            if attempt.peek().is_none() || !response.as_ref().is_err_and(tcp_connect_failed) {
                 break response;
             }
         };
         if let Some(started) = fallback_started {
-            self.record_route(host, false, started, &received);
+            self.record_route(epoch, host, false, started, &received);
         } else if !direct_recorded {
             if let Some(trial) = trial.as_ref() {
                 trial.record(&received);
@@ -738,7 +980,7 @@ impl Origin {
             {
                 // A preferred route can fail between scheduled samples. Give
                 // it the same cooldown as a failed sampling request.
-                self.record_route(host, direct, direct_started, &received);
+                self.record_route(epoch, host, direct, direct_started, &received);
             }
         }
         let response = received.map_err(|error| {
@@ -764,8 +1006,8 @@ impl Origin {
                     .eq_ignore_ascii_case(origin_host.trim_end_matches('.')),
                 "片源域名不能与系统代理目标相同。"
             );
-            let mut proxies = self.proxies.lock().unwrap();
-            if let Some(client) = proxies.get(proxy) {
+            let mut clients = self.clients.lock().unwrap();
+            if let Some(client) = clients.proxies.get(proxy) {
                 Ok(client.clone())
             } else {
                 ensure!(
@@ -782,15 +1024,16 @@ impl Origin {
                     .proxy(config)
                     .dns_resolver(Arc::new(GuardedDns {
                         trusted_proxy_host: Some(proxy_host.to_owned()),
-                        mobile: false,
+                        mobile: self.mobile,
+                        ..GuardedDns::default()
                     }))
                     .build()
                     .context("无法初始化系统代理。")?;
-                proxies.insert(proxy.clone(), client.clone());
+                clients.proxies.insert(proxy.clone(), client.clone());
                 Ok(client)
             }
         } else {
-            Ok(self.direct.clone())
+            Ok(self.clients.lock().unwrap().direct.clone())
         }
     }
 
@@ -878,6 +1121,10 @@ fn caused_by_fake_ip(error: &(dyn std::error::Error + 'static)) -> bool {
         cause = current.source();
     }
     false
+}
+
+pub(crate) fn tracker_fake_ip_error(error: &reqwest::Error) -> bool {
+    caused_by_fake_ip(error)
 }
 
 // Hyper's pinned HttpConnector wraps errors from the TCP connect operation
@@ -1077,6 +1324,56 @@ impl ByteRange {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn network_change_replaces_pools_and_keeps_existing_responses_and_trial_safe() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let origin = Origin::network_only().unwrap();
+        let proxy: Uri = "http://127.0.0.1:9876".parse().unwrap();
+        let _ = origin.proxy_client(Some(&proxy), "fixture.example").unwrap();
+        let old_client = origin.proxy_client(None, "fixture.example").unwrap();
+        let old_system = origin.clients.lock().unwrap().system.clone();
+        let (server_ready, release) = tokio::sync::oneshot::channel::<()>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n").await.unwrap();
+            release.await.unwrap();
+            socket.write_all(b"done").await.unwrap();
+        });
+        let response = old_client.get(format!("http://{address}/")).send().await.unwrap();
+        let (_, trial) = origin.route("sample.example");
+        let trial = trial.unwrap();
+        origin.routes.lock().unwrap().insert("old.example".into(), Route {
+            retry: Some(Instant::now()),
+            ..Route::default()
+        });
+        origin.network_changed().unwrap();
+        assert_eq!(origin.generation.load(Ordering::Acquire), 1);
+        {
+            let clients = origin.clients.lock().unwrap();
+            assert!(!Arc::ptr_eq(&old_system, &clients.system));
+            assert!(clients.proxies.is_empty());
+        }
+        {
+            let routes = origin.routes.lock().unwrap();
+            assert!(!routes.contains_key("old.example"));
+            assert!(routes["sample.example"].sampling);
+        }
+        let result: std::result::Result<_, reqwest::Error> = Ok(response);
+        trial.record(&result);
+        assert!(origin.routes.lock().unwrap()["sample.example"].system.measured.is_none());
+        drop(trial);
+        assert!(!origin.routes.lock().unwrap()["sample.example"].sampling);
+        server_ready.send(()).unwrap();
+        assert_eq!(result.unwrap().bytes().await.unwrap().as_ref(), b"done");
+        server.await.unwrap();
+        origin.network_changed().unwrap();
+        assert!(origin.routes.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn mobile_dns_only_accepts_synthetic_answers_routed_by_the_active_vpn() {
         let source = resolve_mobile("https://cdn.example/film.mp4", None).unwrap();
@@ -1094,6 +1391,40 @@ mod tests {
         assert!(resolve_mobile("https://198.18.1.3/video", None).is_err());
         assert!(resolve_mobile("https://8.8.8.8/video", None).is_ok());
         assert!(resolve("https://8.8.8.8/video", None).is_err());
+    }
+
+    #[test]
+    fn desktop_hls_tunnel_respects_the_selected_route_and_allowed_hosts() {
+        let playlist = Url::parse("https://play.modujx16.com/movie.m3u8").unwrap();
+        let segment = Url::parse("https://bf.modujx16.com/part.ts").unwrap();
+        let unknown = Url::parse("https://other.example/movie.m3u8").unwrap();
+        let plaintext = Url::parse("http://play.modujx16.com/movie.m3u8").unwrap();
+        for mode in [Mode::System, Mode::Auto] {
+            assert!(desktop_tunnel_allowed(mode, &playlist, Use::Text, false, false));
+            assert!(desktop_tunnel_allowed(mode, &segment, Use::Segment, false, false));
+            assert!(!desktop_tunnel_allowed(mode, &playlist, Use::Text, true, false));
+            assert!(!desktop_tunnel_allowed(mode, &playlist, Use::Text, false, true));
+            assert!(!desktop_tunnel_allowed(mode, &segment, Use::Text, false, false));
+            assert!(!desktop_tunnel_allowed(mode, &playlist, Use::File, false, false));
+            assert!(!desktop_tunnel_allowed(mode, &unknown, Use::Text, false, false));
+            assert!(!desktop_tunnel_allowed(mode, &plaintext, Use::Text, false, false));
+        }
+        assert!(!desktop_tunnel_allowed(Mode::Direct, &playlist, Use::Text, false, false));
+    }
+
+    #[test]
+    fn desktop_hls_tunnel_requires_a_route_for_each_synthetic_address() {
+        let fake: SocketAddr = "198.18.1.3:0".parse().unwrap();
+        let other: SocketAddr = "[2001:2::2]:0".parse().unwrap();
+        let public: SocketAddr = "8.8.8.8:0".parse().unwrap();
+        let private: SocketAddr = "10.1.2.3:0".parse().unwrap();
+        let vpn = |address| address == fake.ip();
+        assert!(desktop_tunnel_answers(&[fake], |_| false).is_err());
+        assert_eq!(desktop_tunnel_answers(&[fake, other], vpn).unwrap(), [fake]);
+        assert!(desktop_tunnel_answers(&[fake, private], vpn).is_err());
+        assert_eq!(desktop_tunnel_answers(&[fake, public], vpn).unwrap(), [public]);
+        // Ordinary non-synthetic DNS keeps the existing desktop behavior.
+        assert_eq!(desktop_tunnel_answers(&[private, public], vpn).unwrap(), [public]);
     }
 
     #[test]
@@ -1202,6 +1533,71 @@ mod tests {
         let other = resolve("https://other.example/video", Some(&base)).unwrap();
         assert!(approve_proxy(other.host_str().unwrap(), &proxy, &fake, Use::Probe).is_err());
         assert!(resolve("https://127.0.0.1/video", Some(&base)).is_err());
+    }
+
+    #[test]
+    fn tracker_proxy_exception_only_accepts_fixed_endpoints_and_pure_fake_ip() {
+        let fake: Vec<SocketAddr> = ["198.18.2.1:0", "[2001:2::1]:0"]
+            .iter().map(|value| value.parse().unwrap()).collect();
+        let loopback: Uri = "http://127.0.0.1:8080".parse().unwrap();
+        for endpoint in crate::mobile::HTTPS_TRACKERS {
+            let url = Url::parse(&format!("{endpoint}?info_hash=fixture")).unwrap();
+            assert!(tracker_fake_ip_proxy(&url, &loopback, &fake));
+            for bad in [
+                "http://127.0.0.2:8080", "http://10.0.0.1:8080",
+                "socks5h://127.0.0.1:8080", "http://user@127.0.0.1:8080",
+                "http://localhost:8080",
+            ] {
+                assert!(!tracker_fake_ip_proxy(&url, &bad.parse().unwrap(), &fake));
+            }
+            assert!(!tracker_fake_ip_proxy(&url, &loopback, &[]));
+            assert!(!tracker_fake_ip_proxy(&url, &loopback, &[fake[0], "10.0.0.1:0".parse().unwrap()]));
+            assert!(!tracker_fake_ip_proxy(&url, &loopback, &[fake[0], "8.8.8.8:0".parse().unwrap()]));
+        }
+        for bad in [
+            "http://t1.hloli.org/announce?x=y",
+            "https://t1.hloli.org/other?x=y",
+            "https://t1.hloli.org.evil.example/announce?x=y",
+            "https://user@t1.hloli.org/announce?x=y",
+            "https://t1.hloli.org:444/announce?x=y",
+        ] {
+            assert!(!tracker_fake_ip_proxy(&Url::parse(bad).unwrap(), &loopback, &fake));
+        }
+    }
+
+    #[tokio::test]
+    async fn tracker_fake_ip_uses_only_the_selected_loopback_connect_and_verifies_tls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy: Uri = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+        let settings = Settings {
+            catalog: None,
+            #[cfg(feature = "fixture")] fixture: None,
+            #[cfg(feature = "fixture")] fixture_range: None,
+            #[cfg(feature = "fixture")] fixture_delay: 0,
+            #[cfg(feature = "fixture")] fixture_stall: false,
+            #[cfg(feature = "fixture")] fixture_trace: false,
+        };
+        let mut origin = Origin::new(&settings).unwrap();
+        origin.test_choices = Some(vec![Some(proxy.clone()), None]);
+        let fake = ["198.18.2.1:0".parse().unwrap(), "[2001:2::1]:0".parse().unwrap()];
+        let url = Url::parse("https://t1.hloli.org/announce?info_hash=fixture").unwrap();
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            let size = socket.read(&mut request).await.unwrap();
+            let head = std::str::from_utf8(&request[..size]).unwrap();
+            assert!(head.starts_with("CONNECT t1.hloli.org:443 "));
+            assert!(!head.contains("info_hash"));
+            socket.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nnot TLS").await.unwrap();
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(server, origin.tracker_proxy(&url, &fake))
+        }).await.unwrap();
+        assert!(result.is_err(), "invalid TLS must not be accepted");
+        assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+        origin.test_choices = Some(vec![None, Some(proxy)]);
+        assert!(origin.tracker_proxy(&url, &fake).await.is_err());
     }
 
     #[tokio::test]
@@ -1350,7 +1746,7 @@ mod tests {
             fixture_trace: false,
         };
         let mut origin = Origin::new(&settings).unwrap();
-        origin.direct = Origin::client()
+        origin.clients.lock().unwrap().direct = Origin::client()
             .dns_resolver(Arc::new(FakeDns))
             .build()
             .unwrap();
@@ -1503,7 +1899,7 @@ mod tests {
             fixture_trace: false,
         };
         let mut origin = Origin::new(&settings).unwrap();
-        origin.direct = Origin::client()
+        origin.clients.lock().unwrap().direct = Origin::client()
             .dns_resolver(Arc::new(ClosedPort(port)))
             .build()
             .unwrap();
@@ -1584,7 +1980,7 @@ mod tests {
         let mut origin = Origin::new(&settings).unwrap();
         let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = direct.local_addr().unwrap().port();
-        origin.direct = Origin::client()
+        origin.clients.lock().unwrap().direct = Origin::client()
             .dns_resolver(Arc::new(LocalAddress(port)))
             .build()
             .unwrap();
@@ -1658,7 +2054,7 @@ mod tests {
         };
         let mut origin = Origin::new(&settings).unwrap();
         let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        origin.direct = Origin::client()
+        origin.clients.lock().unwrap().direct = Origin::client()
             .dns_resolver(Arc::new(LocalAddress(direct.local_addr().unwrap().port())))
             .build()
             .unwrap();
@@ -1742,7 +2138,7 @@ mod tests {
             fixture_trace: false,
         };
         let mut origin = Origin::new(&settings).unwrap();
-        origin.direct = Origin::client()
+        origin.clients.lock().unwrap().direct = Origin::client()
             .dns_resolver(Arc::new(ClosedPort(port)))
             .build()
             .unwrap();
@@ -1816,6 +2212,7 @@ mod tests {
             .dns_resolver(Arc::new(GuardedDns {
                 trusted_proxy_host: Some("127.0.0.1".to_owned()),
                 mobile: false,
+                ..GuardedDns::default()
             }))
             .build()
             .unwrap();
@@ -1823,6 +2220,67 @@ mod tests {
         let request = server.await.unwrap();
         assert!(request.starts_with("CONNECT archive.org:443 "), "{request}");
         assert!(!request.contains("198.18.0.1"));
+    }
+
+    #[tokio::test]
+    async fn mobile_proxy_checks_each_origin_and_never_retries_after_tls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut origin = Origin::with_platform(true).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy: Uri = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+        origin.test_choices = Some(vec![Some(proxy.clone()), Some(proxy.clone())]);
+        let fake: SocketAddr = "198.18.2.1:0".parse().unwrap();
+        let public: SocketAddr = "8.8.8.8:0".parse().unwrap();
+        let private: SocketAddr = "10.0.0.1:0".parse().unwrap();
+        let url = resolve_mobile("https://play.modujx16.com/playlist", None).unwrap();
+        for answers in [vec![fake, public], vec![private, public], vec![private, fake]] {
+            origin.test_answers = Some(answers);
+            assert!(origin.send_request(&url, Mode::System, Method::GET, None, None, Use::Text).await.is_err());
+        }
+        origin.test_answers = Some(vec![fake]);
+        for target in ["https://unlisted.example/list", "https://127.0.0.1/private", "http://play.modujx16.com"] {
+            let target = Url::parse(target).unwrap();
+            assert!(origin.send_request(&target, Mode::System, Method::GET, None, None, Use::Text).await.is_err());
+        }
+        assert!(origin.send_request(&url, Mode::System, Method::GET, None, None, Use::File).await.is_err());
+        let serve = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let mut end = 0;
+            while !buf[..end].ends_with(b"\r\n\r\n") {
+                let count = socket.read(&mut buf[end..]).await.unwrap();
+                assert!(count > 0);
+                end += count;
+            }
+            let header = std::str::from_utf8(&buf[..end]).unwrap();
+            assert!(header.starts_with("CONNECT play.modujx16.com:443 "));
+            assert!(!header.contains("playlist") && !header.contains("bytes="));
+            socket.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.unwrap();
+            socket.read_exact(&mut buf[..5]).await.unwrap();
+            assert_eq!(buf[0], 0x16);
+            let n = usize::from(u16::from_be_bytes([buf[3], buf[4]]));
+            let mut hello = vec![0; n];
+            socket.read_exact(&mut hello).await.unwrap();
+            let expected = b"play.modujx16.com";
+            assert!(hello.windows(expected.len()).any(|name| name == expected));
+            drop(socket);
+            assert!(tokio::time::timeout(Duration::from_millis(180), listener.accept()).await.is_err());
+        };
+        let send = origin.send_request(&url, Mode::System, Method::HEAD, Some("bytes=1-"), None, Use::Text);
+        let (_, result) = tokio::time::timeout(Duration::from_secs(4), async { tokio::join!(serve, send) })
+            .await.unwrap();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn fake_ip_proxy_rejects_untrusted_loopback_forms() {
+        for invalid in [
+            "http://127.0.0.1:0", "http://127.0.0.1:70000", "http://127.0.0.1:8080/path",
+            "http://127.0.0.1:8080/?query", "http://proxy@127.0.0.1:8080",
+            "http://127.0.0.2:8080", "http://[::ffff:127.0.0.1]:8080",
+        ] {
+            assert!(!invalid.parse::<Uri>().is_ok_and(|value| loopback_connect(&value)));
+        }
     }
 
     #[tokio::test]

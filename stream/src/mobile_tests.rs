@@ -4,6 +4,20 @@ use tokio::sync::Notify;
 
 use super::*;
 
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "Contacts only the three built-in HTTPS endpoints, without torrent identifiers"]
+async fn tracker_tls_check_without_announce() {
+    let client = playback_client().unwrap();
+    for endpoint in HTTPS_TRACKERS {
+        assert!(!endpoint.contains('?'));
+        let response = client.head(endpoint).timeout(Duration::from_secs(6)).send().await;
+        let host = Url::parse(endpoint).unwrap();
+        println!("{} {:?}", host.host_str().unwrap(), response.as_ref().map(|r| r.status()).ok());
+        assert!(response.is_ok(), "Tracker TLS check failed");
+    }
+}
+
 fn response(url: Url, status: StatusCode, mime: &str, body: impl Into<Bytes>) -> Incoming {
     let bytes = body.into();
     reqwest::Response::from(
@@ -376,10 +390,13 @@ async fn network_change_retires_connections_used_by_the_mobile_client() -> Resul
     let read_socket = || async {
         Ok::<_, anyhow::Error>(playback_client()?.get(&target).send().await?.text().await?)
     };
+    let media = media_origin()?;
+    assert!(std::sync::Arc::ptr_eq(&media, &media_origin()?));
     let first = read_socket().await?;
     assert_eq!(read_socket().await?, first);
     network_changed();
     assert_ne!(read_socket().await?, first);
+    assert!(!std::sync::Arc::ptr_eq(&media, &media_origin()?));
     network_changed();
     server.abort();
     Ok(())
@@ -398,4 +415,46 @@ async fn tracker_rejects_nonconfigured_endpoints_before_fetching() {
             "BT tracker 地址无效。"
         );
     }
+}
+
+#[test]
+fn platform_proxy_accepts_only_clean_origins_and_explicit_choices() {
+    for origin in ["http://fixture.example", "https://fixture.example", "https://8.8.8.8"] {
+        assert!(checked_origin(origin).is_ok());
+    }
+    for rejected in [
+        "https://fixture.example/path", "https://fixture.example?query", "https://fixture.example#frag",
+        "https://u@fixture.example", "https://127.0.0.1", "https://10.1.0.1", "https://[::1]",
+        "https://198.18.1.1", "https://fixture.local", "https://fixture.example:8080", "file:///path",
+    ] {
+        assert!(checked_origin(rejected).is_err());
+    }
+    assert!(checked_proxy("DIRECT").unwrap().is_none());
+    assert_eq!(
+        checked_proxy("http://[0:0:0:0:0:0:0:1]:8080").unwrap(),
+        checked_proxy("http://[::1]:8080").unwrap()
+    );
+    for proxy in ["http://127.0.0.1:8080", "http://[::1]:8080", "http://proxy.example:8888"] {
+        assert!(checked_proxy(proxy).unwrap().is_some());
+    }
+    for rejected in [
+        "", "DIRECT; PROXY localhost:8080", "http://u@127.0.0.1:8080", "http://127.0.0.1:8080/path",
+        "http://127.0.0.1:8080?query", "http://127.0.0.1:0", "http://127.0.0.1:65536",
+        "http://127.0.0.1", "socks5://127.0.0.1:8080", "http://a..example:8080",
+    ] {
+        assert!(checked_proxy(rejected).is_err());
+    }
+}
+
+#[tokio::test]
+async fn relay_modes_are_validated_before_binding_and_do_not_fetch_on_open() {
+    let url = "https://fixture.example/video";
+    for mode in ["system", "auto", "direct"] {
+        let relay = open_with_mode(url, false, false, mode).unwrap();
+        assert!(relay.url.starts_with("http://127.0.0.1:"));
+    }
+    for mode in ["", "DIRECT", "proxy", "http://127.0.0.1"] {
+        assert!(open_with_mode(url, true, false, mode).is_err());
+    }
+    assert!(open_with_mode("https://[::1]/test", false, false, "direct").is_err());
 }

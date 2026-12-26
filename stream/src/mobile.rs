@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use bytes::{Bytes, BytesMut};
-use http::{Method, StatusCode, header};
+use http::{Method, StatusCode, Uri, header};
 use reqwest::Client;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
@@ -17,24 +17,107 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::cache::Cache;
-use crate::net::{self, Incoming};
+use crate::net::{self, Incoming, Mode, Origin, Use};
 use crate::relay::{self, Request, reply};
 
 #[path = "mobile_hls.rs"]
 mod hls;
 
 type VpnCheck = fn(IpAddr) -> bool;
-static NETWORK_GENERATION: AtomicU64 = AtomicU64::new(0);
-static PLAYBACK_CLIENT: Mutex<Option<Client>> = Mutex::new(None);
+type ProxyCheck = fn(&str) -> Option<String>;
 static VPN_CHECK: Mutex<Option<VpnCheck>> = Mutex::new(None);
+static NETWORK_GENERATION: AtomicU64 = AtomicU64::new(0);
+static TRACKER_CLIENT: Mutex<Option<Client>> = Mutex::new(None);
+static MEDIA_ORIGIN: Mutex<Option<Arc<Origin>>> = Mutex::new(None);
+static PROXY_CHECK: Mutex<Option<ProxyCheck>> = Mutex::new(None);
+
+pub fn set_system_proxy_check(check: ProxyCheck) {
+    *PROXY_CHECK.lock().unwrap() = Some(check);
+}
+
+// System APIs receive only the origin. They cannot see a signed path, a
+// catalogue query, an HLS key name or a tracker announce payload.
+fn checked_origin(origin: &str) -> Result<()> {
+    let url = Url::parse(origin).map_err(|_| anyhow!("代理目标无效。"))?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.port().is_none()
+            && url.origin().ascii_serialization() == origin,
+        "代理目标必须是标准端口的网站来源。"
+    );
+    net::resolve_mobile(&format!("https://{}", url.authority()), None)?;
+    Ok(())
+}
+
+fn checked_proxy(choice: &str) -> Result<Option<Uri>> {
+    if choice == "DIRECT" {
+        return Ok(None);
+    }
+    let invalid = || anyhow!("系统没有提供可用的 HTTP 代理。");
+    let proxy: Uri = choice.parse().map_err(|_| invalid())?;
+    let authority = proxy.authority().context("代理缺少主机。")?;
+    let host = authority.host();
+    let port = proxy
+        .port_u16()
+        .filter(|port| *port != 0)
+        .ok_or_else(invalid)?;
+    ensure!(
+        proxy.scheme_str() == Some("http")
+            && choice == format!("http://{authority}")
+            && !authority.as_str().contains('@')
+            && !host.is_empty()
+            && host.len() <= 253
+            && !host.starts_with('.') && !host.contains(".."),
+        invalid()
+    );
+    // Android InetSocketAddress can return an expanded IPv6 literal.
+    // Canonicalize it for both Dart and reqwest before comparing loopback.
+    if let Some(literal) = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')) {
+        let ip: std::net::Ipv6Addr = literal.parse().map_err(|_| invalid())?;
+        return Ok(Some(format!("http://[{ip}]:{port}").parse()?));
+    }
+    ensure!(
+        host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+        invalid()
+    );
+    Ok(Some(proxy))
+}
+
+pub(crate) fn proxy_choice(origin: &str) -> Result<Option<Uri>> {
+    checked_origin(origin)?;
+    #[cfg(target_vendor = "apple")]
+    let choice = crate::vpn_apple::system_proxy(origin);
+    #[cfg(not(target_vendor = "apple"))]
+    let choice = {
+        let check = *PROXY_CHECK.lock().unwrap();
+        check.and_then(|check| check(origin))
+    };
+    checked_proxy(&choice.context("无法读取系统代理。")?)
+}
+
+/// Dart HttpClient uses a single validated HTTP proxy or a system DIRECT
+/// decision. A missing, malformed or unsupported policy is never DIRECT.
+pub fn system_proxy(origin: &str) -> Result<String> {
+    match proxy_choice(origin)? {
+        Some(proxy) => Ok(format!("PROXY {}", proxy.authority().unwrap())),
+        None => Ok("DIRECT".to_owned()),
+    }
+}
 
 pub fn set_vpn_route_check(check: VpnCheck) {
     *VPN_CHECK.lock().unwrap() = Some(check);
 }
 
-pub(crate) fn vpn_routes(address: IpAddr) -> bool {
-    let check = *VPN_CHECK.lock().unwrap();
-    check.is_some_and(|check| check(address))
+pub fn vpn_routes(address: IpAddr) -> bool {
+    #[cfg(windows)]
+    return crate::vpn_windows::vpn_routes(address);
+    #[cfg(target_vendor = "apple")]
+    return crate::vpn_apple::vpn_routes(address);
+    #[cfg(not(any(windows, target_vendor = "apple")))]
+    {
+        let check = *VPN_CHECK.lock().unwrap();
+        check.is_some_and(|check| check(address))
+    }
 }
 
 pub fn is_public_peer(address: IpAddr) -> bool {
@@ -43,17 +126,30 @@ pub fn is_public_peer(address: IpAddr) -> bool {
 
 pub fn network_changed() {
     // New requests use a fresh pool and resolve again on the new active network.
-    let mut client = PLAYBACK_CLIENT.lock().unwrap();
+    let mut client = TRACKER_CLIENT.lock().unwrap();
     client.take();
-    NETWORK_GENERATION.fetch_add(1, Ordering::Relaxed);
+    MEDIA_ORIGIN.lock().unwrap().take();
+    NETWORK_GENERATION.fetch_add(1, Ordering::Release);
 }
 
+fn media_origin() -> Result<Arc<Origin>> {
+    let mut current = MEDIA_ORIGIN.lock().unwrap();
+    if let Some(origin) = current.as_ref() {
+        return Ok(origin.clone());
+    }
+    let origin = Arc::new(Origin::with_platform(true)?);
+    *current = Some(origin.clone());
+    Ok(origin)
+}
+
+// This client is reserved for the three fixed HTTPS trackers. Media
+// origins always use Origin, including direct DNS and the HLS allowlist.
 fn playback_client() -> Result<Client> {
-    let mut client = PLAYBACK_CLIENT.lock().unwrap();
+    let mut client = TRACKER_CLIENT.lock().unwrap();
     if let Some(client) = client.as_ref() {
         return Ok(client.clone());
     }
-    let next = net::direct_client(true)?;
+    let next = net::guarded_client(true, true)?;
     *client = Some(next.clone());
     Ok(next)
 }
@@ -145,12 +241,35 @@ struct Session {
 
 /// Bind a playback address from an entered Tokio runtime without fetching the source.
 pub fn open(url: &str, hls: bool, vod_only: bool) -> Result<Relay> {
-    open_with(url, hls, vod_only, fetch)
+    open_with_mode(url, hls, vod_only, "system")
 }
 
+/// The root route governs every rewritten child, including redirects and
+/// encryption keys. Eligibility for a proxy or VPN is checked on every host.
+pub fn open_with_mode(url: &str, hls: bool, vod_only: bool, mode: &str) -> Result<Relay> {
+    let mode = match mode {
+        "system" => Mode::System,
+        "auto" => Mode::Auto,
+        "direct" => Mode::Direct,
+        _ => return Err(anyhow!("未知媒体线路。")),
+    };
+    open_relay(url, hls, vod_only, move |url, method, range, kind| {
+        fetch(url, method, range, mode, kind)
+    })
+}
+
+#[cfg(test)]
 fn open_with<F, T>(url: &str, hls: bool, vod_only: bool, upstream: F) -> Result<Relay>
 where
     F: Fn(Url, Method, Option<String>) -> T + Copy + Send + 'static,
+    T: Future<Output = Result<Incoming>> + Send + 'static,
+{
+    open_relay(url, hls, vod_only, move |url, method, range, _| upstream(url, method, range))
+}
+
+fn open_relay<F, T>(url: &str, hls: bool, vod_only: bool, upstream: F) -> Result<Relay>
+where
+    F: Fn(Url, Method, Option<String>, Kind) -> T + Copy + Send + 'static,
     T: Future<Output = Result<Incoming>> + Send + 'static,
 {
     let root = Resource {
@@ -221,7 +340,7 @@ impl Session {
         upstream: F,
     ) -> Result<()>
     where
-        F: Fn(Url, Method, Option<String>) -> T + Send + 'static,
+        F: Fn(Url, Method, Option<String>, Kind) -> T + Send + 'static,
         T: Future<Output = Result<Incoming>> + Send + 'static,
     {
         let entry = self
@@ -244,10 +363,10 @@ impl Session {
         if entry.kind == Kind::Playlist {
             let key = (
                 entry.url.clone(),
-                NETWORK_GENERATION.load(Ordering::Relaxed),
+                NETWORK_GENERATION.load(Ordering::Acquire),
             );
             let fetched = self.playlists.load(key, async move || {
-                let mut received = upstream(entry.url, Method::GET, None).await?;
+                let mut received = upstream(entry.url, Method::GET, None, entry.kind).await?;
                 ensure!(
                     received.status == StatusCode::OK,
                     "播放源返回 HTTP {}。",
@@ -282,7 +401,7 @@ impl Session {
         } else {
             Method::GET
         };
-        let received = upstream(entry.url, method, request.range).await;
+        let received = upstream(entry.url, method, request.range, entry.kind).await;
         let Ok(received) = received else {
             return reply::empty(write, "502 Bad Gateway").await;
         };
@@ -321,21 +440,23 @@ impl Session {
     }
 }
 
-async fn fetch(url: Url, method: Method, range: Option<String>) -> Result<Incoming> {
-    let client = playback_client()?;
+async fn fetch(
+    url: Url,
+    method: Method,
+    range: Option<String>,
+    mode: Mode,
+    kind: Kind,
+) -> Result<Incoming> {
+    let usage = match kind {
+        Kind::Playlist => Use::Text,
+        Kind::Segment | Kind::Key => Use::Segment,
+        Kind::File => Use::File,
+    };
     follow_redirects(url, |url| {
-        let mut request = client
-            .request(method.clone(), url)
-            .header(header::ACCEPT_ENCODING, "identity");
-        if let Some(range) = range.as_deref() {
-            request = request.header(header::RANGE, range);
-        }
+        let method = method.clone();
+        let range = range.as_deref();
         async move {
-            request
-                .send()
-                .await
-                .map(Incoming::from)
-                .map_err(|_| anyhow!("无法连接媒体来源。"))
+            media_origin()?.send_request(&url, mode, method, range, None, usage).await
         }
     })
     .await
@@ -383,20 +504,29 @@ pub async fn tracker_announce(url: &str) -> Result<Bytes> {
             && !query.chars().any(|c| c.is_whitespace() || c.is_control()),
         "BT tracker 地址无效。"
     );
-    let mut response: Incoming = playback_client()?
-        .get(Url::parse(url)?)
-        .timeout(Duration::from_secs(6))
-        .header(header::ACCEPT_ENCODING, "identity")
-        .send()
-        .await
-        .map_err(|_| anyhow!("无法连接 BT tracker。"))?
-        .into();
-    ensure!(
-        response.status.is_success() && response.identity(),
-        "BT tracker 返回 HTTP {} 或不支持的数据编码。",
-        response.status
-    );
-    response.read(16 * 1024, false).await
+    let url = Url::parse(url)?;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let direct = playback_client()?
+            .get(url.clone())
+            .header(header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await;
+        let mut response: Incoming = match direct {
+            Ok(response) => response.into(),
+            Err(error) if net::tracker_fake_ip_error(&error) => net::tracker_system_proxy(&url)
+                .await?
+                .context("BT Tracker 地址未通过代理校验。")?,
+            Err(_) => return Err(anyhow!("无法连接 BT tracker。")),
+        };
+        ensure!(
+            response.status.is_success() && response.identity(),
+            "BT tracker 返回 HTTP {} 或不支持的数据编码。",
+            response.status
+        );
+        response.read(16 * 1024, false).await
+    })
+    .await
+    .map_err(|_| anyhow!("BT Tracker 请求超时。"))?
 }
 
 async fn send_media(
