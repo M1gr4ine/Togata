@@ -63,8 +63,10 @@ class _Store extends MobileTranslationStore {
   }
   Completer<void>? loading;
   bool fail = false;
+  int loads = 0;
   @override
   Future<void> load() async {
+    loads++;
     await loading?.future;
     if (fail) throw StateError(_key);
   }
@@ -189,9 +191,14 @@ cue-id
     captions.updateEmbedded('Hi', 0, 1000);
     expect(calls.single.profile.id, 'one');
     library.profile.translateCaptions = false;
+    store.fail = true;
+    final loads = store.loads;
     expect(await captions.initializeWithEmbedded(tracks), '4');
+    expect(store.loads, loads);
     expect(calls.single.closed, isTrue);
     expect(captions.translating, isFalse);
+    expect(captions.status, isEmpty);
+    store.fail = false;
     library.profile.translateCaptions = true;
     store.profiles = [_profile('one', enabled: false), _profile('two')];
     expect(await captions.initializeWithEmbedded(tracks), '4');
@@ -387,6 +394,7 @@ cue-id
   });
 
   testWidgets('per-film service selection and default fallback do not write settings', (tester) async {
+    store.profiles = [_profile('one'), _profile('two', enabled: false)];
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -411,6 +419,7 @@ cue-id
     await choose('Profile two');
     expect(calls.first.closed, isTrue);
     expect(calls.last.profile.id, 'two');
+    expect(calls.last.profile.enabled, isFalse);
     expect(store.currentId, 'one');
     await choose('跟随默认配置');
     expect(calls.last.profile.id, 'one');
@@ -661,9 +670,8 @@ void _settingsTests() {
     final body = jsonDecode(utf8.decode(last.bytes));
     expect(body['model'], 'remote-chat');
     expect(jsonDecode(body['messages'].last['content'])['lines'], hasLength(1));
-    expect(find.textContaining('连接成功'), findsOneWidget);
-    expect(find.textContaining('模拟成功'), findsNothing);
-    expect(mock.clients.every((c) => c.closed), isTrue);
+    expect(find.text('连接成功，已验证示例字幕翻译。'), findsOneWidget);
+    expect(mock.clients.map((client) => client.closed), everyElement(isTrue));
     await tester.enterText(field('HTTPS 服务地址'), 'https://other.invalid/v1');
     expect(tester.widget<TextField>(field('API 密钥')).controller!.text, isEmpty);
     await tester.tap(find.text('测试连接'));
@@ -696,7 +704,8 @@ void _settingsTests() {
     await tester.tap(find.text('测试连接'));
     await tester.pumpAndSettle();
     expect(find.textContaining('连接测试失败'), findsOneWidget);
+    expect(mock.requests, hasLength(2));
     _expectNoEcho();
-    expect(mock.clients.every((c) => c.closed), isTrue);
+    expect(mock.clients.map((client) => client.closed), everyElement(isTrue));
   });
 }

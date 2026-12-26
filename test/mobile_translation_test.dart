@@ -20,18 +20,17 @@ Hello there.
 How are you?
 ''';
 
-class FakeService extends CaptionService {
-  FakeService(super.profile, this.result);
+class FakeService extends Fake implements CaptionService {
+  FakeService(this.profile, this.result);
+  @override
+  final ApiProfile profile;
   final Completer<List<String>> result;
   bool closed = false;
   @override
   Future<List<String>> translate(List<String> input, {Duration limit = const Duration(seconds: 8)}) =>
       result.future;
   @override
-  void close() {
-    closed = true;
-    super.close();
-  }
+  void close() => closed = true;
 }
 
 class ReadOnlySecretsChannel extends MethodChannel {
@@ -104,6 +103,19 @@ void main() {
     enabled: enabled,
     id: 'fixture',
   );
+
+  Future<MobileCaptions> translatingCaptions(CaptionService Function(ApiProfile) service) async {
+    library.profile.translateCaptions = false;
+    final entry = api();
+    await store.save([entry], entry.id);
+    final captions = MobileCaptions(library, Film(id: 'fixture'), store: store, service: service);
+    addTearDown(captions.dispose);
+    await captions.initializeWithEmbedded(const []);
+    await captions.addExternal('English', sample, language: 'en');
+    captions.update(1500);
+    await captions.select(captions.selectedTrack, translate: true);
+    return captions;
+  }
 
   Future<void> openSettings(WidgetTester tester) async {
     final previousHttp = HttpOverrides.current;
@@ -368,7 +380,7 @@ void main() {
 
   test('no configuration keeps original; external text uses timeline', () async {
     final captions = MobileCaptions(library, Film(id: 'fixture'), store: store);
-    await captions.initialize();
+    await captions.initializeWithEmbedded(const []);
     await captions.addExternal('English', sample, language: 'en');
     captions.update(1500);
     expect(captions.text, 'Hello there.');
@@ -384,7 +396,7 @@ void main() {
   test('bundled caption file is selected and read from content', () async {
     final film = library.catalog.spotlight.firstWhere((film) => film.id == 'sprite-fright');
     final captions = MobileCaptions(library, film, store: store);
-    await captions.initialize();
+    await captions.initializeWithEmbedded(const []);
     expect(captions.selectedTrack?.label, contains('简体中文'));
     final source = await File(library.paths.asset(captions.selectedTrack!.url)).readAsString();
     final cue = parseMobileCaptions(source).first;
@@ -394,21 +406,9 @@ void main() {
   });
 
   test('translation waits without original flash and preserves batch order', () async {
-    library.profile.translateCaptions = false;
-    final entry = api();
-    await store.save([entry], entry.id);
     final result = Completer<List<String>>();
     late FakeService worker;
-    final captions = MobileCaptions(
-      library,
-      Film(id: 'fixture'),
-      store: store,
-      service: (api) => worker = FakeService(api, result),
-    );
-    await captions.initialize();
-    await captions.addExternal('English', sample, language: 'en');
-    captions.update(1500);
-    await captions.select(captions.selectedTrack, translate: true);
+    final captions = await translatingCaptions((api) => worker = FakeService(api, result));
     expect(captions.text, isEmpty);
     expect(captions.translating, isTrue);
     result.complete(['你好。', '你好吗？']);
@@ -417,53 +417,27 @@ void main() {
     captions.update(5500);
     expect(captions.text, '你好吗？');
     expect(worker.closed, isTrue);
-    captions.dispose();
   });
 
-  test('late translation is ignored after changing track or disposal', () async {
-    library.profile.translateCaptions = false;
-    final entry = api();
-    await store.save([entry], entry.id);
+  test('late translation is ignored after changing track', () async {
     final result = Completer<List<String>>();
     late FakeService worker;
-    final captions = MobileCaptions(
-      library,
-      Film(id: 'fixture'),
-      store: store,
-      service: (api) => worker = FakeService(api, result),
-    );
-    await captions.initialize();
-    await captions.addExternal('English', sample, language: 'en');
-    captions.update(1500);
-    await captions.select(captions.selectedTrack, translate: true);
+    final captions = await translatingCaptions((api) => worker = FakeService(api, result));
     await captions.select(captions.selectedTrack);
     expect(worker.closed, isTrue);
     result.complete(['你好。', '你好吗？']);
     await Future<void>.delayed(Duration.zero);
     expect(captions.text, 'Hello there.');
-    captions.dispose();
   });
 
   test('seek cancels the old batch and translates the new position', () async {
-    library.profile.translateCaptions = false;
-    final entry = api();
-    await store.save([entry], entry.id);
     final first = Completer<List<String>>(), second = Completer<List<String>>();
     final workers = <FakeService>[];
-    final captions = MobileCaptions(
-      library,
-      Film(id: 'fixture'),
-      store: store,
-      service: (api) {
-        final worker = FakeService(api, workers.isEmpty ? first : second);
-        workers.add(worker);
-        return worker;
-      },
-    );
-    await captions.initialize();
-    await captions.addExternal('English', sample, language: 'en');
-    captions.update(1500);
-    await captions.select(captions.selectedTrack, translate: true);
+    final captions = await translatingCaptions((api) {
+      final worker = FakeService(api, workers.isEmpty ? first : second);
+      workers.add(worker);
+      return worker;
+    });
     captions.update(5500);
     expect(workers.length, 2);
     expect(workers.first.closed, isTrue);
@@ -473,29 +447,16 @@ void main() {
     first.complete(['过期内容', '过期内容']);
     await Future<void>.delayed(Duration.zero);
     expect(captions.text, '你好吗？');
-    captions.dispose();
   });
 
   test('failure restores original until manual retry without disclosing the exception', () async {
-    library.profile.translateCaptions = false;
-    final entry = api();
-    await store.save([entry], entry.id);
     final result = Completer<List<String>>(), retried = Completer<List<String>>();
     final workers = <FakeService>[];
-    final captions = MobileCaptions(
-      library,
-      Film(id: 'fixture'),
-      store: store,
-      service: (api) {
-        final worker = FakeService(api, workers.isEmpty ? result : retried);
-        workers.add(worker);
-        return worker;
-      },
-    );
-    await captions.initialize();
-    await captions.addExternal('English', sample, language: 'en');
-    captions.update(1500);
-    await captions.select(captions.selectedTrack, translate: true);
+    final captions = await translatingCaptions((api) {
+      final worker = FakeService(api, workers.isEmpty ? result : retried);
+      workers.add(worker);
+      return worker;
+    });
     expect(captions.text, isEmpty);
     result.completeError(Exception('fixture-key-123'));
     await Future<void>.delayed(Duration.zero);
@@ -515,29 +476,16 @@ void main() {
     retried.complete(['你好。', '你好吗？']);
     await Future<void>.delayed(Duration.zero);
     expect(captions.text, '你好。');
-    captions.dispose();
   });
 
   test('timeout returns to original and an old failure cannot override a seek', () async {
-    library.profile.translateCaptions = false;
-    final entry = api();
-    await store.save([entry], entry.id);
     final old = Completer<List<String>>(), current = Completer<List<String>>();
     final workers = <FakeService>[];
-    final captions = MobileCaptions(
-      library,
-      Film(id: 'fixture'),
-      store: store,
-      service: (api) {
-        final worker = FakeService(api, workers.isEmpty ? old : current);
-        workers.add(worker);
-        return worker;
-      },
-    );
-    await captions.initialize();
-    await captions.addExternal('English', sample, language: 'en');
-    captions.update(1500);
-    await captions.select(captions.selectedTrack, translate: true);
+    final captions = await translatingCaptions((api) {
+      final worker = FakeService(api, workers.isEmpty ? old : current);
+      workers.add(worker);
+      return worker;
+    });
     captions.update(5500);
     old.completeError(TimeoutException('fixture-key-123'));
     await Future<void>.delayed(Duration.zero);
@@ -549,7 +497,6 @@ void main() {
     expect(captions.text, 'How are you?');
     expect(captions.status, contains('重试'));
     expect(captions.status, isNot(contains('fixture-key-123')));
-    captions.dispose();
   });
 
   test('unreadable vault falls back to original without replacing the file', () async {
@@ -558,7 +505,7 @@ void main() {
     final before = await File(library.paths.secrets).readAsBytes();
     failDecrypt = true;
     final captions = MobileCaptions(library, Film(id: 'fixture'), store: store);
-    await captions.initialize();
+    await captions.initializeWithEmbedded(const []);
     await captions.addExternal('English', sample, language: 'en');
     captions.update(1500);
     await captions.prepare();
@@ -578,7 +525,7 @@ void main() {
       store: store,
       service: (api) => FakeService(api, result),
     );
-    await captions.initialize();
+    await captions.initializeWithEmbedded(const []);
     await captions.addExternal('movie.en.srt', sample);
     captions.update(1500);
     expect(captions.translating, isTrue);
@@ -599,7 +546,7 @@ void main() {
       store: store,
       service: (api) => FakeService(api, result),
     );
-    await captions.initialize();
+    await captions.initializeWithEmbedded(const []);
     await captions.addExternal('movie.srt', sample);
     captions.update(1500);
     expect(captions.translating, isFalse);

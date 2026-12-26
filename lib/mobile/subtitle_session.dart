@@ -177,10 +177,6 @@ class MobileCaptions extends ChangeNotifier {
     }
   }
 
-  Future<void> initialize() async {
-    await initializeWithEmbedded(const []);
-  }
-
   /// Call once the native track list is ready, before translating bundled
   /// captions. Returns the native sid to activate, or null for file/off.
   Future<String?> initializeWithEmbedded(Iterable<Map> textTracks) async {
@@ -191,7 +187,7 @@ class MobileCaptions extends ChangeNotifier {
       ..addAll(_external.keys);
     final epoch = _reset();
     if (!library.profile.showChineseSubtitles) return null;
-    final loaded = await _loadStore();
+    final loaded = !library.profile.translateCaptions || await _loadStore();
     if (!_current(epoch)) return null;
     final api = loaded && library.profile.translateCaptions ? _configured : null;
 
@@ -302,8 +298,11 @@ class MobileCaptions extends ChangeNotifier {
     final loaded = await _loadStore();
     if (!_current(epoch)) return;
     final api = loaded ? _configured : null;
-    if (api == null && !automatic) status = '未配置或未启用翻译 API，显示原文';
-    if (!loaded) status = '读取翻译配置失败，显示原文';
+    if (!loaded) {
+      status = '读取翻译配置失败，显示原文';
+    } else if (api == null && !automatic) {
+      status = '未配置或未启用翻译 API，显示原文';
+    }
     _start(api);
   }
 
