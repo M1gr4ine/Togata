@@ -1,15 +1,15 @@
 use anyhow::{Context, Result, ensure};
 use librqbit_bencode::{BencodeValue, ByteBuf, dyn_from_bytes};
-#[cfg(target_os = "android")]
+#[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use togata_stream::mobile::is_public_peer;
-#[cfg(target_os = "android")]
+#[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
 use togata_stream::mobile::{HTTPS_TRACKERS, tracker_announce};
 
 const MAX_PEERS: usize = 40;
 
-#[cfg(target_os = "android")]
+#[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
 async fn peers(hash: &[u8; 20], left: u64) -> Result<Vec<SocketAddr>> {
     let info_hash: String = hash.iter().map(|byte| format!("%{byte:02X}")).collect();
     let mut random = [0; 6];
@@ -40,29 +40,26 @@ async fn peers(hash: &[u8; 20], left: u64) -> Result<Vec<SocketAddr>> {
     Ok(results.into_iter().take(MAX_PEERS).collect())
 }
 
-#[cfg(target_os = "android")]
-mod android {
+#[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+mod supplemental {
     use super::peers;
     use crate::{
         Transfer, add_video,
         manifest::{self, MagnetInput, Video},
+        prioritized_peers,
     };
     use anyhow::Result;
     use librqbit::{AddTorrentOptions, ManagedTorrent, Session, dht::Id20};
     use serde_json::json;
-    use std::{
-        net::SocketAddr,
-        path::Path,
-        sync::{Arc, atomic::Ordering},
-        time::Duration,
-    };
+    use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
     impl Transfer {
-        async fn discover(&self, hash: Id20, left: u64) -> Option<Vec<SocketAddr>> {
-            if self.discovery_started.swap(true, Ordering::Relaxed) {
-                return None;
-            }
-            self.state.lock().unwrap()["discovery"] = json!("https");
+        pub(crate) async fn discover(&self, hash: Id20) -> Option<Vec<SocketAddr>> {
+            let left = {
+                let mut state = self.state.lock().unwrap();
+                state["discovery"] = json!("https");
+                state["bytes"].as_u64().unwrap_or(1)
+            };
             match peers(&hash.0, left).await {
                 Ok(peers) if !peers.is_empty() => {
                     self.state.lock().unwrap()["discovery"] = json!("peers");
@@ -84,32 +81,36 @@ mod android {
             session: &Arc<Session>,
             input: &MagnetInput,
             fetch: impl Future<Output = Result<(Vec<u8>, Vec<SocketAddr>)>>,
-            offline: bool,
+            lookup: &mut Option<impl Future<Output = Option<Vec<SocketAddr>>> + Unpin>,
         ) -> Result<(Vec<u8>, Vec<SocketAddr>)> {
-            if offline {
+            let Some(extras) = lookup.as_mut() else {
                 return fetch.await;
-            }
-            tokio::pin!(fetch);
-            let extras = async {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                self.discover(input.id, 1).await
             };
-            tokio::select! {
-                result = &mut fetch => result,
-                peers = extras => {
-                    let Some(peers) = peers else { return fetch.await };
-                    let alternate = manifest::fetch(session, input, peers);
-                    tokio::pin!(alternate);
-                    tokio::select! {
-                        result = &mut alternate => {
-                            match result { Ok(meta) => Ok(meta), Err(_) => fetch.await }
-                        }
-                        result = &mut fetch => {
-                            match result { Ok(meta) => Ok(meta), Err(_) => alternate.await }
-                        }
-                    }
+            // Borrow the same lookup across both stages. If metadata arrives
+            // first, the header can still use the in-flight HTTPS response.
+            tokio::pin!(fetch);
+            let peers = tokio::select! {
+                result = &mut fetch => return result,
+                peers = async {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    extras.await
+                } => peers,
+            };
+            *lookup = None;
+            let Some(peers) = peers else {
+                return fetch.await;
+            };
+            let alternate = manifest::fetch(session, input, peers.clone());
+            tokio::pin!(alternate);
+            let (data, seen) = tokio::select! {
+                result = &mut alternate => {
+                    match result { Ok(meta) => Ok(meta), Err(_) => fetch.await }
                 }
-            }
+                result = &mut fetch => {
+                    match result { Ok(meta) => Ok(meta), Err(_) => alternate.await }
+                }
+            }?;
+            Ok((data, prioritized_peers(peers, seen)))
         }
 
         pub(crate) async fn head_with_discovery(
@@ -117,20 +118,19 @@ mod android {
             session: &Arc<Session>,
             torrent: &Arc<ManagedTorrent>,
             video: &Video,
-            magnet: Option<&MagnetInput>,
+            discover: Option<impl Future<Output = Option<Vec<SocketAddr>>>>,
             make_options: impl FnOnce(Vec<SocketAddr>) -> AddTorrentOptions,
-            probe: bool,
             folder: &Path,
         ) -> Result<Arc<ManagedTorrent>> {
-            let read = self.prepare(torrent, video, probe, folder);
-            let Some(magnet) = magnet else {
+            let read = self.prepare(torrent, video, folder);
+            let Some(discover) = discover else {
                 read.await?;
                 return Ok(torrent.clone());
             };
             // Restart stalled startup at most once, before exposing the playback URL.
             // librqbit only accepts our discovered addresses as initial peers.
             tokio::pin!(read);
-            let stalled = async {
+            let grace = async {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 if torrent
                     .stats()
@@ -139,10 +139,19 @@ mod android {
                 {
                     tokio::time::sleep(Duration::from_secs(6)).await;
                 }
+            };
+            let stalled = async {
+                let started = self.state.lock().unwrap()["discovery"] == "https";
+                if started {
+                    // Keep polling a pending response during the grace period.
+                    let (_, peers) = tokio::join!(grace, discover);
+                    return peers;
+                }
+                grace.await;
                 if has_payload(torrent) {
                     return None;
                 }
-                self.discover(magnet.id, video.bytes).await
+                discover.await
             };
             tokio::select! {
                 result = &mut read => { result?; Ok(torrent.clone()) }
@@ -152,12 +161,9 @@ mod android {
                         return Ok(torrent.clone());
                     };
                     session.delete(torrent.id().into(), false).await?;
-                    let mut shared = video.peers.clone();
-                    shared.extend(peers);
-                    shared.sort_unstable();
-                    shared.dedup();
+                    let shared = prioritized_peers(peers, video.peers.clone());
                     let restarted = add_video(session, video, make_options(shared)).await?;
-                    self.prepare(&restarted, video, probe, folder).await?;
+                    self.prepare(&restarted, video, folder).await?;
                     Ok(restarted)
                 }
             }

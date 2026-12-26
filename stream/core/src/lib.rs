@@ -107,7 +107,7 @@ struct Recent {
     expires: Instant,
 }
 
-fn remember(id: Id20, source: RecentSource) {
+fn remember(id: Identity, source: RecentSource) {
     let expires = Instant::now() + RECENT_AGE;
     let mut recent = RECENT.lock().unwrap();
     recent.retain(|_, entry| entry.expires > Instant::now());
@@ -336,7 +336,28 @@ impl Transfer {
             }
             peers
         };
-        let (data, mut peers) = if let Some(input) = &magnet {
+        let trackers = magnet
+            .as_ref()
+            .map(|m| m.trackers.clone())
+            .unwrap_or_else(|| {
+                if peer.is_none() && cfg!(any(target_vendor = "apple", target_os = "android")) {
+                    TRACKERS.into_iter().map(str::to_owned).collect()
+                } else {
+                    vec![]
+                }
+            });
+        let mut pool = None;
+        // On desktop and iOS only directory playback opts into the additional
+        // trackers. Never announce offline fixtures.
+        #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+        let mut lookup = magnet
+            .as_ref()
+            .filter(|_| {
+                peer.is_none()
+                    && (cfg!(target_os = "android") || request.directory && !request.probe)
+            })
+            .map(|input| Box::pin(self.discover(input.id.wire())));
+        let (data, peers) = if let Some(input) = &magnet {
             let warmed = RECENT
                 .lock()
                 .unwrap()
