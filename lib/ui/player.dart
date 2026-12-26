@@ -584,7 +584,7 @@ class PlayerViewState extends State<PlayerView> {
                 const SizedBox(height: 16),
                 Text(
                   failed
-                      ? '这条线路没有打开'
+                      ? session.hadFrame ? '播放中断' : '这条线路没有打开'
                       : session.finished
                       ? '放映结束'
                       : session.progress.isEmpty
@@ -619,7 +619,7 @@ class PlayerViewState extends State<PlayerView> {
                   children: [
                     if (failed || session.finished)
                       FilledButton(
-                        onPressed: () => session.finished ? session.toggle() : replace(session.ticket),
+                        onPressed: () => session.finished ? session.toggle() : replace(session.retryTicket),
                         child: Text(session.finished ? '再看一次' : '重试'),
                       ),
                     if (session.original case final original?)

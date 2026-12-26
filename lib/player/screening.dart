@@ -39,6 +39,7 @@ class Screening extends ChangeNotifier {
   PlaybackSnapshot state = const PlaybackSnapshot();
   String progress = '', error = '';
   bool ready = false, finished = false, seeking = false;
+  bool hadFrame = false, _retriedBt = false;
   double? destination;
   double speed = 1;
   Message stats = {};
@@ -74,6 +75,19 @@ class Screening extends ChangeNotifier {
   bool get canSeek => ready && state.duration > 0;
   int get tier => videoTier(state.width, state.height);
   double get at => destination ?? state.position;
+  Ticket get retryTicket {
+    if (!bt || !hadFrame || state.duration <= 0) return ticket;
+    return Ticket(
+      film,
+      edition: ticket.edition,
+      bt: torrent ?? ticket.bt,
+      listing: ticket.listing,
+      position: at,
+      previousDuration: state.duration,
+      paused: state.paused,
+    );
+  }
+
   bool _current(int request) => !_closed && _revision == request;
 
   void _clearMedia() {
@@ -98,8 +112,14 @@ class Screening extends ChangeNotifier {
     }
   }
 
-  Future<void> play(Ticket request) async {
+  Future<void> play(Ticket request) => _play(request);
+
+  Future<void> _play(Ticket request, {bool automaticRetry = false}) async {
     if (_closed) return;
+    if (!automaticRetry) {
+      hadFrame = false;
+      _retriedBt = false;
+    }
     final revision = ++_revision;
     if (!bt && request.torrent && ready && sameFilm(film, request.film)) {
       original = Ticket(
@@ -117,7 +137,11 @@ class Screening extends ChangeNotifier {
     ready = finished = seeking = false;
     _clearMedia();
     error = '';
-    progress = request.torrent ? '准备 BT 版本' : '正在打开';
+    progress = automaticRetry
+        ? '连接中断，正在恢复播放'
+        : request.torrent
+        ? '准备 BT 版本'
+        : '正在打开';
     window.showVideo(Rect.zero);
     _wake(false);
     ticket = request;
@@ -324,6 +348,20 @@ class Screening extends ChangeNotifier {
     final loading = _started;
     if (loading != null && !loading.isCompleted) {
       loading.completeError(reason);
+      return;
+    }
+    if (ready && !finished && bt && !_retriedBt && torrent != null) {
+      _retriedBt = true;
+      final retry = Ticket(
+        film,
+        edition: ticket.edition,
+        bt: torrent,
+        listing: ticket.listing,
+        position: at,
+        previousDuration: state.duration,
+        paused: state.paused,
+      );
+      unawaited(_play(retry, automaticRetry: true));
       return;
     }
     if (!ready || finished || bt || source!.local || film.personal) {
@@ -678,6 +716,7 @@ class Screening extends ChangeNotifier {
     state = decoded;
     _stallAt = null;
     ready = true;
+    hadFrame = true;
     progress = error = '';
     _savedAt = _clock.elapsedMilliseconds;
     _lastUpdate = _savedAt;
@@ -735,6 +774,19 @@ class Screening extends ChangeNotifier {
       _lastUpdate = now;
     }
     if (event.name == 'ended') {
+      // mpv may clear duration and time-pos before delivering END_FILE.
+      // In that case the last playback snapshot is the reliable position.
+      final endDuration = next.duration > 0 ? next.duration : state.duration;
+      final endPosition = next.duration > 0 && next.position > 0 ? next.position : state.position;
+      if (bt && endDuration > 60 && endPosition <= 0) {
+        _fail(const WorkerProblem('无法确认结束时的播放位置，请重试。', 'transport'));
+        return;
+      }
+      if (bt && endDuration > 60 && endPosition >= 0 && endPosition < endDuration - 30) {
+        if (next.duration > 0 && next.position > 0) state = next;
+        _transportFailed(const WorkerProblem('视频流提前结束。', 'transport'));
+        return;
+      }
       rates?.observe(elapsed, next, positioning: true);
       _savePosition(end: true);
       finished = true;

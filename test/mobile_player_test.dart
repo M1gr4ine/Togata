@@ -231,7 +231,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     final fake = _TestLibrary(library);
     addTearDown(fake.dispose);
-    final routes = [MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567')];
+    final routes = [
+      MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567'),
+    ];
     final film = Film(id: 'test-bt', title: '测试很长的电影片名在窄屏下也不会把紧跟着标题的字样挤走');
     final calls = <Object?>[];
     final orientations = <Object?>[];
@@ -251,19 +253,19 @@ void main() {
     messenger.setMockMethodCallHandler(bridge, (call) async {
       return switch (call.method) {
         'open' => 71,
-        'state' => {
-          'durationMs': loading ? 0 : 60000,
-          'buffering': loading,
-          'playing': !loading,
-        },
+        'state' => {'durationMs': loading ? 0 : 60000, 'buffering': loading, 'playing': !loading},
         _ => null,
       };
     });
     final navigator = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), navigatorKey: navigator, home: const SizedBox()));
-    navigator.currentState!.push(MaterialPageRoute<void>(
-      builder: (_) => MobilePlayerPage(library: fake, film: film, routes: routes),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(theme: magazineTheme(false), navigatorKey: navigator, home: const SizedBox()),
+    );
+    navigator.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) => MobilePlayerPage(library: fake, film: film, routes: routes),
+      ),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -324,6 +326,123 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('BT 播放中断自动续播一次，再次失败显示中断并可手动重试', (tester) async {
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final film = Film(id: 'test-bt-resume', title: '回环样本');
+    final routes = [
+      MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567'),
+    ];
+    final opens = <Map>[];
+    final seeks = <int>[];
+    var fail = false;
+    var ended = false;
+    var position = 1781000;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      switch (call.method) {
+        case 'open':
+          opens.add(call.arguments as Map);
+          return opens.length;
+        case 'state':
+          return {
+            if (fail) 'error': '连接中断',
+            'durationMs': 9325000,
+            'positionMs': ended ? 9325000 : position,
+            if (ended) 'actualPositionMs': position < 9320000 ? position : null,
+            'playing': true,
+            'buffering': false,
+            'ended': ended,
+          };
+        case 'seek':
+          seeks.add(call.arguments['positionMs'] as int);
+          return null;
+      }
+      return null;
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(library: fake, film: film, routes: routes),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(opens, hasLength(1));
+    ended = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    ended = false;
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    expect(opens, hasLength(2));
+    // Unknown torrent duration opens at zero, then seeks after reading its
+    // duration so the previous cut is checked before resuming.
+    expect(opens.last['positionMs'], 0);
+    expect(seeks, contains(1781000));
+    fail = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    expect(opens, hasLength(2));
+    expect(find.text('播放中断'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    fail = false;
+    await tester.tap(find.text('重试'));
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    expect(opens, hasLength(3));
+    position = 9324000;
+    await tester.pump(const Duration(milliseconds: 240));
+    ended = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    expect(find.text('放映结束'), findsOneWidget);
+    expect(opens, hasLength(3));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('BT 结束时位置不可用不会自动从头重播', (tester) async {
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final film = Film(id: 'test-bt-unknown-end', title: '回环样本');
+    final routes = [
+      MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567'),
+    ];
+    var ended = false;
+    var opens = 0;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      switch (call.method) {
+        case 'open':
+          return ++opens;
+        case 'state':
+          return {
+            'durationMs': 9325000,
+            'positionMs': ended ? 9325000 : 0,
+            'actualPositionMs': null,
+            'playing': !ended,
+            'buffering': false,
+            'ended': ended,
+          };
+      }
+      return null;
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(library: fake, film: film, routes: routes),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    ended = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    expect(opens, 1);
+    expect(find.text('无法确认结束时的播放位置，请重试。'), findsOneWidget);
+    expect(find.text('放映结束'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('横屏打开和自然转屏自动沉浸，不锁方向，收起菜单、回前台和退出时同步系统栏', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(558, 300);
@@ -345,15 +464,20 @@ void main() {
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
-    messenger.setMockMethodCallHandler(bridge, (call) async => switch (call.method) {
-      'open' => 7,
-      'state' => {'playing': true, 'durationMs': 7200000},
-      _ => null,
-    });
-    await tester.pumpWidget(MaterialApp(
-      theme: magazineTheme(false),
-      home: MobilePlayerPage(library: fake, film: short, routes: [short.sources.first]),
-    ));
+    messenger.setMockMethodCallHandler(
+      bridge,
+      (call) async => switch (call.method) {
+        'open' => 7,
+        'state' => {'playing': true, 'durationMs': 7200000},
+        _ => null,
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(library: fake, film: short, routes: [short.sources.first]),
+      ),
+    );
     await tester.pump();
     expect(bars, [true]);
     expect(tester.getTopLeft(find.byTooltip('返回')).dx, greaterThanOrEqualTo(36));
@@ -409,10 +533,12 @@ void main() {
       }
       return null;
     });
-    await tester.pumpWidget(MaterialApp(
-      theme: magazineTheme(false),
-      home: MobilePlayerPage(library: fake, film: short, routes: [short.sources.first]),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(library: fake, film: short, routes: [short.sources.first]),
+      ),
+    );
     await tester.pump();
     const left = Offset(120, 300), right = Offset(690, 300);
     await tester.tapAt(left);
@@ -508,21 +634,28 @@ void main() {
       }
       return null;
     });
-    await tester.pumpWidget(MaterialApp(
-      theme: magazineTheme(false),
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.7)),
-        child: child!,
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.7)),
+          child: child!,
+        ),
+        home: MobilePlayerPage(
+          library: fake,
+          film: short,
+          routes: [
+            short.sources.first,
+            MovieSource(
+              url: 'https://example.org/second.mp4',
+              verified: true,
+              label: '备选线路',
+              durationSeconds: 7200,
+            ),
+          ],
+        ),
       ),
-      home: MobilePlayerPage(
-        library: fake,
-        film: short,
-        routes: [
-          short.sources.first,
-          MovieSource(url: 'https://example.org/second.mp4', verified: true, label: '备选线路', durationSeconds: 7200),
-        ],
-      ),
-    ));
+    );
     await tester.pump();
     await tester.dragFrom(const Offset(220, 250), const Offset(0, 80));
     await tester.pump();

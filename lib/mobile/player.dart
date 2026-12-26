@@ -98,6 +98,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   final details = ValueNotifier<String>('');
   Message btInfo = const {};
   bool btVerified = false, foreground = true, paused = false, capturing = false;
+  bool hadFrame = false, retriedBt = false;
+  final btStall = Stopwatch();
   int seekRevision = 0;
   int? seekingTo;
   final seekAge = Stopwatch();
@@ -261,7 +263,20 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         );
   }
 
-  Future<void> _open(int next, {int? seekTo, bool saved = false, bool restart = false}) async {
+  Future<void> _open(
+    int next, {
+    int? seekTo,
+    bool saved = false,
+    bool restart = false,
+    bool automaticRetry = false,
+  }) async {
+    if (!automaticRetry) {
+      hadFrame = false;
+      retriedBt = false;
+    }
+    btStall
+      ..stop()
+      ..reset();
     final source = choices.routes[next];
     final url = widget.library.internalUrl(widget.film, source);
     if (url == null) {
@@ -277,7 +292,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ticker?.cancel();
     hide?.cancel();
     final old = texture;
-    final closing = _closeSource(normal: old != null);
+    final closing = _closeSource(normal: old != null && !automaticRetry);
     final version = choices.versions[next];
     if (old != null) {
       _save();
@@ -312,7 +327,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       error = '';
       btInfo = const {};
       details.value = '';
-      stats = version?.hasManifest == true ? '正在获取 BT 清单' : '';
+      stats = automaticRetry
+          ? '连接中断，正在恢复播放'
+          : version?.hasManifest == true
+          ? '正在获取 BT 清单'
+          : '';
       playing = ended = started = false;
       embeddedTrack = null;
       holding = false;
@@ -429,15 +448,33 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           details.value = mobileTransferDetails(btInfo, duration, speed);
           throw problem;
         }
-        final snapshot = BtStats.parse(info);
-        stats = '${snapshot.peers} 个节点 · ${(snapshot.rate / 1048576).toStringAsFixed(2)} MiB/s';
+        stats = mobileTransferSummary(info);
       }
       if (state['error'] case final String message when message.isNotEmpty) {
-        _failPlayback(message);
+        _failPlayback(message, retryable: true);
         return;
       }
       if (seek != seekRevision) return;
       final length = state['durationMs'] as int? ?? 0;
+      final endDuration = length > 0 ? length : duration;
+      final rawEndedAt = state.containsKey('actualPositionMs')
+          ? state['actualPositionMs'] as int?
+          : state['positionMs'] as int?;
+      final endedAt = length > 0 && rawEndedAt != null && rawEndedAt > 0 ? rawEndedAt : position;
+      if (started && transfer != null && state['ended'] == true && endDuration > 60000 && endedAt <= 0) {
+        _failPlayback('无法确认结束时的播放位置，请重试。');
+        return;
+      }
+      if (started &&
+          transfer != null &&
+          state['ended'] == true &&
+          endDuration > 60000 &&
+          endedAt >= 0 &&
+          endedAt < endDuration - 30000) {
+        position = endedAt;
+        _failPlayback('视频流提前结束。', retryable: true);
+        return;
+      }
       final target = pendingStart;
       if (target != null && (state['buffering'] == true || state['frameReady'] == false)) {
         _updateDetails(state);
@@ -495,6 +532,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         buffered = state['bufferedMs'] ?? 0;
         if (!buffering && (playing || ended || length > 0)) {
           started = true;
+          hadFrame = true;
           if (foreground) paused = !playing && !ended;
         }
         final actual = state['positionMs'] as int?;
@@ -511,6 +549,17 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         }
         if (ended || wasPlaying && !playing && !buffering) controls = true;
       });
+      if (route.provider == 'BT' && started && isBuffering && !paused && foreground && !ended) {
+        if (!btStall.isRunning) btStall.start();
+        if (btStall.elapsed >= const Duration(seconds: 90)) {
+          _failPlayback('长时间没有新画面。', retryable: true);
+          return;
+        }
+      } else {
+        btStall
+          ..stop()
+          ..reset();
+      }
       if (foreground &&
           transfer != null &&
           btInfo['stream'] == stream &&
@@ -571,7 +620,12 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
-  void _failPlayback(String message) {
+  void _failPlayback(String message, {bool retryable = false}) {
+    if (retryable && foreground && route.provider == 'BT' && started && !ended && !retriedBt) {
+      retriedBt = true;
+      unawaited(_open(index, seekTo: position, automaticRetry: true));
+      return;
+    }
     ++epoch;
     ticker?.cancel();
     if (texture != null) {
@@ -1434,7 +1488,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               ],
               Text(
                 failed
-                    ? '这条线路没有打开'
+                    ? hadFrame
+                          ? '播放中断'
+                          : '这条线路没有打开'
                     : ended
                     ? '放映结束'
                     : started

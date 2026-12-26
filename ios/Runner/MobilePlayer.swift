@@ -690,7 +690,8 @@ private final class IOSPlaybackSession {
     switch method {
     case "state":
       readEvents()
-      let position = core.number("time-pos") ?? 0
+      let actualPosition = core.number("time-pos")
+      let position = actualPosition ?? 0
       let ended = core.flag("eof-reached")
       let duration = core.number("duration") ?? 0
       let buffering = error.isEmpty && !ended &&
@@ -716,6 +717,9 @@ private final class IOSPlaybackSession {
         "subtitleEndMs": Self.milliseconds(subtitle.isEmpty ? 0 : (core.number("sub-end") ?? 0)),
         "audioTracks": tracks(core, "audio"), "textTracks": subtitles,
       ]
+      // positionMs retains its existing end-of-playback display behavior.
+      // Expose the real clock separately so Flutter can recognize early EOF.
+      state["actualPositionMs"] = actualPosition.map { Self.milliseconds($0) as Any } ?? NSNull()
       if let interruptTicket, queuedSeek == nil {
         state["interruptTicket"] = interruptTicket
         self.interruptTicket = nil

@@ -156,21 +156,35 @@ final class RustBt implements MediaTransport {
     final stream = _command(op, body)['stream'] as String;
     _streams.add(stream);
     _opening[id] = stream;
+    final opening = Stopwatch()..start();
+    var nextProgress = 0;
+    Object? lastStage;
     try {
       while (_opening.containsKey(id)) {
         final state = _command('btStats', {'stream': stream});
         final problem = failure(state);
         if (problem == null && state['url'] != null) {
           final match = _matchEndpoint(state['url']);
-          if (match == null || match[2] != stream || match[3] != 'video' ||
-              state['stream'] != stream || state['headerReady'] != true) {
+          if (match == null ||
+              match[2] != stream ||
+              match[3] != 'video' ||
+              state['stream'] != stream ||
+              state['headerReady'] != true) {
             throw const WorkerProblem('BT 片头或本机播放地址核验失败。', 'bt-invalid-stream');
           }
           return state;
         }
-        _progress.add({...state, 'event': 'btProgress', 'request': id});
+        final elapsed = opening.elapsedMilliseconds;
+        if (elapsed >= nextProgress || state['stage'] != lastStage || problem != null) {
+          _progress.add({...state, 'event': 'btProgress', 'request': id});
+          nextProgress = elapsed + 240;
+          lastStage = state['stage'];
+        }
         if (problem != null) throw problem;
-        await Future<void>.delayed(const Duration(milliseconds: 240));
+        // Hand the verified URL to the decoder promptly without rebuilding
+        // the progress view on every poll. Keep the probe cadence unchanged.
+        final fast = body['probe'] != true && elapsed < 8000;
+        await Future<void>.delayed(Duration(milliseconds: fast ? 60 : 240));
       }
       throw const WorkerProblem('BT 播放已取消。', 'cancelled');
     } catch (_) {
