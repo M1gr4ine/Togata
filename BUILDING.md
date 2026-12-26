@@ -85,6 +85,8 @@ pwsh -File tool/prepare-android-mpv.ps1
 
 [Apple builds](.github/workflows/apple.yml) 只有手动触发入口。选 `ios`、`macos` 或 `both`，通过测试后把未签名 IPA、Mac ZIP 放到本次运行的 Artifacts，不创建 Release。ARM 构建机排队超时时，可以单选 `ios` 并勾选「iOS 改用 Intel Mac 构建机」。这只改变构建机和模拟器架构，真机包仍为 ARM64，macOS 任务不受影响。
 
+若 macOS 任务因没有分配到构建机而取消，可单选 `macos`，把「macOS 版的 Apple 芯片构建机」从 `macos-26` 切到 `macos-15` 后重新运行。两种环境都生成 Apple 芯片版，运行相同的构建和播放检查。
+
 两端检查更新都跳到正式版发布页；发布时文件名为 `Togata-iOS.ipa` 和 `Togata-macOS.zip`，摘要沿用同一份 `SHA256SUMS.txt`。
 
 本地验证 BT 用 `TOGATA_TEST_FFMPEG="$(command -v ffmpeg)" cargo test --locked --lib --manifest-path stream/core/Cargo.toml`。测试通过本机节点检查磁力取清单、本地种子、跨分片读取、解码和退出断开，不依赖公网做种。
