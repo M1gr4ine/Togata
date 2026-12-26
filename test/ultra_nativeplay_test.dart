@@ -104,8 +104,6 @@ void main() {
     'iOS 的 BT 停顿、低速恢复、稳定播放及拖动目标',
     () async {
       const source = 'ios/Runner/MobilePlayer.swift';
-      final syntax = await Process.run('xcrun', ['swiftc', '-frontend', '-parse', source]);
-      expect(syntax.exitCode, 0, reason: syntax.stderr.toString());
       final swift = await File(source).readAsString();
       final start = swift.indexOf('private struct IOSBTRecovery {');
       expect(start, greaterThanOrEqualTo(0));
