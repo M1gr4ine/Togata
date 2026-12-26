@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::{
     handshake::{read_error, Failure},
-    peer_connection::with_timeout,
+    peer_connection::{holepunch, with_timeout},
 };
 use anyhow::Context;
 use buffers::ByteBuf;
@@ -76,10 +76,29 @@ impl ReadBuf {
         &mut self,
         mut conn: impl AsyncReadExt + Unpin,
         timeout: Duration,
+        on_holepunch: impl Fn(holepunch::Packet),
     ) -> anyhow::Result<MessageBorrowed<'_>> {
         loop {
-            let need_additional_bytes =
-                match MessageBorrowed::deserialize(&self.buf[self.processed..self.filled]) {
+            let frame = &self.buf[self.processed..self.filled];
+            // Wait for the extension ID even if the header was fragmented.
+            // Never grow the buffer to a peer-selected size for BEP 55.
+            let len = frame.first_chunk::<4>().copied().map_or(0, u32::from_be_bytes);
+            let extended = len >= 2 && frame.get(4) == Some(&holepunch::EXTENDED);
+            let need_additional_bytes = if extended && frame.len() == 5 {
+                1
+            } else if extended && frame[5] == holepunch::LOCAL_ID {
+                anyhow::ensure!(matches!(len, 10 | 14 | 22 | 26), "invalid BEP 55 length");
+                let end = 4 + len as usize;
+                if frame.len() >= end {
+                    self.processed += end;
+                    if let Some(packet) = holepunch::Packet::decode(&frame[6..end]) {
+                        on_holepunch(packet);
+                    }
+                    continue;
+                }
+                end - frame.len()
+            } else {
+                match MessageBorrowed::deserialize(frame) {
                     Err(MessageDeserializeError::NotEnoughData(d, _)) => d,
                     Ok((msg, size)) => {
                         self.processed += size;
@@ -91,7 +110,8 @@ impl ReadBuf {
                         return Ok(msg);
                     }
                     Err(e) => return Err(e.into()),
-                };
+                }
+            };
             self.prepare_for_read(need_additional_bytes);
             debug_assert!(!self.buf[self.filled..].is_empty());
             let size = with_timeout(timeout, conn.read(&mut self.buf[self.filled..]))
@@ -102,5 +122,42 @@ impl ReadBuf {
             }
             self.filled += size;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::peer_connection::holepunch::{Kind, Packet, LOCAL_ID};
+    use std::cell::Cell;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn fragmented_binary_extension_preserves_the_following_frame() {
+        let packet = Packet { addr: "[2001:db8::1]:6881".parse().unwrap(), kind: Kind::Connect };
+        let mut bytes = Vec::new();
+        packet.encode(LOCAL_ID, &mut bytes);
+        bytes.extend_from_slice(&[0, 0, 0, 1, 1]); // unchoke
+        let (mut tx, mut rx) = tokio::io::duplex(1);
+        let seen = Cell::new(None);
+        let mut buf = ReadBuf::new();
+        let (written, msg) = tokio::join!(
+            tx.write_all(&bytes),
+            buf.read_message(&mut rx, Duration::from_secs(1), |p| seen.set(Some(p)))
+        );
+        written.unwrap();
+        assert_eq!(seen.get(), Some(packet));
+        assert!(matches!(msg.unwrap(), MessageBorrowed::Unchoke));
+    }
+
+    #[tokio::test]
+    async fn oversized_extension_rejected_before_allocating_or_reading_payload() {
+        let bytes = [255, 255, 255, 255, 20, LOCAL_ID];
+        let mut buf = ReadBuf::new();
+        let capacity = buf.buf.capacity();
+        let err = buf.read_message(&bytes[..], Duration::from_secs(1), |_| panic!())
+            .await.unwrap_err();
+        assert!(err.to_string().contains("BEP 55"));
+        assert_eq!(buf.buf.capacity(), capacity);
     }
 }

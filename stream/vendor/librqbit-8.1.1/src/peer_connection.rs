@@ -1,3 +1,5 @@
+pub(crate) mod holepunch;
+
 use std::{
     net::SocketAddr,
     sync::Arc,
@@ -6,14 +8,13 @@ use std::{
 
 use anyhow::{bail, Context};
 use buffers::{ByteBuf, ByteBufOwned};
-use clone_to_owned::CloneToOwned;
 use librqbit_core::{
     hash_id::Id20,
     lengths::{ChunkInfo, ValidPieceIndex},
 };
 use parking_lot::RwLock;
 use peer_binary_protocol::{
-    extended::{handshake::ExtendedHandshake, ExtendedMessage, PeerIP},
+    extended::{handshake::ExtendedHandshake, ExtendedMessage, PeerExtendedMessageIds, PeerIP},
     serialize_piece_preamble, Handshake, Message, MessageOwned, PIECE_MESSAGE_DEFAULT_LEN,
 };
 use serde::{Deserialize, Serialize};
@@ -234,9 +235,16 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         Handshake::new(self.info_hash, self.peer_id).serialize(&mut write_buf);
         let deadline = tokio::time::Instant::now() + rwtimeout;
         let mut negotiate = false;
+        let punch = self.handler.take_holepunch();
         let (read, write, read_buf, handshake_supports_extended) = loop {
             let now = Instant::now();
-            let (read, write) = tokio::select! {
+            let connect = async {
+                match punch {
+                    Some(prefer_incoming) => self.connector.connect_utp(self.addr, prefer_incoming).await,
+                    None => self.connector.connect(self.addr).await,
+                }
+            };
+            let (read, write, is_utp) = tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Err(anyhow::anyhow!("cancelled").context(StopRetry)),
                 _ = tokio::time::sleep_until(deadline) => {
@@ -414,13 +422,26 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 let mut uploaded_add = None;
 
                 let len = match req {
-                    WriterRequest::Message(msg) => msg.serialize(&mut write_buf, &|| {
-                        extended_handshake_ref
-                            .read()
-                            .as_ref()
-                            .map(|e| e.peer_extended_messages())
-                            .unwrap_or_default()
-                    })?,
+                    WriterRequest::Holepunch(packet) => {
+                        // Re-check the current mapping: BEP 10 allows a peer
+                        // to change the extension ID or disable it mid-stream.
+                        let Some(id) = self.handler.holepunch_id() else { continue };
+                        packet.encode(id, &mut write_buf)
+                    }
+                    WriterRequest::Message(msg) => {
+                        if matches!(msg, Message::Extended(ExtendedMessage::UtPex(_)))
+                            && remote_ids.read().ut_pex.is_none()
+                        {
+                            continue;
+                        }
+                        msg.serialize(&mut write_buf, &|| {
+                            let ids = remote_ids.read();
+                            PeerExtendedMessageIds {
+                                ut_pex: ids.ut_pex,
+                                ut_metadata: ids.ut_metadata,
+                            }
+                        })?
+                    }
                     WriterRequest::ReadChunkRequest(chunk) => {
                         #[allow(unused_mut)]
                         let mut skip_reading_for_e2e_tests = false;
@@ -489,13 +510,27 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let reader = async move {
             loop {
                 let message = read_buf
-                    .read_message(&mut read, rwtimeout)
+                    .read_message(&mut read, read_timeout, |packet| {
+                        if supports_extended {
+                            self.handler.on_holepunch(packet);
+                        }
+                    })
                     .await
                     .context("error reading message")?;
                 *received_piece |= matches!(&message, Message::Piece(_));
 
                 if let Message::Extended(ExtendedMessage::Handshake(h)) = &message {
-                    *extended_handshake_ref.write() = Some(h.clone_to_owned(None));
+                    // BEP 10 updates are additive. Renegotiating holepunch
+                    // alone must not discard the PEX or metadata mapping.
+                    {
+                        let mut ids = remote_ids.write();
+                        if let Some(id) = h.ut_pex() {
+                            ids.ut_pex = (id != 0).then_some(id);
+                        }
+                        if let Some(id) = h.ut_metadata() {
+                            ids.ut_metadata = (id != 0).then_some(id);
+                        }
+                    }
                     self.handler.on_extended_handshake(h)?;
                 } else {
                     self.handler

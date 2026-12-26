@@ -21,6 +21,7 @@ use super::peer::{LivePeerState, Peer, PeerRx, PeerState, PeerTx};
 pub mod stats;
 
 pub(crate) struct PeerStates {
+    pub holepunch: parking_lot::Mutex<super::peer::holepunch::Swarm>,
     pub session_stats: Arc<AtomicSessionStats>,
 
     // This keeps track of live addresses we connected to, for PEX.
@@ -42,12 +43,15 @@ impl PeerStates {
         AggregatePeerStats::from(&self.stats)
     }
 
-    pub fn add_if_not_seen(&self, addr: SocketAddr) -> Option<PeerHandle> {
+    pub fn add_if_not_seen(&self, addr: SocketAddr, discovered: bool) -> Option<PeerHandle> {
         use dashmap::mapref::entry::Entry;
         match self.states.entry(addr) {
-            Entry::Occupied(_) => None,
+            Entry::Occupied(mut peer) => {
+                peer.get_mut().discovered |= discovered;
+                None
+            }
             Entry::Vacant(vac) => {
-                vac.insert(Peer::new_with_outgoing_address(addr));
+                vac.insert(Peer::new_with_outgoing_address(addr, discovered));
                 atomic_inc(&self.stats.queued);
                 atomic_inc(&self.session_stats.peers.queued);
 

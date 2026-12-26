@@ -1,4 +1,5 @@
 pub mod stats;
+pub(crate) mod holepunch;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -24,6 +25,10 @@ pub(crate) type PeerTx = UnboundedSender<WriterRequest>;
 #[derive(Debug)]
 pub(crate) struct Peer {
     pub addr: SocketAddr,
+    // PEX alone is not proof that a proposed BEP 55 endpoint is a peer.
+    pub discovered: bool,
+    pub punch: Option<holepunch::Dial>,
+    pub rejected: bool,
     state: PeerState,
     pub stats: stats::atomic::PeerStats,
     pub outgoing_address: Option<SocketAddr>,
@@ -45,12 +50,18 @@ impl Peer {
             state,
             stats: Default::default(),
             outgoing_address: None,
+            discovered: false,
+            punch: None,
+            rejected: false,
         }
     }
 
-    pub fn new_with_outgoing_address(addr: SocketAddr) -> Self {
+    pub fn new_with_outgoing_address(addr: SocketAddr, discovered: bool) -> Self {
         Self {
             addr,
+            discovered,
+            punch: None,
+            rejected: false,
             outgoing_address: Some(addr),
             stats: Default::default(),
             state: Default::default(),
@@ -235,6 +246,7 @@ impl Peer {
 
 #[derive(Debug)]
 pub(crate) struct LivePeerState {
+    pub holepunch_id: Option<u8>,
     #[allow(dead_code)]
     peer_id: Id20,
 
@@ -256,6 +268,7 @@ pub(crate) struct LivePeerState {
 impl LivePeerState {
     pub fn new(peer_id: Id20, tx: PeerTx, initial_interested: bool) -> Self {
         LivePeerState {
+            holepunch_id: None,
             peer_id,
             peer_interested: initial_interested,
             bitfield: BF::default(),

@@ -262,6 +262,7 @@ impl TorrentStateLive {
             shared: paused.shared.clone(),
             metadata: paused.metadata.clone(),
             peers: PeerStates {
+                holepunch: Default::default(),
                 session_stats: session_stats.clone(),
                 stats: Default::default(),
                 states: Default::default(),
@@ -1062,8 +1063,8 @@ impl PeerConnectionHandler for &PeerHandler {
         // Lets update outgoing Socket address for incoming connection
         if self.incoming {
             if let Some(port) = hs.port() {
-                let peer_ip = hs.ip_addr().unwrap_or(self.addr.ip());
-                let outgoing_addr = SocketAddr::new(peer_ip, port);
+                // A peer cannot advertise a different host on this connection.
+                let outgoing_addr = SocketAddr::new(self.addr.ip(), port);
                 self.state
                     .peers
                     .with_peer_mut(self.addr, "update outgoing addr", |peer| {
@@ -1186,15 +1187,20 @@ impl PeerHandler {
 
         if self.incoming || error.is::<crate::handshake::StopRetry>() {
             // Do not repeat a rejected or exhausted handshake via backoff.
+            pe.value_mut().rejected = true;
             return Ok(());
         }
 
         let backoff = pe.value_mut().stats.backoff.next_backoff();
+        let attempt = self.counters.outgoing_connection_attempts.load(Ordering::Relaxed);
 
         // Prevent deadlocks.
         drop(pe);
 
         if let Some(dur) = backoff {
+            if failed_connect {
+                self.request_rendezvous();
+            }
             self.state.clone().spawn(
                 error_span!(
                     parent: self.state.shared.span.clone(),
@@ -1205,22 +1211,23 @@ impl PeerHandler {
                     trace!("waiting to reconnect again");
                     tokio::time::sleep(dur).await;
                     trace!("finished waiting");
-                    self.state
+                    let queued = self.state
                         .peers
                         .with_peer_mut(handle, "dead_to_queued", |peer| {
-                            match peer.get_state() {
-                                PeerState::Dead => {
-                                    peer.set_state(PeerState::Queued, &self.state.peers)
-                                }
-                                other => bail!(
-                                    "peer is in unexpected state: {}. Expected dead",
-                                    other.name()
-                                ),
-                            };
-                            Ok(())
+                            // A BEP 55 connect can supersede this backoff.
+                            if !matches!(peer.get_state(), PeerState::Dead)
+                                || !Arc::ptr_eq(&peer.stats.counters, &self.counters)
+                                || self.counters.outgoing_connection_attempts.load(Ordering::Relaxed) != attempt
+                            {
+                                return false;
+                            }
+                            peer.set_state(PeerState::Queued, &self.state.peers);
+                            true
                         })
-                        .context("bug: peer disappeared")??;
-                    self.state.peer_queue_tx.send(handle)?;
+                        .unwrap_or(false);
+                    if queued {
+                        self.state.peer_queue_tx.send(handle)?;
+                    }
                     Ok::<_, anyhow::Error>(())
                 },
             );
@@ -1820,17 +1827,25 @@ impl PeerHandler {
     where
         B: AsRef<[u8]> + std::fmt::Debug,
     {
-        // TODO: this is just first attempt at pex - will need more sophistication on adding peers - BEP 40,  check number of live, seen peers ...
-        msg.dropped_peers()
-            .chain(msg.added_peers())
-            .for_each(|peer| {
-                self.state
-                    .add_peer_if_not_seen(peer.addr)
-                    .map_err(|error| {
-                        warn!("failed to add peer");
-                        error
-                    })
-                    .ok();
-            });
+        // PEX is untrusted. Bound how often one relay can refresh hints
+        // and enqueue work. BEP 11 permits at most one message per minute.
+        if self.state.shared.connector.enable_holepunch {
+            let mut locked = self.locked.write();
+            if locked.last_pex.is_some_and(|last| last.elapsed() < Duration::from_secs(60)) {
+                return;
+            }
+            locked.last_pex = Some(Instant::now());
+            drop(locked);
+            self.remember_pex(&msg);
+        }
+        let allowed = self.state.shared.connector.peer_allowed;
+        for peer in msg.added_peers().take(50) {
+            if peer.addr.port() == 0 || allowed.is_some_and(|test| !test(peer.addr.ip())) {
+                continue;
+            }
+            if self.state.queue_endpoint(peer.addr, false).is_err() {
+                break;
+            }
+        }
     }
 }
