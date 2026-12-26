@@ -9,6 +9,7 @@ import org.junit.rules.TemporaryFolder;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 /**
  * 标题：Android 视频入口回归
@@ -41,6 +42,18 @@ public class LoopbackMediaChecks {
         }
         Files.write(local.toPath(), new byte[0]);
         assertThrows(IOException.class, () -> LoopbackMedia.validate(root, path, false, false));
+    }
+
+    @Test public void importedVideoExtensionsArePlayable() throws Exception {
+        File root = temporary.getRoot().getCanonicalFile();
+        File dir = temporary.newFolder("profile", "imports").getCanonicalFile();
+        for (String extension : new String[]{"mp4", "m4v", "mkv", "webm", "mov", "avi", "flv", "mpeg",
+                "mpg", "m2ts", "ts", "wmv", "ogv", "vob"}) {
+            assertTrue(ImportedMedia.validExtension(extension));
+            File file = new File(dir, TOKEN.substring(0, 32) + "." + extension);
+            Files.write(file.toPath(), new byte[]{1});
+            assertEquals(file.getPath(), LoopbackMedia.validate(root, file.getPath(), false, false));
+        }
     }
 
     @Test public void catalogOnlyAcceptsBundledVideoFiles() throws Exception {

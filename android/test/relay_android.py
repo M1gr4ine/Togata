@@ -22,7 +22,7 @@ with TemporaryDirectory(prefix='android-relay-', dir=work) as folder:
     cp = os.pathsep.join(map(str, [folder, android, *jars]))
     subprocess.run(
         ['javac', '-encoding', 'UTF-8', '-proc:none', '-cp', cp, '-d', folder,
-         str(sources / 'LoopbackMedia.java'), str(sources / 'MobileDns.java'),
+         str(sources / 'ImportedMedia.java'), str(sources / 'LoopbackMedia.java'), str(sources / 'MobileDns.java'),
          str(tests / 'LoopbackMediaChecks.java'), str(tests / 'MobileDnsChecks.java')],
         check=True,
     )

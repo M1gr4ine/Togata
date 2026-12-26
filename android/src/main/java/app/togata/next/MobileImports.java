@@ -34,7 +34,6 @@ final class MobileImports {
     private static final int LAST_DOCUMENT = 0xffff;
     private static final int PORTABLE = 16 << 20;
     private static final int TEXT = 4_000_000;
-    private static final long VIDEO = 16L << 30;
     private static final int TORRENT = 8 << 20;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -45,12 +44,12 @@ final class MobileImports {
         final int code;
         final MethodChannel.Result result;
         final String kind;
-        final String export;
+        final byte[] export;
         boolean selected;
         volatile boolean cancelled;
         File copy;
 
-        Request(int code, MethodChannel.Result result, String kind, String export) {
+        Request(int code, MethodChannel.Result result, String kind, byte[] export) {
             this.code = code;
             this.result = result;
             this.kind = kind;
@@ -74,13 +73,17 @@ final class MobileImports {
         }
         try {
             String kind = call.method;
-            String export = null;
+            byte[] export = null;
             Intent intent;
             if ("writePortable".equals(kind)) {
                 String name = call.argument("name");
-                export = call.argument("data");
-                if (!safeName(name) || export == null || export.length() > PORTABLE
-                        || export.indexOf('\0') >= 0 || export.getBytes(StandardCharsets.UTF_8).length > PORTABLE) {
+                String text = call.argument("data");
+                if (!safeName(name) || text == null || text.length() > PORTABLE || text.indexOf('\0') >= 0) {
+                    result.error("invalid", "请使用有效的文件名和不超过 16 MiB 的文本。", null);
+                    return;
+                }
+                export = text.getBytes(StandardCharsets.UTF_8);
+                if (export.length > PORTABLE) {
                     result.error("invalid", "请使用有效的文件名和不超过 16 MiB 的文本。", null);
                     return;
                 }
@@ -175,13 +178,13 @@ final class MobileImports {
         if (request.export != null) {
             try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
                 if (out == null) throw new IOException();
-                out.write(request.export.getBytes(StandardCharsets.UTF_8));
+                out.write(request.export);
             }
             return true;
         }
         if ("readPortable".equals(request.kind)) {
             try (InputStream input = resolver.openInputStream(uri)) {
-                return readText(input, PORTABLE);
+                return readText(input, PORTABLE, request);
             }
         }
         String name;
@@ -196,7 +199,7 @@ final class MobileImports {
         if (!safeName(name) || name.lastIndexOf('.') <= 0) throw new IOException();
         String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         long limit = switch (request.kind) {
-            case "video" -> ext.matches("mp4|m4v|mkv|webm|mov|avi|flv|mpeg|mpg|m2ts|ts|wmv|ogv|vob") ? VIDEO : 0;
+            case "video" -> ImportedMedia.validExtension(ext) ? ImportedMedia.MAX_BYTES : 0;
             case "torrent" -> "torrent".equals(ext) ? TORRENT : 0;
             case "playlist" -> ext.matches("m3u|m3u8|json|txt") ? TEXT : 0;
             case "sources" -> ext.matches("json|txt") ? TEXT : 0;
@@ -207,10 +210,10 @@ final class MobileImports {
         result.put("name", name);
         try (InputStream input = resolver.openInputStream(uri)) {
             if (limit == TEXT) {
-                result.put("data", readText(input, TEXT));
+                result.put("data", readText(input, TEXT, request));
             } else {
                 File files = context.getFilesDir().getCanonicalFile();
-                File dir = new File(files, "profile/imports");
+                File dir = new File(files, ImportedMedia.DIRECTORY);
                 if (!dir.equals(dir.getCanonicalFile())) throw new IOException();
                 Files.createDirectories(dir.toPath());
                 if (!dir.equals(dir.getCanonicalFile())) throw new IOException();
@@ -228,9 +231,9 @@ final class MobileImports {
         return result;
     }
 
-    static String readText(InputStream input, int limit) throws IOException {
+    private static String readText(InputStream input, int limit, Request request) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        copyBounded(input, out, limit, null);
+        copyBounded(input, out, limit, request);
         String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(out.toByteArray())).toString();
         if (text.indexOf('\0') >= 0) throw new IOException();
         return text;
@@ -242,7 +245,7 @@ final class MobileImports {
         byte[] buffer = new byte[128 * 1024];
         long total = 0;
         for (int n; (n = in.read(buffer)) != -1;) {
-            if (n <= 0 || (total += n) > limit || request != null && request.cancelled) throw new IOException();
+            if (n <= 0 || (total += n) > limit || request.cancelled) throw new IOException();
             out.write(buffer, 0, n);
         }
         return total;

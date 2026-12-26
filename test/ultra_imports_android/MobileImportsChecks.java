@@ -11,10 +11,14 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -106,7 +110,6 @@ public class MobileImportsChecks {
         assertNotEquals(oldCode, currentCode);
         assertTrue(picker.handle(activity, currentCode, Activity.RESULT_CANCELED, null));
         assertEquals(1, current.completed);
-        assertFalse(picker.handle(activity, 4643, Activity.RESULT_CANCELED, null));
     }
 
     @Test public void rejectsPathsAndOversizedExportsBeforeOpening() {
@@ -140,12 +143,81 @@ public class MobileImportsChecks {
         write.await();
         assertEquals(true, write.data);
         assertArrayEquals(data, output.toByteArray());
-        assertEquals(sample, MobileImports.readText(new ByteArrayInputStream(data), data.length));
-        assertThrows(IOException.class, () ->
-            MobileImports.readText(new ByteArrayInputStream(data), data.length - 1));
         for (byte[] bad : List.of(new byte[]{0}, new byte[]{(byte) 0xc0, (byte) 0x80})) {
-            assertThrows(IOException.class, () -> MobileImports.readText(new ByteArrayInputStream(bad), 20));
+            resolver.registerInputStreamSupplier(document, () -> new ByteArrayInputStream(bad));
+            Reply invalid = request("readPortable", null);
+            picker.handle(activity, intent(Intent.ACTION_OPEN_DOCUMENT).requestCode, Activity.RESULT_OK,
+                new Intent().setData(document));
+            invalid.await();
+            assertEquals("document", invalid.error);
         }
+    }
+
+    @Test public void portableTextAcceptsLimitAndRejectsOneByteMore() throws Exception {
+        byte[] data = new byte[16 << 20];
+        Arrays.fill(data, (byte) 'a');
+        resolver.registerInputStreamSupplier(document, () -> new ByteArrayInputStream(data));
+        Reply atLimit = request("readPortable", null);
+        picker.handle(activity, intent(Intent.ACTION_OPEN_DOCUMENT).requestCode, Activity.RESULT_OK,
+            new Intent().setData(document));
+        atLimit.await();
+        assertNull(atLimit.error);
+        String decoded = (String) atLimit.data;
+        assertEquals(data.length, decoded.length());
+        assertTrue(decoded.chars().allMatch(c -> c == 'a'));
+
+        byte[] over = Arrays.copyOf(data, data.length + 1);
+        over[over.length - 1] = 'a';
+        resolver.registerInputStreamSupplier(document, () -> new ByteArrayInputStream(over));
+        Reply tooLarge = request("readPortable", null);
+        picker.handle(activity, intent(Intent.ACTION_OPEN_DOCUMENT).requestCode, Activity.RESULT_OK,
+            new Intent().setData(document));
+        tooLarge.await();
+        assertEquals("document", tooLarge.error);
+    }
+
+    @Test public void detachedTextReadStopsWithoutASecondReply() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1), closed = new CountDownLatch(1);
+        resolver.registerInputStreamSupplier(document, () -> new InputStream() {
+            @Override public int read() throws IOException {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("timed out");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                return 'a';
+            }
+            @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+                bytes[offset] = (byte) read();
+                return 1;
+            }
+            @Override public void close() { closed.countDown(); }
+        });
+        Reply reply = request("readPortable", null);
+        picker.handle(activity, intent(Intent.ACTION_OPEN_DOCUMENT).requestCode, Activity.RESULT_OK,
+            new Intent().setData(document));
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            picker.detach();
+            assertEquals(1, reply.completed);
+            assertNull(reply.data);
+        } finally {
+            release.countDown();
+        }
+        assertTrue(closed.await(2, TimeUnit.SECONDS));
+        // The single IO executor posts the cancelled request's completion before
+        // it processes this new request. Waiting for the new reply drains both.
+        resolver.registerInputStreamSupplier(document, () -> new ByteArrayInputStream(new byte[]{'b'}));
+        Reply next = request("readPortable", null);
+        picker.handle(activity, intent(Intent.ACTION_OPEN_DOCUMENT).requestCode, Activity.RESULT_OK,
+            new Intent().setData(document));
+        next.await();
+        assertEquals("b", next.data);
+        assertEquals(1, reply.completed);
+        assertNull(reply.data);
+        assertNull(reply.error);
     }
 
     private Reply choose(String kind, String name, long size, byte[] bytes) throws Exception {

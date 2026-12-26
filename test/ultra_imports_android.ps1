@@ -7,7 +7,7 @@ $flutterJar=(Resolve-Path '.tools/flutter/bin/cache/artifacts/engine/android-arm
 $jars = Get-ChildItem -Path .tools/android-framework/jars/ -Filter '*.jar' | Select-Object -ExpandProperty FullName
 $sdk=(Resolve-Path .tools/android-framework/sdk).Path
 $cp=(@($javaWork,$androidJar,$flutterJar)+$jars) -join ';'
-javac -encoding UTF-8 -proc:none -cp $cp -d $javaWork android/src/main/java/app/togata/next/MobileImports.java test/ultra_imports_android/MobileImportsChecks.java
+javac -encoding UTF-8 -proc:none -cp $cp -d $javaWork android/src/main/java/app/togata/next/ImportedMedia.java android/src/main/java/app/togata/next/MobileImports.java test/ultra_imports_android/MobileImportsChecks.java
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 java "-Djava.io.tmpdir=$javaWork" "-Dfile.encoding=UTF-8" "-Drobolectric.offline=true" "-Drobolectric.dependency.dir=$sdk" "-Djava.awt.headless=true" -cp $cp org.junit.runner.JUnitCore app.togata.next.MobileImportsChecks
 exit $LASTEXITCODE

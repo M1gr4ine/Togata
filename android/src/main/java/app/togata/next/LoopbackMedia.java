@@ -15,9 +15,6 @@ final class LoopbackMedia {
     private static final Pattern LOOPBACK = Pattern.compile(
         "http://127\\.0\\.0\\.1:([1-9][0-9]{3,4})/[a-f0-9]{48}/[A-Za-z0-9]+(?:\\.[A-Za-z0-9]+)?");
     private static final Pattern MEDIA = Pattern.compile("(?i).+\\.(mp4|m4v|mkv|webm|mov)$");
-    private static final Pattern IMPORT = Pattern.compile(
-        "[a-f0-9]{32}\\.(mp4|m4v|mkv|webm|mov|avi|flv|mpeg|mpg|m2ts|ts|wmv|ogv|vob)");
-    private static final long MAX_IMPORT_BYTES = 16L << 30;
 
     private LoopbackMedia() {}
 
@@ -34,12 +31,12 @@ final class LoopbackMedia {
             // Flutter resolves the stored relative import name before invoking
             // mpv. Do not follow links from the private import area or let a
             // local playlist take the loopback HLS/BT path.
-            File imports = new File(files.getCanonicalFile(), "profile/imports");
+            File imports = new File(files.getCanonicalFile(), ImportedMedia.DIRECTORY);
             if (imports.equals(file.getParentFile()) && imports.equals(candidate.getParentFile())
                     && !hls && !bt && address.equals(file.getAbsolutePath())
-                    && IMPORT.matcher(file.getName()).matches() && file.isFile()) {
+                    && ImportedMedia.validName(file.getName()) && file.isFile()) {
                 long size = file.length();
-                if (size > 0 && size <= MAX_IMPORT_BYTES) return file.getPath();
+                if (size > 0 && size <= ImportedMedia.MAX_BYTES) return file.getPath();
             }
             if (imports.equals(candidate.getParentFile())) {
                 throw new IOException("本机影片不在已导入的文件中。");
