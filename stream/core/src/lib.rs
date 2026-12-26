@@ -81,17 +81,19 @@ struct Open {
     probe: bool,
     #[cfg(test)]
     peer: Option<SocketAddr>,
+    #[cfg(test)]
+    probe_bytes: Option<u64>,
 }
 
 struct Transfer {
+    quota: Option<Arc<librqbit::PeerQuota>>,
     stop: CancellationToken,
+    handshakes: Arc<HandshakeStats>,
     state: Mutex<Value>,
     read: Mutex<ReadState>,
     keep: AtomicBool,
-    recent: Mutex<Option<(Id20, RecentSource)>>,
+    recent: Mutex<Option<(Identity, RecentSource)>>,
     scan_declined: Arc<AtomicBool>,
-    #[cfg(target_os = "android")]
-    discovery_started: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -154,6 +156,27 @@ impl Drop for PendingRead<'_> {
 }
 
 impl Transfer {
+    // Read the connector's cumulative events directly, even between monitor
+    // ticks or after the last live torrent was dropped on failure.
+    fn connection_stats(&self, state: &mut Value) {
+        if let Some(quota) = &self.quota {
+            state["received"] = json!(quota.received());
+            state["uploaded"] = json!(quota.sent());
+        }
+        // The v2 peer driver records connection events at the point of I/O.
+        if state["protocol"] == "v2" {
+            return;
+        }
+        let video = self.handshakes.video();
+        let Value::Object(fields) = json!(video) else {
+            unreachable!()
+        };
+        state.as_object_mut().unwrap().extend(fields);
+        state["observedTcp"] = json!(video.tcp_connections != 0);
+        state["observedHandshake"] = json!(video.handshakes != 0);
+        state["metadataStats"] = json!(self.handshakes.metadata());
+    }
+
     fn begin_body(&self) -> CancellationToken {
         let mut current = self.read.lock().unwrap();
         current.cancel.cancel();
@@ -179,19 +202,25 @@ impl Transfer {
         let mut random = [0; 24];
         getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("无法生成播放标识"))?;
         let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let limit = 64u64 << 20;
+        #[cfg(test)]
+        let limit = request.probe_bytes.unwrap_or(limit).min(limit);
         let transfer = Arc::new(Transfer {
+            quota: request
+                .probe
+                .then(|| Arc::new(librqbit::PeerQuota::new(limit))),
             stop: CancellationToken::new(),
+            handshakes: Arc::default(),
             state: Mutex::new(json!({
                 "stream":key, "stage":"metadata", "peers":0, "payload":0,
-                "discovered":0, "handshakes":0, "received":0, "rate":0, "uploaded":0,
+                "headerReady":false,
+                "discovered":0, "handshakes":0, "connecting":0, "received":0, "rate":0, "uploaded":0,
                 "verifiedPieces":0, "pieceBytes":0, "probeLimit":false, "waitSeconds":0
             })),
             read: Mutex::default(),
             keep: AtomicBool::new(false),
             recent: Mutex::default(),
             scan_declined: Arc::new(AtomicBool::new(false)),
-            #[cfg(target_os = "android")]
-            discovery_started: AtomicBool::new(false),
         });
         {
             let mut active = OPEN.lock().unwrap();
@@ -200,16 +229,37 @@ impl Transfer {
         }
         RUNTIME.spawn(async move {
             let probe = request.probe;
+            let exhausted = async {
+                match &transfer.quota {
+                    Some(q) => q.wait_exhausted().await,
+                    None => std::future::pending().await,
+                }
+            };
             let result = tokio::select! {
                 biased;
                 _ = transfer.stop.cancelled() => return,
+                _ = exhausted => Err(anyhow::anyhow!("本项已达到 64 MiB 核验限额")),
                 _ = tokio::time::sleep(Duration::from_secs(60)), if probe => Err(anyhow::anyhow!("BT 探测已到时间上限")),
                 result = transfer.run(request) => result,
             };
+            // The session may notice the exhausted budget before this task.
+            // Preserve the real reason even when cancellation won that race.
+            let limit_hit = transfer.quota.as_ref().is_some_and(|q| q.exhausted());
+            let result = if limit_hit { Err(anyhow::anyhow!("本项已达到 64 MiB 核验限额")) } else { result };
             if let Err(error) = result {
+                transfer.stop.cancel();
                 let mut state = transfer.state.lock().unwrap();
+                transfer.connection_stats(&mut state);
+                if limit_hit {
+                    state["probeLimit"] = json!(true);
+                    state["failureCode"] = json!("bt-probe-limit");
+                }
+                state["peers"] = json!(0);
+                state["connecting"] = json!(0);
+                state["rate"] = json!(0);
                 state["failure"] = json!(error.to_string());
                 state["url"] = Value::Null;
+                state["audioUrl"] = Value::Null;
             }
             transfer.stop.cancel();
         });
@@ -243,6 +293,8 @@ impl Transfer {
             input.trackers.clear();
         }
         let opts = SessionOptions {
+            peer_quota: self.quota.clone(),
+            handshake_stats: self.handshakes.clone(),
             disable_dht: peer.is_some(),
             disable_dht_persistence: true,
             cancellation_token: Some(self.stop.child_token()),
@@ -439,21 +491,22 @@ impl Transfer {
                 manifest::matches_container(&video.extension, &head),
                 "视频片头与封装不一致"
             );
+            self.update_stats(torrent, false)?;
+            self.state.lock().unwrap()["headerReady"] = json!(true);
             Ok(())
         };
         let monitor = async {
             let mut tick = tokio::time::interval(Duration::from_millis(300));
             loop {
                 tick.tick().await;
-                #[cfg(target_os = "android")]
-                storage::check_space(_folder)?;
-                self.update_stats(torrent, probe)?;
+                storage::check_space(folder)?;
+                self.update_stats(torrent, false)?;
             }
         };
         tokio::select! { result = read => result, result = monitor => result }
     }
 
-    fn update_stats(&self, torrent: &Arc<ManagedTorrent>, probe: bool) -> Result<()> {
+    fn update_stats(&self, torrent: &Arc<ManagedTorrent>, capture: bool) -> Result<()> {
         let stats = torrent.stats();
         ensure!(
             !self.scan_declined.load(Ordering::Acquire),
@@ -467,17 +520,12 @@ impl Transfer {
         let mut state = self.state.lock().unwrap();
         state["peers"] = json!(snapshot.peer_stats.live);
         state["discovered"] = json!(snapshot.peer_stats.seen);
-        state["handshakes"] = json!(snapshot.peer_stats.live + snapshot.peer_stats.connecting);
+        state["connecting"] = json!(snapshot.peer_stats.connecting);
         state["received"] = json!(snapshot.fetched_bytes);
         state["payload"] = json!(snapshot.fetched_bytes);
         state["rate"] = json!((live.download_speed.mbps * 1048576.0) as u64);
         state["uploaded"] = json!(snapshot.uploaded_bytes);
         state["verifiedPieces"] = json!(snapshot.downloaded_and_checked_pieces);
-        if probe && snapshot.fetched_bytes >= 64 << 20 {
-            state["probeLimit"] = json!(true);
-            anyhow::bail!("本项已达到 64 MiB 核验限额");
-        }
-        let capture = self.keep.load(Ordering::Relaxed);
         drop(state);
         if capture
             && let Some(live) = torrent.live()
@@ -499,6 +547,28 @@ impl Transfer {
         }
         Ok(())
     }
+}
+
+// A timeout or probe limit can drop prepare() before its next 300 ms tick.
+// Capture the active torrent before the session releases it, including a
+// replacement created by head_with_discovery. Preserve the original error.
+struct FinalStats<'a>(&'a Transfer, &'a Arc<ManagedTorrent>);
+
+impl Drop for FinalStats<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .update_stats(self.1, self.0.keep.load(Ordering::Relaxed));
+    }
+}
+
+fn prioritized_peers(first: Vec<SocketAddr>, others: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let mut seen = HashSet::new();
+    first
+        .into_iter()
+        .chain(others)
+        .filter(|addr| seen.insert(*addr))
+        .collect()
 }
 
 async fn add_video(
@@ -666,6 +736,7 @@ pub fn command(input: &[u8]) -> Result<Value> {
     match data["op"].as_str() {
         Some("btStats") => {
             let mut state = transfer.state.lock().unwrap().clone();
+            transfer.connection_stats(&mut state);
             let waiting = transfer.read.lock().unwrap().waiting;
             state["waitSeconds"] = json!(waiting.map_or(0., |at| at.elapsed().as_secs_f64()));
             Ok(state)
