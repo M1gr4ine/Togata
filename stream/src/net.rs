@@ -360,6 +360,68 @@ fn loopback_connect(proxy: &Uri) -> bool {
         && proxy.path() == "/" && proxy.query().is_none()
 }
 
+// Only named public file services can use synthetic DNS for WebSeed. Neither
+// a tracker, a torrent nor a user-provided URL can extend the set of hosts.
+pub fn trusted_webseed(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && matches!(url.host_str(), Some(
+            "webtorrent.io" | "download.blender.org" | "video.blender.org"
+            | "archive.org" | "upload.wikimedia.org" | "images-assets.nasa.gov"
+            | "assets.science.nasa.gov"
+        ))
+}
+
+pub enum WebSeedRoute {
+    Direct,
+    SystemProxy(String),
+    Tunnel(Vec<SocketAddr>),
+}
+
+pub fn public_webseed_answers(answers: &[SocketAddr]) -> bool {
+    !answers.is_empty() && answers.iter().all(|addr| {
+        let ip = addr.ip().to_canonical();
+        public_address(ip)
+            && !matches!(ip, IpAddr::V4(v) if matches!(v.octets(), [192, 88, 99, _]))
+    })
+}
+
+fn checked_webseed_route(
+    answers: &[SocketAddr],
+    proxy: Option<&Uri>,
+    routed: impl Fn(IpAddr) -> bool,
+) -> Option<WebSeedRoute> {
+    let public = public_webseed_answers(answers);
+    if answers.is_empty() || !(public || answers.iter().all(|a| fake_ip(a.ip()))) {
+        return None;
+    }
+    if let Some(proxy) = proxy {
+        return loopback_connect(proxy).then(|| WebSeedRoute::SystemProxy(proxy.to_string()));
+    }
+    if public {
+        return Some(WebSeedRoute::Direct);
+    }
+    let pinned: Vec<_> = answers.iter().copied().filter(|a| routed(a.ip())).collect();
+    (!pinned.is_empty()).then_some(WebSeedRoute::Tunnel(pinned))
+}
+
+/// Consult the platform only for a trusted HTTPS origin with either all
+/// public or all synthetic answers. Never send paths or queries into PAC.
+pub async fn webseed_route(url: &Url, answers: &[SocketAddr]) -> Option<WebSeedRoute> {
+    if !trusted_webseed(url) || answers.is_empty()
+        || !(public_webseed_answers(answers) || answers.iter().all(|a| fake_ip(a.ip())))
+    {
+        return None;
+    }
+    let origin: Uri = url.origin().ascii_serialization().parse().ok()?;
+    let choices = Origin::network_only().ok()?.system_choices(&origin).await.ok()?;
+    let proxy = choices.first()?.as_ref();
+    checked_webseed_route(answers, proxy, crate::mobile::vpn_routes)
+}
+
 fn trusted_fake_ip_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> bool {
     bundled_media_host(host, usage)
         && loopback_connect(proxy)
@@ -1461,6 +1523,38 @@ mod tests {
             assert!(!public_address(ip.parse().unwrap()), "{ip}");
         }
         assert!(public_address("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn synthetic_webseed_requires_trusted_https_and_existing_route() {
+        assert!(trusted_webseed(&Url::parse("https://webtorrent.io/torrents/").unwrap()));
+        for url in [
+            "http://webtorrent.io/", "https://webtorrent.io:444/", "https://webtorrent.io.invalid/",
+            "https://foo.webtorrent.io/", "https://x@webtorrent.io/", "https://127.0.0.1/",
+            "https://webtorrent.io/#other",
+        ] {
+            assert!(!trusted_webseed(&Url::parse(url).unwrap()));
+        }
+        let proxy: Uri = "http://127.0.0.1:8080".parse().unwrap();
+        let untrusted: Uri = "http://192.168.1.1:8080".parse().unwrap();
+        let fake: [SocketAddr; 2] = ["198.18.0.1:0".parse().unwrap(), "[2001:2::1]:0".parse().unwrap()];
+        let public = ["1.1.1.1:0".parse().unwrap()];
+        assert!(matches!(checked_webseed_route(&public, None, |_| false), Some(WebSeedRoute::Direct)));
+        assert!(matches!(checked_webseed_route(&public, Some(&proxy), |_| false),
+            Some(WebSeedRoute::SystemProxy(_))));
+        assert!(checked_webseed_route(&public, Some(&untrusted), |_| true).is_none());
+        assert!(checked_webseed_route(&[], Some(&proxy), |_| true).is_none());
+        assert!(matches!(checked_webseed_route(&fake, Some(&proxy), |_| false),
+            Some(WebSeedRoute::SystemProxy(_))));
+        assert!(checked_webseed_route(&fake, Some(&untrusted), |_| true).is_none());
+        assert!(checked_webseed_route(&fake, None, |_| false).is_none());
+        assert!(matches!(checked_webseed_route(&fake, None, |ip| ip.is_ipv6()),
+            Some(WebSeedRoute::Tunnel(addrs)) if addrs == [fake[1]]));
+        for other in ["127.0.0.1:0", "192.168.1.1:0", "1.1.1.1:0", "[::1]:0"] {
+            let mixed = [fake[0], other.parse().unwrap()];
+            assert!(checked_webseed_route(&mixed, Some(&proxy), |_| true).is_none());
+            assert!(checked_webseed_route(&mixed, None, |_| true).is_none());
+        }
     }
 
     #[test]

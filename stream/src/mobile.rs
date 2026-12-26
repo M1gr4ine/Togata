@@ -20,6 +20,8 @@ use crate::cache::Cache;
 use crate::net::{self, Incoming, Mode, Origin, Use};
 use crate::relay::{self, Request, reply};
 
+pub use crate::net::{WebSeedRoute, public_webseed_answers, trusted_webseed, webseed_route};
+
 #[path = "mobile_hls.rs"]
 mod hls;
 
