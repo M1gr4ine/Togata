@@ -1951,22 +1951,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn automatic_tcp_failure_uses_proxy_and_cools_down_preferred_route() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = reserved.local_addr().unwrap().port();
-        drop(reserved);
+    // Route samples prefer the direct connection while choices describe each PAC result.
+    fn preferred_direct_route(port: u16, choices: Vec<Option<Uri>>) -> Origin {
         let mut origin = Origin::network_only().unwrap();
         origin.clients.lock().unwrap().direct = Origin::client()
             .dns_resolver(Arc::new(LoopbackDns(port)))
             .build()
             .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy: Uri = format!("http://{}", listener.local_addr().unwrap())
-            .parse()
-            .unwrap();
-        origin.test_choices = Some(vec![Some(proxy), None]);
+        origin.test_choices = Some(choices);
         origin.test_answers = Some(vec!["8.8.8.8:0".parse().unwrap()]);
         origin.routes.lock().unwrap().insert(
             "archive.org".into(),
@@ -1982,6 +1974,20 @@ mod tests {
                 ..Route::default()
             },
         );
+        origin
+    }
+
+    #[tokio::test]
+    async fn automatic_tcp_failure_uses_proxy_and_cools_down_preferred_route() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        drop(reserved);
+        let proxy: Uri = format!("http://{}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let origin = preferred_direct_route(port, vec![Some(proxy), None]);
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; 2048];
@@ -2011,34 +2017,11 @@ mod tests {
 
     #[tokio::test]
     async fn tls_failure_does_not_retry_through_proxy() {
-        let mut origin = Origin::network_only().unwrap();
         let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = direct.local_addr().unwrap().port();
-        origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(LoopbackDns(port)))
-            .build()
-            .unwrap();
         let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        origin.test_choices = Some(vec![Some(
-            format!("http://{}", proxy.local_addr().unwrap())
-                .parse()
-                .unwrap(),
-        )]);
-        origin.test_answers = Some(vec!["8.8.8.8:0".parse().unwrap()]);
-        origin.routes.lock().unwrap().insert(
-            "archive.org".into(),
-            Route {
-                system: Sample {
-                    measured: Some((Instant::now(), Duration::from_millis(100))),
-                    failed: None,
-                },
-                direct: Sample {
-                    measured: Some((Instant::now(), Duration::from_millis(20))),
-                    failed: None,
-                },
-                ..Route::default()
-            },
-        );
+        let proxy_uri = format!("http://{}", proxy.local_addr().unwrap()).parse().unwrap();
+        let origin = preferred_direct_route(port, vec![Some(proxy_uri)]);
         let server = tokio::spawn(async move {
             let (socket, _) = direct.accept().await.unwrap();
             drop(socket);
@@ -2061,33 +2044,11 @@ mod tests {
     #[tokio::test]
     async fn http_response_does_not_retry_through_proxy() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut origin = Origin::network_only().unwrap();
         let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(LoopbackDns(direct.local_addr().unwrap().port())))
-            .build()
-            .unwrap();
+        let port = direct.local_addr().unwrap().port();
         let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        origin.test_choices = Some(vec![Some(
-            format!("http://{}", proxy.local_addr().unwrap())
-                .parse()
-                .unwrap(),
-        )]);
-        origin.test_answers = Some(vec!["8.8.8.8:0".parse().unwrap()]);
-        origin.routes.lock().unwrap().insert(
-            "archive.org".into(),
-            Route {
-                system: Sample {
-                    measured: Some((Instant::now(), Duration::from_millis(100))),
-                    failed: None,
-                },
-                direct: Sample {
-                    measured: Some((Instant::now(), Duration::from_millis(20))),
-                    failed: None,
-                },
-                ..Route::default()
-            },
-        );
+        let proxy_uri = format!("http://{}", proxy.local_addr().unwrap()).parse().unwrap();
+        let origin = preferred_direct_route(port, vec![Some(proxy_uri)]);
         let server = tokio::spawn(async move {
             let (mut socket, _) = direct.accept().await.unwrap();
             let mut request = [0; 2048];
@@ -2120,36 +2081,10 @@ mod tests {
     async fn system_direct_choice_does_not_repeat_failed_direct_connection() {
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = closed.local_addr().unwrap().port();
-        drop(closed);
-        let mut origin = Origin::network_only().unwrap();
-        origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(LoopbackDns(port)))
-            .build()
-            .unwrap();
         let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        origin.test_choices = Some(vec![
-            None,
-            Some(
-                format!("http://{}", proxy.local_addr().unwrap())
-                    .parse()
-                    .unwrap(),
-            ),
-        ]);
-        origin.test_answers = Some(vec!["8.8.8.8:0".parse().unwrap()]);
-        origin.routes.lock().unwrap().insert(
-            "archive.org".into(),
-            Route {
-                system: Sample {
-                    measured: Some((Instant::now(), Duration::from_millis(100))),
-                    failed: None,
-                },
-                direct: Sample {
-                    measured: Some((Instant::now(), Duration::from_millis(20))),
-                    failed: None,
-                },
-                ..Route::default()
-            },
-        );
+        drop(closed);
+        let proxy_uri = format!("http://{}", proxy.local_addr().unwrap()).parse().unwrap();
+        let origin = preferred_direct_route(port, vec![None, Some(proxy_uri)]);
         let url = Url::parse("http://archive.org/test").unwrap();
         assert!(
             origin
