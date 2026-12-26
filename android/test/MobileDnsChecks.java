@@ -47,6 +47,31 @@ public class MobileDnsChecks {
             new Object[]{prefix, type});
     }
 
+    @Test public void routerLookupFollowsTheActiveLanOnly() throws Exception {
+        MobileDns dns = new MobileDns(RuntimeEnvironment.getApplication());
+        ConnectivityManager manager = RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager.class);
+        ShadowConnectivityManager connectivity = Shadow.extract(manager);
+        Network active = manager.getActiveNetwork();
+        NetworkCapabilities caps = new NetworkCapabilities();
+        ShadowNetworkCapabilities transports = Shadow.extract(caps);
+        transports.addTransportType(NetworkCapabilities.TRANSPORT_WIFI);
+        connectivity.setNetworkCapabilities(active, caps);
+        LinkProperties link = new LinkProperties();
+        IpPrefix prefix = new IpPrefix(InetAddress.getByName("0.0.0.0"), 0);
+        link.addRoute(Shadow.newInstance(RouteInfo.class,
+                new Class<?>[]{IpPrefix.class, InetAddress.class, String.class},
+                new Object[]{prefix, InetAddress.getByName("192.168.12.1"), null}));
+        connectivity.setLinkProperties(active, link);
+        assertEquals("192.168.12.1", dns.defaultGateway());
+        transports.addTransportType(NetworkCapabilities.TRANSPORT_VPN);
+        connectivity.setNetworkCapabilities(active, caps);
+        assertEquals("", dns.defaultGateway());
+        transports.removeTransportType(NetworkCapabilities.TRANSPORT_VPN);
+        transports.addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR);
+        connectivity.setNetworkCapabilities(active, caps);
+        assertEquals("", dns.defaultGateway());
+    }
+
     @Test public void onlyDefaultVpnRoutesMayCarryFakeDnsAnswers() throws Exception {
         MobileDns dns = new MobileDns(RuntimeEnvironment.getApplication());
         ConnectivityManager manager = RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager.class);

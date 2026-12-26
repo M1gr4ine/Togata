@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.os.Build;
 import android.os.Handler;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -31,6 +32,29 @@ final class MobileDns {
 
     MobileDns(Context context) {
         networks = context.getApplicationContext().getSystemService(ConnectivityManager.class);
+    }
+
+    // Called by the optional mapping service. Never inspect an underlying
+    // network to find a router when the app's default route uses a VPN.
+    String defaultGateway() {
+        Network active = networks.getActiveNetwork();
+        if (active == null) return "";
+        NetworkCapabilities caps = networks.getNetworkCapabilities(active);
+        if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                || !(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) return "";
+        LinkProperties link = networks.getLinkProperties(active);
+        if (link == null) return "";
+        InetAddress gateway = null;
+        for (RouteInfo route : link.getRoutes()) {
+            if (!route.isDefaultRoute() || !(route.getDestination().getAddress() instanceof Inet4Address)) continue;
+            InetAddress next = route.getGateway();
+            if (!(next instanceof Inet4Address) || !next.isSiteLocalAddress()
+                    || (gateway != null && !next.equals(gateway))) return "";
+            gateway = next;
+        }
+        return gateway != null && active.equals(networks.getActiveNetwork()) ? gateway.getHostAddress() : "";
     }
 
     boolean vpnRoutes(byte[] address) throws UnknownHostException {
