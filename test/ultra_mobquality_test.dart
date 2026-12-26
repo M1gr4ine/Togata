@@ -168,7 +168,8 @@ void main() {
     }
     await File(p.join(stations.path, 'bt-features.json')).writeAsString(
       jsonEncode([
-        for (var i = 0; i < 9; i++) ['tt123456$i', 'Fixture $i', '', 2025, 100, 10, 0],
+        // The last film also advertises 1440p. This must not break a measured 4K tie.
+        for (var i = 0; i < 9; i++) ['tt123456$i', 'Fixture $i', '', 2025, 100, i == 8 ? 14 : 10, 0],
       ]),
     );
     reports = [];
@@ -632,10 +633,10 @@ void main() {
     await tester.tap(find.text('BT 片库'));
     await tester.pumpAndSettle();
     expect(find.text('9 部电影'), findsOneWidget);
-    Future<void> select(String grade) async {
-      await tester.tap(find.byKey(const ValueKey('filter-画质')).hitTestable().first);
+    Future<void> select(String value, {String filter = '画质'}) async {
+      await tester.tap(find.byKey(ValueKey('filter-$filter')).hitTestable().first);
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, grade));
+      await tester.tap(find.widgetWithText(ChoiceChip, value));
       await tester.pumpAndSettle();
     }
 
@@ -645,6 +646,26 @@ void main() {
     expect(find.text('没有找到符合条件的电影'), findsOneWidget);
     await select('实测 1080p');
     expect(find.text('1 部电影'), findsOneWidget);
+
+    final first = catalog.titles[7], second = catalog.titles[8];
+    for (final (title, digit) in [(first, 'B'), (second, 'C')]) {
+      final listing = title.listings.firstWhere((row) => row.has(2160));
+      final option = BtOption(
+        name: title.title,
+        provider: listing.provider,
+        quality: '2160p',
+        magnet: 'magnet:?xt=urn:btih:${digit * 40}',
+      );
+      profile.measure(BtMeasurement.observe(listing, option, width: 3840, height: 2160, seconds: 6000)!);
+    }
+    quality.refresh();
+    await tester.pumpAndSettle();
+    await select('只看实测');
+    Iterable<String> shown() =>
+        tester.widgetList<MobilePoster>(find.byType(MobilePoster)).map((p) => p.film.title);
+    expect(shown(), [targets.first.title.title, first.title, second.title]);
+    await select('画质优先', filter: '排序');
+    expect(shown(), [first.title, second.title, targets.first.title.title]);
     expect(fetches, 1);
     expect(library.playback.commands, isEmpty);
   });

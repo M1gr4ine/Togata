@@ -301,6 +301,8 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         .firstWhere((e) => e.value == (filters['排序'] ?? options.order.values.first))
         .key;
     if (bt) {
+      final russian = scope == '只看俄站' || scope == '俄站升级';
+      final upgrades = scope == '原片升级' || scope == '俄站升级';
       titles =
           btCatalog?.browse(
             BtFilter(
@@ -309,24 +311,22 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
               region: region,
               period: period,
               tier: tier,
-              sort: sort,
-              russian: scope == '只看俄站' || scope == '俄站升级',
-              upgrades: scope == '原片升级' || scope == '俄站升级',
+              sort: measured ? CatalogSort.recommended : sort,
+              russian: russian,
+              upgrades: upgrades,
               recent: period == '2021 年起',
             ),
           ) ??
           const [];
       if (measured) {
-        final russian = scope == '只看俄站' || scope == '俄站升级';
-        final upgrades = scope == '原片升级' || scope == '俄站升级';
         final grades = <BtTitle, int>{};
-        titles = titles.where((title) {
+        final matches = titles.where((title) {
           final observed = quality.btGrades(title, russian: russian, upgrades: upgrades);
           if (observed.isEmpty || tier > 0 && !observed.contains(tier)) return false;
-          grades[title] = observed.first;
+          if (sort == CatalogSort.quality) grades[title] = observed.first;
           return true;
         }).toList();
-        if (sort == CatalogSort.quality) titles.sort((a, b) => grades[b]! - grades[a]!);
+        titles = sort.order(matches, qualityOf: (title) => grades[title]!);
       }
     } else {
       final maxMinutes = int.tryParse(filters['时长']?.split(' ').first ?? '') ?? 0;
