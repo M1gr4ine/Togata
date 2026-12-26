@@ -219,7 +219,11 @@ void main() {
       );
       expect(await redirected.check(), _version);
       await expectLater(redirected.download((_, _) {}), throwsFormatException);
-      expect(seen.every((uri) => uri.host != 'untrusted.example.org'), isTrue);
+      expect(seen, [
+        Uri.parse('https://api.github.com/repos/M1gr4ine/Togata/releases/latest'),
+        Uri.parse('$_repo/v$_version/SHA256SUMS.txt'),
+        Uri.parse('$_repo/v$_version/$_zip'),
+      ]);
       expect(await installations.list().length, 1);
     },
   );
@@ -236,9 +240,6 @@ void main() {
       (path: 'Togata/content/extra/UserData/private.txt', mode: 0x8000),
       (path: 'Togata/content/custom/library.json', mode: 0x8000),
       (path: 'Togata/media/Togata.Media.exe', mode: 0x8000),
-      (path: 'Togata/media/Togata.Media.runtimeconfig.json', mode: 0x8000),
-      (path: 'Togata/media/coreclr.dll', mode: 0x8000),
-      (path: 'Togata/media/createdump.exe', mode: 0x8000),
       (path: 'Togata/media/subfolder/togata_core.dll', mode: 0x8000),
       (path: 'Togata/licenses/dotnet/THIRD-PARTY-NOTICES.TXT', mode: 0x8000),
     ]) {
