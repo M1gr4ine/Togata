@@ -160,7 +160,8 @@ def measure(args):
     for i in range(args.rounds):
         offset = i % len(SCENARIOS)
         for k, scenario in enumerate(SCENARIOS[offset:] + SCENARIOS[:offset]):
-            for exe, data, path in (runs if (i + k + offset) % 2 == 0 else runs[::-1]):
+            scenario_index = (offset + k) % len(SCENARIOS)
+            for exe, data, path in (runs if (i + scenario_index) % 2 == 0 else runs[::-1]):
                 row = attempt(exe, scenario, i + 1)
                 data["rows"].append(row)
                 data["summary"] = summarize(data["rows"])
@@ -189,8 +190,8 @@ def compare(paths):
             print("  Incomplete success, see individual rows")
             continue
         for key in METRICS:
-            delta = (new[key] / old[key] - 1) * 100
-            print(f"  {key:22} {old[key]:12.3f} -> {new[key]:12.3f}   {delta:+.2f}%")
+            delta = f"{(new[key] / old[key] - 1) * 100:+.2f}%" if old[key] else "n/a (zero baseline)"
+            print(f"  {key:22} {old[key]:12.3f} -> {new[key]:12.3f}   {delta}")
 
 
 if __name__ == "__main__":
