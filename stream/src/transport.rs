@@ -53,8 +53,11 @@ pub fn pts(bytes: &[u8]) -> Option<i64> {
     if data[6] & 0xc0 != 0x80 || flags & 0x80 == 0 || *data.get(8)? < 5 {
         return None;
     }
-    let p = data.get(9..14)?;
-    if p[0] >> 4 != flags >> 6 || p[0] & p[2] & p[4] & 1 == 0 {
+    timestamp(data.get(9..14)?, flags >> 6)
+}
+
+fn timestamp(p: &[u8], prefix: u8) -> Option<i64> {
+    if p[0] >> 4 != prefix || p[0] & p[2] & p[4] & 1 == 0 {
         return None;
     }
     Some(
@@ -64,6 +67,78 @@ pub fn pts(bytes: &[u8]) -> Option<i64> {
             | (i64::from(p[3]) << 7)
             | i64::from(p[4] >> 1),
     )
+}
+
+const WRAP: i64 = 1 << 33;
+const TICKS: i64 = 90_000;
+
+fn shift_timestamp(field: &mut [u8], prefix: u8, delta: i64) {
+    let Some(value) = timestamp(field, prefix) else {
+        return;
+    };
+    let t = (value + delta).rem_euclid(WRAP);
+    field[0] = (prefix << 4) | ((t >> 29) as u8 & 14) | 1;
+    field[1] = (t >> 22) as u8;
+    field[2] = (t >> 14) as u8 | 1;
+    field[3] = (t >> 7) as u8;
+    field[4] = (t << 1) as u8 | 1;
+}
+
+fn shift_clock(field: &mut [u8], delta: i64) {
+    let base = (i64::from(u32::from_be_bytes(field[..4].try_into().unwrap())) << 1)
+        | i64::from(field[4] >> 7);
+    let t = (base + delta).rem_euclid(WRAP);
+    field[..4].copy_from_slice(&((t >> 1) as u32).to_be_bytes());
+    field[4] = (field[4] & 0x7f) | (((t & 1) as u8) << 7);
+}
+
+/// Map restarted TS clocks onto the VOD timeline even when the first request
+/// after a seek is in the middle of a discontinuity group. Keep A/V skew,
+/// decoding order and the sub-tick PCR extension intact.
+pub fn align_segment(bytes: &mut [u8], first: i64, start: f64, marked: bool) {
+    let Some(actual) = pts(bytes) else {
+        return;
+    };
+    let expected = first + (start * TICKS as f64).round() as i64;
+    let delta = (expected - actual + WRAP / 2).rem_euclid(WRAP) - WRAP / 2;
+    // Leave normal frame/EXTINF rounding alone. Without a discontinuity tag
+    // only correct large backward jumps, never a later-than-expected clock.
+    if delta.abs() < TICKS / 2 || (!marked && delta < (2 * TICKS).max((expected - first) / 50)) {
+        return;
+    }
+    for packet in bytes.as_chunks_mut::<PACKET>().0 {
+        if packet[3] & 0x20 != 0 && packet[4] >= 7 {
+            let pcr = packet[5] & 0x10 != 0;
+            if pcr {
+                shift_clock(&mut packet[6..12], delta);
+            }
+            if packet[5] & 0x08 != 0 && (!pcr || packet[4] >= 13) {
+                let offset = if pcr { 12 } else { 6 };
+                shift_clock(&mut packet[offset..offset + 6], delta);
+            }
+        }
+        if packet[1] & 0x40 == 0 {
+            continue;
+        }
+        let Some(data) = payload(packet) else {
+            continue;
+        };
+        let offset = PACKET - data.len();
+        if !matches!(data, [0, 0, 1, 0xbd | 0xc0..=0xef | 0xfd, ..])
+            || data.len() < 14
+            || data[6] & 0xc0 != 0x80
+            || data[7] & 0x80 == 0
+            || data[8] < 5
+        {
+            continue;
+        }
+        let prefix = data[7] >> 6;
+        let pes = &mut packet[offset..];
+        shift_timestamp(&mut pes[9..14], prefix, delta);
+        if prefix == 3 && pes[8] >= 10 && pes.len() >= 19 {
+            shift_timestamp(&mut pes[14..19], 1, delta);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -311,4 +386,51 @@ fn hevc(data: &[u8]) -> Option<(u32, u32)> {
         height = height.checked_sub(y * (bits.ue()? + bits.ue()?))?;
     }
     Some((width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(id: u8, time: i64) -> [u8; PACKET] {
+        let mut data = [0xff; PACKET];
+        data[..12].copy_from_slice(&[0x47, 0x41, 0, 0x30, 7, 0x10, 0, 0, 0, 0, 0x7e, 93]);
+        data[12..21].copy_from_slice(&[0, 0, 1, id, 0, 0, 0x80, 0xc0, 10]);
+        data[21..31].copy_from_slice(&[0x31, 0, 1, 0, 1, 0x11, 0, 1, 0, 1]);
+        shift_timestamp(&mut data[21..26], 3, time);
+        shift_timestamp(&mut data[26..31], 1, time - 3600);
+        shift_clock(&mut data[6..12], time - 9000);
+        data
+    }
+
+    #[test]
+    fn seeking_into_a_restarted_clock_preserves_audio_dts_and_pcr() {
+        for marked in [false, true] {
+            let mut data = [packet(0xe0, 3 * TICKS), packet(0xc0, 3 * TICKS - 1920)].concat();
+            align_segment(&mut data, TICKS, 14.0, marked);
+            let target = 15 * TICKS;
+            assert_eq!(pts(&data), Some(target));
+            assert_eq!(timestamp(&data[26..31], 1), Some(target - 3600));
+            assert_eq!(timestamp(&data[PACKET + 21..PACKET + 26], 3), Some(target - 1920));
+            assert_eq!(&data[6..12], &packet(0xe0, target)[6..12]);
+            assert_eq!(data[11], 93);
+        }
+    }
+
+    #[test]
+    fn rounding_and_natural_wrap_do_not_modify_the_payload() {
+        let original = packet(0xe0, TICKS + 10);
+        let mut data = original;
+        align_segment(&mut data, WRAP - TICKS, 2.0, true);
+        assert_eq!(data, original);
+        align_segment(&mut data, 0, 1.3, false);
+        assert_eq!(data, original);
+        align_segment(&mut data, WRAP - TICKS, 3.0, true);
+        assert_eq!(pts(&data), Some(2 * TICKS));
+        let mut truncated = original;
+        truncated[4] = 181;
+        let before = truncated;
+        align_segment(&mut truncated, 0, 20.0, true);
+        assert_eq!(truncated, before);
+    }
 }

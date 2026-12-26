@@ -32,6 +32,7 @@ pub struct Part {
     pub start: f64,
     pub length: f64,
     breaks: u32,
+    after_break: bool,
 }
 
 pub struct Playlist {
@@ -266,6 +267,7 @@ pub fn playlist(base: &Url, lines: &[&str], captions: bool) -> Result<Playlist> 
                 start: output.seconds,
                 length,
                 breaks: discontinuities,
+                after_break: output.resets > 0,
             });
             output.seconds += length;
             longest = longest.max(length);
@@ -886,6 +888,10 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
         );
     }
     transport::verify(&data, true, false)?;
+    if index != 0 && let Some(first) = asset.first_pts() {
+        let part = &asset.list.parts[index];
+        transport::align_segment(&mut data, first, part.start, part.after_break);
+    }
     if let Some(tail) = tail {
         tail.send_replace(true);
     }
