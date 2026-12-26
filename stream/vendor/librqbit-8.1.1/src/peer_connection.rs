@@ -32,7 +32,22 @@ use crate::{
 use tokio_util::sync::CancellationToken;
 
 pub trait PeerConnectionHandler {
-    fn on_connected(&self, _connection_time: Duration) {}
+    fn rolling_playback(&self) -> bool {
+        false
+    }
+    async fn watch_playback(&self, _active: Duration, _idle: Duration) -> anyhow::Result<()> {
+        std::future::pending().await
+    }
+    fn on_connected(&self, _connection_time: Duration, _via_utp: bool) {}
+    // Only active, public torrents opt in. Metadata and strict probes use
+    // the defaults and cannot request, relay or dial through BEP 55.
+    fn holepunch_id(&self) -> Option<u8> {
+        None
+    }
+    fn on_holepunch(&self, _packet: holepunch::Packet) {}
+    fn take_holepunch(&self) -> Option<bool> {
+        None
+    }
     fn should_send_bitfield(&self) -> bool;
     fn serialize_bitfield_message_to_buf(&self, buf: &mut Vec<u8>) -> anyhow::Result<usize>;
     fn on_handshake<B>(&self, handshake: Handshake<B>) -> anyhow::Result<()>;
@@ -361,8 +376,17 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .read_write_timeout
             .unwrap_or_else(|| Duration::from_secs(10));
 
-        let extended_handshake: RwLock<Option<ExtendedHandshake<ByteBufOwned>>> = RwLock::new(None);
-        let extended_handshake_ref = &extended_handshake;
+        // Playback can fill the entire lookahead then legitimately wait much
+        // longer than the ordinary I/O deadline. A separate progress deadline
+        // below covers the wait for the first piece and every pending batch.
+        let playback = self.connector.quota.is_none() && self.handler.rolling_playback();
+        let read_timeout = if playback {
+            rwtimeout.saturating_mul(15).min(Duration::from_secs(150)).max(rwtimeout)
+        } else {
+            rwtimeout
+        };
+        let ids = RwLock::new(PeerExtendedMessageIds::default());
+        let remote_ids = &ids;
         let supports_extended = handshake_supports_extended;
 
         if supports_extended {
@@ -565,6 +589,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         tokio::select! {
             r = reader => r,
             r = writer => r,
+            r = self.handler.watch_playback(rwtimeout, read_timeout), if playback => r,
         }
     }
 }

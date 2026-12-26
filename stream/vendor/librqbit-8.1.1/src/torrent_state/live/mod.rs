@@ -447,9 +447,10 @@ impl TorrentStateLive {
         let handler = PeerHandler {
             addr: checked_peer.addr,
             incoming: true,
+            playback: Default::default(),
             on_bitfield_notify: Default::default(),
             unchoke_notify: Default::default(),
-            locked: RwLock::new(PeerHandlerLocked { i_am_choked: true }),
+            locked: RwLock::new(PeerHandlerLocked { i_am_choked: true, ..Default::default() }),
             requests_sem: Arc::new(Semaphore::new(peer::REQUEST_WINDOW)),
             state: self.clone(),
             tx,
@@ -512,9 +513,10 @@ impl TorrentStateLive {
         let handler = PeerHandler {
             addr,
             incoming: false,
+            playback: Default::default(),
             on_bitfield_notify: Default::default(),
             unchoke_notify: Default::default(),
-            locked: RwLock::new(PeerHandlerLocked { i_am_choked: true }),
+            locked: RwLock::new(PeerHandlerLocked { i_am_choked: true, ..Default::default() }),
             requests_sem: Arc::new(Semaphore::new(peer::REQUEST_WINDOW)),
             state: state.clone(),
             tx,
@@ -948,6 +950,7 @@ struct PeerHandlerLocked {
 // This state tracks a live peer.
 struct PeerHandler {
     state: Arc<TorrentStateLive>,
+    playback: rolling::PlaybackWatch,
     counters: Arc<AtomicPeerCounters>,
     // Semantically, we don't need an RwLock here, as this is only requested from
     // one future (requester + manage_peer).
@@ -974,7 +977,32 @@ struct PeerHandler {
 }
 
 impl PeerConnectionHandler for &PeerHandler {
-    fn on_connected(&self, connection_time: Duration) {
+    fn rolling_playback(&self) -> bool {
+        self.state.files.rolling_cache().is_some()
+    }
+
+    async fn watch_playback(&self, active: Duration, idle: Duration) -> anyhow::Result<()> {
+        self.monitor_playback(active, idle).await
+    }
+
+    fn holepunch_id(&self) -> Option<u8> {
+        self.negotiated_holepunch()
+    }
+
+    fn on_holepunch(&self, packet: crate::peer_connection::holepunch::Packet) {
+        self.receive_holepunch(packet);
+    }
+
+    fn take_holepunch(&self) -> Option<bool> {
+        self.take_punch_dial()
+    }
+
+    fn on_connected(&self, connection_time: Duration, via_utp: bool) {
+        {
+            let mut h = self.locked.write();
+            h.via_utp = via_utp;
+            h.connected_at = Some(Instant::now());
+        }
         self.counters
             .outgoing_connections
             .fetch_add(1, Ordering::Relaxed);
@@ -1569,6 +1597,9 @@ impl PeerHandler {
                         return false;
                     }
                     live.cancelled_requests.retain(|c| *c != chunk);
+                    if live.inflight_requests.is_empty() {
+                        self.playback.request_started();
+                    }
                     live.inflight_requests.insert(chunk, permit);
                     self.tx.send(WriterRequest::Message(MessageOwned::Request(request))).is_ok()
                 });
@@ -1626,12 +1657,21 @@ impl PeerHandler {
         if !requested {
             return Ok(());
         }
+        self.playback.received_payload();
 
         // Peer chunk/byte counters.
         self.counters
             .fetched_bytes
             .fetch_add(piece.block.len() as u64, Ordering::Relaxed);
         self.counters.fetched_chunks.fetch_add(1, Ordering::Relaxed);
+        if self.locked.read().first_reply_ms.is_none() {
+            let mut h = self.locked.write();
+            if let Some(start) = h.first_request.take() {
+                let now = Instant::now();
+                h.first_reply_ms = Some(now.saturating_duration_since(start).as_millis() as u64);
+                h.first_payload_at = Some(now);
+            }
+        }
 
         // This one is used to calculate download speed.
         self.state
@@ -1647,6 +1687,7 @@ impl PeerHandler {
             state: &TorrentStateLive,
             addr: PeerHandle,
             counters: &AtomicPeerCounters,
+            verified: &AtomicBool,
             piece: &Piece<impl AsRef<[u8]> + std::fmt::Debug>,
             chunk_info: &ChunkInfo,
         ) -> anyhow::Result<()> {
@@ -1774,6 +1815,7 @@ impl PeerHandler {
                     );
 
                     // Per-peer piece counters.
+                    verified.store(true, Ordering::Release);
                     counters.on_piece_completed(piece_len, full_piece_download_time);
                     state.peers.reset_peer_backoff(addr);
 
@@ -1805,13 +1847,14 @@ impl PeerHandler {
             let state = self.state.clone();
             let addr = self.addr;
             let counters = self.counters.clone();
+            let verified = self.playback.verified.clone();
             let piece = piece.clone_to_owned(None);
             let tx = self.tx.clone();
 
             let span = tracing::error_span!("deferred_write");
             let work = move || {
                 span.in_scope(|| {
-                    if let Err(e) = write_to_disk(&state, addr, &counters, &piece, &chunk_info) {
+                    if let Err(e) = write_to_disk(&state, addr, &counters, &verified, &piece, &chunk_info) {
                         let _ = tx.send(WriterRequest::Disconnect(Err(e)));
                     }
                 })
@@ -1822,7 +1865,7 @@ impl PeerHandler {
                 .shared
                 .spawner
                 .spawn_block_in_place(|| {
-                    write_to_disk(&self.state, self.addr, &self.counters, &piece, &chunk_info)
+                    write_to_disk(&self.state, self.addr, &self.counters, &self.playback.verified, &piece, &chunk_info)
                 })
                 .with_context(|| format!("error processing received chunk {chunk_info:?}"))?;
         }
