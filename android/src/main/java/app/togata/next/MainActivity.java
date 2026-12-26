@@ -77,6 +77,11 @@ public final class MainActivity extends FlutterActivity {
                 case "openVideo":
                     result.success(openVideo(call.argument("url"), call.argument("title")));
                     break;
+                case "pickImport":
+                case "readPortable":
+                case "writePortable":
+                    mobileImports.pick(this, call, result);
+                    break;
                 case "updateInfo":
                     mobileUpdate.info(result);
                     break;
@@ -171,6 +176,7 @@ public final class MainActivity extends FlutterActivity {
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (mobileImports.handle(this, requestCode, resultCode, data)) return;
         if (mobileUpdate != null && mobileUpdate.onActivityResult(requestCode)) return;
         if (MobileExtras.handle(this, requestCode, resultCode, data)) return;
         super.onActivityResult(requestCode, resultCode, data);

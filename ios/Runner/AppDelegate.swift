@@ -1,11 +1,13 @@
 import Flutter
 import Network
 import UIKit
+import UniformTypeIdentifiers
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let network = NWPathMonitor()
   private let picker = SubtitlePicker()
+  private let imports = ImportPicker()
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
@@ -31,8 +33,14 @@ import UIKit
       }
     }
     let mobile = FlutterMethodChannel(name: "app.togata/mobile", binaryMessenger: messenger)
-    mobile.setMethodCallHandler { call, result in
+    mobile.setMethodCallHandler { [weak self] call, result in
       switch call.method {
+      case "pickImport", "readPortable", "writePortable":
+        guard let self, let controller = registrar.viewController else {
+          result(FlutterError(code: "picker", message: "文件选择器无法打开。", details: nil))
+          return
+        }
+        self.imports.pick(call, from: controller, result: result)
       case "paths":
         do {
           result(try Self.paths())
@@ -134,5 +142,177 @@ import UIKit
           let encoded = source.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
     else { return nil }
     return URL(string: route + "?url=" + encoded)
+  }
+}
+
+@MainActor
+private final class ImportPicker: NSObject, UIDocumentPickerDelegate {
+  private var pending: FlutterResult?
+  private var current: UIDocumentPickerViewController?
+  private var kind = ""
+  private var staging: URL?
+
+  func pick(_ call: FlutterMethodCall, from controller: UIViewController, result: @escaping FlutterResult) {
+    guard pending == nil, controller.presentedViewController == nil,
+          controller.viewIfLoaded?.window != nil else {
+      result(FlutterError(code: "busy", message: "请先完成上一次文件选择。", details: nil))
+      return
+    }
+    let args = call.arguments as? [String: Any]
+    kind = call.method
+    pending = result
+    if kind == "writePortable" {
+      guard let name = args?["name"] as? String, Self.safeName(name),
+            let text = args?["data"] as? String, text.utf8.count <= 16 << 20, !text.utf8.contains(0) else {
+        finish(FlutterError(code: "invalid", message: "请使用有效的文件名和不超过 16 MiB 的文本。", details: nil))
+        return
+      }
+      let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+      let file = folder.appendingPathComponent(name, isDirectory: false)
+      staging = folder
+      DispatchQueue.global(qos: .userInitiated).async {
+        do {
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+          try Data(text.utf8).write(to: file, options: [.withoutOverwriting, .completeFileProtection])
+          DispatchQueue.main.async {
+            self.present(UIDocumentPickerViewController(forExporting: [file], asCopy: true), from: controller)
+          }
+        } catch {
+          DispatchQueue.main.async {
+            self.finish(FlutterError(code: "document", message: "无法准备导出文件。", details: nil))
+          }
+        }
+      }
+      return
+    }
+    if kind == "pickImport" {
+      guard let value = args?["kind"] as? String,
+            ["video", "torrent", "playlist", "sources"].contains(value) else {
+        finish(FlutterError(code: "invalid", message: "不支持此导入类型。", details: nil))
+        return
+      }
+      kind = value
+    }
+    present(UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false), from: controller)
+  }
+
+  private func present(_ picker: UIDocumentPickerViewController, from controller: UIViewController) {
+    guard controller.presentedViewController == nil, controller.viewIfLoaded?.window != nil else {
+      finish(FlutterError(code: "picker", message: "无法打开系统文件选择器。", details: nil))
+      return
+    }
+    current = picker
+    picker.delegate = self
+    picker.allowsMultipleSelection = false
+    picker.isModalInPresentation = true
+    controller.present(picker, animated: true)
+  }
+
+  private func finish(_ response: Any?) {
+    let result = pending
+    current = nil
+    pending = nil
+    if let staging { try? FileManager.default.removeItem(at: staging) }
+    staging = nil
+    result?(response)
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    guard current === controller else { return }
+    finish(kind == "writePortable" ? false : nil)
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard current === controller else { return }
+    guard urls.count == 1, let url = urls.first else {
+      documentPickerWasCancelled(controller)
+      return
+    }
+    current = nil
+    let operation = kind
+    if operation == "writePortable" { finish(true); return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let response = Self.read(url, kind: operation)
+      DispatchQueue.main.async { self.finish(response) }
+    }
+  }
+
+  private nonisolated static func safeName(_ name: String) -> Bool {
+    !name.isEmpty && name != "." && name != ".." && name.utf8.count <= 255 &&
+      name.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\"))) == nil
+  }
+
+  private nonisolated static func read(_ url: URL, kind: String) -> Any {
+    let failure = FlutterError(code: "document", message: "文件处理失败，请检查格式、大小、访问权限和可用空间。",
+                               details: nil)
+    guard url.isFileURL else { return failure }
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    var error: NSError?
+    var response: Any?
+    NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { file in
+      response = try? load(file, kind: kind)
+    }
+    guard error == nil else { return failure }
+    return response ?? failure
+  }
+
+  private nonisolated static func load(_ file: URL, kind: String) throws -> Any {
+    let invalid = CocoaError(.fileReadCorruptFile)
+    let name = file.lastPathComponent
+    let ext = file.pathExtension.lowercased()
+    let limit: Int
+    switch kind {
+    case "video":
+      guard ["mp4", "m4v", "mkv", "webm", "mov", "avi", "flv", "mpeg", "mpg",
+             "m2ts", "ts", "wmv", "ogv", "vob"].contains(ext) else { throw invalid }
+      limit = 16 << 30
+    case "torrent" where ext == "torrent": limit = 8 << 20
+    case "playlist" where ["m3u", "m3u8", "json", "txt"].contains(ext): limit = 4_000_000
+    case "sources" where ["json", "txt"].contains(ext): limit = 4_000_000
+    case "readPortable": limit = 16 << 20
+    default: throw invalid
+    }
+    let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+    guard values.isRegularFile == true, values.isSymbolicLink != true,
+          (values.fileSize ?? 0) <= limit, kind == "readPortable" || safeName(name) else { throw invalid }
+    let input = try FileHandle(forReadingFrom: file)
+    defer { try? input.close() }
+    if kind != "video" && kind != "torrent" {
+      var bytes = Data()
+      while let part = try input.read(upToCount: 128 * 1024), !part.isEmpty {
+        guard bytes.count + part.count <= limit, !part.contains(0) else { throw invalid }
+        bytes.append(part)
+      }
+      guard let text = String(data: bytes, encoding: .utf8) else { throw invalid }
+      if kind == "readPortable" { return text }
+      return ["name": name, "data": text]
+    }
+    let files = FileManager.default
+    let support = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                appropriateFor: nil, create: true).resolvingSymlinksInPath()
+    var dir = support.appendingPathComponent("profile/imports", isDirectory: true)
+    guard dir.resolvingSymlinksInPath().path == dir.path else { throw invalid }
+    try files.createDirectory(at: dir, withIntermediateDirectories: true)
+    guard dir.resolvingSymlinksInPath().path == dir.path else { throw invalid }
+    var excluded = URLResourceValues()
+    excluded.isExcludedFromBackup = true
+    try dir.setResourceValues(excluded)
+    let key = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") + "." + ext
+    let target = dir.appendingPathComponent(key)
+    try Data().write(to: target, options: [.withoutOverwriting])
+    var complete = false
+    defer { if !complete { try? files.removeItem(at: target) } }
+    let output = try FileHandle(forWritingTo: target)
+    var total = 0
+    while let part = try input.read(upToCount: 256 * 1024), !part.isEmpty {
+      total += part.count
+      guard total <= limit else { throw invalid }
+      try output.write(contentsOf: part)
+    }
+    try output.close()
+    guard total > 0, values.fileSize == nil || values.fileSize == total else { throw invalid }
+    complete = true
+    return ["name": name, "key": key]
   }
 }

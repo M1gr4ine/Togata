@@ -54,6 +54,7 @@ class MobileLibrary extends ChangeNotifier {
       net.approveCovers(catalog.bundledCoverUrls);
       profile.bind(catalog);
       await importPrevious(profile, catalog);
+      _restoreImportedVideos(profile);
       final history = File(p.join(paths.profile, 'mobile-opened.json'));
       final opened = <Film>[];
       if (await history.exists()) {
@@ -63,7 +64,7 @@ class MobileLibrary extends ChangeNotifier {
             for (final row in data.take(100)) {
               if (row is Map<String, dynamic>) {
                 final film = Film.fromJson(row);
-                if (film.id.isNotEmpty && film.title.isNotEmpty) opened.add(film);
+                if (film.id.isNotEmpty && film.title.isNotEmpty) opened.add(profile.restore(film));
               }
             }
           }
@@ -89,6 +90,22 @@ class MobileLibrary extends ChangeNotifier {
       await profile.close();
       rethrow;
     }
+  }
+
+  // Shared history drops device-only relative references. Reattach only
+  // matching local entries in memory, leaving the portable snapshot unchanged.
+  static void _restoreImportedVideos(Profile profile) {
+    final local = {
+      for (final film in profile.imports)
+        if (film.personal && film.sources.length == 1 && _videoRef.hasMatch(film.sources.single.url))
+          film.id: film,
+    };
+    if (local.isEmpty) return;
+    Film restore(Film saved) => saved.personal && saved.sources.isEmpty ? local[saved.id] ?? saved : saved;
+    profile.replaceSyncedLists(profile.watchlist.map(restore).toList(), [
+      for (final entry in profile.history)
+        Viewed(restore(entry.film), entry.position, entry.duration, entry.updated, entry.finished),
+    ]);
   }
 
   final Paths paths;
@@ -172,7 +189,18 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   String? internalUrl(Film film, MovieSource source) {
-    if (source.provider == 'BT') return cleanMagnet(source.url);
+    if (source.provider == 'BT') {
+      if (source.hls) return null;
+      final magnet = cleanMagnet(source.url);
+      if (magnet != null) return film.personal ? source.url : magnet;
+      return film.personal ? importedMediaPath(source.url, torrent: true) : null;
+    }
+    if (film.personal && source.provider.isEmpty) {
+      if (source.url.startsWith('imports/')) {
+        return source.hls ? null : importedMediaPath(source.url);
+      }
+      if (mobileVideoLink(source.url)) return source.url;
+    }
     if (source.verified && publicWeb(source.url)?.scheme == 'https' && isProviderMedia(source.url))
       return source.url;
     if (!source.local &&
@@ -191,6 +219,89 @@ class MobileLibrary extends ChangeNotifier {
               return value;
             })
             .whenComplete(() => _loadingBt = null);
+
+  // Only opaque relative names are saved. Resolve again at every open because
+  // the iOS application container may change after an upgrade or restore.
+  String? importedMediaPath(String ref, {bool torrent = false}) {
+    if (!(torrent ? _torrentRef : _videoRef).hasMatch(ref)) return null;
+    try {
+      if (FileSystemEntity.typeSync(paths.profile, followLinks: false) != FileSystemEntityType.directory) {
+        return null;
+      }
+      final root = Directory(paths.profile).resolveSymbolicLinksSync();
+      final directory = p.join(root, 'imports');
+      final path = p.join(directory, ref.substring('imports/'.length));
+      if (FileSystemEntity.typeSync(directory, followLinks: false) != FileSystemEntityType.directory ||
+          FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file)
+        return null;
+      final file = File(path);
+      if (!p.equals(path, file.resolveSymbolicLinksSync())) return null;
+      final size = file.lengthSync();
+      return size > 0 && size <= (torrent ? 8 << 20 : 16 << 30) ? path : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  int _importRevision = 0;
+  int get importRevision => _importRevision;
+  bool _savingImports = false;
+
+  void refreshAfterSync() {
+    _importRevision++;
+    notifyListeners();
+  }
+
+  Future<int> addMobileImports(Iterable<Film> movies) async {
+    final seen = profile.imports.map((item) => item.id).toSet();
+    final additions = <Film>[];
+    for (final film in movies) {
+      if (!film.personal ||
+          film.sources.length != 1 ||
+          film.sources.single.provider.isNotEmpty ||
+          film.id.isEmpty ||
+          film.title.isEmpty ||
+          internalUrl(film, film.sources.single) == null) {
+        throw const FormatException('影片来源无效。');
+      }
+      if (seen.add(film.id)) additions.add(film);
+    }
+    if (additions.isNotEmpty) await _replaceImports([...additions, ...profile.imports]);
+    return additions.length;
+  }
+
+  Future<void> removeMobileImport(Film movie) async {
+    if (!profile.imports.contains(movie)) return;
+    final remaining = profile.imports.where((f) => f != movie).toList();
+    await _replaceImports(remaining);
+    for (final route in movie.sources) {
+      if (remaining.any((f) => f.sources.any((r) => r.url == route.url))) continue;
+      final path = importedMediaPath(route.url);
+      if (path != null) await File(path).delete();
+    }
+  }
+
+  Future<void> _replaceImports(List<Film> updated) async {
+    if (_savingImports) throw StateError('正在保存个人片库。');
+    _savingImports = true;
+    final previous = profile.imports.toList();
+    profile.imports
+      ..clear()
+      ..addAll(updated);
+    try {
+      await profile.save();
+    } catch (_) {
+      profile.imports
+        ..clear()
+        ..addAll(previous);
+      rethrow;
+    } finally {
+      _savingImports = false;
+    }
+    _importRevision++;
+    notifyListeners();
+  }
+
   List<Film> browse({
     String scope = '全部',
     String query = '',
@@ -201,7 +312,7 @@ class MobileLibrary extends ChangeNotifier {
     int tier = 0,
     CatalogSort sort = CatalogSort.recommended,
   }) {
-    final filter = CatalogFilter(
+    CatalogFilter filter(String scope) => CatalogFilter(
       scope: scope,
       genre: genre,
       region: region,
@@ -210,8 +321,28 @@ class MobileLibrary extends ChangeNotifier {
       tier: tier,
       sort: sort,
     );
-    if (query.trim().isEmpty) return catalog.browse(filter: filter, enabled: enabled);
-    return catalog.search(query.trim(), filter: filter, enabled: enabled, limit: 1000);
+    final term = query.trim();
+    List<Film> select(String scope) {
+      final personal = scope == '个人片库' || scope == '个人';
+      final additions = personal ? profile.imports : const <Film>[];
+      return term.isEmpty
+          ? catalog.browse(filter: filter(scope), additions: additions, enabled: enabled)
+          : catalog.search(term, filter: filter(scope), additions: additions, enabled: enabled, limit: 1000);
+    }
+
+    final regular = select(scope);
+    if (scope != '全部' || profile.imports.isEmpty) return regular;
+    // The shared “全部” scope deliberately excludes additions. Apply the
+    // same filters to the personal shelf and keep the combined sort order.
+    final personal = select('个人片库');
+    if (personal.isEmpty) return regular;
+    final combined = [...personal, ...regular];
+    if (term.isNotEmpty) {
+      if (sort == CatalogSort.recommended) return mergeFilms(combined, query: term).take(1000).toList();
+      return catalog.search(term, filter: filter('在线'), additions: combined, enabled: enabled, limit: 1000);
+    }
+    if (sort == CatalogSort.recommended) return combined;
+    return catalog.browse(filter: filter('在线'), additions: combined, enabled: enabled);
   }
 
   Future<void> toggle(Film film) async {
@@ -296,4 +427,17 @@ class MobileLibrary extends ChangeNotifier {
     await profile.close();
     net.dispose();
   }
+}
+
+final _videoRef = RegExp(
+  r'^imports/[a-f0-9]{32}\.(mp4|m4v|mkv|webm|mov|avi|flv|mpeg|mpg|m2ts|ts|wmv|ogv|vob)$',
+);
+final _torrentRef = RegExp(r'^imports/[a-f0-9]{32}\.torrent$');
+
+bool mobileVideoLink(String value) {
+  final url = publicWeb(value);
+  return url != null &&
+      url.scheme == 'https' &&
+      isProviderMedia(value) &&
+      !url.path.toLowerCase().endsWith('.mpd');
 }
