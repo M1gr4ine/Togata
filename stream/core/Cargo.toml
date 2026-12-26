@@ -11,15 +11,21 @@ crate-type = ["staticlib", "cdylib"]
 [dependencies]
 anyhow = "1"
 async-stream = "0.3"
+aws-lc-rs = "1.20.0"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
+hex = "0.4"
 http-range-header = "0.4"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
 librqbit = { version = "=8.1.1", default-features = false, features = ["rust-tls"] }
 librqbit-bencode = { version = "3.1", default-features = false }
+librqbit-tracker-comms = { version = "3", default-features = false }
 regex = "1"
+reqwest = { version = "0.12", default-features = false }
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -27,6 +33,7 @@ togata-stream = { path = ".." }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
 url = "2"
+zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -36,7 +43,10 @@ jni = "0.22"
 rustls-platform-verifier = "0.7"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Antimalware", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Antimalware", "Win32_System_LibraryLoader"] }
 
 [profile.release]
 debug = false
+
+[patch.crates-io]
+librqbit = { path = "../vendor/librqbit-8.1.1" }

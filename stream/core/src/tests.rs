@@ -1,7 +1,10 @@
 use super::*;
-use librqbit::Magnet;
 use librqbit::{CreateTorrentOptions, create_torrent};
+use librqbit::{Magnet, dht::Id20};
 use tokio::io::AsyncWriteExt;
+
+mod handshake;
+mod v2;
 
 fn ffi(request: Value) -> Value {
     let json = CString::new(request.to_string()).unwrap();
@@ -13,18 +16,22 @@ fn ffi(request: Value) -> Value {
     }
 }
 
-#[test]
-fn seek_interrupts_only_the_captured_read() {
-    let transfer = Arc::new(Transfer {
+fn test_transfer() -> Arc<Transfer> {
+    Arc::new(Transfer {
+        quota: None,
         stop: CancellationToken::new(),
+        handshakes: Arc::default(),
         state: Mutex::new(json!({})),
         read: Mutex::default(),
         keep: AtomicBool::new(false),
         recent: Mutex::default(),
         scan_declined: Arc::new(AtomicBool::new(false)),
-        #[cfg(target_os = "android")]
-        discovery_started: AtomicBool::new(false),
-    });
+    })
+}
+
+#[test]
+fn seek_interrupts_only_the_captured_read() {
+    let transfer = test_transfer();
     let id = "seek-test";
     OPEN.lock().unwrap().insert(id.into(), transfer.clone());
     let capture = || ffi(json!({"op":"btSeekArm","stream":id}))["ticket"].clone();
@@ -79,8 +86,11 @@ async fn range(url: &str, request: &str) -> Result<(String, Vec<u8>)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     let seed = tempfile::tempdir()?;
-    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../content/videos/dailydweebs.mp4");
+    let sample = std::env::var_os("TOGATA_TEST_BT_SAMPLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/videos/dailydweebs.mp4")
+        });
     let data = std::fs::read(sample)?;
     let film = seed.path().join("movie.mp4");
     std::fs::write(&film, &data)?;
@@ -98,7 +108,8 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
         seed.path().into(),
         SessionOptions {
             disable_dht: true,
-            listen_port_range: Some(20500..20600),
+            listen_port_range: Some(0..1),
+            listen_loopback_only: true,
             ..Default::default()
         },
     )
@@ -117,6 +128,8 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
         .unwrap();
     timeout(Duration::from_secs(10), handle.wait_until_completed()).await??;
     let peer = format!("127.0.0.1:{}", server.tcp_listen_port().unwrap());
+    #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+    verify_stalled_start(&bytes, peer.parse()?).await?;
     let input = Magnet::from_id20(torrent.info_hash(), vec![], None).to_string();
     let cache = tempfile::tempdir()?;
     let open = json!({"op":"btOpen", "input":input,"peer":peer,"folder":cache.path()});
@@ -127,6 +140,10 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
             let reply = command(status.as_bytes()).unwrap();
             assert!(reply["failure"].is_null(), "{reply}");
             if let Some(url) = reply["url"].as_str() {
+                assert_eq!(reply["headerReady"], true);
+                assert_eq!(reply["metadataStats"]["handshakes"], 1);
+                assert_eq!(reply["handshakes"], 1);
+                assert_eq!(reply["negotiationAttempts"], 0);
                 assert_eq!(reply["name"], "movie.mp4");
                 assert_eq!(reply["bytes"], data.len());
                 break url.to_owned();
@@ -189,7 +206,13 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     command(json!({"op":"btKeep","stream":id}).to_string().as_bytes())?;
     command(json!({"op":"btClose","stream":id}).to_string().as_bytes())?;
     assert!(command(status.as_bytes()).is_err());
-    assert!(RECENT.lock().unwrap().get(&torrent.info_hash()).is_some());
+    assert!(
+        RECENT
+            .lock()
+            .unwrap()
+            .get(&Identity::V1(torrent.info_hash()))
+            .is_some()
+    );
     let address = uri
         .strip_prefix("http://")
         .unwrap()
@@ -212,8 +235,133 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     .context("BT cache not removed after close")?;
     let wrong = "0000000000000000000000000000000000000000".parse().unwrap();
     assert!(manifest::validate(&bytes, Some(wrong), vec![], &safety::MediaSafety::new()?).is_err());
+    // Exercise the same seed through a raw local v1 .torrent. It must not
+    // fetch magnet metadata or consult the recently warmed magnet entry.
+    let local = tempfile::tempdir()?;
+    let path = local.path().join("movie.torrent");
+    std::fs::write(&path, &bytes)?;
+    let opened =
+        ffi(json!({"op":"btOpen","input":path,"peer":peer,"folder":cache.path(),"probe":true}));
+    let local_id = &opened["stream"];
+    let state = timeout(Duration::from_secs(10), async {
+        loop {
+            let state = ffi(json!({"op":"btStats","stream":local_id}));
+            if state["url"].is_string() || state["failure"].is_string() {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(state["metadataStats"]["tcpConnections"], 0);
+    assert_eq!(state["headerReady"], true);
+    let uri = state["url"].as_str().context("V1 local seed failed")?;
+    let (headers, body) = timeout(Duration::from_secs(10), range(uri, "262124-300000")).await??;
+    ensure!(headers.starts_with("HTTP/1.1 206") && body == data[262124..=300000]);
+    ffi(json!({"op":"btClose","stream":local_id}));
     server.stop().await;
     Ok(())
+}
+
+#[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
+    let cache = tempfile::tempdir()?;
+    let transfer = test_transfer();
+    let session = Session::new_with_opts(
+        cache.path().into(),
+        SessionOptions {
+            handshake_stats: transfer.handshakes.clone(),
+            disable_dht: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let safety = Arc::new(safety::MediaSafety::new()?);
+    let video = manifest::validate(bytes, None, vec![], &safety)?;
+    let options = |peers| AddTorrentOptions {
+        only_files: Some(vec![video.index]),
+        initial_peers: Some(peers),
+        storage_factory: Some(
+            storage::SelectedStorage {
+                folder: cache.path().into(),
+                video: video.index,
+                name: video.name.clone(),
+                safety: safety.clone(),
+                declined: transfer.scan_declined.clone(),
+            }
+            .boxed(),
+        ),
+        ..Default::default()
+    };
+    // The primary manifest wins after the supplementary request has started.
+    // No trackers or other peers can provide the missing video header.
+    let input = manifest::MagnetInput {
+        id: Identity::V1("0000000000000000000000000000000000000000".parse().unwrap()),
+        trackers: vec![],
+    };
+    let (started, pending) = tokio::sync::oneshot::channel();
+    let (response, wait) = tokio::sync::oneshot::channel();
+    let mut lookup = Some(Box::pin(async {
+        transfer.state.lock().unwrap()["discovery"] = json!("https");
+        started.send(()).unwrap();
+        wait.await.ok()
+    }));
+    let fetch = async {
+        pending.await?;
+        Ok((bytes.to_vec(), vec![]))
+    };
+    let (data, seen) = timeout(
+        Duration::from_secs(5),
+        transfer.metadata_with_discovery(&session, &input, fetch, &mut lookup),
+    )
+    .await??;
+    assert_eq!(data, bytes);
+    assert!(seen.is_empty());
+    assert!(lookup.is_some());
+    response.send(vec![peer]).unwrap();
+    // A valid but empty peer disconnects before a monitor tick. Its event
+    // must survive deletion and recreation of the managed torrent.
+    let empty = TcpListener::bind("127.0.0.1:0").await?;
+    let stalled = add_video(&session, &video, options(vec![empty.local_addr()?])).await?;
+    timeout(Duration::from_secs(3), async {
+        let (mut socket, mut response) = handshake::accept(&empty).await?;
+        response[20..28].fill(0);
+        socket.write_all(&response).await?;
+        socket.shutdown().await?;
+        drop(empty);
+        while transfer.handshakes.video().handshake_no_data == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(transfer.handshakes.video().handshakes, 1);
+    let ready = timeout(
+        Duration::from_secs(15),
+        transfer.head_with_discovery(&session, &stalled, &video, lookup, options, cache.path()),
+    )
+    .await??;
+    assert!(!Arc::ptr_eq(&stalled, &ready));
+    assert!(ready.stats().live.unwrap().snapshot.fetched_bytes > 0);
+    transfer.update_stats(&ready, false)?;
+    transfer.connection_stats(&mut transfer.state.lock().unwrap());
+    assert_eq!(transfer.state.lock().unwrap()["headerReady"], true);
+    assert_eq!(transfer.state.lock().unwrap()["handshakes"], 2);
+    assert_eq!(transfer.state.lock().unwrap()["handshakeNoData"], 1);
+    assert_eq!(transfer.state.lock().unwrap()["observedHandshake"], true);
+    assert_eq!(transfer.state.lock().unwrap()["observedTcp"], true);
+    session.stop().await;
+    Ok(())
+}
+
+#[test]
+fn fresh_and_verified_peers_stay_ahead_of_older_addresses() {
+    let first: SocketAddr = "127.0.0.1:9100".parse().unwrap();
+    let old = "127.0.0.1:5100".parse().unwrap();
+    assert_eq!(
+        prioritized_peers(vec![first, first], vec![old, first]),
+        vec![first, old]
+    );
 }
 
 #[test]
@@ -245,7 +393,7 @@ async fn selects_real_movie_over_larger_excerpts_and_disguised_files() -> Result
 }
 
 #[tokio::test]
-async fn rejects_unsafe_unicode_aliases_and_pure_v2_identity() -> Result<()> {
+async fn rejects_unsafe_unicode_aliases_and_malformed_v2_identity() -> Result<()> {
     use librqbit_bencode::{BencodeValue, ByteBuf, bencode_serialize_to_writer, dyn_from_bytes};
 
     let seed = tempfile::tempdir()?;
@@ -300,7 +448,7 @@ async fn rejects_unsafe_unicode_aliases_and_pure_v2_identity() -> Result<()> {
         .err()
         .expect("reserved Unicode name accepted");
     assert!(bad.to_string().contains("不安全"));
-    let link = format!("magnet:?xt=urn:btmh:1220{}", "0".repeat(64));
+    let link = format!("magnet:?xt=urn:btmh:1220{}", "0".repeat(63));
     assert!(manifest::MagnetInput::parse(&link, false).is_err());
     Ok(())
 }
@@ -354,9 +502,24 @@ fn accepts_the_same_base32_and_case_variants_as_the_catalog() -> Result<()> {
     )?
     .unwrap();
     assert_eq!(
-        direct.id,
+        direct.id.wire(),
         "0000000000000000000000000000000000000000".parse::<Id20>()?
     );
+    Ok(())
+}
+
+#[test]
+fn metadata_magnets_only_carry_approved_trackers() -> Result<()> {
+    let link = format!(
+        "magnet:?xt=urn:btih:{}&tr=http://127.0.0.1/bad&tr={}&tr={}",
+        "0".repeat(40),
+        TRACKERS[0],
+        TRACKERS[0]
+    );
+    let directory = manifest::MagnetInput::parse(&link, true)?.unwrap();
+    assert_eq!(Magnet::parse(&directory.address())?.trackers, TRACKERS);
+    let pasted = manifest::MagnetInput::parse(&link, false)?.unwrap();
+    assert_eq!(Magnet::parse(&pasted.address())?.trackers, [TRACKERS[0]]);
     Ok(())
 }
 

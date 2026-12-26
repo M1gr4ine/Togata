@@ -31,6 +31,16 @@ impl StorageFactory for SelectedStorage {
     type Storage = PieceFile;
 
     fn create(&self, _: &ManagedTorrentShared, metadata: &TorrentMetadata) -> Result<PieceFile> {
+        self.create_cache(metadata.file_infos.iter().map(|f| f.len).collect())
+    }
+
+    fn clone_box(&self) -> BoxStorageFactory {
+        self.clone().boxed()
+    }
+}
+
+impl SelectedStorage {
+    pub fn create_cache(&self, lengths: Vec<u64>) -> Result<PieceFile> {
         let file = tempfile::tempfile_in(&self.folder).context("无法创建 BT 临时缓存")?;
         Ok(PieceFile {
             config: self.clone(),
@@ -40,12 +50,8 @@ impl StorageFactory for SelectedStorage {
                 #[cfg(windows)]
                 blocks: HashMap::new(),
             })),
-            lengths: metadata.file_infos.iter().map(|f| f.len).collect(),
+            lengths,
         })
-    }
-
-    fn clone_box(&self) -> BoxStorageFactory {
-        self.clone().boxed()
     }
 }
 
@@ -227,8 +233,21 @@ impl TorrentStorage for PieceFile {
     }
 }
 
-#[cfg(target_os = "android")]
-pub fn check_space(folder: &Path) -> Result<()> {
+#[cfg(windows)]
+fn available(folder: &Path) -> Result<u128> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // Only the space available to this user counts (volume quotas included).
+    let status = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) };
+    ensure!(status != 0, "无法读取 BT 缓存设备的可用空间");
+    Ok(free.into())
+}
+
+#[cfg(unix)]
+fn available(folder: &Path) -> Result<u128> {
     use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
 
     let path = CString::new(folder.as_os_str().as_bytes())?;
@@ -236,7 +255,19 @@ pub fn check_space(folder: &Path) -> Result<()> {
     let status = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
     ensure!(status == 0, "无法读取 BT 缓存设备的可用空间");
     let stats = unsafe { stats.assume_init() };
-    let free = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
+    let unit = if stats.f_frsize == 0 {
+        stats.f_bsize
+    } else {
+        stats.f_frsize
+    };
+    Ok(u128::from(stats.f_bavail) * u128::from(unit))
+}
+
+pub fn check_space(folder: &Path) -> Result<()> {
+    reserve(available(folder)?)
+}
+
+fn reserve(free: u128) -> Result<()> {
     ensure!(free >= 256 << 20, "可用空间不足，已停止 BT");
     Ok(())
 }
@@ -266,5 +297,16 @@ fn far_seek_does_not_allocate_the_hole_on_windows() -> Result<()> {
         Ok(())
     })?;
     assert_eq!(&actual, bytes);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn disk_reserve_applies_to_every_cache() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    check_space(folder.path())?;
+    assert!(reserve((256 << 20) - 1).is_err());
+    assert!(reserve(256 << 20).is_ok());
+    assert!(available(&folder.path().join("no-such-cache")).is_err());
     Ok(())
 }

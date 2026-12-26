@@ -2,11 +2,14 @@
 #[cfg(target_os = "android")]
 mod android;
 mod bridge;
-#[cfg(any(test, target_os = "android"))]
+mod cached_speech;
+#[cfg(any(test, windows, target_os = "android", target_vendor = "apple"))]
 mod discovery;
 mod manifest;
 mod safety;
 mod storage;
+mod v2;
+use manifest::Identity;
 #[cfg(test)]
 mod tests;
 
@@ -24,13 +27,13 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use librqbit::{
-    AddTorrent, AddTorrentOptions, ManagedTorrent, Session, SessionOptions, dht::Id20,
+    AddTorrent, AddTorrentOptions, HandshakeStats, ManagedTorrent, Session, SessionOptions,
     limits::LimitsConfig, storage::StorageFactoryExt,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CStr, CString, c_char},
     io::SeekFrom,
     net::SocketAddr,
@@ -58,7 +61,7 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
         .expect("media transport runtime")
 });
 static OPEN: LazyLock<Mutex<HashMap<String, Arc<Transfer>>>> = LazyLock::new(Default::default);
-static RECENT: LazyLock<Mutex<HashMap<Id20, Recent>>> = LazyLock::new(Default::default);
+static RECENT: LazyLock<Mutex<HashMap<Identity, Recent>>> = LazyLock::new(Default::default);
 const RECENT_AGE: Duration = Duration::from_secs(600);
 
 const TRACKERS: [&str; 3] = [
@@ -72,7 +75,6 @@ struct Open {
     input: String,
     metadata: Option<String>,
     folder: Option<PathBuf>,
-    #[cfg(windows)]
     #[serde(default, rename = "initialPeers")]
     initial_peers: Vec<SocketAddr>,
     #[serde(default)]
@@ -279,7 +281,6 @@ impl Transfer {
         tokio::fs::create_dir_all(&folder)
             .await
             .context("无法准备 BT 缓存目录")?;
-        #[cfg(target_os = "android")]
         storage::check_space(&folder)?;
 
         let safety = Arc::new(safety::MediaSafety::new()?);
@@ -318,7 +319,6 @@ impl Transfer {
             .await
             .context("无法启动 BT 传输")?;
         let initial_peers = peer.into_iter().collect::<Vec<_>>();
-        #[cfg(windows)]
         let initial_peers = {
             let mut peers = initial_peers;
             if request.directory && request.metadata.is_some() && magnet.is_some() {
@@ -369,10 +369,19 @@ impl Transfer {
                 (manifest::decode_prefetched(&data)?, peers)
             } else if let Some(warmed) = warmed {
                 (warmed.metadata, warmed.peers)
+            } else if let Identity::V2 { .. } = input.id {
+                let mut peers =
+                    v2::Pool::new(self, &session, input.id.wire(), &trackers, &initial_peers)
+                        .await?;
+                let (bytes, source) = timeout(Duration::from_secs(70), peers.metadata(input.id))
+                    .await
+                    .context("等待 BT 清单超时")??;
+                pool = Some(peers);
+                (bytes, vec![source])
             } else {
                 let fetch = manifest::fetch(&session, input, initial_peers.clone());
-                #[cfg(target_os = "android")]
-                let fetch = self.metadata_with_discovery(&session, input, fetch, peer.is_some());
+                #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+                let fetch = self.metadata_with_discovery(&session, input, fetch, &mut lookup);
                 timeout(Duration::from_secs(70), fetch)
                     .await
                     .context("等待 BT 清单超时")?
@@ -382,11 +391,10 @@ impl Transfer {
             ensure!(request.metadata.is_none(), "预取种子清单需要匹配的磁力标识");
             (manifest::read_local(&request.input).await?, vec![])
         };
-        peers.extend(initial_peers);
-        peers.sort_unstable();
-        peers.dedup();
+        let peers = prioritized_peers(initial_peers, peers);
         self.state.lock().unwrap()["stage"] = json!("manifest");
-        let video = manifest::validate(&data, magnet.as_ref().map(|m| m.id), peers, &safety)?;
+        let mut video =
+            manifest::validate_request(&data, magnet.as_ref().map(|m| m.id), peers, &safety)?;
         if let Some(magnet) = &magnet
             && video.torrent.len() <= manifest::MAX_PREFETCHED_METADATA
         {
@@ -399,26 +407,25 @@ impl Transfer {
             ));
         }
 
+        let storage = storage::SelectedStorage {
+            folder: folder.clone(),
+            video: video.index,
+            name: video.name.clone(),
+            safety,
+            declined: self.scan_declined.clone(),
+        };
+        if let Some(layout) = video.v2.take() {
+            let pool = match pool {
+                Some(pool) => pool,
+                None => v2::Pool::new(self, &session, layout.wire, &trackers, &video.peers).await?,
+            };
+            return v2::play(self, &video, layout, pool, storage).await;
+        }
         let make_options = |peers| AddTorrentOptions {
             only_files: Some(vec![video.index]),
             initial_peers: Some(peers),
-            trackers: magnet
-                .as_ref()
-                .map(|input| input.trackers.clone())
-                .or_else(|| {
-                    (peer.is_none() && cfg!(any(target_vendor = "apple", target_os = "android")))
-                        .then(|| TRACKERS.into_iter().map(str::to_owned).collect())
-                }),
-            storage_factory: Some(
-                storage::SelectedStorage {
-                    folder: folder.clone(),
-                    video: video.index,
-                    name: video.name.clone(),
-                    safety: safety.clone(),
-                    declined: self.scan_declined.clone(),
-                }
-                .boxed(),
-            ),
+            trackers: Some(trackers.clone()),
+            storage_factory: Some(storage.clone().boxed()),
             ..Default::default()
         };
         let torrent = add_video(&session, &video, make_options(video.peers.clone())).await?;
@@ -426,27 +433,41 @@ impl Transfer {
             let mut state = self.state.lock().unwrap();
             state["stage"] = json!("video");
             state["pieceBytes"] = json!(video.piece);
+            state["bytes"] = json!(video.bytes);
         }
-        #[cfg(target_os = "android")]
-        let read = self.head_with_discovery(
-            &session,
-            &torrent,
-            &video,
-            magnet.as_ref().filter(|_| peer.is_none()),
-            make_options,
-            request.probe,
-            &folder,
-        );
-        #[cfg(not(target_os = "android"))]
+        #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+        let read =
+            self.head_with_discovery(&session, &torrent, &video, lookup, make_options, &folder);
+        #[cfg(not(any(windows, target_os = "android", target_vendor = "apple")))]
         let read = async {
-            self.prepare(&torrent, &video, request.probe, &folder)
-                .await?;
+            self.prepare(&torrent, &video, &folder).await?;
             Ok::<_, anyhow::Error>(torrent.clone())
         };
         let torrent = timeout(Duration::from_secs(80), read)
             .await
-            .context("等待 BT 片头超时")??;
+            .with_context(|| {
+                self.state.lock().unwrap()["failureCode"] = json!("bt-head-timeout");
+                "等待 BT 片头超时"
+            })??;
 
+        let media = self.expose(&video, Source::V1(torrent.clone(), video.index));
+        let _final_stats = FinalStats(self, &torrent);
+        let monitor = async {
+            let mut tick = tokio::time::interval(Duration::from_millis(300));
+            loop {
+                tick.tick().await;
+                storage::check_space(&folder)?;
+                self.update_stats(&torrent, self.keep.load(Ordering::Relaxed))?;
+            }
+        };
+        tokio::select! {
+            result = media => result,
+            result = monitor => result,
+        }
+    }
+
+    async fn expose(self: &Arc<Self>, video: &manifest::Video, source: Source) -> Result<()> {
+        let audio_path = cached_speech::path(&video.extension)?;
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .context("无法创建本机播放端口")?;
@@ -459,45 +480,34 @@ impl Transfer {
                 video.extension
             );
             state["name"] = json!(video.name);
-            state["bytes"] = json!(video.bytes);
+            state.as_object_mut().unwrap().remove("discovery");
             state["stage"] = json!("decode");
             state["url"] = json!(format!("http://{host}{path}"));
+            state["audioUrl"] = json!(format!("http://{host}{audio_path}"));
             path
         };
         let endpoint = Endpoint {
             transfer: self.clone(),
-            torrent: torrent.clone(),
-            file: video.index,
+            source,
             length: video.bytes,
             host,
             path: path.clone(),
+            audio_path: audio_path.clone(),
         };
         let app = Router::new()
             .route(&path, get(read_range))
+            .route(&audio_path, get(read_range))
             .with_state(endpoint);
-        let media = serve_ranges(listener, app);
-        let monitor = async {
-            let mut tick = tokio::time::interval(Duration::from_millis(300));
-            loop {
-                tick.tick().await;
-                #[cfg(target_os = "android")]
-                storage::check_space(&folder)?;
-                self.update_stats(&torrent, request.probe)?;
-            }
-        };
-        tokio::select! {
-            result = media => result,
-            result = monitor => result,
-        }
+        serve_ranges(listener, app).await
     }
 
     async fn prepare(
         &self,
         torrent: &Arc<ManagedTorrent>,
         video: &manifest::Video,
-        probe: bool,
-        _folder: &std::path::Path,
+        folder: &std::path::Path,
     ) -> Result<()> {
+        let _final_stats = FinalStats(self, torrent);
         let read = async {
             let mut head = vec![0; video.bytes.min(8192) as usize];
             let mut stream = torrent
@@ -637,13 +647,19 @@ async fn serve_ranges(listener: TcpListener, app: Router) -> Result<()> {
 }
 
 #[derive(Clone)]
+enum Source {
+    V1(Arc<ManagedTorrent>, usize),
+    V2(v2::Reader),
+}
+
+#[derive(Clone)]
 struct Endpoint {
     transfer: Arc<Transfer>,
-    torrent: Arc<ManagedTorrent>,
-    file: usize,
+    source: Source,
     length: u64,
     host: String,
     path: String,
+    audio_path: String,
 }
 
 async fn read_range(
@@ -715,7 +731,13 @@ async fn read_range(
             let count = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break,
-                count = timeout(Duration::from_secs(75),stream.read(&mut chunk)) => count,
+                count = timeout(Duration::from_secs(75), async {
+                    match (&mut stream, &source) {
+                        (Some(s), _) => s.read(&mut chunk).await,
+                        (None, Source::V2(reader)) => reader.read(start + (size - left), &mut chunk).await,
+                        _ => unreachable!(),
+                    }
+                }) => count,
             };
             drop(pending);
             let Ok(Ok(n @ 1..)) = count else {

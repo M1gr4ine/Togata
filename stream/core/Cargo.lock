@@ -1330,20 +1330,20 @@ dependencies = [
 [[package]]
 name = "librqbit"
 version = "8.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dadca8f521242010a4c846ef5f224c217009c92e272709cdc08ba9cdabe62983"
 dependencies = [
  "anyhow",
  "arc-swap",
  "async-compression",
  "async-stream",
  "async-trait",
+ "aws-lc-sys",
  "backoff",
  "base64 0.22.1",
  "bincode 2.0.1",
  "bitvec",
  "byteorder",
  "bytes",
+ "cc",
  "dashmap",
  "futures",
  "governor",
@@ -1381,6 +1381,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "walkdir",
+ "zeroize",
 ]
 
 [[package]]
@@ -2858,9 +2859,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-stream",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
+ "futures-util",
  "getrandom 0.4.4",
+ "hex",
  "http-range-header",
  "hyper",
  "hyper-util",
@@ -2868,7 +2872,10 @@ dependencies = [
  "libc",
  "librqbit",
  "librqbit-bencode",
+ "librqbit-tracker-comms",
  "regex",
+ "reqwest 0.12.28",
+ "ring",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
@@ -2878,6 +2885,7 @@ dependencies = [
  "tokio-util",
  "url",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -2892,6 +2900,7 @@ dependencies = [
  "http",
  "httparse",
  "hyper-util",
+ "libc",
  "percent-encoding",
  "reqwest 0.13.5",
  "serde",
