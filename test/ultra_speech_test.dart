@@ -27,10 +27,11 @@ Uint8List _tone(int length) => Uint8List(length * bytesPerMs)..[1] = 1;
 
 class _Reader implements ClipDecoder {
   final gate = Completer<Uint8List>();
-  bool cancelled = false;
+  int cancellations = 0;
+  bool get cancelled => cancellations > 0;
   int start = -1, length = 0;
   @override
-  void cancel() => cancelled = true;
+  void cancel() => cancellations++;
   @override
   Future<Uint8List> decode(SpeechSource source, int startMs, int lengthMs) {
     start = startMs;
@@ -161,6 +162,19 @@ void main() {
       expect(readers, isEmpty);
     });
 
+    test('配置和确认失败分别报告，均不采集音频', () async {
+      update(100);
+      expect(await controller.request(() => throw StateError('private'), (_) async => _choice), isFalse);
+      expect(notices.single, contains('读取本机 API 配置'));
+      expect(notices.single, isNot(contains('private')));
+      notices.clear();
+      expect(await controller.request(_api, (_) async => throw StateError('private')), isFalse);
+      expect(notices.single, contains('听译确认'));
+      expect(notices.single, isNot(contains('private')));
+      expect(controller.active, isFalse);
+      expect(readers, isEmpty);
+    });
+
     test('暂停期间不采集，恢复和拖动按新时钟读取，切轨撤销授权并清除缓冲', () async {
       update(5000, playing: false);
       expect(await controller.request(_api, (_) async => _choice), isTrue);
@@ -168,16 +182,18 @@ void main() {
       update(5200);
       expect(readers.single.start, 5200);
       controller.pause();
-      expect(readers.single.cancelled, isTrue);
-      final stale = _tone(8000);
+      controller.pause();
+      expect(readers.single.cancellations, 1);
+      final stale = Uint8List(speechWindowMs * bytesPerMs)..fillRange(0, speechWindowMs * bytesPerMs, 1);
       readers.single.gate.complete(stale);
       await Future<void>.delayed(Duration.zero);
-      expect(stale[1], 0);
+      expect(stale, everyElement(0));
       expect(readers, hasLength(1));
       update(5300);
       expect(readers.last.start, 5300);
       update(30000, seeking: true);
-      expect(readers.last.cancelled, isTrue);
+      update(30000, seeking: true);
+      expect(readers.last.cancellations, 1);
       readers.last.gate.completeError(const FormatException('已取消'));
       await Future<void>.delayed(Duration.zero);
       update(30100);

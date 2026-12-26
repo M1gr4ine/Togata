@@ -74,8 +74,8 @@ void main() {
       for (var i = 1; i < samples.length; i++) {
         if (samples[i - 1] <= 0 && samples[i] > 0) crossings++;
       }
-      expect(bytes.length, closeTo(8000 * 32, 32 * 50));
-      expect(crossings, closeTo(id == 2 ? 3200 : 0, 22));
+      expect(bytes.length, closeTo(speechWindowMs * bytesPerMs, 50 * bytesPerMs));
+      expect(crossings, closeTo(id == 2 ? 400 * speechWindowMs ~/ 1000 : 0, 22));
     }
   }, skip: skip);
 
@@ -155,7 +155,7 @@ void main() {
         expect(wav.getUint32(24, Endian.little), 16000);
         expect(wav.getUint16(34, Endian.little), 16);
         expect(wav.getUint32(40, Endian.little), file.length - 44);
-        expect(file.length - 44, closeTo(3 * 32000, 1600));
+        expect(file.length - 44, closeTo(3000 * bytesPerMs, 50 * bytesPerMs));
         request.response.write(
           jsonEncode({
             'segments': [
@@ -353,7 +353,7 @@ void main() {
       final source = SpeechSource(media: movie, relay: false, bt: false, hls: false, audioId: 2);
       final count = Platform.environment['TOGATA_SPEECH_STRESS'] == '1' ? 120 : 8;
       for (var i = 0; i < count; i++) {
-        final (start, length) = [(11500, 1800), (2000, 3000), (0, 500), (0, 8000)][i % 4];
+        final (start, length) = [(11500, 1800), (2000, 3000), (0, 500), (0, speechWindowMs)][i % 4];
         final pcm = await MpvClipDecoder(library: lib).decode(source, start, length);
         expect(pcm.length, closeTo(length * bytesPerMs, 50 * bytesPerMs), reason: '片段 #$i');
       }

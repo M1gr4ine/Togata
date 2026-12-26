@@ -131,8 +131,7 @@ class _ClipInput {
         if (line.contains(RegExp(r'[\x00-\x1F\\]'))) throw _invalid;
         final local = line.replaceAllMapped(_uri, (m) => 'URI="${_local(m[1]!)}"');
         // Only the numbered relative paths above may be interpreted by lavf.
-        if (local.contains('://') ||
-            local.contains('//') ||
+        if (local.contains('//') ||
             _uri.allMatches(local).length != 'URI='.allMatches(local.toUpperCase()).length) {
           throw _invalid;
         }

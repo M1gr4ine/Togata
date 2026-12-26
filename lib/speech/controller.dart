@@ -106,13 +106,25 @@ class SpeechController extends ChangeNotifier {
     }
     _asking = true;
     try {
-      final api = await profile();
+      final ApiProfile? api;
+      try {
+        api = await profile();
+      } catch (_) {
+        if (!_disposed && revision == _routeRevision) notice('无法读取本机 API 配置，请检查后重试。');
+        return false;
+      }
       if (_disposed || revision != _routeRevision) return false;
       if (api == null || !api.enabled || api.key.isEmpty) {
         notice('请先在字幕翻译 API 中选择并启用兼容语音识别的配置。');
         return false;
       }
-      final selection = await approve(api);
+      final SpeechOptions? selection;
+      try {
+        selection = await approve(api);
+      } catch (_) {
+        if (!_disposed && revision == _routeRevision) notice('无法打开听译确认，请重试。');
+        return false;
+      }
       if (_disposed ||
           selection == null ||
           revision != _routeRevision ||
@@ -133,9 +145,6 @@ class SpeechController extends ChangeNotifier {
         _render('已同意本次听译 · 继续播放后开始');
       }
       return true;
-    } catch (_) {
-      if (!_disposed && revision == _routeRevision) notice('无法读取本机 API 配置，请检查后重试。');
-      return false;
     } finally {
       _asking = false;
     }
@@ -207,9 +216,14 @@ class SpeechController extends ChangeNotifier {
   }
 
   void _cancel() {
+    final reader = _reading;
+    final request = _request;
+    if (reader == null && request == null) return;
     ++_epoch;
-    _reading?.cancel();
-    _request?.close();
+    _reading = null;
+    _request = null;
+    reader?.cancel();
+    request?.close();
   }
 
   void pause() {
