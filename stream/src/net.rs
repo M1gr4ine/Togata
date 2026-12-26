@@ -126,11 +126,15 @@ impl std::fmt::Display for FakeIpError {
 
 impl std::error::Error for FakeIpError {}
 
-fn fake_ip(address: IpAddr) -> bool {
+pub(crate) fn fake_ip(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, ..]),
         IpAddr::V6(ip) => matches!(ip.segments(), [0x2001, 2, 0, ..]),
     }
+}
+
+fn only_fake_ips(addresses: &[SocketAddr]) -> bool {
+    !addresses.is_empty() && addresses.iter().all(|addr| fake_ip(addr.ip()))
 }
 
 fn public_answers(addresses: &[SocketAddr]) -> Result<Vec<SocketAddr>> {
@@ -149,7 +153,7 @@ fn public_answers(addresses: &[SocketAddr]) -> Result<Vec<SocketAddr>> {
         .filter(|addr| public_address(addr.ip()))
         .collect::<Vec<_>>();
     if public.is_empty() {
-        if !addresses.is_empty() && addresses.iter().all(|addr| fake_ip(addr.ip())) {
+        if only_fake_ips(addresses) {
             return Err(FakeIpError.into());
         }
         bail!("播放源解析到本机或非公开网络地址。");
@@ -395,7 +399,7 @@ fn checked_webseed_route(
     routed: impl Fn(IpAddr) -> bool,
 ) -> Option<WebSeedRoute> {
     let public = public_webseed_answers(answers);
-    if answers.is_empty() || !(public || answers.iter().all(|a| fake_ip(a.ip()))) {
+    if !(public || only_fake_ips(answers)) {
         return None;
     }
     if let Some(proxy) = proxy {
@@ -411,8 +415,8 @@ fn checked_webseed_route(
 /// Consult the platform only for a trusted HTTPS origin with either all
 /// public or all synthetic answers. Never send paths or queries into PAC.
 pub async fn webseed_route(url: &Url, answers: &[SocketAddr]) -> Option<WebSeedRoute> {
-    if !trusted_webseed(url) || answers.is_empty()
-        || !(public_webseed_answers(answers) || answers.iter().all(|a| fake_ip(a.ip())))
+    if !trusted_webseed(url)
+        || !(public_webseed_answers(answers) || only_fake_ips(answers))
     {
         return None;
     }
@@ -425,8 +429,7 @@ pub async fn webseed_route(url: &Url, answers: &[SocketAddr]) -> Option<WebSeedR
 fn trusted_fake_ip_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> bool {
     bundled_media_host(host, usage)
         && loopback_connect(proxy)
-        && !addresses.is_empty()
-        && addresses.iter().all(|addr| fake_ip(addr.ip()))
+        && only_fake_ips(addresses)
 }
 
 // Tracker addresses are fixed by the application, and a synthetic DNS answer
@@ -440,8 +443,7 @@ fn fixed_tracker_endpoint(url: &Url) -> bool {
 fn tracker_fake_ip_proxy(url: &Url, proxy: &Uri, addresses: &[SocketAddr]) -> bool {
     fixed_tracker_endpoint(url)
         && loopback_connect(proxy)
-        && !addresses.is_empty()
-        && addresses.iter().all(|addr| fake_ip(addr.ip()))
+        && only_fake_ips(addresses)
 }
 
 impl Origin {
@@ -478,7 +480,7 @@ pub async fn tracker_system_proxy(url: &Url) -> Result<Option<Incoming>> {
     ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
     let host = url.host_str().context("BT Tracker 缺少主机名")?;
     let answers = lookup(host).await?;
-    if answers.is_empty() || !answers.iter().all(|address| fake_ip(address.ip())) {
+    if !only_fake_ips(&answers) {
         return Ok(None);
     }
     Ok(Some(
@@ -1386,6 +1388,23 @@ impl ByteRange {
 mod tests {
     use super::*;
 
+    struct LoopbackDns(u16);
+    impl Resolve for LoopbackDns {
+        fn resolve(&self, _: Name) -> Resolving {
+            let port = self.0;
+            Box::pin(async move {
+                Ok(Box::new(vec![SocketAddr::from(([127, 0, 0, 1], port))].into_iter()) as Addrs)
+            })
+        }
+    }
+
+    struct FakeDns;
+    impl Resolve for FakeDns {
+        fn resolve(&self, _: Name) -> Resolving {
+            Box::pin(async { Err(FakeIpError.into()) })
+        }
+    }
+
     #[tokio::test]
     async fn network_change_replaces_pools_and_keeps_existing_responses_and_trial_safe() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1526,6 +1545,22 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_address_ranges_have_exact_boundaries() {
+        for address in [
+            "198.18.0.0", "198.18.0.1", "198.19.255.254", "198.19.255.255",
+            "2001:2::", "2001:2::1234", "2001:2:0:ffff::1",
+        ] {
+            assert!(fake_ip(address.parse().unwrap()), "{address}");
+        }
+        for address in [
+            "198.17.255.255", "198.20.0.0", "198.20.0.1", "2001:2:1::", "2001:2:1::1",
+            "10.0.0.1", "::1", "8.8.8.8",
+        ] {
+            assert!(!fake_ip(address.parse().unwrap()), "{address}");
+        }
+    }
+
+    #[test]
     fn synthetic_webseed_requires_trusted_https_and_existing_route() {
         assert!(trusted_webseed(&Url::parse("https://webtorrent.io/torrents/").unwrap()));
         for url in [
@@ -1543,6 +1578,7 @@ mod tests {
         assert!(matches!(checked_webseed_route(&public, Some(&proxy), |_| false),
             Some(WebSeedRoute::SystemProxy(_))));
         assert!(checked_webseed_route(&public, Some(&untrusted), |_| true).is_none());
+        assert!(!public_webseed_answers(&[]));
         assert!(checked_webseed_route(&[], Some(&proxy), |_| true).is_none());
         assert!(matches!(checked_webseed_route(&fake, Some(&proxy), |_| false),
             Some(WebSeedRoute::SystemProxy(_))));
@@ -1664,15 +1700,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy: Uri = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
-        let settings = Settings {
-            catalog: None,
-            #[cfg(feature = "fixture")] fixture: None,
-            #[cfg(feature = "fixture")] fixture_range: None,
-            #[cfg(feature = "fixture")] fixture_delay: 0,
-            #[cfg(feature = "fixture")] fixture_stall: false,
-            #[cfg(feature = "fixture")] fixture_trace: false,
-        };
-        let mut origin = Origin::new(&settings).unwrap();
+        let mut origin = Origin::network_only().unwrap();
         origin.test_choices = Some(vec![Some(proxy.clone()), None]);
         let fake = ["198.18.2.1:0".parse().unwrap(), "[2001:2::1]:0".parse().unwrap()];
         let url = Url::parse("https://t1.hloli.org/announce?info_hash=fixture").unwrap();
@@ -1743,20 +1771,7 @@ mod tests {
             assert!(approve_proxy(host, &proxy, &fake, Use::Text).is_err());
             assert!(approve_proxy(host, &proxy, &fake, Use::Segment).is_ok());
         }
-        let settings = Settings {
-            catalog: None,
-            #[cfg(feature = "fixture")]
-            fixture: None,
-            #[cfg(feature = "fixture")]
-            fixture_range: None,
-            #[cfg(feature = "fixture")]
-            fixture_delay: 0,
-            #[cfg(feature = "fixture")]
-            fixture_stall: false,
-            #[cfg(feature = "fixture")]
-            fixture_trace: false,
-        };
-        let mut origin = Origin::new(&settings).unwrap();
+        let mut origin = Origin::network_only().unwrap();
         origin.test_choices = Some(vec![Some(proxy)]);
         origin.test_answers = Some(fake.to_vec());
         let unknown = resolve("https://cdn.example/secret.m3u8?token=abc", None).unwrap();
@@ -1796,12 +1811,6 @@ mod tests {
 
     #[tokio::test]
     async fn direct_fake_ip_error_survives_the_http_client_error_chain() {
-        struct FakeDns;
-        impl Resolve for FakeDns {
-            fn resolve(&self, _: Name) -> Resolving {
-                Box::pin(async { Err(FakeIpError.into()) })
-            }
-        }
         let client = Origin::client()
             .dns_resolver(Arc::new(FakeDns))
             .build()
@@ -1820,26 +1829,7 @@ mod tests {
     #[tokio::test]
     async fn automatic_fake_dns_falls_back_once_and_records_both_routes() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        struct FakeDns;
-        impl Resolve for FakeDns {
-            fn resolve(&self, _: Name) -> Resolving {
-                Box::pin(async { Err(FakeIpError.into()) })
-            }
-        }
-        let settings = Settings {
-            catalog: None,
-            #[cfg(feature = "fixture")]
-            fixture: None,
-            #[cfg(feature = "fixture")]
-            fixture_range: None,
-            #[cfg(feature = "fixture")]
-            fixture_delay: 0,
-            #[cfg(feature = "fixture")]
-            fixture_stall: false,
-            #[cfg(feature = "fixture")]
-            fixture_trace: false,
-        };
-        let mut origin = Origin::new(&settings).unwrap();
+        let mut origin = Origin::network_only().unwrap();
         origin.clients.lock().unwrap().direct = Origin::client()
             .dns_resolver(Arc::new(FakeDns))
             .build()
@@ -1964,37 +1954,12 @@ mod tests {
     #[tokio::test]
     async fn automatic_tcp_failure_uses_proxy_and_cools_down_preferred_route() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        struct ClosedPort(u16);
-        impl Resolve for ClosedPort {
-            fn resolve(&self, _: Name) -> Resolving {
-                let port = self.0;
-                Box::pin(async move {
-                    Ok(
-                        Box::new(vec![SocketAddr::from(([127, 0, 0, 1], port))].into_iter())
-                            as Addrs,
-                    )
-                })
-            }
-        }
         let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reserved.local_addr().unwrap().port();
         drop(reserved);
-        let settings = Settings {
-            catalog: None,
-            #[cfg(feature = "fixture")]
-            fixture: None,
-            #[cfg(feature = "fixture")]
-            fixture_range: None,
-            #[cfg(feature = "fixture")]
-            fixture_delay: 0,
-            #[cfg(feature = "fixture")]
-            fixture_stall: false,
-            #[cfg(feature = "fixture")]
-            fixture_trace: false,
-        };
-        let mut origin = Origin::new(&settings).unwrap();
+        let mut origin = Origin::network_only().unwrap();
         origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(ClosedPort(port)))
+            .dns_resolver(Arc::new(LoopbackDns(port)))
             .build()
             .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2046,36 +2011,11 @@ mod tests {
 
     #[tokio::test]
     async fn tls_failure_does_not_retry_through_proxy() {
-        struct LocalAddress(u16);
-        impl Resolve for LocalAddress {
-            fn resolve(&self, _: Name) -> Resolving {
-                let port = self.0;
-                Box::pin(async move {
-                    Ok(
-                        Box::new(vec![SocketAddr::from(([127, 0, 0, 1], port))].into_iter())
-                            as Addrs,
-                    )
-                })
-            }
-        }
-        let settings = Settings {
-            catalog: None,
-            #[cfg(feature = "fixture")]
-            fixture: None,
-            #[cfg(feature = "fixture")]
-            fixture_range: None,
-            #[cfg(feature = "fixture")]
-            fixture_delay: 0,
-            #[cfg(feature = "fixture")]
-            fixture_stall: false,
-            #[cfg(feature = "fixture")]
-            fixture_trace: false,
-        };
-        let mut origin = Origin::new(&settings).unwrap();
+        let mut origin = Origin::network_only().unwrap();
         let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = direct.local_addr().unwrap().port();
         origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(LocalAddress(port)))
+            .dns_resolver(Arc::new(LoopbackDns(port)))
             .build()
             .unwrap();
         let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2121,35 +2061,10 @@ mod tests {
     #[tokio::test]
     async fn http_response_does_not_retry_through_proxy() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        struct LocalAddress(u16);
-        impl Resolve for LocalAddress {
-            fn resolve(&self, _: Name) -> Resolving {
-                let port = self.0;
-                Box::pin(async move {
-                    Ok(
-                        Box::new(vec![SocketAddr::from(([127, 0, 0, 1], port))].into_iter())
-                            as Addrs,
-                    )
-                })
-            }
-        }
-        let settings = Settings {
-            catalog: None,
-            #[cfg(feature = "fixture")]
-            fixture: None,
-            #[cfg(feature = "fixture")]
-            fixture_range: None,
-            #[cfg(feature = "fixture")]
-            fixture_delay: 0,
-            #[cfg(feature = "fixture")]
-            fixture_stall: false,
-            #[cfg(feature = "fixture")]
-            fixture_trace: false,
-        };
-        let mut origin = Origin::new(&settings).unwrap();
+        let mut origin = Origin::network_only().unwrap();
         let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(LocalAddress(direct.local_addr().unwrap().port())))
+            .dns_resolver(Arc::new(LoopbackDns(direct.local_addr().unwrap().port())))
             .build()
             .unwrap();
         let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2203,37 +2118,12 @@ mod tests {
 
     #[tokio::test]
     async fn system_direct_choice_does_not_repeat_failed_direct_connection() {
-        struct ClosedPort(u16);
-        impl Resolve for ClosedPort {
-            fn resolve(&self, _: Name) -> Resolving {
-                let port = self.0;
-                Box::pin(async move {
-                    Ok(
-                        Box::new(vec![SocketAddr::from(([127, 0, 0, 1], port))].into_iter())
-                            as Addrs,
-                    )
-                })
-            }
-        }
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
-        let settings = Settings {
-            catalog: None,
-            #[cfg(feature = "fixture")]
-            fixture: None,
-            #[cfg(feature = "fixture")]
-            fixture_range: None,
-            #[cfg(feature = "fixture")]
-            fixture_delay: 0,
-            #[cfg(feature = "fixture")]
-            fixture_stall: false,
-            #[cfg(feature = "fixture")]
-            fixture_trace: false,
-        };
-        let mut origin = Origin::new(&settings).unwrap();
+        let mut origin = Origin::network_only().unwrap();
         origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(ClosedPort(port)))
+            .dns_resolver(Arc::new(LoopbackDns(port)))
             .build()
             .unwrap();
         let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,3 +1,4 @@
+use crate::net::fake_ip;
 use std::net::IpAddr;
 use std::ptr::{addr_of, null, null_mut};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -12,13 +13,6 @@ use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, IN6_ADDR, IN6_ADDR_0, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_IN6,
     SOCKADDR_INET,
 };
-
-fn synthetic(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, ..]),
-        IpAddr::V6(ip) => matches!(ip.segments(), [0x2001, 2, 0, ..]),
-    }
-}
 
 // Types alone cannot prove VPN ownership: virtual switches, PPPoE and IPv6
 // transition tunnels can also be active. Limit acceptance to known adapters
@@ -207,7 +201,7 @@ fn unambiguous(address: IpAddr, best: &MIB_IPFORWARD_ROW2, family: u16) -> bool 
 /// Accept only a Fake-IP whose selected Windows route belongs to an active,
 /// recognized VPN adapter. No network packets are sent by these API calls.
 pub(crate) fn vpn_routes(address: IpAddr) -> bool {
-    if !synthetic(address) {
+    if !fake_ip(address) {
         return false;
     }
     let destination = sockaddr(address);
@@ -255,16 +249,6 @@ mod tests {
         row.AdminStatus = NET_IF_ADMIN_STATUS_UP;
         row.MediaConnectState = MediaConnectStateConnected;
         row
-    }
-
-    #[test]
-    fn accepts_only_synthetic_address_ranges() {
-        for address in ["198.18.0.1", "198.19.255.254", "2001:2::1234"] {
-            assert!(synthetic(address.parse().unwrap()), "{address}");
-        }
-        for address in ["198.17.255.255", "198.20.0.1", "2001:2:1::1", "10.0.0.1", "::1", "8.8.8.8"] {
-            assert!(!synthetic(address.parse().unwrap()), "{address}");
-        }
     }
 
     #[test]

@@ -1,15 +1,11 @@
+#[cfg(target_vendor = "apple")]
+use crate::net::fake_ip;
+#[cfg(target_vendor = "apple")]
 use std::net::IpAddr;
 
 const IFF_UP: u32 = 0x1;
 const IFF_LOOPBACK: u32 = 0x8;
 const IFF_POINTOPOINT: u32 = 0x10;
-
-fn fake_ip(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, ..]),
-        IpAddr::V6(ip) => matches!(ip.segments(), [0x2001, 2, 0, ..]),
-    }
-}
 
 // utun identifies Apple's kernel tunnel interface. Restricting the name,
 // flags, and unique source-address match avoids accepting ordinary interfaces.
@@ -232,16 +228,6 @@ pub(crate) fn system_proxy(origin: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_supported_synthetic_ranges_are_eligible() {
-        for ip in ["198.18.0.0", "198.19.255.255", "2001:2::", "2001:2:0:ffff::1"] {
-            assert!(fake_ip(ip.parse().unwrap()), "{ip}");
-        }
-        for ip in ["198.17.255.255", "198.20.0.0", "2001:2:1::", "::1", "10.0.0.1", "8.8.8.8"] {
-            assert!(!fake_ip(ip.parse().unwrap()), "{ip}");
-        }
-    }
 
     #[test]
     fn only_active_unambiguous_apple_tunnels_are_accepted() {
