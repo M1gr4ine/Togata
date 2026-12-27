@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'imports.dart';
 import 'models.dart';
 import 'quality.dart';
+import 'site_covers.dart';
 import 'web.dart' show CatalogHttpException;
 
 part 'arrivals.dart';
@@ -70,25 +71,14 @@ final class SiteRows {
   }
 }
 
-const _artHosts = {
-  'suoniapi.com': 'snzypic.vip',
-  'caiji.shandianzy.vip': 'shandianpic.vip',
-  'cj.yayazy.net': 'pic.yayazy.info',
-};
-final _coverPath = RegExp(r'^/upload/vod/[0-9]{8}-[0-9]{1,3}/[a-f0-9]{32}\.jpg$');
 final _region = RegExp(r'^[\u3400-\u9fff]{1,12}(?:、[\u3400-\u9fff]{1,12}){0,5}$');
 final _genre = RegExp(r'^[\u3400-\u9fff]{1,8}$');
-
-bool _cover(String url, String host) {
-  final prefix = 'https://$host';
-  return url.length <= 160 && url.startsWith(prefix) && _coverPath.hasMatch(url.substring(prefix.length));
-}
 
 bool coversAllowed(String url, List<SourceRule> enabled) {
   final host = webUri(url)?.host;
   return host == null ||
-      !_artHosts.values.contains(host) ||
-      _cover(url, host) && enabled.any((rule) => _artHosts[Uri.parse(rule.url).host] == host);
+      !siteCoverHosts.containsValue(host) ||
+      isSiteCover(url) && enabled.any((rule) => siteCoverHosts[Uri.parse(rule.url).host] == host);
 }
 
 Map<String, SiteRows> readSiteRows(List<JsonMap> sites, List<SourceRule> rules) {
@@ -98,7 +88,7 @@ Map<String, SiteRows> readSiteRows(List<JsonMap> sites, List<SourceRule> rules) 
     final url = jsonText(site['url']);
     final rows = site['films'];
     if (!known.contains(url) || rows is! List || rows.isEmpty || rows.length > 20000) continue;
-    final art = _artHosts[Uri.parse(url).host];
+    final art = siteCoverHosts[Uri.parse(url).host];
     final entries = <SiteRow>[];
     final seen = <int>{};
     for (final row in rows.whereType<JsonMap>()) {
@@ -118,7 +108,7 @@ Map<String, SiteRows> readSiteRows(List<JsonMap> sites, List<SourceRule> rules) 
           title,
           year,
           ids,
-          art != null && _cover(poster, art) ? poster : '',
+          art != null && isSiteCover(poster, expectedHost: art) ? poster : '',
           region.length <= 80 && _region.hasMatch(region) ? region : '',
           jsonStrings(row['genres']).where(_genre.hasMatch).toSet().take(4).toList(),
         ),

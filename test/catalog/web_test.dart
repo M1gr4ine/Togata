@@ -115,6 +115,44 @@ void main() {
     }
   });
 
+  test('上新海报按已知域名和图片路径选线，拒绝跨域、私网、参数和非图片地址', () async {
+    const path = '/upload/vod/20261227-1/0123456789abcdef0123456789abcdef';
+    const images = [
+      'https://www.mdzypic.com$path.webp',
+      'https://web.feifeiacc.vip$path.jpg',
+      'https://img.ukuapi88.com$path.webp',
+      'https://img.dytt-tupian.com$path.jpg',
+      'https://pic3.yzzyimg.online/upload/vod/2026-12-27/0123456789abcdefgh.jpg',
+    ];
+    final fake = [InternetAddress('198.18.0.7'), InternetAddress('2001:2::2')];
+    final rules = {'group:海报': 1};
+    final client = build((_, _, _) async => _image(), rules: rules);
+    client.approveCovers(images);
+    for (final url in images) {
+      final uri = Uri.parse(url);
+      expect(client.mode(uri.host), 'auto');
+      expect(CatalogWeb.canTunnelFakeIp(uri, '127.0.0.1', fake), isTrue);
+      expect(CatalogWeb.canTunnelFakeIp(uri, '127.0.0.1', [...fake, InternetAddress('10.0.0.1')]), isFalse);
+      expect(client.mediaRoute('https://${uri.host}/play.m3u8', true), 'system');
+      await client.cover(url);
+    }
+    rules['www.mdzypic.com'] = 0;
+    expect(client.mode('www.mdzypic.com'), 'system');
+    expect(client.mode('www.mdzypic.com.example.org'), 'system');
+    for (final url in [
+      'https://www.mdzypic.com.example.org$path.webp',
+      'https://www.mdzypic.com$path.webp?token=test',
+      'https://www.mdzypic.com$path.m3u8',
+      'https://www.mdzypic.com/other.jpg',
+      'http://img.ukuapi88.com$path.jpg',
+    ]) {
+      expect(CatalogWeb.canTunnelFakeIp(Uri.parse(url), '127.0.0.1', fake), isFalse);
+      client.approveCovers([url]);
+      await client.cover(url);
+    }
+    expect(await Directory(cache).list().length, images.length);
+  });
+
   test('VPN routes only synthetic DNS answers for bundled HTTPS sources, BT and covers', () async {
     final fake = InternetAddress('198.18.0.7');
     final v6 = InternetAddress('2001:2::33');

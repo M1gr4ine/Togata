@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 
 import '../transport.dart' show RustRelay;
 import 'models.dart';
+import 'site_covers.dart';
 import 'windows_proxy.dart';
 
 typedef WebResponse = ({int status, Map<String, String> headers, Uint8List bytes});
@@ -133,8 +134,8 @@ final class CatalogWeb {
   static const _posterSlots = 6;
   static const _coverLimit = 6 * 1024 * 1024;
   static const _formatHeader = 40;
-  static const _groups = <String, List<String>>{
-    '普通片源': [
+  static final _groups = Map<String, List<String>>.unmodifiable({
+    '普通片源': const [
       'api.ffzyapi.com',
       'www.mdzyapi.com',
       'api.yyzy-tv.vip',
@@ -148,15 +149,15 @@ final class CatalogWeb {
       'caiji.mgzyapi.com',
       'archive.org',
     ],
-    '媒体直链': [
+    '媒体直链': const [
       'assets.science.nasa.gov',
       'images-assets.nasa.gov',
       'upload.wikimedia.org',
       'video.blender.org',
     ],
-    'BT 目录': ['movies-api.accel.li', 'rutor.info', 'nnmclub.to', 'yts.pw'],
-    '海报': ['image.tmdb.org', 'images.metahub.space', 'snzypic.vip', 'shandianpic.vip', 'pic.yayazy.info'],
-  };
+    'BT 目录': const ['movies-api.accel.li', 'rutor.info', 'nnmclub.to', 'yts.pw'],
+    '海报': List<String>.unmodifiable(['image.tmdb.org', 'images.metahub.space', ...siteCoverHosts.values]),
+  });
 
   Map<String, List<String>> get groups => _groups;
   static const hlsRule = 'group:其他 HLS';
@@ -175,7 +176,10 @@ final class CatalogWeb {
   }
 
   static bool _bundledHttps(Uri uri) =>
-      uri.scheme == 'https' && publicOrigin(uri) && _groupFor.containsKey(uri.host);
+      uri.scheme == 'https' &&
+      publicOrigin(uri) &&
+      _groupFor.containsKey(uri.host) &&
+      (!siteCoverHosts.containsValue(uri.host) || isSiteCover(uri.toString()));
 
   static bool _bundledFakeIp(Uri uri, List<InternetAddress> answers) =>
       _bundledHttps(uri) && answers.isNotEmpty && answers.every(_fakeIp);
@@ -307,6 +311,8 @@ final class CatalogWeb {
   String mediaRoute(String url, bool hls) {
     final uri = Uri.parse(url);
     if (uri.scheme != 'https') return 'system';
+    // A poster host must not opt an unrelated stream into the poster rule.
+    if (siteCoverHosts.containsValue(uri.host)) return hls ? _mode(rules[hlsRule]) : 'system';
     if (hls && !_groupFor.containsKey(uri.host)) return _mode(rules[hlsRule]);
     return mode(uri.host);
   }
@@ -385,7 +391,7 @@ final class CatalogWeb {
 
   Future<WebResponse> _request(Uri uri, int limit, Duration timeout) async {
     final version = _networkVersion;
-    final routeMode = uri.scheme == 'https' ? mode(uri.host) : 'system';
+    final routeMode = _bundledHttps(uri) ? mode(uri.host) : 'system';
     final route = routeMode == 'system' ? null : _routes.putIfAbsent(uri.host, _RouteRead.new);
     var (direct, sample) = routeMode == 'auto' ? route!.begin(_clock()) : (routeMode == 'direct', false);
     final deadline = Stopwatch()..start();
@@ -672,7 +678,7 @@ final class CatalogWeb {
       if (_tmdb.hasMatch(url)) {
         _approved.add(url);
         if (url.contains('/w1280/')) _approved.add(url.replaceFirst('/w1280/', '/w300/'));
-      } else if (_siteCover.hasMatch(url)) {
+      } else if (isSiteCover(url)) {
         _approved.add(url);
       }
     }
@@ -1030,9 +1036,6 @@ final class CatalogWeb {
 
 final _tmdb = RegExp(r'^https://image\.tmdb\.org/t/p/(?:w342|w1280)/[a-zA-Z0-9]{1,40}\.jpg$');
 final _metahub = RegExp(r'^https://images\.metahub\.space/poster/medium/tt[0-9]{7,10}/img$');
-final _siteCover = RegExp(
-  r'^https://(?:snzypic\.vip|shandianpic\.vip|pic\.yayazy\.info)/upload/vod/[0-9]{8}-[0-9]{1,3}/[a-f0-9]{32}\.jpg$',
-);
 final _coverFilename = RegExp(r'^[a-f0-9]{64}\.poster(?:\.part)?$');
 
 bool _isImage(Uint8List data) {

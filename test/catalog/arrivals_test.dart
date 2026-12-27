@@ -152,6 +152,23 @@ void main() {
     );
   });
 
+  test('上新海报只接受已启用片源对应的图片站，切换片源后重新校验', () async {
+    const path = '/upload/vod/20261227-1/0123456789abcdef0123456789abcdef';
+    const poster = 'https://www.mdzypic.com$path.webp';
+    final catalog = await open();
+    final source = catalog.rules.singleWhere((rule) => Uri.parse(rule.url).host == 'www.mdzyapi.com');
+    sites.pages['www.mdzyapi.com'] = [
+      _movie(301, '冬日公路', poster: poster),
+      _movie(302, '春日公路', poster: 'https://web.feifeiacc.vip$path.jpg'),
+    ];
+    await configure(catalog, {source.id});
+    final films = catalog.arrivals.films;
+    expect(films.singleWhere((f) => f.title == '冬日公路').poster, poster);
+    expect(films.singleWhere((f) => f.title == '春日公路').poster, isEmpty);
+    expect(catalog.allowsCover(poster, enabled: {source.id}), isTrue);
+    expect(catalog.allowsCover(poster, enabled: {}), isFalse);
+  });
+
   test('缓存保留影片元数据，不保存媒体地址或片源鉴权参数，离线仍可浏览', () async {
     sites.pages['one.example.org'] = [_movie(301, '雾港最后一班船', director: '林港')];
     final first = await open();
