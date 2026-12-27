@@ -112,7 +112,7 @@ void main() {
 
     await _launchIOS(tester, (call) => throw MissingPluginException(call.method));
 
-    const labels = ['发现', '片库', '想看', '我的'];
+    const labels = ['发现', '片库', '想看', '看过', '我的'];
     Finder destination(String label) => find.widgetWithText(InkWell, label).hitTestable();
     Rect navigation() => labels
         .map((label) => tester.getRect(destination(label)))

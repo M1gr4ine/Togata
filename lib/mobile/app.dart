@@ -54,6 +54,7 @@ class _MobileHomeState extends State<_MobileHome> {
   final discovery = ScrollController();
   final refresh = GlobalKey<RefreshIndicatorState>();
   final saved = ScrollController();
+  final watched = ScrollController();
   final settingsScroll = ScrollController();
   final browser = GlobalKey<MobileBrowserState>();
   int tab = 0;
@@ -62,6 +63,7 @@ class _MobileHomeState extends State<_MobileHome> {
     ('发现', Icons.explore_outlined, Icons.explore),
     ('片库', Icons.video_library_outlined, Icons.video_library),
     ('想看', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
+    ('看过', Icons.history_rounded, Icons.history_rounded),
     ('我的', Icons.person_outline_rounded, Icons.person_rounded),
   ];
 
@@ -84,6 +86,7 @@ class _MobileHomeState extends State<_MobileHome> {
     library.profile.onPersisted = null;
     discovery.dispose();
     saved.dispose();
+    watched.dispose();
     settingsScroll.dispose();
     pages.dispose();
     super.dispose();
@@ -100,6 +103,7 @@ class _MobileHomeState extends State<_MobileHome> {
         scrollToStart(switch (tab) {
           0 => discovery,
           2 => saved,
+          3 => watched,
           _ => settingsScroll,
         });
       }
@@ -168,7 +172,7 @@ class _MobileHomeState extends State<_MobileHome> {
         ),
         IconButton(
           tooltip: '个人设置',
-          onPressed: () => _select(3),
+          onPressed: () => _select(4),
           constraints: const BoxConstraints.tightFor(width: 48, height: 48),
           icon: CircleAvatar(
             radius: 16,
@@ -254,7 +258,13 @@ class _MobileHomeState extends State<_MobileHome> {
     _ => Column(
       children: [
         _masthead(),
-        Expanded(child: index == 2 ? _saved() : _settings()),
+        Expanded(
+          child: index == 2
+              ? _saved()
+              : index == 3
+              ? _watched()
+              : _settings(),
+        ),
       ],
     ),
   };
@@ -361,6 +371,105 @@ class _MobileHomeState extends State<_MobileHome> {
             )
           else
             MobileFilmGrid(library: library, films: items, onFilm: _detail),
+        ],
+      );
+    },
+  );
+
+  Future<void> _clearHistory() async {
+    final clear = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清空观看历史？'),
+        content: const Text('同时清除内置播放器保存的续播位置。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('清空')),
+        ],
+      ),
+    );
+    if (clear == true && mounted) await _action(library.clearProgress);
+  }
+
+  Widget _watched() => ListenableBuilder(
+    listenable: library,
+    builder: (context, _) {
+      final items = library.profile.history;
+      return CustomScrollView(
+        controller: watched,
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+              child: Row(
+                children: [
+                  Expanded(child: Text('看过', style: headline(26))),
+                  if (items.isNotEmpty)
+                    TextButton(onPressed: _clearHistory, child: const Text('清空'))
+                  else
+                    Text('0 部电影', style: TextStyle(color: context.muted)),
+                ],
+              ),
+            ),
+          ),
+          if (items.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.history_rounded, color: context.muted, size: 34),
+                    const SizedBox(height: 14),
+                    const Text('暂无观看记录'),
+                    const SizedBox(height: 14),
+                    FilledButton(onPressed: () => _select(1), child: const Text('浏览片库')),
+                  ],
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+              sliver: SliverList.builder(
+                itemCount: items.length,
+                itemBuilder: (context, index) {
+                  final view = items[index];
+                  return ListTile(
+                    contentPadding: const EdgeInsets.symmetric(vertical: 5),
+                    leading: SizedBox(
+                      width: 50,
+                      height: 72,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(5),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            MobileCover(library, view.film),
+                            if (view.fraction > 0)
+                              Align(
+                                alignment: Alignment.bottomCenter,
+                                child: LinearProgressIndicator(
+                                  value: view.fraction,
+                                  minHeight: 3,
+                                  color: flame,
+                                  backgroundColor: Colors.white24,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    title: Text(view.film.title),
+                    subtitle: Text(
+                      view.finished ? '已看完' : '上次看到 ${mobileTime((view.position * 1000).round())}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _detail(view.film),
+                  );
+                },
+              ),
+            ),
         ],
       );
     },
@@ -476,39 +585,12 @@ class _MobileHomeState extends State<_MobileHome> {
           ),
         ],
         const Divider(height: 32),
-        Row(
-          children: [
-            Expanded(child: Text('观看历史', style: headline(23))),
-            if (library.profile.history.isNotEmpty)
-              TextButton(
-                onPressed: () async {
-                  final clear = await showDialog<bool>(
-                    context: context,
-                    builder: (context) => AlertDialog(
-                      title: const Text('清空观看历史？'),
-                      content: const Text('同时清除内置播放器保存的续播位置。'),
-                      actions: [
-                        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-                        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('清空')),
-                      ],
-                    ),
-                  );
-                  if (clear == true && mounted) await _action(library.clearProgress);
-                },
-                child: const Text('清空'),
-              ),
-          ],
+        ActionRow(
+          '观看历史',
+          detail: '看过 · ${library.profile.history.length} 部电影',
+          icon: Icons.history_rounded,
+          onTap: () => _select(3),
         ),
-        if (library.profile.history.isEmpty)
-          const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Text('暂无观看记录')),
-        for (final view in library.profile.history)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(view.film.title),
-            subtitle: Text(view.finished ? '已看完' : '上次看到 ${mobileTime((view.position * 1000).round())}'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _detail(view.film),
-          ),
         if (library.opened.isNotEmpty)
           Row(
             children: [

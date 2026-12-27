@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -41,6 +42,9 @@ void main() {
   Finder list(bool bt) => find.byKey(PageStorageKey('mobile-library-$bt'));
   double offset(WidgetTester tester, bool bt) => tester.widget<CustomScrollView>(list(bt)).controller!.offset;
   final field = find.byType(TextField);
+  Finder historyRow(String title) => find.byWidgetPredicate(
+    (widget) => widget is ListTile && widget.title is Text && (widget.title! as Text).data == title,
+  );
   final movies = find.byType(MobilePoster);
   final discovery = find.byKey(const PageStorageKey('mobile.discovery'));
   final hero = find.byKey(const PageStorageKey('mobile.discovery.heroes'));
@@ -72,7 +76,10 @@ void main() {
     await swipe(-300);
     expect(find.text('把想看的电影收在这里'), findsOneWidget);
     await swipe(-300);
+    expect(find.text('暂无观看记录'), findsOneWidget);
+    await swipe(-300);
     expect(find.text('在线片源'), findsOneWidget);
+    await swipe(300);
     await swipe(300);
     await swipe(300);
     expect(list(true), findsOneWidget);
@@ -80,6 +87,76 @@ void main() {
     expect(list(false), findsOneWidget);
     await swipe(300);
     expect(discovery, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('看过直接展示共享观看历史，支持详情和取消清空', (tester) async {
+    final film = Film(id: 'watched-test', title: '看过的影片');
+    final finished = Film(id: 'finished-test', title: '已完成的影片');
+    library.profile.record(film, 45, 120);
+    library.profile.record(finished, 120, 120, finished: true);
+    addTearDown(library.profile.clearProgress);
+    await launch(tester);
+    await tap(tester, find.widgetWithText(InkWell, '看过'));
+    expect(historyRow('看过的影片'), findsOneWidget);
+    expect(find.text('上次看到 00:45'), findsOneWidget);
+    expect(historyRow('已完成的影片'), findsOneWidget);
+    expect(find.text('已看完'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
+    expect(find.byType(MobileCover), findsWidgets);
+    await tap(tester, historyRow('看过的影片'));
+    expect(find.byType(MobileDetail), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('清空'));
+    expect(find.text('清空观看历史？'), findsOneWidget);
+    await tap(tester, find.text('取消'));
+    expect(library.profile.history, hasLength(2));
+    await tap(tester, find.widgetWithText(InkWell, '我的'));
+    await tester.scrollUntilVisible(
+      find.text('观看历史'),
+      350,
+      scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).last,
+    );
+    await tap(tester, find.text('观看历史'));
+    expect(historyRow('看过的影片'), findsOneWidget);
+    expect(library.profile.history, hasLength(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  test('清空观看历史会持久化并保留想看', () async {
+    final film = Film(id: 'clear-history', title: '测试影片');
+    library.profile.record(film, 45, 120);
+    library.profile.toggle(film);
+    addTearDown(() => library.profile.toggle(film));
+    await library.clearProgress();
+    expect(library.profile.history, isEmpty);
+    expect(library.profile.saved(film), isTrue);
+    final saved = jsonDecode(await File(p.join(folder.path, 'library.json')).readAsString()) as Map;
+    expect(saved['history'], isEmpty);
+  });
+
+  testWidgets('看过空态适配窄屏和横屏', (tester) async {
+    await launch(tester, size: const Size(320, 640));
+    await tap(tester, find.widgetWithText(InkWell, '看过'));
+    expect(find.text('暂无观看记录'), findsOneWidget);
+    expect(find.text('浏览片库'), findsOneWidget);
+    tester.view.physicalSize = const Size(800, 360);
+    await tester.pumpAndSettle();
+    expect(find.text('暂无观看记录'), findsOneWidget);
+    expect(tester.getCenter(find.widgetWithText(InkWell, '看过')).dx, lessThan(75));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('看过列表按需构建', (tester) async {
+    for (var i = 0; i < 100; i++) {
+      library.profile.record(Film(id: 'watched-$i', title: '影片 $i'), 45, 120);
+    }
+    addTearDown(library.profile.clearProgress);
+    await launch(tester);
+    await tap(tester, find.widgetWithText(InkWell, '看过'));
+    expect(historyRow('影片 99'), findsOneWidget);
+    expect(find.byType(ListTile).evaluate().length, lessThan(30));
     expect(tester.takeException(), isNull);
   });
 
