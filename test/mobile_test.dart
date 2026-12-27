@@ -134,6 +134,19 @@ void main() {
     expect(library.coverCandidates(film), isEmpty);
   });
 
+  test('普通片库仅在缺少两种图片且已有合法 IMDb 编号时补海报', () async {
+    final movie = Film(id: 'online:one', origin: 'Community', imdb: 'tt1234567');
+    expect(library.coverCandidates(movie), isEmpty);
+    await library.setCovers(true);
+    expect(library.coverCandidates(movie), ['https://images.metahub.space/poster/medium/tt1234567/img']);
+    const image = 'images/charge.jpg';
+    expect(library.coverCandidates(movie.copyWith(poster: image)), [image]);
+    expect(library.coverCandidates(movie.copyWith(backdrop: image)), [image]);
+    expect(library.coverCandidates(movie.copyWith(imdb: 'tt12/bad')), isEmpty);
+    expect(library.coverCandidates(movie.copyWith(imdb: '')), isEmpty);
+    expect(library.coverCandidates(movie.copyWith(personal: true)), isEmpty);
+  });
+
   test('海报线路持久化，保留其他分组并清除海报域名覆盖', () async {
     expect(library.coversEnabled, isFalse);
     expect(library.coverRoute, 0);

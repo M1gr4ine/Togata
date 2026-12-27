@@ -154,10 +154,7 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   List<String> coverCandidates(Film film) {
-    final fallback = film.id.startsWith('bt-film:') && RegExp(r'^tt[0-9]{7,10}$').hasMatch(film.imdb)
-        ? 'https://images.metahub.space/poster/medium/${film.imdb}/img'
-        : '';
-    return [film.poster, film.backdrop, fallback]
+    return [film.poster, film.backdrop, film.fallbackPoster]
         .where((path) {
           if (path.isEmpty) return false;
           final web = publicWeb(path);

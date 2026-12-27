@@ -277,6 +277,19 @@ final class BtListing {
   );
 }
 
+extension FilmPoster on Film {
+  String get fallbackPoster {
+    if (personal || !_imdb.hasMatch(imdb)) return '';
+    // A search result can retain the directory ID and inherit the IMDb ID
+    // from a BT entry in history. Keep the directory's own artwork first.
+    if (!id.startsWith('bt-film:') &&
+        (origin != 'Community' || poster.isNotEmpty || backdrop.isNotEmpty)) {
+      return '';
+    }
+    return 'https://images.metahub.space/poster/medium/$imdb/img';
+  }
+}
+
 final class BtTitle implements CatalogItem {
   BtTitle({
     required this.title,
@@ -332,7 +345,6 @@ final class BtTitle implements CatalogItem {
     poster: poster,
     backdrop: backdrop,
   );
-  String get fallbackPoster => imdb.isEmpty ? '' : 'https://images.metahub.space/poster/medium/$imdb/img';
   Set<String> get providers => listings.map((row) => row.provider).toSet();
   List<int> get tiers => _tiers.where(includes).toList();
 

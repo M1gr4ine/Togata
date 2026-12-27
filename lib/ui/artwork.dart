@@ -71,7 +71,6 @@ class Artwork extends StatefulWidget {
     this.film, {
     this.wide = false,
     this.size = 360,
-    this.fallback = '',
     this.dissolve = false,
     super.key,
   });
@@ -79,7 +78,6 @@ class Artwork extends StatefulWidget {
   final Film film;
   final bool wide, dissolve;
   final int size;
-  final String fallback;
   @override
   State<Artwork> createState() => _ArtworkState();
 }
@@ -105,14 +103,13 @@ class _ArtworkState extends State<Artwork> {
     final movie = widget.film;
     final primary = widget.wide ? movie.backdrop : movie.poster;
     final other = widget.wide ? movie.poster : movie.backdrop;
-    final choice = [primary, other, widget.fallback].where((s) => s.isNotEmpty).firstOrNull ?? '';
+    final choice = [primary, other].where((s) => s.isNotEmpty).firstOrNull ?? movie.fallbackPoster;
     final width = (widget.size * MediaQuery.devicePixelRatioOf(context)).round().clamp(96, 2560);
     final desktop = widget.desk;
     final online = webUri(choice) != null;
     String next = choice;
     if (online) {
-      final allowed =
-          choice == widget.fallback || desktop.catalog.allowsCover(choice, enabled: desktop.enabled);
+      final allowed = desktop.catalog.allowsCover(choice, enabled: desktop.enabled);
       if (!allowed || desktop.profile.selectedSites == null || desktop.paths.offlineCovers) next = '';
     }
     if (next == path && size == width) return;
@@ -292,7 +289,6 @@ class _PosterState extends State<Poster> {
         widget.movie,
         wide: widget.wide,
         size: widget.wide ? 480 : 280,
-        fallback: widget.bt?.fallbackPoster ?? '',
       ),
       builder: (context, amount, child) => Stack(
         fit: StackFit.expand,
