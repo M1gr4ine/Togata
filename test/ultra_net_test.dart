@@ -184,6 +184,160 @@ void main() {
     });
   });
 
+  test('BT 目录自动择优遇到映射的 Fake-IP，系统 DIRECT 仍核实 VPN', () async {
+    const host = 'movies-api.accel.li';
+    final sockets = <String>[], verified = <String>[];
+    final choice = Completer<String>();
+    var lookups = 0;
+    final web = CatalogWeb(
+      {'group:BT 目录': 1},
+      'offline',
+      lookup: (_) async {
+        lookups++;
+        return [InternetAddress('::ffff:198.18.0.5')];
+      },
+      systemProxy: (origin) {
+        expect(origin, 'https://$host');
+        return choice.future;
+      },
+      vpnRoutes: (address) async {
+        verified.add(address.address);
+        return true;
+      },
+    );
+    addTearDown(web.dispose);
+    await _offline(sockets, () async {
+      // Hold the first system selection open so the second request samples direct.
+      final first = expectLater(web.fetch(Uri.https(host, 'first'), 8), throwsA(isA<SocketException>()));
+      final second = expectLater(web.fetch(Uri.https(host, 'second'), 8), throwsA(isA<SocketException>()));
+      await Future<void>.delayed(Duration.zero);
+      expect(lookups, 1);
+      expect(sockets, isEmpty);
+      choice.complete('DIRECT');
+      await Future.wait([first, second]);
+      expect(verified, ['198.18.0.5', '198.18.0.5']);
+      expect(sockets, verified);
+      expect(web.reading(host), contains('系统 VPN'));
+    });
+  });
+
+  test('系统 DIRECT 不给普通 TCP 建连失败重复发起相同连接', () async {
+    final sockets = <String>[];
+    final choice = Completer<String>();
+    final web = CatalogWeb(
+      {'group:BT 目录': 1},
+      'offline',
+      lookup: (_) async => [InternetAddress('8.8.8.8')],
+      systemProxy: (_) => choice.future,
+      vpnRoutes: (_) async => fail('公网地址不应请求虚拟地址权限'),
+    );
+    addTearDown(web.dispose);
+    await _offline(sockets, () async {
+      Future<void> attempt(String path) =>
+          expectLater(web.fetch(Uri.https('nnmclub.to', path), 8), throwsA(isA<SocketException>()));
+      final first = attempt('system'), second = attempt('direct');
+      await Future<void>.delayed(Duration.zero);
+      expect(sockets, ['8.8.8.8']);
+      choice.complete('DIRECT');
+      await Future.wait([first, second]);
+      expect(sockets, ['8.8.8.8', '8.8.8.8']);
+    });
+  });
+
+  test('BT 目录混合虚拟双栈只允许复核一致且由 VPN 接管的 IPv4', () async {
+    final sockets = <String>[], verified = <String>[];
+    final v4 = InternetAddress('198.18.0.50'), ula = InternetAddress('fdfe:dcba:9876::9');
+    final mixed = [ula, v4];
+    var answers = mixed, a = [v4], active = true, confirms = 0;
+    var proxy = 'DIRECT';
+    final rules = <String, int>{};
+    final web = CatalogWeb(
+      rules,
+      'offline',
+      lookup: (_) async => answers,
+      lookupIPv4: (host) async {
+        expect(host, 'movies-api.accel.li');
+        confirms++;
+        return a;
+      },
+      systemProxy: (_) async => proxy,
+      vpnRoutes: (address) async {
+        verified.add(address.address);
+        return active;
+      },
+    );
+    addTearDown(web.dispose);
+    final uri = Uri.https('movies-api.accel.li', 'api/v2/list_movies.json');
+    Future<void> refused([Uri? target]) =>
+        expectLater(web.fetch(target ?? uri, 8), throwsA(isA<HttpException>()));
+    await _offline(sockets, () async {
+      await expectLater(web.fetch(uri, 8), throwsA(isA<SocketException>()));
+      expect(sockets, [v4.address]);
+      active = false;
+      await expectLater(
+        web.fetch(uri, 8),
+        throwsA(isA<HttpException>().having((e) => e.message, 'reason', contains('VPN'))),
+      );
+      active = true;
+      for (final bad in [
+        <InternetAddress>[],
+        [InternetAddress('198.18.0.51')],
+        [v4, ula],
+        [InternetAddress('10.0.1.2')],
+      ]) {
+        a = bad;
+        await refused();
+      }
+      a = [v4];
+      final before = confirms;
+      await refused(Uri.https('unlisted.example', 'directory'));
+      await refused(Uri.https('image.tmdb.org', 'poster'));
+      await refused(Uri.http(uri.host, 'directory'));
+      rules['group:BT 目录'] = 2;
+      await refused();
+      rules.clear();
+      proxy = 'PROXY 127.0.0.1:8080';
+      await refused();
+      proxy = 'DIRECT';
+      for (final extra in ['10.0.0.4', '::ffff:127.0.0.1', 'fdfe:dcba:9876:1::1', 'fd00::1', '::1']) {
+        answers = [...mixed, InternetAddress(extra)];
+        await refused();
+      }
+      expect(confirms, before);
+      expect(verified, [v4.address, v4.address]);
+      expect(sockets, [v4.address]);
+    });
+  });
+
+  test('切换网络时放弃尚未确认的 BT 虚拟地址', () async {
+    final sockets = <String>[];
+    final v4 = InternetAddress('198.19.0.8');
+    final checking = Completer<void>(), resume = Completer<List<InternetAddress>>();
+    final web = CatalogWeb(
+      {},
+      'offline',
+      lookup: (_) async => [v4, InternetAddress('fdfe:dcba:9876::123')],
+      lookupIPv4: (_) {
+        checking.complete();
+        return resume.future;
+      },
+      systemProxy: (_) async => 'DIRECT',
+      vpnRoutes: (_) async => fail('stale route'),
+    );
+    addTearDown(web.dispose);
+    await _offline(sockets, () async {
+      final result = expectLater(
+        web.fetch(Uri.https('nnmclub.to', 'test'), 8),
+        throwsA(isA<HttpException>()),
+      );
+      await checking.future;
+      web.resetConnections();
+      resume.complete([v4]);
+      await result;
+      expect(sockets, isEmpty);
+    });
+  });
+
   test('明确直连和测试直连都不借用 VPN 与代理', () async {
     final sockets = <String>[];
     final rules = {'group:海报': 1};

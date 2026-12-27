@@ -193,6 +193,31 @@ public class MobileDnsChecks {
         };
     }
 
+    @Test public void directHttpSelectionAndVpnRoutesAreIndependent() throws Exception {
+        MobileDns dns = new MobileDns(RuntimeEnvironment.getApplication());
+        ConnectivityManager manager = RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager.class);
+        ShadowConnectivityManager connectivity = Shadow.extract(manager);
+        Network active = manager.getActiveNetwork();
+        NetworkCapabilities caps = new NetworkCapabilities();
+        ShadowNetworkCapabilities transports = Shadow.extract(caps);
+        transports.addTransportType(NetworkCapabilities.TRANSPORT_VPN);
+        LinkProperties link = new LinkProperties();
+        link.addRoute(route("0.0.0.0", 0, RouteInfo.RTN_UNICAST));
+        link.addRoute(route("::", 0, RouteInfo.RTN_UNICAST));
+        connectivity.setLinkProperties(active, link);
+        connectivity.setNetworkCapabilities(active, caps);
+        byte[] synthetic = InetAddress.getByName("198.18.0.50").getAddress();
+        assertEquals("DIRECT", MobileDns.systemProxy("https://catalog.example", choose(Proxy.NO_PROXY)));
+        assertTrue(dns.vpnRoutes(synthetic));
+        assertFalse(dns.vpnRoutes(InetAddress.getByName("fdfe:dcba:9876::9").getAddress()));
+        link.addRoute(route("198.18.0.0", 24, RouteInfo.RTN_THROW));
+        connectivity.setLinkProperties(active, link);
+        assertFalse(dns.vpnRoutes(synthetic));
+        transports.removeTransportType(NetworkCapabilities.TRANSPORT_VPN);
+        connectivity.setNetworkCapabilities(active, caps);
+        assertFalse(dns.vpnRoutes(InetAddress.getByName("198.18.1.50").getAddress()));
+    }
+
     @Test public void respectsFirstSystemChoiceAndRejectsMalformedProxyDetails() {
         String origin = "https://catalog.example";
         Proxy proxy = new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", 8888));

@@ -28,16 +28,27 @@ final class CatalogHttpException extends HttpException {
   final int statusCode;
 }
 
+// A direct attempt cannot use a synthetic answer. The system may still have
+// a VPN route even when its HTTP proxy selector returns DIRECT.
+final class _DirectFakeIp extends HttpException {
+  const _DirectFakeIp() : super('直连无法使用 Fake-IP，请在「网络加速」将对应线路改为「跟随系统」。');
+}
+
 final _localNames = RegExp(
   r'(?:^localhost$|\.(?:localhost|local|internal|home|lan|arpa|onion)$)',
   caseSensitive: false,
 );
 
-bool publicAddress(InternetAddress address) {
+InternetAddress _unmap(InternetAddress address) {
+  if (address.type != InternetAddressType.IPv6) return address;
   final bytes = address.rawAddress;
+  if (bytes[10] != 255 || bytes[11] != 255 || bytes.take(10).any((byte) => byte != 0)) return address;
+  return InternetAddress.fromRawAddress(bytes.sublist(12));
+}
+
+bool publicAddress(InternetAddress address) {
+  final bytes = _unmap(address).rawAddress;
   if (bytes.length == 16) {
-    final mapped = bytes.take(10).every((byte) => byte == 0) && bytes[10] == 255 && bytes[11] == 255;
-    if (mapped) return publicAddress(InternetAddress.fromRawAddress(Uint8List.fromList(bytes.sublist(12))));
     final first = bytes[0] << 8 | bytes[1], second = bytes[2] << 8 | bytes[3];
     return first >= 0x2000 &&
         first < 0x3fff &&
@@ -75,7 +86,8 @@ final class CatalogWeb {
     this.rules,
     String cacheDirectory, {
     WebTransport? transport,
-    Future<List<InternetAddress>> Function(String) lookup = InternetAddress.lookup,
+    Future<List<InternetAddress>> Function(String)? lookup,
+    Future<List<InternetAddress>> Function(String)? lookupIPv4,
     Future<bool> Function(InternetAddress)? vpnRoutes,
     Future<String> Function(String origin)? systemProxy,
     DateTime Function()? clock,
@@ -83,7 +95,9 @@ final class CatalogWeb {
     int diskBytes = 96 * 1024 * 1024,
   }) : _directory = Directory(cacheDirectory),
        _clock = clock ?? DateTime.now,
-       _lookup = lookup,
+       _lookup = lookup ?? InternetAddress.lookup,
+       _lookupIPv4 =
+           lookupIPv4 ?? lookup ?? ((host) => InternetAddress.lookup(host, type: InternetAddressType.IPv4)),
        _vpnRoutes = vpnRoutes,
        _systemProxy = systemProxy ?? _nativeProxy(),
        _override = transport,
@@ -93,7 +107,7 @@ final class CatalogWeb {
   final Map<String, int> rules;
   final Directory _directory;
   final DateTime Function() _clock;
-  final Future<List<InternetAddress>> Function(String) _lookup;
+  final Future<List<InternetAddress>> Function(String) _lookup, _lookupIPv4;
   final Future<bool> Function(InternetAddress)? _vpnRoutes;
   final Future<String> Function(String origin)? _systemProxy;
   final _proxyQueries = <String, Future<String>>{};
@@ -157,12 +171,30 @@ final class CatalogWeb {
     };
   }
 
+  static bool _bundledHttps(Uri uri) =>
+      uri.scheme == 'https' && publicOrigin(uri) && _groupFor.containsKey(uri.host);
+
   static bool _bundledFakeIp(Uri uri, List<InternetAddress> answers) =>
-      uri.scheme == 'https' &&
-      publicOrigin(uri) &&
-      _groupFor.containsKey(uri.host) &&
-      answers.isNotEmpty &&
-      answers.every(_fakeIp);
+      _bundledHttps(uri) && answers.isNotEmpty && answers.every(_fakeIp);
+
+  // Some dual-stack resolvers pair a synthetic A record with an AAAA in
+  // Mihomo's fdfe:dcba:9876::/64. A ULA is never a connection candidate or
+  // permission to delegate DNS to a proxy. Recheck A via the same OS resolver.
+  static bool _needsV4Check(Uri uri, List<InternetAddress> answers) {
+    if (!_bundledHttps(uri) || _groupFor[uri.host] != 'BT 目录') return false;
+    var synthetic = false, ula = false;
+    for (final address in answers) {
+      switch (address.rawAddress) {
+        case [198, 18 || 19, _, _]:
+          synthetic = true;
+        case [0xfd, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0, 0, ...]:
+          ula = true;
+        default:
+          return false;
+      }
+    }
+    return synthetic && ula;
+  }
 
   // A local CONNECT proxy resolves the name itself, unlike a VPN's virtual interface.
   static bool canTunnelFakeIp(Uri uri, String? proxyHost, List<InternetAddress> answers) =>
@@ -382,7 +414,9 @@ final class CatalogWeb {
       if (timedOut) throw TimeoutException('请求超时');
       if (version != _networkVersion) throw const HttpException('线路已切换。');
       if (routeMode == 'auto' && !direct) route!.systemDirect = proxy == 'DIRECT';
-      if (fallback != null && proxy == 'DIRECT') throw fallback;
+      if (fallback != null && proxy == 'DIRECT' && (fallback is! _DirectFakeIp || _vpnRoutes == null)) {
+        throw fallback;
+      }
       final pool = _acquire(proxy, uri, allowVpn: !direct);
       try {
         final outgoing = await pool.client.getUrl(uri);
@@ -470,7 +504,8 @@ final class CatalogWeb {
       late final Future<List<InternetAddress>> pending;
       pending = Future.sync(() => _lookup(host))
           .timeout(const Duration(seconds: 4))
-          .then((values) {
+          .then((resolved) {
+            final values = resolved.map(_unmap).toList(growable: false);
             if (identical(_dns[host], pending) && _groupFor.containsKey(host)) {
               if (values.isNotEmpty && values.every(publicAddress)) {
                 _answers[host] = (_clock().add(const Duration(seconds: 30)), List.unmodifiable(values));
@@ -498,17 +533,30 @@ final class CatalogWeb {
     final routeMode = mode(host);
     final fast = proxyHost == null && uri.scheme == 'https' && routeMode != 'system';
     final directRoute = fast ? _routes[host] : null;
-    final List<InternetAddress> addresses;
+    List<InternetAddress> addresses;
     try {
       addresses = await _resolve(host, reuse: fast);
     } on Exception catch (error) {
-      if (fast && (error is SocketException || error is TimeoutException)) {
+      if (fast && !allowVpn && (error is SocketException || error is TimeoutException)) {
         throw UnsentConnectionException(error);
       }
       rethrow;
     }
-    final usable = addresses.where(publicAddress).toSet().toList();
     final vpnRoutes = _vpnRoutes;
+    if (_disposed || version != _networkVersion) throw const HttpException('线路已切换。');
+    if (_needsV4Check(uri, addresses)) {
+      if (fast && !allowVpn) throw const UnsentConnectionException(_DirectFakeIp());
+      if (allowVpn && proxyHost == null && vpnRoutes != null && routeMode != 'direct') {
+        final first = addresses.where(_fakeIp).toSet();
+        final checked = (await _lookupIPv4(host).timeout(const Duration(seconds: 4))).map(_unmap).toSet();
+        if (_disposed || version != _networkVersion) throw const HttpException('线路已切换。');
+        if (first.length != checked.length || !first.containsAll(checked)) {
+          throw const HttpException('两次解析的虚拟地址不一致，请稍后重试。');
+        }
+        addresses = checked.toList();
+      }
+    }
+    final usable = addresses.where(publicAddress).toSet().toList();
     if (allowVpn &&
         vpnRoutes != null &&
         proxyHost == null &&
@@ -533,9 +581,13 @@ final class CatalogWeb {
     }
     if (addresses.any(_fakeIp) &&
         (usable.isEmpty || addresses.any((a) => !_fakeIp(a) && !publicAddress(a)))) {
-      const error = HttpException('当前线路只取得虚拟或非公开地址，请检查代理的 Fake-IP 设置。');
-      if (fast && addresses.every(_fakeIp)) throw UnsentConnectionException(error);
-      throw error;
+      if (!addresses.every(_fakeIp)) {
+        throw const HttpException('域名同时返回虚拟地址和其他非公开地址，已停止连接。');
+      }
+      if (fast && !allowVpn) throw const UnsentConnectionException(_DirectFakeIp());
+      if (!_bundledHttps(uri)) throw const HttpException('此地址不支持使用 Fake-IP。');
+      if (proxyHost != null) throw const HttpException('当前系统代理无法安全解析该虚拟地址。');
+      throw const HttpException('未能确认 Fake-IP 由当前 VPN 接管，请检查应用是否在 VPN 允许范围内。');
     }
     if (usable.isEmpty) throw const SocketException('没有可连接的公网地址。');
     if (proxyHost != null) {
@@ -595,7 +647,7 @@ final class CatalogWeb {
           route?.connection = null;
           if (chosen != null) {
             route?.failedAddress = (chosen!, _clock().add(const Duration(minutes: 1)));
-          } else if (error is SocketException || error is TimeoutException) {
+          } else if (!allowVpn && (error is SocketException || error is TimeoutException)) {
             throw UnsentConnectionException(error);
           }
         }
