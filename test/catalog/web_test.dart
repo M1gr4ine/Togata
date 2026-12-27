@@ -434,6 +434,112 @@ void main() {
     expect(calls, 3);
   });
 
+  test('poster rows load in order, leaving a separate slot for a large backdrop', () async {
+    final seen = <String>[];
+    final gate = Completer<WebResponse>();
+    final client = build((uri, _, _) {
+      seen.add(uri.path);
+      return gate.future;
+    });
+    final posters = [for (var i = 0; i < 18; i++) client.cover('https://example.org/poster$i')];
+    final hero = client.cover('https://example.org/hero', width: 1280);
+    expect(seen, [for (var i = 0; i < 6; i++) '/poster$i', '/hero']);
+    gate.complete(_image());
+    await Future.wait([...posters, hero]);
+    expect(seen.where((path) => path != '/hero'), [for (var i = 0; i < 18; i++) '/poster$i']);
+  });
+
+  test('a queued cover is skipped only after its last card leaves', () async {
+    final gate = Completer<WebResponse>();
+    final seen = <String>[];
+    final client = build((uri, _, _) {
+      seen.add(uri.path);
+      return gate.future;
+    });
+    final busy = [for (var i = 0; i < 6; i++) client.cover('https://example.org/busy$i')];
+    var oldPage = true;
+    final gone = expectLater(
+      client.coverView('https://example.org/gone', stillNeeded: () => oldPage),
+      throwsA(isA<HttpException>()),
+    );
+    const shared = 'https://example.org/shared';
+    final first = client.coverView(shared, stillNeeded: () => oldPage);
+    final second = client.coverView(shared, stillNeeded: () => true);
+    oldPage = false;
+    gate.complete(_image());
+    await Future.wait(busy);
+    await gone;
+    expect(await first, same(await second));
+    expect(seen, isNot(contains('/gone')));
+    expect(seen.where((path) => path == '/shared'), hasLength(1));
+  });
+
+  test('queue pressure preserves the first row and reclaims obsolete cards first', () async {
+    final gate = Completer<WebResponse>();
+    final seen = <String>[];
+    final client = build((uri, _, _) {
+      seen.add(uri.path);
+      return gate.future;
+    });
+    final rows = [for (var i = 0; i < 69; i++) client.cover('https://example.org/poster$i')];
+    var mounted = true;
+    final old = expectLater(
+      client.coverView('https://example.org/old', stillNeeded: () => mounted),
+      throwsA(isA<HttpException>()),
+    );
+    await expectLater(client.cover('https://example.org/overflow'), throwsA(isA<HttpException>()));
+    mounted = false;
+    final replacement = client.cover('https://example.org/new');
+    gate.complete(_image());
+    await Future.wait([...rows, replacement]);
+    await old;
+    expect(seen, [for (var i = 0; i < 69; i++) '/poster$i', '/new']);
+  });
+
+  test('a cached poster bypasses a full download queue after reopening', () async {
+    final warm = build((_, _, _) async => _image());
+    warm.approveCovers([_approved]);
+    await warm.cover(_approved);
+    warm.dispose();
+    final pending = Completer<WebResponse>();
+    final seen = <String>[];
+    final client = build((uri, _, _) {
+      seen.add(uri.toString());
+      return pending.future;
+    });
+    client.approveCovers([_approved]);
+    final busy = [for (var i = 0; i < 12; i++) client.cover('https://example.org/busy$i')];
+    try {
+      final cached = await Future.sync(() => client.coverView(_approved)).timeout(const Duration(seconds: 3));
+      expect(cached, _png);
+      expect(seen, isNot(contains(_approved)));
+    } finally {
+      pending.complete(_image());
+      await Future.wait(busy);
+    }
+  });
+
+  test('clearing immediately after display also drains pending cache writes', () async {
+    final client = build((_, _, _) async => _image());
+    client.approveCovers([_approved]);
+    expect(await client.coverView(_approved), _png);
+    await client.clearCovers();
+    expect(await Directory(cache).list().length, 0);
+  });
+
+  test('cache startup checks the last partial batch and leaves unrelated files alone', () async {
+    final folder = await Directory(cache).create();
+    await Future.wait([
+      for (var i = 0; i < 35; i++)
+        File(p.join(cache, '${i.toString().padLeft(64, '0')}.poster.part')).writeAsBytes(_png),
+    ]);
+    final keep = await File(p.join(cache, 'notes.txt')).writeAsString('untouched');
+    final client = build((_, _, _) async => _image());
+    await client.cover(_metahub);
+    expect(await folder.list().length, 2);
+    expect(await keep.readAsString(), 'untouched');
+  });
+
   test('concurrent cover requests share bytes but returned buffers are independent', () async {
     final read = Completer<WebResponse>();
     var calls = 0;

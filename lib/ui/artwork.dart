@@ -122,7 +122,11 @@ class _ArtworkState extends State<Artwork> {
     if (path.isEmpty) return;
     if (online) {
       ImageProvider decode(Uint8List bytes) => ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes));
-      final cover = desktop.net.coverView(path, width: width);
+      final cover = desktop.net.coverView(
+        path,
+        width: width,
+        stillNeeded: () => mounted && path == next && size == width,
+      );
       source = cover is Uint8List ? decode(cover) : cover.then(decode);
     } else {
       final file = File(isLocalPath(path) ? path : desktop.paths.asset(path));

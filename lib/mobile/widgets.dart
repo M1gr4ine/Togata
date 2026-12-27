@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show SynchronousFuture, defaultTargetPlatform;
@@ -195,8 +196,19 @@ class _MobileCoverState extends State<MobileCover> {
     final path = choices[current];
     ImageProvider sized(ImageProvider image) => ResizeImage.resizeIfNeeded(decodeWidth, null, image);
     if (publicWeb(path) != null) {
-      pending = Future.sync(() => widget.library.net.coverView(path, width: decodeWidth))
-          .then((bytes) => sized(MemoryImage(bytes)));
+      final revision = generation, index = current;
+      try {
+        final cover = widget.library.net.coverView(
+          path,
+          width: decodeWidth,
+          stillNeeded: () => mounted && generation == revision && current == index,
+        );
+        pending = cover is Uint8List
+            ? SynchronousFuture(sized(MemoryImage(cover)))
+            : cover.then((bytes) => sized(MemoryImage(bytes)));
+      } catch (error, stack) {
+        pending = Future.error(error, stack);
+      }
     } else {
       final file = p.isAbsolute(path) ? path : widget.library.paths.asset(path);
       pending = SynchronousFuture(sized(FileImage(File(file))));

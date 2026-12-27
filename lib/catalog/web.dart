@@ -124,10 +124,13 @@ final class CatalogWeb {
   final _memory = LinkedHashMap<String, _CoverEntry>();
   final _flights = <String, _CoverFlight>{};
   final _disk = LinkedHashMap<String, int>();
+  final _writes = <String, Future<void>>{};
   Future<void> _fileOperations = Future.value();
-  bool _diskReady = false, _disposed = false;
-  int _memorySize = 0, _diskSize = 0, _activeCovers = 0, _order = 0, _generation = 0;
+  bool _diskReady = false, _readingCover = false, _disposed = false;
+  int _memorySize = 0, _diskSize = 0, _activeCovers = 0, _generation = 0;
 
+  // One row of posters on a typical desktop grid, plus a slot for the hero.
+  static const _posterSlots = 6;
   static const _coverLimit = 6 * 1024 * 1024;
   static const _formatHeader = 40;
   static const _groups = <String, List<String>>{
@@ -675,12 +678,16 @@ final class CatalogWeb {
     }
   }
 
-  Future<Uint8List> cover(String url, {int width = 400}) async =>
-      Uint8List.fromList(await coverView(url, width: width));
+  Future<Uint8List> cover(String url, {int width = 400}) async {
+    final bytes = await coverView(url, width: width);
+    // Preserve completion after persistence for callers taking a detached copy.
+    await _writes[url];
+    return Uint8List.fromList(bytes);
+  }
 
   // MemoryImage keys use buffer identity. Keep one immutable view per response
   // so a tab switch can reuse the decoded image in the very first frame.
-  FutureOr<Uint8List> coverView(String url, {int width = 400}) {
+  FutureOr<Uint8List> coverView(String url, {int width = 400, bool Function()? stillNeeded}) {
     if (_disposed) return Future.error(StateError('网络客户端已经关闭。'));
     final existing = _memory.remove(url);
     if (existing != null) {
@@ -694,58 +701,80 @@ final class CatalogWeb {
     final pending = _flights[url];
     if (pending != null) {
       pending.width = math.max(pending.width, width);
-      pending.order = ++_order;
+      pending.watch(stillNeeded);
       _pump();
       return pending.result.future;
     }
-    final waiting = _flights.values.where((job) => !job.running).toList();
+    final waiting = _flights.values.where((job) => job.stage != _CoverStage.downloading);
     if (waiting.length >= 64) {
-      final old = waiting.where((job) => width >= 900 || !job.priority).toList()
-        ..sort(
-          (a, b) => a.priority == b.priority
-              ? a.order - b.order
-              : a.priority
-              ? 1
-              : -1,
-        );
-      if (old.isEmpty) return Future.error(const HttpException('封面加载队列已满。'));
-      _flights.remove(old.first.url);
-      old.first.result.completeError(const HttpException('旧封面请求已被新页面替换。'));
+      final old =
+          waiting.where((job) => !job.needed).firstOrNull ??
+          (width >= 900 ? waiting.where((job) => !job.priority).lastOrNull : null);
+      if (old == null) return Future.error(const HttpException('封面加载队列已满。'));
+      _discardCover(old);
     }
-    final job = _CoverFlight(url, width, ++_order, _generation);
+    final eligible = _approved.contains(url) || _metahub.hasMatch(url);
+    final job = _CoverFlight(url, width, _generation, eligible)..watch(stillNeeded);
     _flights[url] = job;
     _pump();
     return job.result.future;
   }
 
+  void _discardCover(_CoverFlight job) {
+    _flights.remove(job.url);
+    job.result.completeError(const HttpException('旧封面请求已被新页面替换。'));
+  }
+
+  // Look up local files independently, even when every download is stalled.
+  Future<void> _checkDisk(_CoverFlight job) async {
+    try {
+      final cached = await _diskRead(job);
+      if (!identical(_flights[job.url], job)) return;
+      if (cached != null) {
+        _flights.remove(job.url);
+        _remember(job.url, cached);
+        job.result.complete(cached.bytes);
+        return;
+      }
+      job.stage = _CoverStage.queued;
+    } catch (error, stack) {
+      if (!identical(_flights[job.url], job)) return;
+      _flights.remove(job.url);
+      job.result.completeError(error, stack);
+    } finally {
+      _readingCover = false;
+      _pump();
+    }
+  }
+
   void _pump() {
-    while (!_disposed && _activeCovers < 5) {
-      final ready = _flights.values.where((job) => !job.running).toList()
-        ..sort(
-          (a, b) => a.priority == b.priority
-              ? b.order - a.order
-              : a.priority
-              ? -1
-              : 1,
-        );
-      if (ready.isEmpty || _activeCovers == 4 && !ready.first.priority) return;
-      final job = ready.first;
-      job.running = true;
+    // Leave pending reads in the bounded queue so a fast scroll can discard
+    // them without enqueueing a file operation for every passing card.
+    if (!_readingCover && !_disposed) {
+      final next = _flights.values.where((job) => job.stage == _CoverStage.checkingDisk).firstOrNull;
+      if (next != null) {
+        _readingCover = true;
+        unawaited(_checkDisk(next));
+      }
+    }
+    // Keep build order within each class. Slivers build the first rows before
+    // their off-screen cache; shared requests keep their original position.
+    while (!_disposed && _activeCovers <= _posterSlots) {
+      final ready = _flights.values.where((job) => job.stage == _CoverStage.queued);
+      final job = ready.where((job) => job.priority).firstOrNull ?? ready.firstOrNull;
+      if (job == null || _activeCovers == _posterSlots && !job.priority) return;
+      if (!job.needed) {
+        _discardCover(job);
+        continue;
+      }
+      job.stage = _CoverStage.downloading;
       _activeCovers++;
       unawaited(_loadCover(job));
     }
   }
 
   Future<void> _loadCover(_CoverFlight job) async {
-    final eligible = _approved.contains(job.url) || _metahub.hasMatch(job.url);
     try {
-      final cached = eligible ? await _diskRead(job.url) : null;
-      if (job.generation != _generation) return;
-      if (cached != null) {
-        _remember(job.url, cached);
-        job.result.complete(cached.bytes);
-        return;
-      }
       final fetched = await _fetch(Uri.parse(job.url), _coverLimit, cover: true);
       if (job.generation != _generation) return;
       final data = fetched.response.bytes.asUnmodifiableView();
@@ -754,7 +783,7 @@ final class CatalogWeb {
       final blocked = RegExp(r'(?:^|,|\s)(?:no-store|no-cache)(?:[=,\s]|$)').hasMatch(policy);
       final now = _clock();
       if (!blocked) {
-        var expires = now.add(eligible ? const Duration(days: 7) : const Duration(minutes: 15));
+        var expires = now.add(job.eligible ? const Duration(days: 7) : const Duration(minutes: 15));
         final maxAge = int.tryParse(RegExp(r'(?:^|,|\s)max-age\s*=\s*"?(\d+)').firstMatch(policy)?[1] ?? '');
         final age = int.tryParse(fetched.response.headers['age'] ?? '') ?? 0;
         if (maxAge != null) {
@@ -773,10 +802,15 @@ final class CatalogWeb {
         if (expires.isAfter(now)) {
           final entry = _CoverEntry(data, expires);
           _remember(job.url, entry);
-          if (eligible &&
+          if (job.eligible &&
+              _writes.length <= _posterSlots &&
               !RegExp(r'(?:^|,|\s)private(?:[=,\s]|$)').hasMatch(policy) &&
               fetched.uri.toString() == job.url) {
-            await _diskWrite(job.url, entry, job.generation);
+            // Keep at most one batch of writes alive on slow storage. Further
+            // results can still be displayed and reused from the memory cache.
+            _writes[job.url] = _diskWrite(job.url, entry, job.generation).whenComplete(() {
+              _writes.remove(job.url);
+            });
           }
         }
       }
@@ -814,20 +848,33 @@ final class CatalogWeb {
     if (type == FileSystemEntityType.link) throw const FileSystemException('封面目录不能是链接。');
     await _directory.create(recursive: true);
     final saved = <(String, FileStat)>[];
-    await for (final file in _directory.list(followLinks: false)) {
-      if (file is! File) continue;
-      final name = p.basename(file.path);
-      if (!_coverFilename.hasMatch(name)) continue;
+    final cutoff = _clock().subtract(const Duration(days: 7));
+    Future<void> inspect((File, String) item) async {
+      final (file, name) = item;
       final stat = await file.stat();
       if (name.endsWith('.part') ||
           stat.size <= _formatHeader ||
           stat.size > _formatHeader + _coverLimit ||
-          !stat.modified.isAfter(_clock().subtract(const Duration(days: 7)))) {
+          !stat.modified.isAfter(cutoff)) {
         await file.delete();
       } else {
         saved.add((name, stat));
       }
     }
+
+    // Bound both the open operations and the number of round trips at startup.
+    final batch = <(File, String)>[];
+    await for (final file in _directory.list(followLinks: false)) {
+      if (file is! File) continue;
+      final name = p.basename(file.path);
+      if (!_coverFilename.hasMatch(name)) continue;
+      batch.add((file, name));
+      if (batch.length == 32) {
+        await Future.wait(batch.map(inspect));
+        batch.clear();
+      }
+    }
+    await Future.wait(batch.map(inspect));
     saved.sort((a, b) => a.$2.accessed.compareTo(b.$2.accessed));
     _disk.clear();
     _diskSize = 0;
@@ -870,12 +917,15 @@ final class CatalogWeb {
     }
   }
 
-  Future<_CoverEntry?> _diskRead(String url) => _diskQueue(() async {
+  Future<_CoverEntry?> _diskRead(_CoverFlight job) => _diskQueue(() async {
+    final url = job.url;
+    if (!identical(_flights[url], job) || !job.needed) return null;
     try {
       await _initializeDisk();
-      final key = _coverKey(url), path = p.join(_directory.path, _coverKey(url));
+      final key = _coverKey(url);
       final expected = _disk[key];
       if (expected == null) return null;
+      final path = p.join(_directory.path, key);
       if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.file) {
         await _eraseDisk(key);
         return null;
@@ -924,7 +974,7 @@ final class CatalogWeb {
       data.setAll(8, Hmac(sha256, utf8.encode(url)).convert(entry.bytes).bytes);
       data.setAll(_formatHeader, entry.bytes);
       final temp = File(p.join(_directory.path, '$key.part'));
-      await temp.writeAsBytes(data, flush: true);
+      await temp.writeAsBytes(data);
       try {
         if (generation == _generation) {
           await temp.rename(p.join(_directory.path, key));
@@ -1004,14 +1054,30 @@ final class _CoverEntry {
   final DateTime expires;
 }
 
+enum _CoverStage { checkingDisk, queued, downloading }
+
 final class _CoverFlight {
-  _CoverFlight(this.url, this.width, this.order, this.generation);
+  _CoverFlight(this.url, this.width, this.generation, this.eligible)
+    : stage = eligible ? _CoverStage.checkingDisk : _CoverStage.queued;
   final String url;
-  int width, order;
+  int width;
   final int generation;
+  final bool eligible;
   final result = Completer<Uint8List>();
-  bool running = false;
+  _CoverStage stage;
   bool get priority => width >= 900;
+
+  // A card leaving the tree cannot cancel another card's copy of the same URL.
+  List<bool Function()>? _watchers = [];
+  void watch(bool Function()? stillNeeded) {
+    if (stillNeeded == null) {
+      _watchers = null;
+    } else {
+      _watchers?.add(stillNeeded);
+    }
+  }
+
+  bool get needed => _watchers?.any((check) => check()) ?? true;
 }
 
 final class _Pool {

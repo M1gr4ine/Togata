@@ -191,6 +191,41 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('内存中的在线海报在首次构建时立即提供图片', (tester) async {
+    const url = 'https://images.metahub.space/poster/medium/tt1234567/img';
+    var requests = 0;
+    final net = (await tester.runAsync(() async {
+      final bytes = await File(library.paths.asset('images/charge-poster.jpg')).readAsBytes();
+      final client = CatalogWeb(
+        library.profile.networkRules,
+        p.join(directory.path, 'artwork-cache'),
+        transport: (uri, direct, _) async {
+          requests++;
+          return (status: 200, headers: {'cache-control': 'max-age=60'}, bytes: bytes);
+        },
+      );
+      await library.setCovers(true);
+      await client.cover(url);
+      return client;
+    }))!;
+    addTearDown(net.dispose);
+    final artworkLibrary = _DetailLibrary(library, net: net);
+    addTearDown(artworkLibrary.dispose);
+    final movie = film('cached', poster: url, backdrop: '');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: Scaffold(body: SizedBox(width: 150, height: 210, child: MobileCover(artworkLibrary, movie))),
+      ),
+    );
+
+    expect(find.byType(Image), findsOneWidget);
+    expect((source(tester) as ResizeImage).imageProvider, isA<MemoryImage>());
+    expect(requests, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('已打开的 BT 海报跟随在线开关和线路，无需重新进入片库', (tester) async {
     final title = BtTitle(
       title: 'BT 海报',

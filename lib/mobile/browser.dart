@@ -170,6 +170,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   List<BtTitle> titles = const [];
   BtCatalog? btCatalog;
   bool failed = false;
+  bool directoryCoversApproved = false;
   bool get bt => widget.bt;
   @override
   bool get wantKeepAlive => true;
@@ -249,6 +250,10 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     if (!sameSources && selected.isNotEmpty) {
       try {
         await widget.library.catalog.prepareDirectory(selected);
+        if (mounted && !directoryCoversApproved) {
+          widget.library.net.approveCovers(widget.library.catalog.bundledCoverUrls);
+          directoryCoversApproved = true;
+        }
       } on Exception {
         if (!mounted || selected != sources) return;
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机片源目录加载失败。')));
