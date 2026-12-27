@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+import 'package:flutter/rendering.dart' show OffsetLayer;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,6 +22,20 @@ import 'package:togata/ui/theme.dart';
 class _Window extends Fake implements Desktop {
   @override
   bool get maximized => false;
+}
+
+// 两端的离线测试都从源码目录读取片库，无需先生成 macOS 应用包。
+class _StudioPaths extends Paths {
+  _StudioPaths(String profile)
+    : super(
+        p.normalize(p.absolute('.')),
+        profile,
+        offlineCovers: true,
+        macOS: defaultTargetPlatform == TargetPlatform.macOS,
+      );
+
+  @override
+  String get content => p.join(installation, 'content');
 }
 
 // Widget tests pump a simulated clock. Record the persisted theme choice
@@ -249,6 +265,68 @@ Future<void> _hoverPoster(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('首页横幅在不同缩放下平滑过渡到片架底色', (tester) async {
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-hero-');
+    final data = _StudioPaths(folder.path);
+    final profile = _StudioProfile(data)..warmup = false;
+    final desk = _DelayedDirectoryDesk(data, profile);
+    final theme = ValueNotifier(false);
+    final frame = GlobalKey();
+    final key = GlobalKey<StudioState>();
+    try {
+      await tester.runAsync(desk.load);
+      profile.selectedSites = desk.catalog.recommended;
+      profile.record(desk.catalog.featured.first, 35, 5400);
+      for (final (scale, height, light) in [
+        (1.0, 850.0, false),
+        (1.25, 1060.0, true),
+        (1.5, 1270.0, false),
+        (2.0, 1700.0, true),
+      ]) {
+        tester.view.devicePixelRatio = scale;
+        tester.view.physicalSize = Size(1320 * scale, height);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: magazineTheme(light),
+            home: RepaintBoundary(
+              key: frame,
+              child: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme, homeSeed: 1),
+            ),
+          ),
+        );
+        final studio = key.currentState!;
+        final art = find.byWidgetPredicate((w) => w is Artwork && w.dissolve);
+        final rect = tester.getRect(art);
+        final width = (rect.width * scale).round();
+        const path = 'images/big-buck-bunny.jpg';
+        await precacheTestImage(ResizeImage(FileImage(File(data.asset(path))), width: width));
+        studio.change(() => studio.focus[0] = studio.focus.first.copyWith(backdrop: path));
+        await tester.pumpAndSettle();
+        expect(find.descendant(of: art, matching: find.byType(RawImage)), findsOneWidget);
+        // 只取跨过横幅底边的四行物理像素，避开侧栏和滚动条。
+        final top = (rect.bottom * scale).floor() - 1;
+        final strip = Rect.fromLTWH(rect.left + 12, top / scale, rect.width - 24, 4 / scale);
+        final layer = frame.currentContext!.findRenderObject()!.debugLayer! as OffsetLayer;
+        final colors = await tester.runAsync(() async {
+          final image = await layer.toImage(strip, pixelRatio: scale);
+          try {
+            return (await image.toByteData())!.buffer.asUint32List().toSet();
+          } finally {
+            image.dispose();
+          }
+        });
+        expect(colors, hasLength(1), reason: 'scale=$scale, height=$height');
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS}));
+
   testWidgets('首页按启动批次随机推荐，切换横幅、收藏和返回不换片，继续观看按历史排序', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);

@@ -265,19 +265,23 @@ extension _FrontPage on StudioState {
             ),
           ),
         ),
-        IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  base.withValues(alpha: .62),
-                  base.withValues(alpha: .02),
-                  base.withValues(alpha: .08),
-                  base,
-                ],
-                stops: const [0, .37, .62, 1],
+        // 横幅底边可能落在物理像素中间，让渐变提前变为纯底色并盖过图片边缘。
+        Positioned.fill(
+          bottom: -1,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    base.withValues(alpha: .62),
+                    base.withValues(alpha: .02),
+                    base.withValues(alpha: .08),
+                    base,
+                  ],
+                  stops: const [0, .37, .62, .99],
+                ),
               ),
             ),
           ),
