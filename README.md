@@ -28,7 +28,7 @@
 
 [使用说明](使用说明.md)　·　[版本与校验值](https://github.com/M1gr4ine/Togata/releases/latest)
 
-> **Windows 3.0.0 和 3.1.0 用户：** 首次升级到 3.2.0 请[手动解压到新目录并关联原资料](使用说明.md#首次迁移)，不要覆盖旧程序。
+> **Windows 3.0.0 和 3.1.0 用户：** 首次升级到 3.2 系列请[手动解压到新目录并关联原资料](使用说明.md#首次迁移)，不要覆盖旧程序。
 
 [![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
 
