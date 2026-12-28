@@ -44,9 +44,16 @@ flutter pub get --enforce-lockfile
 | 四端 BT | 配好 `TOGATA_TEST_FFMPEG` 后执行 `cargo test --locked --lib --manifest-path stream/core/Cargo.toml`。V2 和混合种子样本见 `stream/core/src/tests/v2.rs`。 |
 | Android 原生播放与导入 | `python android/test/relay_android.py` 和 `./test/ultra_imports_android.ps1`。另需 Robolectric。真实 libmpv 离线测试见[复测](BUILDING.md#复测)。 |
 
+## 版本与分支
+
+- 日常开发、修复和自测在 `dev`，两台电脑都跟踪 `origin/dev`。`main` 保留已验证的稳定版。开工先核对当前分支、远端进度和未提交改动，别在有并行工作的目录里强行切分支。
+- 本地试用、发布 Beta 和发布正式版分别处理。推送 `dev` 不发版。需要公开试用时用 `vX.Y.Z-beta.N` 并标为 Pre-release，保留原 Latest。正式版从最后实测的提交升版，核对差异与升级结果后再进入 `main`。紧急修复从 `main` 做，修完同步回 `dev`。
+- 按[版本与发布](BUILDING.md#版本与发布)统一升版。Android 两个渠道共用应用 ID 和证书，构建号必须高于两个渠道所有已分发的包。用[发布自测卡](docs/发布自测.md)记录真实试用和未测项。
+
 ## 构建和交付
 
-- 每个平台、架构和包型只保留一份最新交付物。每次构建成功后用验证过的新产物替换日常使用的版本和固定位置的旧包，不在 `outputs/` 按任务名、日期或版本号累积副本。只有明确需要便携包时才生成 Windows ZIP。
+- 同一渠道、平台、架构和包型只保留一份最新交付物。用验证过的新产物替换同渠道旧包，不在 `outputs/` 按任务名、日期或版本号累积副本。只有明确需要便携包时才生成 Windows ZIP。
+- 下列日常安装和快捷方式替换规则用于稳定版。Beta 默认输出到独立目录，Windows 用 `outputs/Togata-Beta` 和 `outputs/Togata-Beta-Windows-x64`，Android 与 Apple 用 `outputs/Beta`。试用时保留正式版快捷方式和资料，Windows 不传稳定版的 `-Folder`，Android 不直接覆盖日常设备。
 - 构建和测速的临时副本放在 `_work/<任务名>/`。验证新版本、快捷方式和资料路径无误后，随即删除已替换的旧程序、过期安装包、配套旧校验文件以及本次临时备份和重复包。清理前逐项核对路径和内容，保留用户资料、源码、签名材料及测试报告。构建或验证失败时保留可用的旧版。测试夹具和测速对照版本不用于替换。
 - 桌面版替换前，用户已授权直接关闭待更新的 Togata 窗口，即使正在播放也无需再次确认。优先正常退出，让程序保存观看进度并释放文件。只关闭本次要替换的实例，保留原有资料目录、片库、设置和启动参数。
 - Windows 构建前先核对桌面 `Togata.lnk` 的实际目标和 `--profile`，不要假定它指向默认目录。同结构优先更新当前安装目录。旧结构不兼容时在新目录完整构建，切换快捷方式并沿用原资料路径。交付前重新读取快捷方式，核对目标、工作目录、图标和参数，确认其指向本次构建。不得删除仍存放用户资料的旧目录。

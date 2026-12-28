@@ -1,8 +1,30 @@
 # Togata · 构建与测试
 
-> 本文对应 Togata 3.2.3 的源码与构建流程。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
+> 本文对应 `dev` 开发分支。[3.2.3 构建说明](https://github.com/M1gr4ine/Togata/blob/v3.2.3/BUILDING.md)仍在正式标签下。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
 
-四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
+四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。下文平台章节的输出路径以稳定版为例。稳定版 Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
+
+## 版本与发布
+
+日常在 `dev` 开发和自测，`main` 保留稳定版。第二台电脑首次使用时，在干净工作区执行 `git fetch origin`、`git switch --track origin/dev`。已有本地 `dev` 时用 `git switch dev`、`git pull --ff-only`。推送分支不会自动发布。
+
+用 Python 3.9+ 运行 [版本工具](tool/version.py)，Mac 上将命令中的 `python` 换为 `python3`。无参数只核对四端版本。升版时以最新实测提交为起点，每次只执行需要的那一行。
+
+```powershell
+python tool/version.py
+python tool/version.py --set 3.2.4-beta.2
+python tool/version.py --set 3.2.4
+```
+
+脚本同步 Flutter、桌面更新器、Windows 资源和 Android 版本，递增构建号。Apple 系统版本使用三段数字，`TogataVersion` 和应用内更新保留完整版本。紧急补丁从 `main` 开始，先核对两个渠道已分发的最高 Android 构建号。若另一分支已用到 37，在升版命令末尾加 `--after-build 37`，新包至少用 38。旧标签尚无版本工具时也要按相同规则手动核对。补丁发完同步回 `dev`，已占用的版本号要顺延。
+
+| 环节 | 操作 |
+|---|---|
+| 本地试用 | 版本带 `-beta.N` 时，Windows 直接执行 `./build.ps1`，程序在 `outputs/Togata-Beta`，`./package.ps1` 写入 `outputs/Togata-Beta-Windows-x64`。显式 `-Folder` 会覆盖程序目录选择。Android、iOS 和 macOS 包在 `outputs/Beta`。测试时将 `TOGATA_TEST_INSTALL` 对准实际构建目录。 |
+| 公开试用 | 需要分发时才为实测提交打 `vX.Y.Z-beta.N` 标签。核对附件和摘要，勾选 GitHub **Pre-release**，保留原 Latest。修复后递增序号，保留原标签和包。 |
+| 转正式 | 按[自测卡](docs/发布自测.md)复测。从通过的 Beta 提交升为 `X.Y.Z`，重新构建，验证上一正式版和最后一个 Beta 都能升级。对照实测提交，若还有功能改动，先回到试用。只将通过的候选合入 `main`，核对提交和包，再发 `vX.Y.Z` 正式版并核对 Latest。将正式版同步回 `dev` 后再开始下一版。 |
+
+构建时在本地和 Apple 工作流选同一提交。每个分发包沿用正式文件名，`SHA256SUMS.txt` 每行用两个半角空格分隔摘要和文件名。稳定渠道只查询最新正式版。Beta 渠道比较正式版与本平台可用的 Beta，同版本按 `beta.2 < beta.10 < 正式版` 排序。安装包内版本必须跟标签去掉 `v` 后一致。
 
 ## 分工
 
@@ -51,7 +73,7 @@ export TOGATA_SYNC_ORIGIN='https://togata-sync.example.workers.dev'
 
 在仓库根目录打开 PowerShell 7。使用 Windows x64、MSVC x64 和 Windows SDK（含 C++/WinRT）、Flutter Windows、Rust stable MSVC 和 Python 3.9+。本地工具链为 Flutter 3.50.4、Dart 3.14.4 和 Rust 1.95。先启用 x64 开发者环境，或把 `TOGATA_VC_SETUP` 指向 x64 环境批处理。脚本优先使用 `.tools/flutter`，否则读取 `FLUTTER_ROOT` 或 PATH。确保 `cargo`、`rustc` 和 `python` 在 PATH 中，保留 [librqbit 本地修改](stream/vendor/librqbit-8.1.1/TOGATA.md)。首次构建需能下载依赖并准备好 Windows Flutter 引擎。
 
-若 `outputs/Togata` 已经是旧版，**另选一个全新目录**。以下示例用 `Togata-Rust`，构建、测试和打包使用同一目录。全新仓库也可同时省略两处 `-Folder` 使用默认目录。
+若 `outputs/Togata` 已经是旧版，**另选一个全新目录**。以下稳定版示例用 `Togata-Rust`，构建、测试和打包使用同一目录。构建 Beta 时省略两处 `-Folder` 使用独立的默认目录。
 
 ```powershell
 # 初次构建会按仓库固定版本准备 libmpv。已有完整缓存时可加 -Offline。
@@ -87,7 +109,7 @@ pwsh -File tool/prepare-android-mpv.ps1
 
 两个安装包使用相同签名和应用 ID `app.togata`，最低 Android 8.0。每个 APK 仅包含文件名对应架构的原生库。脚本通过 apksigner 检查签名，并核对应用 ID、版本、入口和各包的本机库。依赖清单和许可证在 APK 的 `assets` 目录内。
 
-要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `android/build.gradle` 和 `build-android.ps1` 的版本检查。GitHub Release 同时上传两个 APK，并将各自的 SHA-256 写入同一份 `SHA256SUMS.txt`。摘要与文件名之间留两个半角空格。
+要让[手机内更新](使用说明.md#手机内更新)识别新版，两个渠道都沿用同一签名与应用 ID。按[版本与发布](#版本与发布)递增 `versionCode`，同时上传两个 APK 和包含两份摘要的校验清单。安装 Beta 会覆盖稳定版，请用测试设备验证。
 
 ## iOS 和 macOS
 
@@ -99,11 +121,11 @@ pwsh -File tool/prepare-android-mpv.ps1
 | iOS 真机包 | `bash build-ios.sh device` | `outputs/Togata-iOS.ipa`，未签名，不能直接装到 iPhone。 |
 | macOS | 先 `brew install mpv ffmpeg`，再 `bash build-macos.sh`，用 `bash macos/smoke.sh` 检查出画 | `outputs/Togata.app`，本机架构、本地签名，运行时也需要匹配的 Homebrew libmpv。FFmpeg 命令只用于复测。 |
 
-[Apple builds](.github/workflows/apple.yml) 只有手动触发入口。选 `ios`、`macos` 或 `both`，通过测试后把未签名 IPA、Mac ZIP 放到本次运行的 Artifacts，不创建 Release。ARM 构建机排队超时时，可以单选 `ios` 并勾选「iOS 改用 Intel Mac 构建机」。这只改变构建机和模拟器架构，真机包仍为 ARM64，macOS 任务不受影响。
+[Apple builds](.github/workflows/apple.yml) 只有手动触发入口。选 `ios`、`macos` 或 `both`，通过测试后把未签名 IPA、Mac ZIP 放到本次运行的 Artifacts，不创建 Release。只做开发验证时，选择 `dev` 并勾选「仅验证构建和播放，不上传安装包」。ARM 构建机排队超时时，可以单选 `ios` 并勾选「iOS 改用 Intel Mac 构建机」。这只改变构建机和模拟器架构，真机包仍为 ARM64，macOS 任务不受影响。
 
 若 macOS 任务因没有分配到构建机而取消，可单选 `macos`，把「macOS 版的 Apple 芯片构建机」从 `macos-26` 切到 `macos-15` 后重新运行。两种环境都生成 Apple 芯片版，运行相同的构建和播放检查。
 
-两端检查更新都跳到正式版发布页；发布时文件名为 `Togata-iOS.ipa` 和 `Togata-macOS.zip`，摘要沿用同一份 `SHA256SUMS.txt`。
+两端检查更新都跳到选中版本的发布页。发布时文件名为 `Togata-iOS.ipa` 和 `Togata-macOS.zip`，摘要沿用同一份 `SHA256SUMS.txt`。
 
 本地验证 BT 用 `TOGATA_TEST_FFMPEG="$(command -v ffmpeg)" cargo test --locked --lib --manifest-path stream/core/Cargo.toml`。测试通过本机节点检查磁力取清单、本地种子、跨分片读取、解码和退出断开，不依赖公网做种。
 
