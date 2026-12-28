@@ -91,6 +91,7 @@ class FilmDesk {
   Future<void> _load() async {
     if (loaded) return;
     catalog = await Catalog.open(paths.content, fetch: net.fetch, probe: probe, rememberOnline: false);
+    await catalog.ratings.open(paths.content, paths.profile);
     index.reset();
     net.approveCovers(catalog.bundledCoverUrls);
     profile.bind(catalog);
@@ -260,7 +261,10 @@ class FilmDesk {
       throw const WorkerProblem('请选择本机 .torrent 文件。');
     }
     final request = <String, dynamic>{
-      if (probe) ...BtOption.playback(input, option, webSeed: false) else ...profile.btNetwork.playback(input, option),
+      if (probe)
+        ...BtOption.playback(input, option, webSeed: false)
+      else
+        ...profile.btNetwork.playback(input, option),
       'folder': p.join(paths.profile, 'bt'),
       'probe': probe,
       'directory': directory,

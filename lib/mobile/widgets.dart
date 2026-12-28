@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../catalog/catalog.dart';
 import '../profile.dart' show Frame, HistorySource;
 import '../ui/episode_bt.dart';
+import '../ui/imdb.dart';
 import '../ui/theme.dart';
 import 'downloads.dart';
 import 'library.dart';
@@ -896,6 +897,8 @@ class _MobileDetailState extends State<MobileDetail> {
                       ].join(' · '),
                       style: TextStyle(color: context.muted, fontSize: 13, height: 1.45),
                     ),
+                    const SizedBox(height: 6),
+                    ImdbScore(library.catalog.ratings, film),
                     const SizedBox(height: 16),
                     Wrap(
                       spacing: 10,

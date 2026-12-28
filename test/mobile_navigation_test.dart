@@ -407,7 +407,8 @@ void main() {
     await launch(tester);
     await tap(tester, find.text('片库'));
     await tap(tester, find.text('类型'));
-    await tap(tester, find.text('喜剧'));
+    await tap(tester, find.widgetWithText(FilterChip, '喜剧'));
+    await tap(tester, find.text('完成'));
     final comedy = library.browse(scope: '全部', genre: '喜剧');
     expect(find.text('${comedy.length} 部电影'), findsOneWidget);
     await tap(tester, find.byTooltip('下一页'));
@@ -439,7 +440,9 @@ void main() {
     expect(offset(tester, false), 0);
     expect(find.text(page), findsWidgets);
     await tap(tester, find.text('喜剧'));
-    await tap(tester, find.widgetWithText(ChoiceChip, '喜剧'));
+    await tap(tester, find.widgetWithText(FilterChip, '喜剧'));
+    await tap(tester, find.widgetWithText(FilterChip, '喜剧'));
+    await tap(tester, find.text('完成'));
     expect(find.text(page), findsWidgets);
     await tester.drag(list(false), const Offset(0, -600));
     await tester.pumpAndSettle();
@@ -448,6 +451,63 @@ void main() {
     expect(tester.widget<TextButton>(clearFilters).onPressed, isNull);
     expect(find.text('${library.browse().length} 部电影'), findsOneWidget);
     expect(find.textContaining('1 / '), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('同组多选、跨组收窄，收起不保存，点不限只清空当前组', (tester) async {
+    await launch(tester, size: const Size(900, 820));
+    await tap(tester, find.text('片库'));
+    Future<void> pick(String filter, List<String> values) async {
+      await tap(tester, find.byKey(ValueKey('filter-$filter')));
+      for (final value in values) {
+        await tap(tester, find.widgetWithText(FilterChip, value));
+      }
+      await tap(tester, find.text('完成'));
+    }
+
+    await pick('类型', ['喜剧', '动作']);
+    expect(find.text('喜剧、动作'), findsOneWidget);
+    final all = library.browse();
+    final genres = all.where((film) => genreMatches(film.genres, '喜剧') || genreMatches(film.genres, '动作'));
+    expect(find.text('${genres.length} 部电影'), findsOneWidget);
+    await pick('年份', ['2010 年代', '2020 年代']);
+    final recent = genres.where((film) => film.year >= 2010 && film.year < 2030);
+    expect(recent.length, inExclusiveRange(0, genres.length));
+    expect(find.text('${recent.length} 部电影'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('filter-类型')));
+    await tap(tester, find.widgetWithText(FilterChip, '喜剧'));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('喜剧、动作'), findsOneWidget);
+    expect(find.text('${recent.length} 部电影'), findsOneWidget);
+
+    await pick('年份', ['不限年代']);
+    expect(find.text('${genres.length} 部电影'), findsOneWidget);
+    await pick('类型', ['喜剧']);
+    expect(find.text('动作'), findsOneWidget);
+    await pick('类型', ['动作']);
+    expect(tester.widget<TextButton>(clearFilters).onPressed, isNull);
+    await pick('IMDb 评分', ['9 分及以上', '8–9 分']);
+    await pick('豆瓣评分', ['9 分及以上', '8–9 分']);
+    expect(find.text('IMDb 9 分及以上、8–9 分'), findsOneWidget);
+    expect(find.text('豆瓣 9 分及以上、8–9 分'), findsOneWidget);
+    await pick('IMDb 评分', ['不限评分']);
+    expect(find.text('豆瓣 9 分及以上、8–9 分'), findsOneWidget);
+    await tester.drag(find.byKey(const ValueKey('filter-豆瓣评分')), const Offset(-400, 0));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('filter-排序')));
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const ValueKey('filter-排序')));
+    await tap(tester, find.widgetWithText(ChoiceChip, '豆瓣评分从高到低'));
+    final expected = library.browse(doubanRatings: const {'9 分及以上', '8–9 分'}, sort: CatalogSort.douban);
+    if (expected.isNotEmpty) {
+      expect(find.text('${expected.length} 部电影'), findsOneWidget);
+      expect(tester.widget<MobilePoster>(movies.first).film.id, expected.first.id);
+    } else {
+      expect(find.text('没有找到符合条件的电影'), findsOneWidget);
+    }
+    await tap(tester, clearFilters);
+    expect(find.text('${all.length} 部电影'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -635,7 +695,7 @@ void main() {
   testWidgets('筛选横滑不切库，详情返回后仍在原处，宽屏侧栏与窄屏底栏保留页码', (tester) async {
     await launch(tester, size: const Size(320, 640));
     await tap(tester, find.text('片库'));
-    await tester.drag(find.text('类型'), const Offset(-225, 0));
+    await tester.drag(find.text('类型'), const Offset(-450, 0));
     await tester.pumpAndSettle();
     expect(list(false), findsOneWidget);
     await tap(tester, find.text('排序'));
@@ -681,7 +741,8 @@ void main() {
     await tester.drag(find.byKey(const PageStorageKey('filters-false')), const Offset(-155, 0));
     await tester.pumpAndSettle();
     await tap(tester, find.text('类型'));
-    await tap(tester, find.text('剧情'));
+    await tap(tester, find.widgetWithText(FilterChip, '剧情'));
+    await tap(tester, find.text('完成'));
     expect(tester.widget<TextButton>(clearFilters).onPressed, isNotNull);
     await tap(tester, find.text('BT 片库'));
     expect(tester.widget<TextButton>(clearFilters).onPressed, isNull);

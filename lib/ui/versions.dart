@@ -41,16 +41,12 @@ Future<bool> confirmEpisodeBt(BuildContext context, BtOption option, {bool switc
   final action = switching ? '确认切换' : '开始 BT 播放';
   final agreed = await sideSheet<bool>(
     context,
-    (ctx) => Panel.list(
-      switching ? '确认切换' : '确认 BT 播放',
-      [
-        Section(option.name),
-        Hint(option.provider),
-        if (switching) const Hint('切换后将从本集开头播放。', warning: true),
-        const Hint(_peerNote),
-      ],
-      footer: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action)),
-    ),
+    (ctx) => Panel.list(switching ? '确认切换' : '确认 BT 播放', [
+      Section(option.name),
+      Hint(option.provider),
+      if (switching) const Hint('切换后将从本集开头播放。', warning: true),
+      const Hint(_peerNote),
+    ], footer: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action))),
   );
   return agreed == true;
 }
@@ -90,8 +86,7 @@ Future<bool> confirmEdition(
         icon: Icons.play_arrow_rounded,
         onTap: () => Navigator.pop(ctx, false),
       ),
-      if (!restart)
-        ActionRow('以后直接播放已核验版本', onTap: () => Navigator.pop(ctx, true)),
+      if (!restart) ActionRow('以后直接播放已核验版本', onTap: () => Navigator.pop(ctx, true)),
     ]),
   );
   if (selection == true) {
@@ -222,6 +217,7 @@ class _VersionsState extends State<_Versions> {
       if (!mounted || id != request) return;
       final filter = BtFilter(
         tier: widget.filter.tier,
+        tiers: widget.filter.tiers,
         upgrades: widget.filter.upgrades,
         russian: source == BtVersionSource.russian,
       );
@@ -236,7 +232,7 @@ class _VersionsState extends State<_Versions> {
       if (!mounted || id != request) return;
       results[source] = next.where((option) {
         if (!source.includes(option.provider)) return false;
-        if (filter.tier != 0 && option.tier != filter.tier) return false;
+        if (!filter.acceptsTier(option.tier)) return false;
         if (filter.upgrades &&
             movie != null &&
             widget.title != null &&
@@ -401,11 +397,7 @@ class _VersionsState extends State<_Versions> {
         if (message.isNotEmpty) Hint(message, warning: true),
         for (final failure in failures) Hint(failure, warning: true),
         if (submitted != null && !busy && choices.isEmpty && failures.isEmpty && message.isEmpty)
-          Hint(
-            !isDirect && selected != null
-                ? '${selected!.label} 没有符合条件的版本。'
-                : '未找到其他版本，试试英文原名和年份。',
-          ),
+          Hint(!isDirect && selected != null ? '${selected!.label} 没有符合条件的版本。' : '未找到其他版本，试试英文原名和年份。'),
       ],
       options: choices,
       verifiedDetail: (option) {

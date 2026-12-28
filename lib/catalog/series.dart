@@ -109,7 +109,8 @@ final class SeriesDirectory {
   Iterable<Film> btCards(String key) => _index.candidates(key).map((show) => show.card);
 
   List<Film> btEpisodes(Film card) {
-    final show = _shows[card.id]!;
+    final show = _shows[card.id];
+    if (show == null) return const [];
     return [for (final label in show.episodes) show.episode(label, '')];
   }
 
@@ -125,7 +126,8 @@ final class SeriesDirectory {
   }
 
   List<Film> episodesOf(Film card, Set<String> enabled) {
-    final show = _shows[card.id]!;
+    final show = _shows[card.id];
+    if (show == null) return const [];
     final site = show.listings.where((s) => enabled.contains(s.provider)).firstOrNull;
     return site == null ? [] : [for (final label in show.episodes) show.episode(label, site.poster)];
   }
@@ -174,7 +176,8 @@ extension _SeriesLookup on _MacCms {
 
 extension SeriesLookup on OnlineCatalog {
   Future<List<Film>> refreshEpisodes(Film card, List<SourceRule> rules) async {
-    final show = _series()._shows[card.id]!;
+    final show = _series()._shows[card.id];
+    if (show == null) return const [];
     final fetch = _fetch;
     if (fetch == null) throw const HttpException('未配置在线连接');
     final issues = <String>[];

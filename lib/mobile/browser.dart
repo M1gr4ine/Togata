@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart'
 import '../catalog/browse_options.dart' as options;
 import '../catalog/catalog.dart';
 import '../ui/episodes.dart';
+import '../ui/imdb.dart';
 import '../ui/theme.dart';
 import 'library.dart';
 import 'quality.dart';
@@ -28,6 +29,12 @@ List<Film> browseMobileMovies(
   String genre = '',
   String region = '',
   String period = '',
+  Set<String> genres = const {},
+  Set<String> regions = const {},
+  Set<String> periods = const {},
+  Set<String> ratings = const {},
+  Set<String> doubanRatings = const {},
+  Set<int> tiers = const {},
   CatalogSort sort = CatalogSort.recommended,
 }) {
   final films = scope == '已核验 BT'
@@ -38,10 +45,16 @@ List<Film> browseMobileMovies(
           genre: genre,
           region: region,
           period: period,
+          genres: genres,
+          regions: regions,
+          periods: periods,
+          ratings: ratings,
+          doubanRatings: doubanRatings,
+          tiers: tiers,
           tier: tier,
           sort: sort,
         );
-  if (scope != '已核验 BT' && (tier == 0 || scope != '全部' && scope != '典藏')) return films;
+  if (scope != '已核验 BT' && (tier == 0 && tiers.isEmpty || scope != '全部' && scope != '典藏')) return films;
   final quality = mobileQuality(library);
   final extra = [
     if (scope != '已核验 BT') ...quality.recent,
@@ -53,6 +66,12 @@ List<Film> browseMobileMovies(
     genre: genre,
     region: region,
     period: period,
+    genres: genres,
+    regions: regions,
+    periods: periods,
+    ratings: ratings,
+    doubanRatings: doubanRatings,
+    tiers: tiers,
     tier: tier,
     sort: sort,
   );
@@ -250,7 +269,8 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   Drag? swipe;
   final scroll = ScrollController();
   final filterScroll = ScrollController();
-  final filters = <String, String>{};
+  final filters = <String, Set<String>>{};
+  String? get scope => filters['范围']?.single;
   String get _input => widget.searchController?.text.trim() ?? '';
   late String query = _input;
   int page = 1;
@@ -264,7 +284,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   BtCatalog? btCatalog;
   bool failed = false;
   bool directoryCoversApproved = false;
-  ({Map<String, String> filters, bool series})? beforeDiscovery;
+  ({Map<String, Set<String>> filters, bool series})? beforeDiscovery;
   bool series = false;
   bool get bt => widget.bt;
   bool get btFilms => bt && !series;
@@ -279,6 +299,8 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     '类型': series ? const ['全部类型', ...options.seriesGenres] : options.genres,
     '地区': series ? options.seriesRegions : options.regions,
     '年份': btFilms ? const [...options.years, '2021 年起'] : options.years,
+    'IMDb 评分': options.ratings,
+    '豆瓣评分': options.ratings,
     if (!series) '画质': bt ? _btGrades : options.tiers,
     '排序': order.values.toList(),
   };
@@ -287,6 +309,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   void initState() {
     super.initState();
     quality.addListener(_qualityChanged);
+    widget.library.catalog.ratings.addListener(_qualityChanged);
     if (bt) {
       _loadBt();
     } else {
@@ -300,6 +323,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   @override
   void dispose() {
     quality.removeListener(_qualityChanged);
+    widget.library.catalog.ratings.removeListener(_qualityChanged);
     if (!bt) widget.library.removeListener(_syncDirectory);
     swipe?.cancel();
     filterScroll.dispose();
@@ -334,7 +358,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     beforeDiscovery = (filters: Map.of(filters), series: series);
     series = false;
     filters.clear();
-    filters['范围'] = '最近上新';
+    filters['范围'] = const {'最近上新'};
     if (filterScroll.hasClients) filterScroll.jumpTo(0);
     _update();
   }
@@ -387,7 +411,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
           _refresh();
         });
     } catch (_) {
-      if (mounted && (bt || filters['范围'] == '已核验 BT')) setState(() => failed = true);
+      if (mounted && (bt || scope == '已核验 BT')) setState(() => failed = true);
     }
   }
 
@@ -407,10 +431,14 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   }
 
   void _refresh() {
-    final genre = filters['类型'] ?? '';
-    final region = filters['地区'] ?? '';
-    final period = filters['年份'] ?? '';
-    final sort = order.entries.firstWhere((e) => e.value == (filters['排序'] ?? order.values.first)).key;
+    final genres = filters['类型'] ?? const <String>{};
+    final regions = filters['地区'] ?? const <String>{};
+    final periods = filters['年份'] ?? const <String>{};
+    final ratings = filters['IMDb 评分'] ?? const <String>{};
+    final doubanRatings = filters['豆瓣评分'] ?? const <String>{};
+    final sort = order.entries
+        .firstWhere((e) => e.value == (filters['排序']?.single ?? order.values.first))
+        .key;
     if (series) {
       if (bt) {
         final catalog = btCatalog;
@@ -418,62 +446,95 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             ? const []
             : widget.library.catalog.browseBtSeries(
                 catalog,
-                filter: CatalogFilter(query: query, genre: genre, region: region, period: period, sort: sort),
-                matchedOnly: filters['范围'] != options.btSeriesScopes.last,
+                filter: CatalogFilter(
+                  query: query,
+                  genres: genres,
+                  regions: regions,
+                  periods: periods,
+                  ratings: ratings,
+                  doubanRatings: doubanRatings,
+                  sort: sort,
+                ),
+                matchedOnly: scope != options.btSeriesScopes.last,
               );
       } else {
         films = widget.library.browse(
           scope: '电视剧',
           query: query,
-          genre: genre,
-          region: region,
-          period: period,
+          genres: genres,
+          regions: regions,
+          periods: periods,
+          ratings: ratings,
+          doubanRatings: doubanRatings,
           sort: sort,
         );
       }
       return;
     }
-    final scope = filters['范围'] ?? (bt ? options.btScopes : _regular).first;
-    final chosen = filters['画质'] ?? '';
-    final measured = chosen.startsWith('实测') || chosen == '只看实测';
-    final tier = !bt && pinned > 0 ? pinned : btTier(chosen.split(' ').last);
+    final chosen = filters['画质'] ?? const <String>{};
     if (bt) {
       final russian = scope == '只看俄站' || scope == '俄站升级';
       final upgrades = scope == '原片升级' || scope == '俄站升级';
+      final advertised = <int>{
+        for (final label in chosen)
+          if (label.startsWith('标称 ')) btTier(label.split(' ').last),
+      };
+      final measured = <int>{
+        for (final label in chosen)
+          if (label.startsWith('实测 ')) btTier(label.split(' ').last),
+      };
+      final anyGrade = chosen.contains('只看实测');
+      final checkGrades = anyGrade || measured.isNotEmpty;
       titles =
           btCatalog?.browse(
             BtFilter(
               query: query,
-              genre: genre,
-              region: region,
-              period: period,
-              tier: tier,
-              sort: measured ? CatalogSort.recommended : sort,
+              genres: genres,
+              regions: regions,
+              periods: periods,
+              ratings: ratings,
+              doubanRatings: doubanRatings,
+              // A verified resolution may differ from the advertised one.
+              tiers: checkGrades ? const {} : advertised,
+              sort: checkGrades ? CatalogSort.recommended : sort,
               russian: russian,
               upgrades: upgrades,
-              recent: period == '2021 年起',
             ),
           ) ??
           const [];
-      if (measured) {
+      if (checkGrades) {
         final grades = <BtTitle, int>{};
         final matches = titles.where((title) {
           final observed = quality.btGrades(title, russian: russian, upgrades: upgrades);
-          if (observed.isEmpty || tier > 0 && !observed.contains(tier)) return false;
-          if (sort == CatalogSort.quality) grades[title] = observed.first;
+          var best = observed.firstWhere((tier) => anyGrade || measured.contains(tier), orElse: () => 0);
+          for (final tier in advertised) {
+            if (tier > best &&
+                (upgrades ? title.upgrade(tier, russian: russian) : title.includes(tier, russian: russian))) {
+              best = tier;
+            }
+          }
+          if (best == 0) return false;
+          if (sort == CatalogSort.quality) grades[title] = best;
           return true;
         }).toList();
-        titles = sort.order(matches, qualityOf: (title) => grades[title]!);
+        titles = sort.order(
+          matches,
+          qualityOf: (title) => grades[title]!,
+          ratings: widget.library.catalog.ratings,
+        );
       }
     } else {
       films = browseMobileMovies(
         widget.library,
-        scope: scope,
+        scope: scope ?? _regular.first,
         query: query,
-        genre: genre,
-        region: region,
-        period: period,
-        tier: tier,
+        genres: genres,
+        regions: regions,
+        periods: periods,
+        ratings: ratings,
+        doubanRatings: doubanRatings,
+        tier: pinned,
+        tiers: pinned > 0 ? const {} : chosen.map(btTier).toSet(),
         sort: sort,
       );
     }
@@ -503,14 +564,22 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     if (!bt) failed = false;
     filters.remove('范围');
     final allowed = choices;
-    filters.removeWhere((key, selected) => allowed[key]?.contains(selected) != true);
+    filters
+      ..updateAll((key, selected) => selected.where((value) => allowed[key]?.contains(value) == true).toSet())
+      ..removeWhere((key, selected) => selected.isEmpty);
     _update();
   }
 
   Future<void> _openBtSeries(Film show, {BtTitle? torrent}) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final library = widget.library;
-    final episode = await chooseEpisode(context, show, library.catalog.btEpisodesOf(show), library.profile);
+    final episode = await chooseEpisode(
+      context,
+      show,
+      library.catalog.btEpisodesOf(show),
+      library.profile,
+      ratings: library.catalog.ratings,
+    );
     if (mounted && episode != null) widget.onFilm(episode);
   }
 
@@ -521,68 +590,126 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
       await showMobileQuality(context, widget.library);
       return;
     }
-    final selected = filters[label] ?? values.first;
-    final result = await showModalBottomSheet<String>(
+    final initial = filters[label] ?? const <String>{};
+    final multiple = label != '范围' && label != '排序';
+    var selected = initial;
+    final result = await showModalBottomSheet<Set<String>>(
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
       backgroundColor: context.panel,
       showDragHandle: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
-      builder: (context) => SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .65),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(grades ? '按实测画质筛选' : label, style: headline(23)),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    for (final value in values)
-                      ChoiceChip(
-                        label: Text(value),
-                        selected: selected == value,
-                        showCheckmark: false,
-                        selectedColor: context.ink,
-                        backgroundColor: context.ground,
-                        labelStyle: TextStyle(color: selected == value ? context.ground : context.ink),
-                        onSelected: (_) => Navigator.pop(context, value),
-                      ),
-                  ],
-                ),
-                if (grades)
-                  TextButton(
-                    onPressed: () => Navigator.pop(context, '首选画质'),
-                    child: const Text('固定首选画质和设置预读'),
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          Widget chip(String value) {
+            final active = selected.isEmpty ? value == values.first : selected.contains(value);
+            final style = TextStyle(color: active ? context.ground : context.ink);
+            if (!multiple) {
+              return ChoiceChip(
+                label: Text(value),
+                selected: active,
+                showCheckmark: false,
+                selectedColor: context.ink,
+                backgroundColor: context.ground,
+                labelStyle: style,
+                onSelected: (_) => Navigator.pop(context, value == values.first ? <String>{} : {value}),
+              );
+            }
+            return FilterChip(
+              label: Text(value),
+              selected: active,
+              showCheckmark: false,
+              selectedColor: context.ink,
+              backgroundColor: context.ground,
+              labelStyle: style,
+              onSelected: (_) =>
+                  update(() => selected = options.toggleSelection(selected, value, values.first)),
+            );
+          }
+
+          return SafeArea(
+            top: false,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .65),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text(grades ? '按实测画质筛选' : label, style: headline(23))),
+                        if (multiple)
+                          TextButton(
+                            onPressed: () => Navigator.pop(context, selected),
+                            child: const Text('完成'),
+                          ),
+                      ],
+                    ),
                   ),
-              ],
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (label == 'IMDb 评分' || label == '豆瓣评分' ||
+                              label == '排序' && !widget.library.catalog.ratings.available)
+                            ImdbUpdate(widget.library.catalog.ratings),
+                          Wrap(spacing: 8, runSpacing: 4, children: values.map(chip).toList()),
+                          if (label == '豆瓣评分')
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text(
+                                doubanRatingNote,
+                                style: TextStyle(color: context.muted, fontSize: 13),
+                              ),
+                            ),
+                          if (grades)
+                            TextButton(
+                              onPressed: () => Navigator.pop(context, const {'首选画质'}),
+                              child: const Text('固定首选画质和设置预读'),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
-    if (!mounted || result == null || result == selected) return;
-    if (grades && result == '首选画质') {
+    if (!mounted || result == null || setEquals(result, initial)) return;
+    if (grades && result.contains('首选画质')) {
       await showMobileQuality(context, widget.library);
       return;
     }
-    if (result == values.first) {
+    if (result.isEmpty) {
       filters.remove(label);
     } else {
       filters[label] = result;
     }
     if (!bt && label == '范围') {
       failed = false;
-      if (result == '已核验 BT' && quality.catalog == null) _loadBt();
+      if (scope == '已核验 BT' && quality.catalog == null) _loadBt();
     }
     if (grades && filters.containsKey('画质') && quality.catalog == null) _loadBt();
     _update();
+  }
+
+  String _filterLabel(String key, String first) {
+    if (!bt && key == '画质' && pinned > 0) return '实测 ${qualityName(pinned)}';
+    final selected = filters[key];
+    if (selected == null) return key == '范围' ? first : key;
+    final summary = options.selectionLabel(selected, first);
+    return switch (key) {
+      'IMDb 评分' => 'IMDb $summary',
+      '豆瓣评分' => '豆瓣 $summary',
+      _ => summary,
+    };
   }
 
   Widget _filters() => SizedBox(
@@ -609,11 +736,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
                   ),
                   child: Row(
                     children: [
-                      Text(
-                        !bt && entry.key == '画质' && pinned > 0
-                            ? '实测 ${qualityName(pinned)}'
-                            : filters[entry.key] ?? (entry.key == '范围' ? entry.value.first : entry.key),
-                      ),
+                      Text(_filterLabel(entry.key, entry.value.first)),
                       const Icon(Icons.expand_more, size: 16),
                     ],
                   ),
@@ -694,7 +817,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
           TextButton(onPressed: _loadBt, child: const Text('重试')),
         ],
       );
-    if (bt && btCatalog == null || filters['范围'] == '已核验 BT' && quality.catalog == null) {
+    if (bt && btCatalog == null || scope == '已核验 BT' && quality.catalog == null) {
       return const Center(child: CircularProgressIndicator());
     }
     final library = widget.library;

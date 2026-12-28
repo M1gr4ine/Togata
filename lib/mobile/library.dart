@@ -53,6 +53,7 @@ class MobileLibrary extends ChangeNotifier {
         probe: probeMobileSource,
         rememberOnline: false,
       );
+      await catalog.ratings.open(paths.content, paths.profile);
       net.approveCovers(catalog.bundledCoverUrls);
       profile.bind(catalog);
       await importPrevious(profile, catalog);
@@ -368,11 +369,29 @@ class MobileLibrary extends ChangeNotifier {
     String genre = '',
     String region = '',
     String period = '',
+    Set<String> genres = const {},
+    Set<String> regions = const {},
+    Set<String> periods = const {},
+    Set<String> ratings = const {},
+    Set<String> doubanRatings = const {},
+    Set<int> tiers = const {},
     int tier = 0,
     CatalogSort sort = CatalogSort.recommended,
   }) {
-    CatalogFilter filter(String scope) =>
-        CatalogFilter(scope: scope, genre: genre, region: region, period: period, tier: tier, sort: sort);
+    CatalogFilter filter(String scope) => CatalogFilter(
+      scope: scope,
+      genre: genre,
+      region: region,
+      period: period,
+      genres: genres,
+      regions: regions,
+      periods: periods,
+      ratings: ratings,
+      doubanRatings: doubanRatings,
+      tiers: tiers,
+      tier: tier,
+      sort: sort,
+    );
     final term = query.trim();
     List<Film> select(String scope) {
       final personal = scope == '个人片库' || scope == '个人';

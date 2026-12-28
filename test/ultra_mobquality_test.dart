@@ -95,6 +95,12 @@ class _Library extends ChangeNotifier implements MobileLibrary {
     String genre = '',
     String region = '',
     String period = '',
+    Set<String> genres = const {},
+    Set<String> regions = const {},
+    Set<String> periods = const {},
+    Set<String> ratings = const {},
+    Set<String> doubanRatings = const {},
+    Set<int> tiers = const {},
     int tier = 0,
     CatalogSort sort = CatalogSort.recommended,
   }) => const [];
@@ -657,19 +663,27 @@ void main() {
     await tester.tap(find.text('BT 片库'));
     await tester.pumpAndSettle();
     expect(find.text('9 部电影'), findsOneWidget);
-    Future<void> select(String value, {String filter = '画质'}) async {
-      await tester.tap(find.byKey(ValueKey('filter-$filter')).hitTestable().first);
+    Future<void> select(List<String> grades) async {
+      await tester.tap(find.byKey(const ValueKey('filter-画质')).hitTestable().first);
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, value));
+      for (final value in ['不限画质', ...grades]) {
+        await tester.tap(find.widgetWithText(FilterChip, value));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('完成'));
       await tester.pumpAndSettle();
     }
 
-    await select('标称 4K');
+    await select(['标称 4K']);
     expect(find.text('9 部电影'), findsOneWidget);
-    await select('实测 4K');
+    await select(['实测 4K']);
     expect(find.text('没有找到符合条件的电影'), findsOneWidget);
-    await select('实测 1080p');
+    await select(['实测 1080p']);
     expect(find.text('1 部电影'), findsOneWidget);
+    await select(['实测 1080p', '标称 2K']);
+    expect(find.text('2 部电影'), findsOneWidget);
+    await select(['实测 1080p', '标称 4K']);
+    expect(find.text('9 部电影'), findsOneWidget);
 
     final first = catalog.titles[7], second = catalog.titles[8];
     for (final (title, digit) in [(first, 'B'), (second, 'C')]) {
@@ -684,11 +698,16 @@ void main() {
     }
     quality.refresh();
     await tester.pumpAndSettle();
-    await select('只看实测');
+    await select(['实测 1080p', '实测 4K']);
+    expect(find.text('3 部电影'), findsOneWidget);
+    await select(['只看实测']);
     Iterable<String> shown() =>
         tester.widgetList<MobilePoster>(find.byType(MobilePoster)).map((p) => p.film.title);
     expect(shown(), [targets.first.title.title, first.title, second.title]);
-    await select('画质优先', filter: '排序');
+    await tester.tap(find.byKey(const ValueKey('filter-排序')).hitTestable().first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, '画质优先'));
+    await tester.pumpAndSettle();
     expect(shown(), [first.title, second.title, targets.first.title.title]);
     expect(fetches, 1);
     expect(library.playback.commands, isEmpty);

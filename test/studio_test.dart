@@ -128,7 +128,7 @@ Future<void> _switchTabs(WidgetTester tester) async {
   await tester.tap(saved);
   await tester.pump();
   expect(_marker(tester, Axis.vertical), moving);
-  final empty = find.text('还没有想看的电影');
+  final empty = find.text('还没有想看的影片');
   final before = tester.getCenter(empty).dy;
   await tester.pump(const Duration(milliseconds: 295));
   final landed = _marker(tester, Axis.vertical);
@@ -281,6 +281,38 @@ Future<void> _hoverPoster(WidgetTester tester) async {
   await mouse.removePointer();
 }
 
+Future<void> _checkHomeHeader(WidgetTester tester, StudioState studio) async {
+  final logo = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is Wordmark);
+  final search = find.byType(TextField);
+  final start = tester.getRect(logo);
+  final pinned = tester.getRect(search);
+  studio.scroll.jumpTo(12);
+  await tester.pump();
+  expect(tester.getRect(logo), start.shift(const Offset(0, -12)));
+  expect(tester.getRect(search), pinned);
+
+  studio.scroll.jumpTo(300);
+  await tester.pump();
+  expect(logo.hitTestable(), findsNothing);
+  expect(tester.getRect(search), pinned);
+  await tester.tap(search);
+  await tester.pump();
+  expect(studio.searchFocus.hasFocus, isTrue);
+  studio.scroll.jumpTo(0);
+  await tester.pump();
+  expect(tester.getRect(logo.hitTestable()), start);
+  expect(tester.getRect(search), pinned);
+
+  await tester.tap(find.byTooltip('想看'));
+  await tester.pumpAndSettle();
+  expect(tester.getRect(logo), start);
+  await tester.tap(logo);
+  await tester.pumpAndSettle();
+  expect(studio.mode, PageMode.home);
+  expect(studio.scroll.offset, 0);
+  expect(tester.getRect(logo), start);
+}
+
 void main() {
   testWidgets('桌面关于可切换更新渠道，关闭再打开会显示已保存的选择', (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -334,6 +366,113 @@ void main() {
     }
   }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS}));
 
+  testWidgets('桌面电视剧从右侧选集，想看保存整季并按加入时的片库重新打开', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1320, 850);
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-series-sheet-');
+    final data = _StudioPaths(folder.path);
+    final profile = _StudioProfile(data)
+      ..selectedSites = {}
+      ..warmup = false;
+    final desk = _OfflineStudioDesk(data, profile);
+    final key = GlobalKey<StudioState>();
+    final theme = ValueNotifier(false);
+    final sheet = find.byType(Panel);
+    final card = find.byWidgetPredicate((w) => w is Poster && w.movie.title == '是，首相第一季');
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    try {
+      await tester.runAsync(() async {
+        await desk.load();
+        await desk.indexSites();
+        await desk.torrents();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
+      await tap(find.text('BT 片库'));
+      await tap(find.byKey(const ValueKey('kind-电视剧')));
+      await tester.enterText(find.byType(TextField), '是，首相');
+      await tester.pump(const Duration(milliseconds: 160));
+      await tester.pumpAndSettle();
+      final series = tester.widget<Poster>(card).movie;
+      await tap(card);
+      expect(tester.getRect(sheet), Rect.fromLTWH(1320 - sheetWidth, 0, sheetWidth, 850));
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('BT 选集'), findsOneWidget);
+      expect(find.byTooltip('刷新选集'), findsNothing);
+      expect(find.text('第8集').hitTestable(), findsOneWidget);
+      await tap(find.text('加入想看'));
+      expect(profile.watchlist.single.id, series.id);
+      expect(profile.savedFromBt(series), isTrue);
+      expect(find.text('移出想看'), findsOneWidget);
+      expect(find.text('BT 片源'), findsNothing);
+      expect(key.currentState!.watching, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(key.currentState!.search.text, '是，首相');
+
+      await tap(find.byTooltip('想看'));
+      await tap(card);
+      expect(find.text('BT 选集'), findsOneWidget);
+      expect(find.text('移出想看'), findsOneWidget);
+      await tester.enterText(find.descendant(of: sheet, matching: find.byType(TextField)), '8');
+      await tester.pump();
+      expect(find.text('第1集'), findsNothing);
+      await tap(find.text('第8集'));
+      expect(find.text('BT 片源'), findsOneWidget);
+      expect(find.text('是，首相第一季 · 第8集'), findsOneWidget);
+      expect(key.currentState!.watching, isNull);
+      await tap(find.byTooltip('关闭 · Esc'));
+      await tap(card);
+      await tap(find.text('移出想看'));
+      expect(profile.watchlist, isEmpty);
+      expect(find.text('加入想看'), findsOneWidget);
+      await tap(find.byTooltip('关闭 · Esc'));
+      expect(card, findsNothing);
+
+      profile.selectedSites = desk.catalog.recommended;
+      await tester.runAsync(() => desk.catalog.prepareDirectory(profile.selectedSites));
+      await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
+      await tap(find.byKey(const ValueKey('kind-电视剧')));
+      await tester.enterText(find.byType(TextField), '是，首相');
+      await tester.pump(const Duration(milliseconds: 160));
+      await tester.pumpAndSettle();
+      await tester.tap(card, kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(sheet), Rect.fromLTWH(1320 - sheetWidth, 0, sheetWidth, 850));
+      expect(find.byTooltip('刷新选集'), findsOneWidget);
+      await tap(find.text('加入想看'));
+      expect(profile.watchlist.single.id, series.id);
+      expect(profile.savedFromBt(series), isFalse);
+      await tap(find.text('第1集'));
+      expect(find.text('影片详情'), findsOneWidget);
+      expect(find.widgetWithText(Section, '是，首相第一季 · 第1集'), findsOneWidget);
+      expect(key.currentState!.watching, isNull);
+      await tap(find.byTooltip('关闭 · Esc'));
+      await tap(find.byTooltip('想看'));
+      await tap(card);
+      expect(find.text('电视剧选集'), findsOneWidget);
+      expect(find.text('移出想看'), findsOneWidget);
+      expect(find.byTooltip('刷新选集'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  });
+
   testWidgets('详情下载选择的线路，不打开放映', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);
@@ -371,7 +510,10 @@ void main() {
         id: 'personal:download-test',
         title: '下载线路测试',
         personal: true,
-        sources: [MovieSource(label: '第一条线路', url: 'https://example.org/first.mp4'), other],
+        sources: [
+          MovieSource(label: '第一条线路', url: 'https://example.org/first.mp4'),
+          other,
+        ],
       );
       await openDetails(film);
       await tester.tap(find.widgetWithText(OutlinedButton, '下载'));
@@ -411,7 +553,7 @@ void main() {
     }
   });
 
-  testWidgets('首页横幅在不同缩放下平滑过渡到片架底色', (tester) async {
+  testWidgets('首页横幅底部平滑过渡到片架，滚动时字标随横幅移走、搜索框固定', (tester) async {
     addTearDown(tester.view.reset);
     final folder = Directory.systemTemp.createTempSync('togata-hero-');
     final data = _StudioPaths(folder.path);
@@ -463,6 +605,7 @@ void main() {
           }
         });
         expect(colors, hasLength(1), reason: 'scale=$scale, height=$height');
+        await _checkHomeHeader(tester, studio);
         await tester.pumpWidget(const SizedBox.shrink());
       }
     } finally {
@@ -600,6 +743,84 @@ void main() {
     }
   });
 
+  testWidgets('评分多选与降序使用同一缓存，右侧影片详情显示所选电影的评分', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1320, 850);
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-score-sheet-');
+    final paths = _StudioPaths(folder.path);
+    final profile = _StudioProfile(paths)..warmup = false;
+    final desk = _DelayedDirectoryDesk(paths, profile);
+    final key = GlobalKey<StudioState>();
+    final theme = ValueNotifier(false);
+    Future<void> tap(Finder target) async {
+      await tester.tap(target.hitTestable().first);
+      await tester.pumpAndSettle();
+    }
+    try {
+      await tester.runAsync(() async {
+        await File(p.join(folder.path, 'imdb-ratings.json')).writeAsString('{"tt0816692":8.6,"tt1375666":9.1}');
+        await desk.load();
+        profile.selectedSites = desk.catalog.recommended;
+        profile.online = true;
+        await desk.loadDirectory();
+      });
+      await tester.pumpWidget(MaterialApp(
+        theme: magazineTheme(false),
+        home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+      ));
+      await tester.pumpAndSettle();
+      await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
+      final state = key.currentState!;
+      await tap(find.byTooltip('IMDb 评分'));
+      await tap(find.text('8–9 分'));
+      expect(state.movies.map((film) => film.title), ['星际穿越']);
+      await tap(find.text('9 分及以上'));
+      await tap(find.byTooltip('排序'));
+      await tap(find.text('IMDb 评分从高到低'));
+      expect(state.movies.map((film) => film.title), ['盗梦空间','星际穿越']);
+      final poster = find.byWidgetPredicate((widget) => widget is Poster && widget.movie.title == '盗梦空间');
+      await tester.tap(poster, kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      final panel = find.byType(Panel);
+      expect(tester.getRect(panel), Rect.fromLTWH(1320 - sheetWidth, 0, sheetWidth, 850));
+      expect(find.descendant(of: panel, matching: find.text('IMDb 9.1 / 10')), findsOneWidget);
+      final ratings = desk.catalog.ratings;
+      final scored = state.movies.toList();
+      final score = ratings.doubanScore(scored.first);
+      final label = score == null ? '豆瓣 · 暂无评分' : '豆瓣 ${score.toStringAsFixed(1)} / 10';
+      expect(find.descendant(of: panel, matching: find.text(label)), findsOneWidget);
+      await tap(find.byTooltip('关闭 · Esc'));
+      await tap(find.byTooltip('豆瓣评分'));
+      await tap(find.byKey(const ValueKey('filter-豆瓣评分-9 分及以上')));
+      await tap(find.byKey(const ValueKey('filter-豆瓣评分-8–9 分')));
+      expect(
+        state.movies.map((film) => film.id),
+        scored.where((film) => (ratings.doubanScore(film) ?? 0) >= 8).map((film) => film.id),
+      );
+      await tap(find.byKey(const ValueKey('filter-豆瓣评分-不限评分')));
+      expect(state.movies.map((film) => film.id), scored.map((film) => film.id));
+      await tap(find.byTooltip('排序'));
+      await tap(find.text('豆瓣评分从高到低'));
+      expect(state.normal.sort, CatalogSort.douban);
+      await tap(find.byTooltip('排序'));
+      await tap(find.text('IMDb 评分从高到低'));
+      await tap(find.byTooltip('IMDb 评分'));
+      await tap(find.byKey(const ValueKey('filter-IMDb 评分-9 分及以上')));
+      expect(state.movies.map((film) => film.title), ['星际穿越']);
+      await tap(find.byKey(const ValueKey('filter-IMDb 评分-不限评分')));
+      expect(state.movies.length, greaterThan(2));
+      expect(state.movies.first.title, '盗梦空间');
+      expect(state.movies[1].title, '星际穿越');
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  });
+
   testWidgets('普通片库在目录加载完成后直接刷新，与手机端按同样的片源和筛选计数', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);
@@ -671,6 +892,10 @@ void main() {
       final hdComedy = mobile.browse(genre: '喜剧', tier: 1080);
       expect(hdComedy.length, inExclusiveRange(0, comedy.length));
       expectMatches(hdComedy);
+      await tap(find.byKey(const ValueKey('filter-画质-720p')));
+      expectMatches(mobile.browse(genre: '喜剧', tiers: {1080, 720}));
+      await tap(find.byKey(const ValueKey('filter-画质-720p')));
+      expectMatches(hdComedy);
 
       expect(find.byTooltip('时长'), findsNothing);
       await tap(find.byKey(const ValueKey('kind-电视剧')));
@@ -688,6 +913,9 @@ void main() {
       await tap(find.byTooltip('类型'));
       expect(find.text('国产剧'), findsNothing);
       await tap(find.text('古装'));
+      expect(studio.normal.genres, {'喜剧', '古装'});
+      await tap(find.byKey(const ValueKey('filter-类型-喜剧')));
+      expect(studio.normal.genres, {'古装'});
       await tap(find.byTooltip('地区'));
       await tap(find.text('国产剧'));
       expect(studio.movies, isNotEmpty);
@@ -807,7 +1035,8 @@ void main() {
       expect(studio.normal.genre, '动画');
       await tap(find.byTooltip('类型'));
       await tap(find.text('剧情'));
-      expect(studio.normal.genre, '剧情');
+      expect(studio.normal.genres, {'动画', '剧情'});
+      expect(studio.movies.any((film) => !film.genres.contains('动画')), isTrue);
       await tap(find.byTooltip('想看'));
       await tap(libraryLink);
       expect(studio.normal.scope, '全部');
@@ -942,7 +1171,10 @@ void main() {
       expect(studio.focus[studio.heroIndex].id, isNot(first.id));
       final selected = studio.focus[studio.heroIndex];
       final backdrop = find.byWidgetPredicate((w) => w is Artwork && w.film == selected && w.wide);
-      final click = await tester.startGesture(tester.getCenter(backdrop.first), kind: PointerDeviceKind.mouse);
+      final click = await tester.startGesture(
+        tester.getCenter(backdrop.first),
+        kind: PointerDeviceKind.mouse,
+      );
       await click.up();
       await click.removePointer();
       await tester.pumpAndSettle();
@@ -1134,8 +1366,10 @@ void main() {
       expect(studio.searchIndex, 0);
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await step();
-      expect(find.byTooltip('关闭选集'), findsOneWidget);
-      await tester.tap(find.byTooltip('关闭选集'));
+      await step();
+      expect(tester.getRect(find.byType(Panel)), Rect.fromLTWH(800 - sheetWidth, 0, sheetWidth, 530));
+      expect(find.text('加入想看').hitTestable(), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭 · Esc'));
       await step();
       await tester.tap(find.byKey(const ValueKey('kind-电影')));
       await step();
@@ -1174,7 +1408,9 @@ void main() {
       await step();
       expect(profile.frames, hasLength(1));
       expect(profile.last(bookmarked)?.position, 35);
-      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(reduceMotion: true);
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+        reduceMotion: true,
+      );
       addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
       await tester.pump();
       await tester.enterText(field, bookmarked.title);

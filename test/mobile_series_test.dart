@@ -64,16 +64,20 @@ void main() {
     expect(find.byKey(const ValueKey('filter-范围')), findsNothing);
     expect(find.byKey(const ValueKey('filter-画质')), findsNothing);
     await tap(find.byKey(const ValueKey('filter-类型')));
-    expect(find.widgetWithText(ChoiceChip, '欧美剧'), findsNothing);
-    await tap(find.widgetWithText(ChoiceChip, '悬疑'));
+    expect(find.widgetWithText(FilterChip, '欧美剧'), findsNothing);
+    await tap(find.widgetWithText(FilterChip, '悬疑'));
+    await tap(find.widgetWithText(FilterChip, '古装'));
+    await tap(find.text('完成'));
+    expect(find.text('悬疑、古装'), findsOneWidget);
     await tap(find.byKey(const ValueKey('filter-地区')));
-    await tap(find.widgetWithText(ChoiceChip, '欧美剧'));
+    await tap(find.widgetWithText(FilterChip, '欧美剧'));
+    await tap(find.text('完成'));
 
     final posters = find.byType(MobilePoster).hitTestable();
     expect(posters, findsWidgets);
     expect(
       tester.widgetList<MobilePoster>(posters).map((poster) => poster.film.genres),
-      everyElement(containsAll(['欧美剧', '悬疑'])),
+      everyElement(allOf(contains('欧美剧'), anyOf(contains('悬疑'), contains('古装')))),
     );
     final series = tester.widget<MobilePoster>(posters.first).film;
     expect(series.credit, isNotEmpty);
@@ -92,6 +96,7 @@ void main() {
     await tap(find.byKey(const ValueKey('kind-电影')));
     expect(find.byKey(const ValueKey('filter-范围')), findsOneWidget);
     expect(find.text('欧美剧'), findsNothing);
+    expect(find.text('悬疑'), findsOneWidget);
     expect(posters, findsWidgets);
     expect(tester.widgetList<MobilePoster>(posters).every((poster) => !poster.film.isSeries), isTrue);
     await tap(find.byKey(const ValueKey('kind-电视剧')));

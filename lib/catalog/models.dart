@@ -289,8 +289,23 @@ final class MovieSource {
 
 abstract interface class CatalogItem {
   String get title;
+  String get imdb;
+  List<String> get genres;
+  String get region;
   int get year;
   int get durationSeconds;
+}
+
+final _validDouban = RegExp(r'^[1-9]\d{4,9}$');
+final _validImdb = RegExp(r'^tt[0-9]{7,10}$');
+
+String doubanIdentifier(String value) => _validDouban.hasMatch(value) ? value : '';
+String imdbIdentifier(String value) => _validImdb.hasMatch(value) ? value : '';
+
+double? readDoubanScore(String id, Object? value) {
+  if (doubanIdentifier(id).isEmpty) return null;
+  final score = value is num ? value.toDouble() : double.tryParse(jsonText(value));
+  return score != null && score >= 2 && score <= 10 ? score : null;
 }
 
 final class Film implements CatalogItem {
@@ -313,6 +328,8 @@ final class Film implements CatalogItem {
     List<MovieSource> sources = const [],
     List<Caption> subtitles = const [],
     this.imdb = '',
+    this.doubanId = '',
+    this.doubanScore,
     this.indexed = false,
     this.personal = false,
     this.origin = '',
@@ -342,7 +359,9 @@ final class Film implements CatalogItem {
       language,
       identity,
       imdb,
+      doubanId,
       origin;
+  final double? doubanScore;
   final int year, durationSeconds;
   final List<String> genres;
   final List<MovieSource> sources;
@@ -432,6 +451,8 @@ final class Film implements CatalogItem {
     List<MovieSource>? sources,
     List<Caption>? subtitles,
     String? imdb,
+    String? doubanId,
+    double? doubanScore,
     bool? indexed,
     bool? personal,
     String? origin,
@@ -455,6 +476,8 @@ final class Film implements CatalogItem {
     sources: sources ?? this.sources,
     subtitles: subtitles ?? this.subtitles,
     imdb: imdb ?? this.imdb,
+    doubanId: doubanId ?? this.doubanId,
+    doubanScore: doubanId == null ? doubanScore ?? this.doubanScore : doubanScore,
     indexed: indexed ?? this.indexed,
     personal: personal ?? this.personal,
     origin: origin ?? this.origin,

@@ -85,18 +85,49 @@ extension StudioActions on StudioState {
     }
   }
 
-  Future<Film?> _pickEpisode(Film series) =>
-      chooseEpisode(context, series, desk.catalog.episodesOf(series, enabled: desk.enabled), prefs,
-        refresh: () => desk.catalog.refreshEpisodes(series, enabled: desk.enabled));
+  Future<void> _openSeries(Film series, {bool details = false, bool fromWatchlist = false}) async {
+    final bt = fromWatchlist || mode == PageMode.saved ? prefs.savedFromBt(series) : inBt;
+    final catalog = desk.catalog;
+    if (!catalog.sitesIndexed) {
+      final page = mode;
+      try {
+        await desk.indexSites();
+      } catch (e) {
+        if (mounted && !quitting) report(e);
+        return;
+      }
+      if (!mounted || quitting || mode != page || drawerOpen || watching != null) return;
+    }
+    final episodes = bt ? catalog.btEpisodesOf(series) : catalog.episodesOf(series, enabled: desk.enabled);
+    final episode = await sideSheet<Film>(
+      context,
+      (_) => Panel(
+        bt ? 'BT 选集' : '电视剧选集',
+        body: EpisodePicker.desktop(
+          series,
+          episodes,
+          prefs,
+          poster: Artwork(desk, series, size: 160),
+          ratings: catalog.ratings,
+          toggle: () => _toggle(series, btSeries: bt),
+          refresh: bt ? null : () => catalog.refreshEpisodes(series, enabled: desk.enabled),
+        ),
+      ),
+    );
+    if (!mounted || quitting || episode == null) return;
+    if (bt) {
+      await _versions(episode);
+    } else if (details) {
+      await _detail(episode);
+    } else {
+      await _play(Ticket(episode));
+    }
+  }
 
   Future<void> _play(Ticket ticket) async {
     try {
-      if (ticket.film.isSeries) {
-        final episode = await _pickEpisode(ticket.film);
-        if (!mounted || quitting || episode == null) return;
-        ticket = Ticket(episode);
-      }
       final movie = ticket.film;
+      if (movie.isSeries) return await _openSeries(movie);
       final history = await desk.historyTicket(ticket);
       if (!mounted || quitting) return;
       if (history != null) {
@@ -195,19 +226,15 @@ extension StudioActions on StudioState {
     if (ticket != null && mounted) await _play(ticket);
   }
 
-  void _toggle(Film film) {
-    final now = prefs.toggle(film);
+  void _toggle(Film film, {bool btSeries = false}) {
+    final now = prefs.toggle(film, btSeries: btSeries);
     save();
     change(_refresh);
     tell(now ? '已加入想看' : '已移出想看');
   }
 
   Future<void> _detail(Film film) async {
-    if (film.isSeries) {
-      final episode = await _pickEpisode(film);
-      if (!mounted || episode == null) return;
-      film = episode;
-    }
+    if (film.isSeries) return _openSeries(film, details: true);
     final ticket = await sideSheet<Ticket>(
       context,
       (ctx) => _Details(
@@ -266,8 +293,13 @@ extension StudioActions on StudioState {
 
   Future<void> _quality() async {
     _sampling?.cancel();
+    final before = prefs.filterTier;
     await sideSheet<void>(context, (ctx) => QualityPanel(desk, browse: _byGrade));
     if (!mounted) return;
+    if (before != prefs.filterTier) {
+      _ordinaryFilters.grades = const {};
+      _homeFilters?.grades = const {};
+    }
     if (prefs.locked && normal.scope == '精选') normal.scope = '典藏';
     change(_refresh);
   }
@@ -306,11 +338,7 @@ extension StudioActions on StudioState {
           detail: '视频、片单、片源或 .torrent',
           onTap: () => Navigator.pop(ctx, 'pick'),
         ),
-        ActionRow(
-          '添加到片库',
-          icon: Icons.video_library_outlined,
-          onTap: () => Navigator.pop(ctx, 'add'),
-        ),
+        ActionRow('添加到片库', icon: Icons.video_library_outlined, onTap: () => Navigator.pop(ctx, 'add')),
         const Section('粘贴地址'),
         TextField(
           autofocus: true,
@@ -421,12 +449,17 @@ extension StudioActions on StudioState {
             ],
             footer: selected == null
                 ? null
-                : FilledButton(onPressed: () => Navigator.pop(ctx, selected), child: const Text('播放这一部')),
+                : FilledButton(
+                    onPressed: () => Navigator.pop(ctx, selected),
+                    child: Text(selected.isSeries ? '选集' : '播放这一部'),
+                  ),
           );
         },
       ),
     );
-    if (film != null && mounted) await _play(Ticket(film));
+    if (film == null || !mounted) return;
+    if (film.isSeries) return _openSeries(film, fromWatchlist: true);
+    await _play(Ticket(film));
   }
 
   void _removeHistory(Film film) {
@@ -612,6 +645,7 @@ class _DetailsState extends State<_Details> {
       title: title,
       filter: BtFilter(
         tier: tier ?? widget.filter.tier,
+        tiers: tier == null ? widget.filter.tiers : const {},
         russian: widget.filter.russian,
         upgrades: widget.filter.upgrades,
       ),
@@ -701,6 +735,7 @@ class _DetailsState extends State<_Details> {
         ),
         if (movie.originalTitle.isNotEmpty && movie.originalTitle != movie.title) Text(movie.originalTitle),
         Hint(meta(movie)),
+        ImdbScore(desk.catalog.ratings, movie),
         if (movie.director.isNotEmpty) Hint('导演  ${movie.director}'),
         if (movie.description.isNotEmpty)
           Text(movie.description, style: const TextStyle(fontSize: 14, height: 1.8)),
@@ -825,10 +860,7 @@ class _DetailsState extends State<_Details> {
                     label: Text(active ? '下载进度' : label),
                   );
                   if (available || local) return button;
-                  return Tooltip(
-                    message: working ? '正在核实片源' : '该线路不支持下载',
-                    child: button,
-                  );
+                  return Tooltip(message: working ? '正在核实片源' : '该线路不支持下载', child: button);
                 },
               ),
             ],

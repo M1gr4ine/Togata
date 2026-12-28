@@ -275,6 +275,8 @@ class Profile {
   late final watchlist = UnmodifiableListView(_watchlist);
   late final history = UnmodifiableListView(_history);
   final _savedIds = <String>{}, _savedIdentities = <String>{};
+  // 普通片库和 BT 片库共用剧目 ID，只在本机记住从哪个片库加入想看。
+  final _btSeries = <String>{};
   final _viewedIds = <String, int>{}, _viewedIdentities = <String, int>{};
   final frames = <Frame>[];
   final queries = <String>[];
@@ -381,6 +383,7 @@ class Profile {
 
     imports.addAll(rows('imports').map(decode));
     _watchlist.addAll(rows('watchlist').map(decode));
+    _btSeries.addAll(jsonStrings(data['btSeries']));
     _indexSaved();
     for (final row in rows('history').take(300)) {
       _history.add(
@@ -456,6 +459,7 @@ class Profile {
     _savedIds
       ..clear()
       ..addAll(_watchlist.map((m) => m.id));
+    _btSeries.retainAll(_savedIds);
     _savedIdentities
       ..clear()
       ..addAll(_watchlist.map((m) => m.identity));
@@ -560,7 +564,9 @@ class Profile {
 
   bool saved(Film film) => _savedIds.contains(film.id) || _savedIdentities.contains(film.identity);
 
-  bool toggle(Film film) {
+  bool savedFromBt(Film film) => film.isSeries && _btSeries.contains(film.id);
+
+  bool toggle(Film film, {bool btSeries = false}) {
     final had = saved(film);
     if (had) {
       _watchlist.removeWhere((v) => sameFilm(v, film));
@@ -569,6 +575,7 @@ class Profile {
       _watchlist.insert(0, _portable(film));
       _savedIds.add(film.id);
       _savedIdentities.add(film.identity);
+      if (btSeries && film.isSeries) _btSeries.add(film.id);
     }
     return !had;
   }
@@ -674,6 +681,7 @@ class Profile {
       _watchlist.add(movie);
       _savedIds.add(movie.id);
       _savedIdentities.add(movie.identity);
+      if (old.savedFromBt(movie)) _btSeries.add(movie.id);
     }
     for (final movie in old.imports) {
       if (!imports.any((f) => sameFilm(f, movie))) imports.add(movie);
@@ -718,6 +726,7 @@ class Profile {
     'selectedSites': selectedSites?.toList(),
     'custom': custom,
     'watchlist': [for (final movie in watchlist) librarySnapshot(movie)],
+    if (_btSeries.isNotEmpty) 'btSeries': _btSeries.toList(),
     'history': [
       for (final entry in history) {...entry.toJson(), 'movie': librarySnapshot(entry.film)},
     ],

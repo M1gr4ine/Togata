@@ -132,6 +132,9 @@ List<Film> mergeFilms(Iterable<Film> films, {String query = ''}) {
               ]..sort((a, b) => a.$2 == b.$2 ? a.$1 - b.$1 : b.$2 - a.$2)).first.$1);
     final seen = <String>{};
     String fill(String Function(Film) field) => rows.map(field).where((s) => s.isNotEmpty).firstOrNull ?? '';
+    final imdb = rows.map((f) => f.imdb).where((v) => v.isNotEmpty).toSet();
+    final douban = rows.map((f) => f.doubanId).where((v) => v.isNotEmpty).toSet();
+    final scores = rows.map((f) => f.doubanScore).nonNulls.toSet();
     return best.copyWith(
       indexed: indexed,
       sources: sources.values.toList(),
@@ -147,7 +150,9 @@ List<Film> mergeFilms(Iterable<Film> films, {String query = ''}) {
       region: fill((film) => film.region),
       director: fill((film) => film.director),
       description: fill((film) => film.description),
-      imdb: fill((film) => film.imdb),
+      imdb: imdb.length == 1 ? imdb.single : '',
+      doubanId: douban.length == 1 ? douban.single : '',
+      doubanScore: douban.length == 1 && scores.length == 1 ? scores.single : null,
       genres: rows.expand((film) => film.genres).toSet().take(6).toList(),
     );
   }).toList();

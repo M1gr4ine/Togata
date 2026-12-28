@@ -241,6 +241,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
             film,
             library.catalog.episodesOf(film, enabled: library.enabled),
             library.profile,
+            ratings: library.catalog.ratings,
             refresh: () => library.catalog.refreshEpisodes(film, enabled: library.enabled),
           )
         : film;

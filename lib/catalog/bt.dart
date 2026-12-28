@@ -8,7 +8,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
-import 'catalog.dart' show CatalogSort, genreMatches, periodMatches, regionMatches;
+import 'catalog.dart' show BrowseFilter, CatalogSort;
+import 'imdb_ratings.dart';
 import 'imports.dart';
 import 'models.dart';
 import 'online.dart' show CatalogFetch, decodeHtml, plainText, readLimited;
@@ -366,31 +367,40 @@ final class BtTitle implements CatalogItem {
   }
 }
 
-final class BtFilter {
+final class BtFilter extends BrowseFilter {
   const BtFilter({
-    this.query = '',
-    this.tier = 0,
-    this.genre = '',
-    this.region = '',
-    this.year = 0,
-    this.period = '',
-    this.sort = CatalogSort.recommended,
+    super.query,
+    super.tier,
+    super.genre,
+    super.region,
+    super.year,
+    super.period,
+    super.sort,
+    super.genres,
+    super.regions,
+    super.periods,
+    super.ratings,
+    super.doubanRatings,
+    super.tiers,
     this.russian = false,
     this.upgrades = false,
     this.recent = false,
   });
 
-  final String query, genre, region, period;
-  final int tier, year;
-  final CatalogSort sort;
   final bool russian, upgrades, recent;
 
+  bool _matchesTitle(BtTitle title) {
+    bool matches(int grade) =>
+        upgrades ? title.upgrade(grade, russian: russian) : title.includes(grade, russian: russian);
+    return !hasTier ? matches(0) : tier != 0 && matches(tier) || tiers.any(matches);
+  }
+
   bool allows(BtTitle title, int candidate) =>
-      (tier == 0 || tier == candidate) && (!upgrades || title.upgrade(candidate, russian: russian));
+      acceptsTier(candidate) && (!upgrades || title.upgrade(candidate, russian: russian));
+
   bool includes(BtTitle title, BtListing listing) =>
       (!russian || listing.provider != 'YTS') &&
-      listing.has(tier) &&
-      (!upgrades || _tiers.any((grade) => listing.has(grade) && allows(title, grade)));
+      (!hasTier && !upgrades || _tiers.any((grade) => listing.has(grade) && allows(title, grade)));
 }
 
 enum BtVersionSource {
@@ -911,6 +921,7 @@ final class BtCatalog {
     this._postings,
     this._library,
     this._fetch,
+    this.ratings,
   );
 
   final List<BtTitle> titles;
@@ -920,6 +931,7 @@ final class BtCatalog {
   final Map<String, BtTitle> _byUrl;
   final TitlePostings<BtTitle> _postings;
   final List<Film> _library;
+  final ImdbRatings ratings;
   final CatalogFetch? _fetch;
   final _searches = <(String, int, String), (DateTime, Future<List<BtOption>>)>{};
   final _pages = <String, Future<Uint8List>>{};
@@ -930,6 +942,7 @@ final class BtCatalog {
     String contentRoot, {
     List<Film> library = const [],
     CatalogFetch? fetch,
+    ImdbRatings? ratings,
   }) async {
     final data = await Isolate.run(() => _loadBt(contentRoot, library));
     return BtCatalog._(
@@ -941,12 +954,18 @@ final class BtCatalog {
       data.postings,
       library,
       fetch,
+      ratings ?? ImdbRatings(),
     );
   }
 
   List<BtTitle> browse([BtFilter filter = const BtFilter()]) {
     if (filter.query.isEmpty &&
-        filter.tier == 0 &&
+        !filter.hasTier &&
+        filter.genres.isEmpty &&
+        filter.regions.isEmpty &&
+        filter.periods.isEmpty &&
+        filter.ratings.isEmpty &&
+        filter.doubanRatings.isEmpty &&
         filter.genre.isEmpty &&
         filter.region.isEmpty &&
         filter.year == 0 &&
@@ -962,7 +981,7 @@ final class BtCatalog {
     final candidates = yearOnly != null || key == '阿凡达2' || key == '阿凡达3'
         ? titles
         : _postings.candidates(key);
-    final currentYear = filter.period == '近两年' ? DateTime.now().year : null;
+    final matches = filter.metadataPredicate(ratings, requireKnownRegion: true);
     final filtered = candidates
         .where(
           (title) =>
@@ -974,18 +993,11 @@ final class BtCatalog {
                           (key == '阿凡达2' && title.year == 2022 || key == '阿凡达3' && title.year == 2025) &&
                               title.title.startsWith('阿凡达'))) &&
               (!filter.recent || title.year >= 2021) &&
-              (filter.year == 0 || filter.year == title.year) &&
-              periodMatches(title.year, filter.period, currentYear: currentYear) &&
-              genreMatches(title.genres, filter.genre) &&
-              (filter.region.isEmpty ||
-                  const {'不限地区', '全部'}.contains(filter.region) ||
-                  title.region.isNotEmpty && regionMatches(title.region, filter.region)) &&
-              (filter.upgrades
-                  ? title.upgrade(filter.tier, russian: filter.russian)
-                  : title.includes(filter.tier, russian: filter.russian)),
+              matches(title) &&
+              filter._matchesTitle(title),
         )
         .toList();
-    return filter.sort.order(filtered, qualityOf: (title) => title.grades);
+    return filter.sort.order(filtered, qualityOf: (title) => title.grades, ratings: ratings);
   }
 
   BtTitle? match(Film film, {bool upgrade = false}) {
