@@ -18,6 +18,13 @@ export 'online.dart' show CatalogArrivals, CatalogFetch, MediaProbe, OnlineUpdat
 export 'quality.dart';
 export 'web.dart';
 
+/// 按固定的洗牌顺序整批轮换，到末尾后从头补齐。
+Iterable<Film> rotateRecommendations(List<Film> films, int batch, int size) {
+  if (films.length <= size) return films;
+  final start = batch * size % films.length;
+  return films.skip(start).followedBy(films.take(start));
+}
+
 enum CatalogSort {
   recommended,
   newest,

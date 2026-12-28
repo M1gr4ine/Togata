@@ -44,9 +44,7 @@ class _DiscoveryOrder {
   // Deal successive hands from the same shuffled deck, including across a tab restore.
   Iterable<Film> deal(Iterable<Film> candidates, int step) {
     final films = candidates.toList()..shuffle(Random(seed));
-    if (films.isEmpty) return films;
-    final start = batch * step % films.length;
-    return films.skip(start).followedBy(films.take(start));
+    return rotateRecommendations(films, batch, step);
   }
 }
 

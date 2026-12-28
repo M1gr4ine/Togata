@@ -64,6 +64,8 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   late final AnimationController _heroClock, _pageClock;
   int _heroDirection = 0, _pageDirection = 0;
   late final _homeSeed = widget.homeSeed ?? math.Random().nextInt(1 << 32);
+  int _homeBatch = 0;
+  bool _canChangeBatch = false;
   final _frontScroll = ScrollController();
   final _listScroll = ScrollController();
   ScrollController get scroll => mode == PageMode.home ? _frontScroll : _listScroll;
@@ -606,6 +608,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     }
     final cover = mode == PageMode.home;
     return Scaffold(
+      floatingActionButton: cover && _canChangeBatch ? _changeBatch() : null,
       body: Stack(
         children: [
           Row(

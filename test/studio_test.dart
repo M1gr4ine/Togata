@@ -420,7 +420,7 @@ void main() {
     }
   }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS}));
 
-  testWidgets('首页按启动批次随机推荐，切换横幅、收藏和返回不换片，继续观看按历史排序', (tester) async {
+  testWidgets('首页滚动后可原地换批，收藏、返回和加载目录保留当前批次', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);
     addTearDown(tester.view.reset);
@@ -481,6 +481,40 @@ void main() {
       expect(indexed, rows);
       expect(ids(studio.focus), heroes);
 
+      final before = shelves(studio);
+      tester.view.physicalSize = const Size(800, 530);
+      await tester.pumpAndSettle();
+      final changeBatch = find.byTooltip('换一批');
+      final button = tester.getRect(changeBatch);
+      expect(button.center.dx, greaterThan(730));
+      expect(button.center.dy, greaterThan(460));
+      expect(find.descendant(of: changeBatch, matching: find.byIcon(Icons.refresh_rounded)), findsOneWidget);
+      expect(find.text('换一批'), findsNothing);
+      studio.scroll.jumpTo(650);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('下一部 · →').hitTestable(), findsNothing);
+      expect(tester.getRect(changeBatch.hitTestable()), button);
+      expect(tester.getRect(find.byTooltip('更多').hitTestable().first).right, lessThan(button.left));
+      await tap('换一批');
+      expect(studio.scroll.offset, 650);
+      expect(tester.getRect(changeBatch), button);
+      final refreshed = ids(studio.focus);
+      final after = shelves(studio);
+      expect(studio.heroIndex, 0);
+      expect(refreshed.toSet(), hasLength(5));
+      expect(refreshed.toSet().intersection(heroes.toSet()), isEmpty);
+      expect(after['本期片单'], isNot(before['本期片单']));
+      expect(after['本期片单']!.toSet().intersection(refreshed.toSet()), isEmpty);
+      expect(after['继续观看'], before['继续观看']);
+      expect(after['电视剧'], before['电视剧']);
+      expect(find.text('影片详情'), findsNothing);
+      await tap('想看');
+      expect(changeBatch, findsNothing);
+      await tap('发现');
+      expect(ids(studio.focus), refreshed);
+      expect(shelves(studio), after);
+      tester.view.physicalSize = const Size(1318, 826);
+
       final next = await start(2);
       expect(ids(next.focus), isNot(heroes));
       final other = shelves(next);
@@ -491,6 +525,20 @@ void main() {
       await tap('发现');
       expect(next.focus, isNotEmpty);
       expect(next.focus.every((f) => desk.grades(f).contains(profile.tier)), isTrue);
+
+      profile.qualityPicked = false;
+      profile.selectedSites = {};
+      Film localFilm(int i) => Film(id: 'local:$i', title: '本机影片$i', personal: true);
+      profile.imports.addAll(List.generate(5, localFilm));
+      await tap('发现');
+      expect(next.focus, hasLength(5));
+      expect(changeBatch, findsNothing);
+      profile.imports.add(localFilm(5));
+      await tap('发现');
+      final local = ids(next.focus);
+      await tap('换一批');
+      expect(local, isNot(contains(next.focus.first.identity)));
+      expect(shelves(next)['本机与片单'], ids(profile.imports));
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       theme.dispose();

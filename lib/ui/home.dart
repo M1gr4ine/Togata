@@ -1,16 +1,20 @@
 part of 'studio.dart';
 
+enum _ShelfOrder { original, shuffled, rotating }
+
 class _Shelf {
-  _Shelf(this.name, this.films, this.wide, this.more);
+  _Shelf(this.name, this.films, this.wide, this.more, this.batch);
   final String name;
   final List<Film> films;
   final bool wide;
   final VoidCallback more;
+  final int? batch;
 }
 
 extension _FrontPage on StudioState {
-  void _front() {
-    final oldId = focus.elementAtOrNull(heroIndex)?.id;
+  void _front({bool nextBatch = false}) {
+    if (nextBatch) _homeBatch++;
+    final oldId = nextBatch ? null : focus.elementAtOrNull(heroIndex)?.id;
     final catalog = desk.catalog;
     final directory = catalog.directoryCards(enabled: desk.enabled);
     final ids = _hasLive ? null : directory.map((m) => m.identity).toSet();
@@ -32,7 +36,9 @@ extension _FrontPage on StudioState {
       suggest(imports);
     }
     final seen = <String>{};
-    focus = suggestions.where((f) => seen.add(f.identity)).take(5).toList();
+    suggestions.retainWhere((f) => seen.add(f.identity));
+    focus = rotateRecommendations(suggestions, _homeBatch, 5).take(5).toList();
+    _canChangeBatch = suggestions.length > focus.length;
     heroIndex = math.max(0, focus.indexWhere((f) => f.id == oldId));
     shelves = [];
     void shelf(
@@ -40,16 +46,23 @@ extension _FrontPage on StudioState {
       Iterable<Film> pool,
       bool wide,
       VoidCallback action, {
-      bool personal = false,
+      _ShelfOrder order = _ShelfOrder.rotating,
       bool Function(Film)? prefer,
     }) {
+      final size = wide ? 6 : 10;
+      final batch = order == _ShelfOrder.rotating ? _homeBatch : null;
       // 片源目录异步加载，独立洗牌才不会让后面的片架跟着换片。
-      final candidates = personal ? pool : (pool.toList()..shuffle(math.Random(_homeSeed ^ name.hashCode)));
+      var candidates = pool;
+      if (order != _ShelfOrder.original) {
+        final shuffled = pool.toList()..shuffle(math.Random(_homeSeed ^ name.hashCode));
+        if (batch != null && shuffled.length > size) _canChangeBatch = true;
+        candidates = batch == null ? shuffled : rotateRecommendations(shuffled, batch, size);
+      }
       final ordered = prefer == null
           ? candidates
           : candidates.where(prefer).followedBy(candidates.where((f) => !prefer(f)));
-      final films = ordered.where(_matchesGrade).take(wide ? 6 : 10).toList();
-      if (films.isNotEmpty) shelves.add(_Shelf(name, films, wide, action));
+      final films = ordered.where(_matchesGrade).take(size).toList();
+      if (films.isNotEmpty) shelves.add(_Shelf(name, films, wide, action, batch));
     }
 
     shelf(
@@ -57,14 +70,14 @@ extension _FrontPage on StudioState {
       prefs.history.where((v) => v.resume > 0 && v.film.browseable).map((v) => v.film),
       true,
       () => _move(PageMode.history),
-      personal: true,
+      order: _ShelfOrder.original,
     );
     shelf(
       '最近上新',
       catalog.arrivals.films,
       false,
       () => _channel('最近上新'),
-      personal: true,
+      order: _ShelfOrder.original,
     );
     if (!prefs.locked) {
       if (live) {
@@ -93,9 +106,10 @@ extension _FrontPage on StudioState {
       catalog.seriesCards(desk.enabled).take(60),
       false,
       () => _channel('电视剧'),
+      order: _ShelfOrder.shuffled,
       prefer: (film) => film.poster.isNotEmpty,
     );
-    shelf('本机与片单', imports, true, () => _channel('本机'), personal: true);
+    shelf('本机与片单', imports, true, () => _channel('本机'), order: _ShelfOrder.original);
     if (prefs.locked) {
       final gradeName = qualityName(prefs.tier);
       shelf(
@@ -142,12 +156,26 @@ extension _FrontPage on StudioState {
     _prepareHero();
   }
 
+  Widget _changeBatch() => FloatingActionButton.small(
+    tooltip: '换一批',
+    shape: CircleBorder(side: BorderSide(color: context.line)),
+    backgroundColor: context.panel,
+    foregroundColor: context.ink,
+    hoverColor: context.ink.withValues(alpha: .10),
+    onPressed: () {
+      change(() => _front(nextBatch: true));
+      _prepareHero();
+    },
+    child: const Icon(Icons.refresh_rounded, size: 21),
+  );
+
   Widget _home() => LayoutBuilder(
     builder: (context, box) {
       final height = (box.maxHeight * .645).clamp(425.0, 690.0);
       final top = focus.isNotEmpty || shelves.isEmpty ? 1 : 0;
       return ListView.builder(
         controller: scroll,
+        padding: EdgeInsets.only(top: top == 0 ? 70 : 0),
         scrollCacheExtent: const ScrollCacheExtent.pixels(270),
         itemCount: shelves.length + top,
         itemBuilder: (context, index) {
@@ -185,9 +213,9 @@ extension _FrontPage on StudioState {
           final row = shelves[index - top];
           return _follow(
             Padding(
-              padding: const EdgeInsets.fromLTRB(36, 4, 34, 25),
+              padding: EdgeInsets.fromLTRB(36, 4, _canChangeBatch ? 68 : 34, 25),
               child: _ShelfView(
-                key: ValueKey(row.name),
+                key: PageStorageKey((row.name, row.batch)),
                 shelf: row,
                 poster: (movie) => _poster(movie, wide: row.wide),
               ),
