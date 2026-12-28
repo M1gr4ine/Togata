@@ -29,6 +29,25 @@ void main() {
     durationSeconds: 5400,
   );
 
+  test('更新渠道默认稳定版，重开保留本机选择，导入设置后仍沿用本机渠道', () async {
+    expect(Profile.read(data).betaUpdates, isFalse);
+    await File(data.library).writeAsString('{}');
+    final profile = Profile.read(data);
+    expect(profile.betaUpdates, isFalse);
+
+    await profile.setBetaUpdates(true);
+    final reopened = Profile.read(data);
+    expect(reopened.betaUpdates, isTrue);
+
+    final other = await Directory(p.join(sandbox.path, 'other')).create();
+    final receiver = Profile(Paths(data.installation, other.path));
+    await receiver.importSettings(reopened);
+    expect(Profile.read(receiver.paths).betaUpdates, isFalse);
+
+    await reopened.setBetaUpdates(false);
+    expect(Profile.read(data).betaUpdates, isFalse);
+  });
+
   test('历史来源在重启后仍可识别同一 BT 版本，不记录磁力、镜像或临时直链', () async {
     final profile = Profile(data);
     final film = movie(1);

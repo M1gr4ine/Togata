@@ -155,11 +155,12 @@ class Settings extends StatefulWidget {
 class _SettingsState extends State<Settings> {
   FilmDesk get desk => widget.desk;
   Profile get prefs => desk.profile;
-  late final update = desk.paths.macOS
+  late final _newUpdater = () => desk.paths.macOS
       ? AppleUpdate('Togata-macOS.zip', currentVersion: desktopVersion)
       : WindowsUpdate(desk.paths);
+  late var update = _newUpdater();
   int tab = 0;
-  bool busy = false, ok = false;
+  bool busy = false, ok = false, savingChannel = false;
   double? download;
   String result = '';
   String? version;
@@ -245,8 +246,10 @@ class _SettingsState extends State<Settings> {
       return;
     }
     if (version == null) {
-      version = await update.check();
-      result = version == null ? '没有更高的稳定版本。' : '找到 $version · ${readableBytes(update.downloadSize)}';
+      version = await updater.check(includeBeta: prefs.betaUpdates);
+      result = version == null
+          ? (prefs.betaUpdates ? '没有更高的版本。' : '没有更高的稳定版本。')
+          : '找到 $version · ${readableBytes(updater.downloadSize)}';
     } else if (updater is AppleUpdate) {
       Desktop.openWebsite(updater.releasePage.toString());
     } else if (updater is WindowsUpdate) {
@@ -260,6 +263,17 @@ class _SettingsState extends State<Settings> {
       }
     }
   }
+
+  Future<void> _changeUpdateChannel(bool beta) => _act(() async {
+    setState(() => savingChannel = true);
+    try {
+      await prefs.setBetaUpdates(beta);
+      version = null;
+      update = _newUpdater();
+    } finally {
+      savingChannel = false;
+    }
+  });
 
   List<Widget> _projection() => [
     ActionRow(
@@ -393,6 +407,7 @@ class _SettingsState extends State<Settings> {
   ];
 
   String get _updateLabel {
+    if (savingChannel) return '正在保存更新渠道';
     if (busy) return '取消';
     if (version == null) return '检查更新';
     final updater = update;
@@ -408,9 +423,22 @@ class _SettingsState extends State<Settings> {
           ? 'macOS    /    Flutter、Rust、libmpv 与 VideoToolbox'
           : 'Windows x64    /    Flutter、Rust、libmpv 与 D3D11',
     ),
+    const Section('更新渠道'),
+    SegmentedButton<bool>(
+      segments: const [
+        ButtonSegment(value: false, label: Text('稳定版')),
+        ButtonSegment(value: true, label: Text('Beta')),
+      ],
+      selected: {prefs.betaUpdates},
+      onSelectionChanged: busy ? null : (values) => _changeUpdateChannel(values.single),
+    ),
+    const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
     if (download != null) LinearProgressIndicator(value: download),
     if (update.notes.isNotEmpty) Hint(update.notes),
-    FilledButton(onPressed: busy ? update.cancel : () => _act(_update), child: Text(_updateLabel)),
+    FilledButton(
+      onPressed: savingChannel ? null : (busy ? update.cancel : () => _act(_update)),
+      child: Text(_updateLabel),
+    ),
     const Section('电影按键'),
     Hint(
       '${desktopModifier}K 或 / 搜索 · ${desktopModifier}B BT 片库 · ${desktopModifier}O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',
@@ -433,7 +461,7 @@ class _SettingsState extends State<Settings> {
   @override
   Widget build(BuildContext context) {
     const tabs = ['放映', '片源', '存储与隐私', '关于'];
-    return Panel.list('片源与设置', [
+    final panel = Panel.list('片源与设置', [
       Row(
         children: [
           for (final (i, label) in tabs.indexed)
@@ -457,7 +485,10 @@ class _SettingsState extends State<Settings> {
         2 => _privacy(),
         _ => _about(),
       },
-    ]);
+    ], onBack: () {
+      if (!savingChannel) Navigator.pop(context);
+    });
+    return PopScope(canPop: !savingChannel, child: panel);
   }
 }
 

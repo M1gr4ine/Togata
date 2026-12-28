@@ -205,7 +205,7 @@ void main() {
     await _launchIOS(tester, (call) {
       calls.add((call.method, call.arguments));
       return switch (call.method) {
-        'updateInfo' => {'version': '3.0.0'},
+        'updateInfo' => {'version': '3.0.0-beta.1'},
         'openRelease' => null,
         _ => throw MissingPluginException(call.method),
       };
@@ -225,7 +225,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 40));
         }
         expect(releaseLink, findsOneWidget, reason: 'Native calls: $calls, HTTP requests: $requests');
-        expect(find.text('3.0.0 → 3.1.0'), findsOneWidget);
+        expect(find.text('3.0.0-beta.1 → 3.1.0'), findsOneWidget);
         expect(find.text(notes), findsOneWidget);
         expect(find.text('下载更新'), findsNothing);
         expect(find.text('安装更新'), findsNothing);

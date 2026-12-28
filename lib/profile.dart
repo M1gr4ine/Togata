@@ -260,6 +260,7 @@ class Profile {
   bool qualityPicked = false, directVerifiedBt = false;
   bool translateCaptions = true, warmup = true, showChineseSubtitles = true, online = true, remember = true;
   bool light = false, muted = false;
+  bool betaUpdates = false;
   double volume = 50;
   int tier = 1080;
   bool get locked => qualityPicked && tier != 0;
@@ -346,6 +347,7 @@ class Profile {
     volume = (data['volume'] as num? ?? 50).clamp(0, 100).toDouble();
     muted = flag('muted', false);
     light = data['appearance'] == 'editorial-light';
+    betaUpdates = flag('betaUpdates', false);
     remember = flag('remember', true);
     directVerifiedBt = flag('directVerifiedBt', false);
     btNetwork = BtNetwork.fromJson(data['btNetwork']);
@@ -610,7 +612,7 @@ class Profile {
   }
 
   Future<void> importSettings(Profile old) {
-    // Opening a port or contacting a mirror needs consent on this device.
+    // BT network capabilities and Beta updates require consent on this device.
     tier = old.tier;
     qualityPicked = old.qualityPicked;
     directVerifiedBt = old.directVerifiedBt;
@@ -698,6 +700,7 @@ class Profile {
     'volume': volume,
     'muted': muted,
     'appearance': light ? 'editorial-light' : 'editorial',
+    'betaUpdates': betaUpdates,
     'directVerifiedBt': directVerifiedBt,
     'remember': remember,
     'networkRules': networkRules,
@@ -721,6 +724,18 @@ class Profile {
 
   bool _dirty = false;
   Future<void>? _writer;
+
+  Future<void> setBetaUpdates(bool enabled) async {
+    final previous = betaUpdates;
+    betaUpdates = enabled;
+    try {
+      await save();
+    } catch (_) {
+      betaUpdates = previous;
+      rethrow;
+    }
+  }
+
   Future<void> save() {
     _dirty = true;
     return _writer ??= _flush();

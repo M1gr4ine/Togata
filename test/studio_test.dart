@@ -19,6 +19,7 @@ import 'package:togata/profile.dart';
 import 'package:togata/ui/artwork.dart';
 import 'package:togata/ui/studio.dart';
 import 'package:togata/ui/theme.dart';
+import 'package:togata/update.dart';
 
 class _Window extends Fake implements Desktop {
   @override
@@ -281,6 +282,58 @@ Future<void> _hoverPoster(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('桌面关于可切换更新渠道，关闭再打开会显示已保存的选择', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1318, 826);
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-studio-update-');
+    final paths = _StudioPaths(folder.path);
+    final profile = Profile(paths)
+      ..selectedSites = {}
+      ..warmup = false;
+    final desk = _OfflineStudioDesk(paths, profile);
+    final theme = ValueNotifier(false);
+    try {
+      await tester.runAsync(desk.load);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: Studio(desk: desk, desktop: _Window(), appearance: theme),
+        ),
+      );
+      final selector = find.byType(SegmentedButton<bool>);
+      Future<void> openAbout() async {
+        await tester.tap(find.byTooltip('片源与设置'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('关于'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpAndSettle();
+      await openAbout();
+      expect(find.text('Togata $desktopVersion'), findsOneWidget);
+      expect(tester.widget<SegmentedButton<bool>>(selector).selected, {false});
+      await tester.tap(find.text('Beta'));
+      await tester.pump();
+      for (var turn = 0; turn < 100 && find.text('检查更新').evaluate().isEmpty; turn++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(find.text('检查更新'), findsOneWidget);
+      expect(Profile.read(paths).betaUpdates, isTrue);
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pumpAndSettle();
+      await openAbout();
+      expect(tester.widget<SegmentedButton<bool>>(selector).selected, {true});
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS}));
+
   testWidgets('详情下载选择的线路，不打开放映', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);

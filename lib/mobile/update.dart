@@ -24,10 +24,10 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
   MethodChannel get channel => widget.library.channel;
   AndroidUpdate? update;
   AppleUpdate? ios;
-  String? version;
+  String? currentVersion, version;
   String? failure;
   _Step step = _Step.check;
-  bool busy = false;
+  bool busy = false, savingChannel = false;
   int received = 0;
 
   @override
@@ -46,22 +46,29 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
   Future<void> _check() async {
     final info = await channel.invokeMapMethod<String, String>('updateInfo');
     if (!mounted) return;
+    final includeBeta = widget.library.profile.betaUpdates;
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       if (info case {'version': final String current}) {
         final release = AppleUpdate('Togata-iOS.ipa', currentVersion: current, request: widget.request);
-        setState(() => ios = release);
-        version = await release.check();
+        setState(() {
+          currentVersion = current;
+          ios = release;
+        });
+        version = await release.check(includeBeta: includeBeta);
         step = version == null ? _Step.latest : _Step.releasePage;
         return;
       }
       throw const FormatException('无法读取当前版本。');
     }
     if (info case {'version': final String current, 'apk': final String path}) {
-      setState(() => update = AndroidUpdate(File(path), currentVersion: current, request: widget.request));
+      setState(() {
+        currentVersion = current;
+        update = AndroidUpdate(File(path), currentVersion: current, request: widget.request);
+      });
     } else {
       throw const FormatException('无法读取当前版本和更新目录。');
     }
-    version = await update!.check();
+    version = await update!.check(includeBeta: includeBeta);
     if (version == null) {
       step = _Step.latest;
     } else {
@@ -85,14 +92,26 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
     if (mounted) Navigator.pop(context);
   }
 
-  Future<void> _run() async {
+  Future<void> _run({bool? includeBeta}) async {
     if (busy) return;
     setState(() {
       busy = true;
       failure = null;
       received = 0;
+      if (includeBeta != null) {
+        savingChannel = true;
+        step = _Step.check;
+        version = null;
+        update = null;
+        ios = null;
+      }
     });
     try {
+      if (includeBeta != null) {
+        await widget.library.profile.setBetaUpdates(includeBeta);
+        if (!mounted) return;
+        setState(() => savingChannel = false);
+      }
       switch (step) {
         case _Step.check:
           await _check();
@@ -120,7 +139,7 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
     } on UpdateCancelled {
       failure = '已取消下载。';
     } on FileSystemException {
-      failure = '无法读写安装包，请检查手机剩余空间。';
+      failure = savingChannel ? '无法保存更新渠道，请检查手机剩余空间。' : '无法读写安装包，请检查手机剩余空间。';
     } on TimeoutException {
       failure = '更新请求超时，请检查网络后重试。';
     } on IOException {
@@ -128,7 +147,12 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
     } on FormatException catch (error) {
       failure = error.message;
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          savingChannel = false;
+        });
+      }
     }
   }
 
@@ -138,8 +162,8 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
     final installing = busy && (step == _Step.install || step == _Step.permission);
     final size = update?.downloadSize ?? 0;
     final title = switch (step) {
-      _Step.check => busy ? '正在检查更新' : '检查更新失败',
-      _Step.latest => '已是最新版本',
+      _Step.check => savingChannel ? '正在保存更新渠道' : (busy ? '正在检查更新' : '检查更新失败'),
+      _Step.latest => '没有更高的版本',
       _Step.releasePage => '发现新版本',
       _Step.download => downloading ? '正在下载更新' : '发现新版本',
       _Step.install => busy ? '正在核验安装包' : '安装包已就绪',
@@ -155,24 +179,31 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
       _Step.latest || _Step.blocked => null,
     };
     return PopScope(
-      canPop: !installing,
+      canPop: !installing && !savingChannel,
       child: AlertDialog(
         scrollable: true,
         title: Text(title, style: headline(23)),
         content: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (ios case final release?) ...[
-              Text(version == null ? '当前版本 ${release.currentVersion}' : '${release.currentVersion} → $version'),
-              if (step == _Step.releasePage && release.notes.trim().isNotEmpty)
-                Hint(release.notes.trim()),
-            ],
-            if (update != null)
+            if (currentVersion case final current?)
               Text(
                 version == null
-                    ? '当前版本 ${update!.currentVersion}'
-                    : '${update!.currentVersion} → $version  ·  ${readableBytes(size)}',
+                    ? '当前版本 $current'
+                    : '$current → $version${update == null ? '' : '  ·  ${readableBytes(size)}'}',
               ),
+            const SizedBox(height: 10),
+            const Text('更新渠道'),
+            const SizedBox(height: 6),
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: false, label: Text('稳定版')),
+                ButtonSegment(value: true, label: Text('Beta')),
+              ],
+              selected: {widget.library.profile.betaUpdates},
+              onSelectionChanged: busy ? null : (values) => _run(includeBeta: values.single),
+            ),
+            const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
             if (busy) ...[
               const SizedBox(height: 16),
               LinearProgressIndicator(value: downloading ? received / size : null, semanticsLabel: title),
@@ -184,12 +215,14 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
             if (failure != null) Hint(failure!, warning: true),
             if (step == _Step.permission)
               const Hint('在系统设置里打开「允许来自此来源的应用」，返回后继续安装。')
+            else if (ios case final release? when step == _Step.releasePage && release.notes.trim().isNotEmpty)
+              Hint(release.notes.trim())
             else if (step == _Step.download && !busy && update!.notes.trim().isNotEmpty)
               Hint(update!.notes.trim()),
           ],
         ),
         actions: [
-          if (!installing)
+          if (!installing && !savingChannel)
             TextButton(
               onPressed: downloading ? update!.cancel : () => Navigator.pop(context),
               child: Text(downloading ? '取消下载' : '关闭'),
