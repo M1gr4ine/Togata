@@ -80,6 +80,8 @@ macOS 用 `⌘O` 打开影片。Android 和 iOS 从「我的 → 打开与导入
 
 ## 参与开发
 
+欢迎通过 [Issues](https://github.com/M1gr4ine/Togata/issues) 反馈问题、提出建议，也欢迎直接提交 [Pull Request](https://github.com/M1gr4ine/Togata/pulls) 一起完善 Togata。提交改动前，可以先参考[开发约定](AGENTS.md)和[构建与测试](BUILDING.md)。
+
 四个平台共用 Flutter 工程、Dart 片库和 [Rust 传输核心](stream/core/)，处理 V1、V2 和混合种子的磁力链接、本地种子及静音核验。V2 需要支持相应协议的节点，清单和分片验证失败时不会退回 V1。[传输范围和限制](stream/README.md#四端共享-bt-核心与统计契约)
 
 [Rust 中继](stream/README.md)在桌面以独立进程运行，手机通过共享库在应用内调用。四端内置播放器都用 libmpv。Android 播放优先用系统 MediaCodec 硬解，片源核验独立静音运行。
@@ -109,6 +111,12 @@ Togata 这个名字来自藤本树《炎拳》里爱拍电影的导演トガタ�
 <sub>This product uses the TMDB API but is not endorsed or certified by TMDB.</sub>
 
 ---
+
+## 免责声明
+
+Togata 仅作为本地与网络视频播放工具，不制作、不存储、不提供任何影片及广告内容。
+
+在线片源或第三方资源站视频中可能夹带的片头插播、跑马灯、水印等**博彩、赌博、诱导下载或其他第三方广告与推广信息**，均来自对应资源站或视频流本身，**与本项目及作者完全无关**。本项目从未与任何广告方合作，也不从中获取任何收益。请勿轻信、点击或访问视频中的任何广告内容，由此产生的风险与损失由使用者自行承担；如不希望看到此类内容，可切换其他线路、更换自定义片源，或仅播放本机影片。
 
 ## 许可证
 
