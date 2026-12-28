@@ -47,6 +47,7 @@ flutter pub get --enforce-lockfile
 ## 版本与分支
 
 - 日常开发、修复和自测在 `dev`，两台电脑都跟踪 `origin/dev`。`main` 保留已验证的稳定版。开工先核对当前分支、远端进度和未提交改动，别在有并行工作的目录里强行切分支。
+- 四端代码照常开发，按改动验证。**Beta 暂时只发 Windows x64 和 Android 双架构**。发 Beta 不触发、不等待 Apple 构建，不附带 iOS 或 macOS 安装包。正式版仍构建、验证并发布四端。
 - 本地试用、发布 Beta 和发布正式版分别处理。推送 `dev` 不发版。需要公开试用时用 `vX.Y.Z-beta.N` 并标为 Pre-release，保留原 Latest。正式版从最后实测的提交升版，核对差异与升级结果后再进入 `main`。紧急修复从 `main` 做，修完同步回 `dev`。
 - 按[版本与发布](BUILDING.md#版本与发布)统一升版。Android 两个渠道共用应用 ID 和证书，构建号必须高于两个渠道所有已分发的包。用[发布自测卡](docs/发布自测.md)记录真实试用和未测项。
 

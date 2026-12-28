@@ -8,6 +8,8 @@
 
 日常在 `dev` 开发和自测，`main` 保留稳定版。第二台电脑首次使用时，在干净工作区执行 `git fetch origin`、`git switch --track origin/dev`。已有本地 `dev` 时用 `git switch dev`、`git pull --ff-only`。推送分支不会自动发布。
 
+四端代码照常开发和测试。**Beta 暂时只发布 Windows 和 Android**，发 Beta 时跳过 Apple 工作流。涉及 iOS 或 macOS 的改动按需单独验证，Apple 构建不阻塞 Beta 发布。
+
 用 Python 3.9+ 运行 [版本工具](tool/version.py)，Mac 上将命令中的 `python` 换为 `python3`。无参数只核对四端版本。升版时以最新实测提交为起点，每次只执行需要的那一行。
 
 ```powershell
@@ -21,10 +23,10 @@ python tool/version.py --set 3.2.4
 | 环节 | 操作 |
 |---|---|
 | 本地试用 | 版本带 `-beta.N` 时，Windows 直接执行 `./build.ps1`，程序在 `outputs/Togata-Beta`，`./package.ps1` 写入 `outputs/Togata-Beta-Windows-x64`。显式 `-Folder` 会覆盖程序目录选择。Android、iOS 和 macOS 包在 `outputs/Beta`。测试时将 `TOGATA_TEST_INSTALL` 对准实际构建目录。 |
-| 公开试用 | 需要分发时才为实测提交打 `vX.Y.Z-beta.N` 标签。核对附件和摘要，勾选 GitHub **Pre-release**，保留原 Latest。修复后递增序号，保留原标签和包。 |
-| 转正式 | 按[自测卡](docs/发布自测.md)复测。从通过的 Beta 提交升为 `X.Y.Z`，重新构建，验证上一正式版和最后一个 Beta 都能升级。对照实测提交，若还有功能改动，先回到试用。只将通过的候选合入 `main`，核对提交和包，再发 `vX.Y.Z` 正式版并核对 Latest。将正式版同步回 `dev` 后再开始下一版。 |
+| 公开试用 | 需要分发时才为实测提交打 `vX.Y.Z-beta.N` 标签。安装包只选 `Togata-Windows-x64.zip`、`Togata-Android-arm64-v8a.apk` 和 `Togata-Android-x86_64.apk`。按本次附件生成独立的摘要清单，勾选 GitHub **Pre-release**，保留原 Latest。修复后递增序号，保留原标签和包。 |
+| 转正式 | 按[自测卡](docs/发布自测.md)复测。从通过的 Beta 提交升为 `X.Y.Z`，用同一提交重新构建并验证四端。对照实测提交，若还有功能改动，先回到试用。只将通过的候选合入 `main`，核对提交和包，再发 `vX.Y.Z` 正式版并核对 Latest。将正式版同步回 `dev` 后再开始下一版。 |
 
-构建时在本地和 Apple 工作流选同一提交。每个分发包沿用正式文件名，`SHA256SUMS.txt` 每行用两个半角空格分隔摘要和文件名。稳定渠道只查询最新正式版。Beta 渠道比较正式版与本平台可用的 Beta，同版本按 `beta.2 < beta.10 < 正式版` 排序。安装包内版本必须跟标签去掉 `v` 后一致。
+每个分发包沿用正式文件名，`SHA256SUMS.txt` 每行用两个半角空格分隔摘要和文件名。稳定渠道只查询最新正式版。Beta 渠道比较正式版与本平台可用的 Beta，同版本按 `beta.2 < beta.10 < 正式版` 排序。没有本平台安装包的 Beta 会跳过，iOS 和 macOS 仍能找到正式版。安装包内版本必须跟标签去掉 `v` 后一致。
 
 ## 分工
 
