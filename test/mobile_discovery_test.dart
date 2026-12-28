@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' show atan2, pi;
 import 'dart:ui' show Tristate;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -162,6 +163,60 @@ void main() {
     await tester.pumpAndSettle();
     expect(current(tester), first);
     expect(chosen, isNull);
+  });
+
+  testWidgets('发现页深拉松手后刷新箭头继续顺时针转动', (tester) async {
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    final before = current(tester);
+    final spinner = find.byType(RefreshProgressIndicator);
+    double tipAngle() {
+      final arc = find.descendant(of: spinner, matching: find.byType(CustomPaint)).last;
+      final transform = tester.renderObject(arc).getTransformTo(null);
+      late double end;
+      expect(
+        arc,
+        paints..something((method, args) {
+          if (method != #drawArc) return false;
+          end = (args[1] as double) + (args[2] as double);
+          return true;
+        }),
+      );
+      return atan2(transform.entry(1, 0), transform.entry(0, 0)) + end;
+    }
+
+    final pull = await tester.startGesture(tester.getCenter(banner));
+    await pull.moveBy(const Offset(0, 30));
+    await pull.moveBy(const Offset(0, 220));
+    await tester.pump();
+    var angle = tipAngle();
+    await pull.up();
+    await tester.pump();
+    for (var frame = 0; frame < 5; frame++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      final next = tipAngle();
+      final delta = (next - angle + pi) % (2 * pi) - pi;
+      expect(delta, greaterThan(0), reason: '松手后第 ${frame + 1} 帧');
+      angle = next;
+    }
+    await tester.pumpAndSettle();
+    expect(spinner, findsNothing);
+    expect(current(tester), isNot(before));
+  });
+
+  testWidgets('发现页下拉未到刷新门槛时收回图标并保留推荐', (tester) async {
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    final before = current(tester);
+    final pull = await tester.startGesture(tester.getCenter(banner));
+    await pull.moveBy(const Offset(0, 30));
+    await pull.moveBy(const Offset(0, 65));
+    await tester.pump();
+    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+    await pull.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
+    expect(current(tester), before);
   });
 
   testWidgets('开启在线片源和海报后连续换批不重复横幅及首屏精选', (tester) async {

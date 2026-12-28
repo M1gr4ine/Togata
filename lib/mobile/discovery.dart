@@ -52,6 +52,8 @@ class _DiscoveryOrder {
   }
 }
 
+const _refreshLabel = '换一批推荐';
+
 class _MobileDiscoveryState extends State<MobileDiscovery> {
   late final order = _restoreOrder();
 
@@ -66,19 +68,16 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
   }
 
   @override
-  Widget build(BuildContext context) => RefreshIndicator(
-    key: widget.refreshKey,
-    color: context.accent,
-    backgroundColor: context.panel,
-    semanticsLabel: '换一批推荐',
-    onRefresh: () async {
+  Widget build(BuildContext context) {
+    Future<void> refresh() async {
       setState(() {
         order.batch++;
         order.heroPage = null;
         order.pages = PageStorageBucket();
       });
-    },
-    child: ListenableBuilder(
+    }
+
+    final child = ListenableBuilder(
       listenable: widget.library,
       builder: (context, _) {
         final library = widget.library;
@@ -223,6 +222,110 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
           ],
         );
       },
+    );
+    if (Theme.of(context).platform == TargetPlatform.android) {
+      return _DiscoveryRefresh(refreshKey: widget.refreshKey, onRefresh: refresh, child: child);
+    }
+    return RefreshIndicator(
+      key: widget.refreshKey,
+      color: context.accent,
+      backgroundColor: context.panel,
+      semanticsLabel: _refreshLabel,
+      onRefresh: refresh,
+      child: child,
+    );
+  }
+}
+
+class _DiscoveryRefresh extends StatefulWidget {
+  const _DiscoveryRefresh({required this.refreshKey, required this.onRefresh, required this.child});
+
+  final GlobalKey<RefreshIndicatorState>? refreshKey;
+  final RefreshCallback onRefresh;
+  final Widget child;
+
+  @override
+  State<_DiscoveryRefresh> createState() => _DiscoveryRefreshState();
+}
+
+class _DiscoveryRefreshState extends State<_DiscoveryRefresh> with SingleTickerProviderStateMixin {
+  late final position = AnimationController(vsync: this, upperBound: 1.5);
+  RefreshIndicatorStatus? status;
+  double drag = 0;
+  double? arrow;
+
+  @override
+  void dispose() {
+    position.dispose();
+    super.dispose();
+  }
+
+  bool _trackPull(ScrollNotification notification) {
+    if (!defaultScrollNotificationPredicate(notification)) return false;
+    if (status == RefreshIndicatorStatus.drag || status == RefreshIndicatorStatus.armed) {
+      drag -= switch (notification) {
+        OverscrollNotification n => n.overscroll,
+        ScrollUpdateNotification n => n.scrollDelta!,
+        _ => 0.0,
+      };
+      // Match Material's resting distance at 1/6 of the viewport and 1.5x maximum pull.
+      position.value = drag * 6 / notification.metrics.viewportDimension;
+      arrow = position.value * .5;
+    }
+    return true;
+  }
+
+  void _statusChanged(RefreshIndicatorStatus? next) {
+    status = next;
+    switch (next) {
+      case RefreshIndicatorStatus.snap:
+        // Start spinning at the current angle before the disc settles back into place.
+        setState(() => arrow = null);
+        position.animateTo(1, duration: const Duration(milliseconds: 150), curve: Curves.easeOut);
+      case RefreshIndicatorStatus.canceled:
+      case RefreshIndicatorStatus.done:
+        drag = 0;
+        position.animateTo(0, duration: const Duration(milliseconds: 200));
+      default:
+        break;
+    }
+  }
+
+  Widget _indicator(BuildContext context, Widget? child) {
+    if (position.value == 0) return const SizedBox.shrink();
+    final done = status == RefreshIndicatorStatus.done;
+    final indicator = RefreshProgressIndicator(
+      semanticsLabel: _refreshLabel,
+      value: MediaQuery.disableAnimationsOf(context) ? .5 : arrow,
+      color: context.accent,
+      backgroundColor: context.panel,
+    );
+    return ClipRect(
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        heightFactor: done ? 1 : position.value,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 40),
+          child: Transform.scale(scale: done ? position.value : 1, child: indicator),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => RefreshIndicator.noSpinner(
+    key: widget.refreshKey,
+    onRefresh: widget.onRefresh,
+    onStatusChange: _statusChanged,
+    notificationPredicate: _trackPull,
+    child: Stack(
+      alignment: Alignment.topCenter,
+      children: [
+        widget.child,
+        IgnorePointer(
+          child: AnimatedBuilder(animation: position, builder: _indicator),
+        ),
+      ],
     ),
   );
 }
