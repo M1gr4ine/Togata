@@ -331,6 +331,7 @@ class _SettingsState extends State<Settings> {
     ActionRow(
       '网络加速',
       detail: '选择片源、海报和视频线路，查看各站连接耗时。',
+      icon: Icons.route_outlined,
       onTap: () => sideSheet<void>(context, (ctx) => _NetworkPanel(desk)),
     ),
     ActionRow('搜索片源', detail: '已选 ${desk.enabled.length} 个来源', onTap: () => Navigator.pop(context, 'sites')),
@@ -589,7 +590,7 @@ class _NetworkPanelState extends State<_NetworkPanel> {
   Widget build(BuildContext context) => Panel.list(
     '网络加速',
     [
-      const Hint('默认跟随系统。自动择优比较正常请求的响应耗时，直连只走直连。两种模式都可能让站点看到你的直连出口 IP。保存后对新请求生效。'),
+      networkModeHint,
       Wrap(
         spacing: 6,
         children: [
@@ -619,7 +620,7 @@ class _NetworkPanelState extends State<_NetworkPanel> {
           ),
         ],
       ),
-      const Hint('快捷择优保留单独设置的域名。保存后可展开片源、BT 目录或海报，测试直连只建立加密连接。'),
+      networkGroupHint,
       for (final group in widget.desk.net.groups.entries) ...[
         _row('group:${group.key}', group.key),
         TextButton(
@@ -628,11 +629,14 @@ class _NetworkPanelState extends State<_NetworkPanel> {
           }),
           child: Text(expanded.contains(group.key) ? '收起域名' : '逐个域名设置 · ${group.value.length}'),
         ),
-        if (expanded.contains(group.key))
+        if (expanded.contains(group.key)) ...[
+          networkReadingHint,
           for (final host in group.value) _row(host, host, group: group.key),
+        ],
       ],
       _row(CatalogWeb.hlsRule, '其他 HLS'),
-      const Hint('适用于未列出域名的播放清单，包括自定义来源。后续分片和字幕沿用清单线路。'),
+      networkHlsHint,
+      const SizedBox(height: 12),
       BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
     ],
     footer: Column(

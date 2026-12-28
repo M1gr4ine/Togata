@@ -195,8 +195,10 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
             ),
           ),
         ),
-        if (open)
+        if (open) ...[
+          networkReadingHint,
           for (final host in hosts) _host(host, label),
+        ],
       ],
     );
   }
@@ -225,7 +227,7 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
               builder: (context, _) => ListView(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
                 children: [
-                  const Hint('默认跟随系统。自动择优比较实际请求的响应时间。自动择优和直连都可能让站点看到你的直连出口 IP，且不会修改系统 VPN 或代理。'),
+                  networkModeHint,
                   Wrap(
                     spacing: 8,
                     children: [
@@ -240,13 +242,14 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
                       ),
                     ],
                   ),
-                  const Hint('快捷择优保留单站设置。手动选择分组会统一该组的域名。保存后可展开域名查看读数，直连测试只做解析、建连和 TLS 校验。'),
+                  networkGroupHint,
                   for (final entry in net.groups.entries) _group(entry.key, entry.value),
                   const Divider(height: 28),
                   Text('其他 HLS', style: headline(20)),
                   const SizedBox(height: 8),
                   _options(CatalogWeb.hlsRule),
-                  const Hint('未列出的 HLS 清单和相关分片使用这条线路。BT 节点传输、外部播放器和翻译 API 不受影响。'),
+                  networkHlsHint,
+                  const SizedBox(height: 12),
                   BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
                 ],
               ),
@@ -263,7 +266,7 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
             if (saveError != null)
               Hint(saveError!, warning: true)
             else if (draft.changed || bt != widget.library.profile.btNetwork)
-              const Hint('尚未保存。新请求和重新打开的影片会使用新线路。'),
+              const Hint('尚未保存。保存后，新请求和重新打开的影片会使用新设置。'),
             SizedBox(
               width: 480,
               child: FilledButton(

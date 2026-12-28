@@ -46,6 +46,8 @@ void main() {
     expect(find.descendant(of: api, matching: find.textContaining('服务商、模型和密钥')), findsOneWidget);
     await tap('片源');
     await tap('网络加速');
+    expect(find.textContaining('直连出口 IP'), findsOneWidget);
+    expect(find.textContaining('单站设置'), findsOneWidget);
     await tap('内置分组自动择优');
     expect(desk.net.mode('archive.org'), 'system');
     await tester.tap(find.byTooltip('关闭 · Esc').last);

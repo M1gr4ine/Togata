@@ -424,11 +424,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('内置分组自动择优'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('尚未保存'), findsOneWidget);
     expect(profile.networkRules, isEmpty);
     final expand = find.text('逐个域名设置 · 12');
     await tester.ensureVisible(expand);
     await tester.tap(expand);
     await tester.pumpAndSettle();
+    expect(find.textContaining('TLS 握手'), findsOneWidget);
     expect(find.text('api.ffzyapi.com'), findsOneWidget);
     expect(find.textContaining('已生效 · 跟随系统'), findsWidgets);
     final host = find.byKey(const ValueKey('api.ffzyapi.com/2'));
