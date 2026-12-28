@@ -41,7 +41,14 @@ class _SitesState extends State<_Sites> {
   void initState() {
     super.initState();
     rules = [...widget.additions, ...desk.catalog.rules, ...prefs.custom];
-    active = {...prefs.selectedSites ?? desk.catalog.recommended, ...widget.additions.map((r) => r.id)};
+    active = {...?prefs.selectedSites, ...widget.additions.map((r) => r.id)};
+  }
+
+  void _selectAll(bool value) {
+    setState(() {
+      active = value ? rules.map((rule) => rule.id).toSet() : {};
+      problem = '';
+    });
   }
 
   Future<void> _apply() async {
@@ -73,15 +80,8 @@ class _SitesState extends State<_Sites> {
       [
         Row(
           children: [
-            TextButton(
-              onPressed: () => setState(() => active = desk.catalog.recommended),
-              child: const Text('推荐'),
-            ),
-            TextButton(
-              onPressed: () => setState(() => active = rules.map((item) => item.id).toSet()),
-              child: const Text('全选'),
-            ),
-            TextButton(onPressed: () => setState(active.clear), child: const Text('清空')),
+            TextButton(onPressed: () => _selectAll(true), child: const Text('全选')),
+            TextButton(onPressed: () => _selectAll(false), child: const Text('清空')),
           ],
         ),
         for (final rule in rules) ...[

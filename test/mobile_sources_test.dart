@@ -124,7 +124,9 @@ void main() {
     await work.delete(recursive: true);
   });
 
-  testWidgets('片源选择默认不联网，取消不保存，推荐仅在确认后生效', (tester) async {
+  testWidgets('全选内置和自定义片源，取消不保存，确认前不联网', (tester) async {
+    const custom = SourceRule(name: '测试站', url: 'https://film.example.org/vod');
+    library.profile.custom.add(custom);
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
@@ -144,18 +146,42 @@ void main() {
       tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile)).every((item) => item.value == false),
       isTrue,
     );
-    await tester.tap(find.text('推荐'));
+    await tester.tap(find.text('全选'));
+    await tester.pump();
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, custom.name)).value, isTrue);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(library.profile.selectedSites, isNull);
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('推荐'));
+    await tester.tap(find.text('全选'));
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
-    expect(library.profile.selectedSites, containsAll(fixture.catalog.recommended));
+    expect(library.profile.selectedSites, {custom.id, ...fixture.catalog.rules.map((rule) => rule.id)});
     expect(fetches, 0);
     expect(mediaCalls, isEmpty);
+  });
+
+  testWidgets('全选超过启用上限时不保存，清空后可重新选择', (tester) async {
+    library.profile.custom.addAll([
+      for (var i = 0; i < siteLimit; i++) SourceRule(name: '站点$i', url: 'https://site$i.example.org/vod'),
+    ]);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    chooseMobileSources(tester.element(find.byType(Scaffold)), library);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全选'));
+    await tester.pump();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('最多启用'), findsOneWidget);
+    expect(library.profile.selectedSites, isNull);
+    await tester.tap(find.text('清空'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('最多启用'), findsNothing);
+    expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile).first).value, isFalse);
+    await tester.tap(find.text('站点0'));
+    await tester.pump();
+    expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile).first).value, isTrue);
   });
 
   testWidgets('无已选片源时查找只提示勾选，不发出请求', (tester) async {

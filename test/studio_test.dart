@@ -535,6 +535,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('不启用在线片源'), findsOneWidget);
+      await tap(find.text('全选'));
+      expect(find.textContaining('${desk.catalog.rules.length} 个来源'), findsOneWidget);
+      await tap(find.text('清空'));
       await tap(find.text('不启用在线片源'));
       expect(find.text('还没有可浏览的影片'), findsOneWidget);
       await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));

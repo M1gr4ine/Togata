@@ -399,7 +399,10 @@ void main() {
     expect(find.textContaining('film.example.org'), findsOneWidget);
     expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile).first).value, isFalse);
     expect(library.profile.custom, isEmpty);
-    await tester.tap(find.text(custom.name));
+    await tester.tap(find.text('全选'));
+    await tester.pump();
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, custom.name)).value, isTrue);
+    await tester.tap(find.text('不添加'));
     await tester.pump();
     await tester.tap(find.text('保存'));
     await _until(tester, () => find.text('保存').evaluate().isEmpty);

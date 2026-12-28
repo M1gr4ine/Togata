@@ -135,6 +135,13 @@ class _SourceChoicesState extends State<_SourceChoices> {
     });
   }
 
+  void selectAll(bool value) {
+    setState(() {
+      selected = value ? {for (final rule in [...custom, ...rules]) rule.id} : {};
+      error = '';
+    });
+  }
+
   Future<void> save() async {
     setState(() {
       saving = true;
@@ -182,13 +189,11 @@ class _SourceChoicesState extends State<_SourceChoices> {
                 Wrap(
                   children: [
                     TextButton(
-                      onPressed: saving
-                          ? null
-                          : () => setState(() => selected = widget.library.catalog.recommended.toSet()),
-                      child: const Text('推荐'),
+                      onPressed: saving ? null : () => selectAll(true),
+                      child: const Text('全选'),
                     ),
                     TextButton(
-                      onPressed: saving ? null : () => setState(selected.clear),
+                      onPressed: saving ? null : () => selectAll(false),
                       child: const Text('清空'),
                     ),
                     TextButton(onPressed: saving ? null : () => edit(), child: const Text('新增片源')),
