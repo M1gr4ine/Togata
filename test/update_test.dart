@@ -13,6 +13,8 @@ import 'package:togata/update.dart';
 import '../tool/package_check.dart' show verifyWindowsBundleFiles;
 
 const _repo = 'https://github.com/M1gr4ine/Togata/releases/download';
+const _api = 'https://api.github.com/repos/M1gr4ine/Togata/releases';
+const _list = '$_api?per_page=100';
 const _zip = 'Togata-Windows-x64.zip';
 const _version = '3.5.2';
 
@@ -196,8 +198,131 @@ void main() {
       request: _fixture(bytes, version: '3.0.0'),
     );
     expect(await stableOverDev.check(), '3.0.0');
-    final sameStable = WindowsUpdate(paths, request: _fixture(bytes, version: desktopVersion));
+    final sameStable = WindowsUpdate(paths, currentVersion: _version, request: _fixture(bytes));
     expect(await sameStable.check(), isNull);
+  });
+
+  test('Beta opt-in selects by version and skips drafts and Betas without this platform', () async {
+    const current = '3.6.0-beta.2', beta = '3.6.0-beta.10';
+    final bytes = _package(), history = <Uri>[];
+    final update = WindowsUpdate(
+      paths,
+      currentVersion: current,
+      request: _fixture(
+        bytes,
+        version: '3.5.9',
+        seen: history,
+        listing: [
+          _releaseInfo(bytes, version: beta, prerelease: true),
+          _releaseInfo(bytes, version: '3.6.0-beta.9', prerelease: true),
+          _releaseInfo(bytes, version: current, prerelease: true),
+          _releaseInfo(bytes, version: '3.5.10'),
+          {'draft': true, 'prerelease': true, 'tag_name': 'v9.0.0-beta.1'},
+          {'draft': false, 'prerelease': true, 'tag_name': 'v8.0.0-beta.1', 'assets': []},
+          _releaseInfo(bytes, version: '7.0.0-rc.1', prerelease: true),
+          _releaseInfo(bytes, version: '7.0.0-beta.0', prerelease: true),
+        ],
+      ),
+      readVersion: (_) => beta,
+    );
+    expect(await update.check(), isNull);
+    expect(history.map((uri) => uri.toString()), ['$_api/latest']);
+    expect(await update.check(includeBeta: true), beta);
+    final installed = await update.download((_, _) {});
+    expect(p.basename(installed), 'Togata-$beta');
+    expect(history.map((uri) => uri.toString()), [
+      '$_api/latest',
+      _list,
+      '$_repo/v$beta/SHA256SUMS.txt',
+      '$_repo/v$beta/$_zip',
+    ]);
+    expect(await update.check(), isNull);
+    await expectLater(update.download((_, _) {}), throwsStateError);
+  });
+
+  test('the formal release upgrades the same Beta with either channel', () async {
+    final bytes = _package();
+    final update = WindowsUpdate(
+      paths,
+      currentVersion: '$_version-beta.10',
+      request: _fixture(
+        bytes,
+        listing: [
+          _releaseInfo(bytes, version: '$_version-beta.11', prerelease: true),
+          _releaseInfo(bytes, version: _version),
+        ],
+      ),
+      readVersion: (_) => _version,
+    );
+    expect(await update.check(includeBeta: true), _version);
+    expect(await update.check(), _version);
+    expect(p.basename(await update.download((_, _) {})), 'Togata-$_version');
+  });
+
+  test('Beta list errors and invalid update metadata prevent checking or downloading an update', () async {
+    const beta = '3.8.0-beta.10';
+    final bytes = _package();
+    final release = _releaseInfo(bytes, version: beta, prerelease: true);
+    final assets = release['assets'] as List<Map<String, Object?>>;
+    for (final listing in <Object>[
+      release,
+      [null],
+      [{...release, 'tag_name': 'v3.8.0'}],
+      [{...release, 'prerelease': false}],
+      [{...release, 'assets': [...assets, assets.first]}],
+      [{...release, 'assets': [assets.first]}],
+      [
+        {
+          ...release,
+          'assets': [{...assets.first, 'state': 'new'}, assets.last],
+        },
+      ],
+      [_releaseInfo(bytes, version: beta, prerelease: true, assetUrl: 'https://other.example/$_zip')],
+      [_releaseInfo(bytes, version: beta, prerelease: true, advertisedDigest: 'sha256:${'0' * 64}')],
+    ]) {
+      final update = WindowsUpdate(
+        paths,
+        request: _fixture(bytes, listing: listing),
+      );
+      await expectLater(update.check(includeBeta: true), throwsFormatException);
+      await expectLater(update.download((_, _) {}), throwsStateError);
+    }
+
+    final redirect = WindowsUpdate(
+      paths,
+      request: (uri) async {
+        expect(uri.toString(), _list);
+        return (
+          status: 302,
+          length: 0,
+          location: 'https://other.example/releases',
+          body: const Stream<List<int>>.empty(),
+        );
+      },
+    );
+    await expectLater(redirect.check(includeBeta: true), throwsFormatException);
+  });
+
+  test('a full release page checks the next page instead of relying on list order', () async {
+    final bytes = _package(), history = <Uri>[];
+    final update = WindowsUpdate(
+      paths,
+      request: _fixture(
+        bytes,
+        listing: List.generate(
+          100,
+          (index) => _releaseInfo(bytes, version: '3.5.$index-beta.1', prerelease: true),
+        ),
+        nextPage: [_releaseInfo(bytes, version: '3.6.0')],
+        seen: history,
+      ),
+    );
+    expect(await update.check(includeBeta: true), '3.6.0');
+    expect(history.map((uri) => uri.toString()), [
+      _list,
+      '$_list&page=2',
+      '$_repo/v3.6.0/SHA256SUMS.txt',
+    ]);
   });
 
   test(
@@ -338,43 +463,68 @@ UpdateRequest _fixture(
   String? redirect,
   List<Uri>? seen,
   Stream<List<int>> Function()? slow,
+  Object? listing,
+  List<Object?>? nextPage,
 }) {
   final hash = sha256.convert(good).toString();
   final checksum = utf8.encode('$hash  $_zip\n');
-  final tag = 'v$version';
   final updates = utf8.encode(
-    jsonEncode({
-      'tag_name': tag,
-      'prerelease': prerelease,
-      'draft': false,
-      'body': '发行说明',
-      'assets': [
-        {
-          'name': _zip,
-          'state': 'uploaded',
-          'size': good.length,
-          'digest': advertisedDigest ?? 'sha256:$hash',
-          'browser_download_url': assetUrl ?? '$_repo/$tag/$_zip',
-        },
-        {
-          'name': 'SHA256SUMS.txt',
-          'state': 'uploaded',
-          'size': checksum.length,
-          'browser_download_url': '$_repo/$tag/SHA256SUMS.txt',
-        },
-      ],
-    }),
+    jsonEncode(
+      _releaseInfo(
+        good,
+        version: version,
+        prerelease: prerelease,
+        assetUrl: assetUrl,
+        advertisedDigest: advertisedDigest,
+      ),
+    ),
   );
   UpdateResponse response(List<int> body) =>
       (status: 200, length: body.length, location: null, body: Stream.value(body));
   return (uri) async {
     seen?.add(uri);
-    if (uri.host == 'api.github.com') return response(updates);
+    if (uri.toString() == '$_api/latest') return response(updates);
+    if (uri.toString() == _list && listing != null) return response(utf8.encode(jsonEncode(listing)));
+    if (uri.toString() == '$_list&page=2' && nextPage != null) return response(utf8.encode(jsonEncode(nextPage)));
+    if (uri.host == 'api.github.com') fail('Unexpected release API request: $uri');
     if (uri.path.endsWith('SHA256SUMS.txt')) return response(checksum);
     if (uri.host == 'github.com' && redirect != null)
       return (status: 302, length: 0, location: redirect, body: const Stream<List<int>>.empty());
     return slow == null
         ? response(downloadBytes ?? good)
         : (status: 200, length: good.length, location: null, body: slow());
+  };
+}
+
+Map<String, Object?> _releaseInfo(
+  Uint8List good, {
+  required String version,
+  bool prerelease = false,
+  String? assetUrl,
+  String? advertisedDigest,
+}) {
+  final hash = sha256.convert(good).toString();
+  final checksum = '$hash  $_zip\n';
+  final tag = 'v$version';
+  return {
+    'tag_name': tag,
+    'prerelease': prerelease,
+    'draft': false,
+    'body': '发行说明',
+    'assets': [
+      {
+        'name': _zip,
+        'state': 'uploaded',
+        'size': good.length,
+        'digest': advertisedDigest ?? 'sha256:$hash',
+        'browser_download_url': assetUrl ?? '$_repo/$tag/$_zip',
+      },
+      {
+        'name': 'SHA256SUMS.txt',
+        'state': 'uploaded',
+        'size': checksum.length,
+        'browser_download_url': '$_repo/$tag/SHA256SUMS.txt',
+      },
+    ],
   };
 }
