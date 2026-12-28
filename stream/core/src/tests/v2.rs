@@ -62,6 +62,66 @@ fn v1_file(name: &str, n: usize) -> Vec<u8> {
     dict(fields)
 }
 
+#[test]
+fn episode_selection_v2_and_hybrid_reopen_the_correct_file() -> Result<()> {
+    let first_data = [1; 4096];
+    let second_data = [2; 8192];
+    let first_root = sha256(&first_data);
+    let second_root = sha256(&second_data);
+    let safety = safety::MediaSafety::new()?;
+    for hybrid in [false, true] {
+        let mut fields = vec![
+            (
+                b"file tree".as_slice(),
+                dict(vec![
+                    (b"episode1.mp4", leaf(first_data.len(), first_root)),
+                    (b"episode2.mp4", leaf(second_data.len(), second_root)),
+                ]),
+            ),
+            (b"meta version", number(2)),
+            (b"name", string("season")),
+            (b"piece length", number(PIECE)),
+        ];
+        if hybrid {
+            let mut padded = first_data.to_vec();
+            padded.resize(PIECE, 0);
+            fields.push((
+                b"files",
+                list(vec![
+                    v1_file("episode1.mp4", first_data.len()),
+                    v1_file("pad", PIECE - first_data.len()),
+                    v1_file("episode2.mp4", second_data.len()),
+                ]),
+            ));
+            fields.push((
+                b"pieces",
+                string([sha1(&padded), sha1(&second_data)].concat()),
+            ));
+        }
+        let info = dict(fields);
+        let bytes = dict(vec![(b"info", info.clone())]);
+        let expected = Some(Identity::V2 {
+            hash: sha256(&info),
+            v1: hybrid.then(|| Id20::new(sha1(&info))),
+        });
+        let open =
+            |data: &[u8], file| manifest::validate_request(data, expected, vec![], &safety, file);
+
+        let first = open(&bytes, Some("episode1.mp4"))?;
+        let first_layout = first.v2.context("missing first V2 layout")?;
+        assert_eq!((first.name.as_str(), first.bytes), ("episode1.mp4", 4096));
+        assert_eq!((first_layout.first, first_layout.root), (0, first_root));
+        let second = open(&first.torrent, Some("episode2.mp4"))?;
+        let second_layout = second.v2.context("missing second V2 layout")?;
+        assert_eq!((second.name.as_str(), second.bytes), ("episode2.mp4", 8192));
+        assert_eq!((second_layout.first, second_layout.root), (1, second_root));
+        assert_eq!(first.torrent, second.torrent);
+        assert_eq!(open(&bytes, None)?.name, second.name);
+        assert!(open(&bytes, Some("episode3.mp4")).is_err());
+    }
+    Ok(())
+}
+
 struct Fixture {
     data: Vec<u8>,
     info: Vec<u8>,
@@ -461,7 +521,7 @@ async fn hybrid_magnet_dual_hash_padding_range_and_decode() -> Result<()> {
 fn full_identity_tree_and_merkle_validation() -> Result<()> {
     let fixture = Fixture::new(true, false, 5)?;
     let safety = safety::MediaSafety::new()?;
-    let check = |data: &[u8], id| manifest::validate_request(data, id, vec![], &safety);
+    let check = |data: &[u8], id| manifest::validate_request(data, id, vec![], &safety, None);
     let video = check(&fixture.torrent, Some(fixture.identity()))?;
     assert_eq!(video.name, "movie.mp4");
     assert_eq!(video.v2.as_ref().unwrap().first, 1);
@@ -687,7 +747,7 @@ fn v2_short_file_minimal_tree_and_invalid_versions() -> Result<()> {
         )])
     };
     let safety = safety::MediaSafety::new()?;
-    let check = |data: &[u8]| manifest::validate_request(data, None, vec![], &safety);
+    let check = |data: &[u8]| manifest::validate_request(data, None, vec![], &safety, None);
     let video = check(&build(2, PIECE, 0))?;
     let layout = video.v2.unwrap();
     assert!(layout.layer.is_none());
@@ -786,8 +846,13 @@ async fn local_driver(
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
     let safety = Arc::new(safety::MediaSafety::new()?);
-    let mut video =
-        manifest::validate_request(&fixture.torrent, Some(fixture.identity()), vec![], &safety)?;
+    let mut video = manifest::validate_request(
+        &fixture.torrent,
+        Some(fixture.identity()),
+        vec![],
+        &safety,
+        None,
+    )?;
     if !mirrors.is_empty() {
         let seeds = webseed::from_sources(
             &fixture.torrent,

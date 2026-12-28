@@ -49,7 +49,7 @@ impl Fixture {
         }
         let cache = tempfile::tempdir()?;
         let safety = Arc::new(safety::MediaSafety::new()?);
-        let video = manifest::validate_request(&raw, None, vec![], &safety)?;
+        let video = manifest::validate_request(&raw, None, vec![], &safety, None)?;
         assert_eq!(video.index, 1);
         let session = Session::new_with_opts(
             cache.path().into(),

@@ -1,7 +1,7 @@
 //! BEP 52 file trees. Piece indices are global, Merkle trees are per file.
 use super::{BLOCK, Hash, merkle, sha256};
 use crate::manifest::{
-    Dictionary, Entry, Identity, Paths, Video, candidate, dictionary, segment, text,
+    Dictionary, Entry, Identity, Paths, Video, VideoSelection, candidate, dictionary, segment, text,
 };
 use anyhow::{Context, Result, ensure};
 use librqbit::{ByteBuf, dht::Id20};
@@ -209,6 +209,7 @@ pub(crate) fn layout(
     raw: &[u8],
     expected: Option<Identity>,
     peers: Vec<SocketAddr>,
+    episode_file: Option<&str>,
 ) -> Result<Video> {
     ensure!(
         matches!(info.get(&ByteBuf(b"meta version")), Some(Entry::Integer(2))),
@@ -246,9 +247,7 @@ pub(crate) fn layout(
         Some(Identity::V1(_) | Identity::V2 { v1: Some(_), .. })
     );
     let hybrid = hybrid(info, name, &tree, piece.into(), v1)?;
-    let mut best = None;
-    let mut tied = false;
-    let mut largest = 0;
+    let mut selection = VideoSelection::new(episode_file);
     let mut required = HashMap::new();
     for file in &tree.files {
         if file.count > 1 {
@@ -259,16 +258,10 @@ pub(crate) fn layout(
             );
         }
         if let Some((name, ext)) = candidate(&file.parts, file.bytes)? {
-            if file.bytes > largest {
-                largest = file.bytes;
-                best = Some((file, name.to_owned(), ext));
-                tied = false;
-            } else if file.bytes == largest {
-                tied = true;
-            }
+            selection.consider(name, file.bytes, || (file, name.to_owned(), ext));
         }
     }
-    let (file, name, extension) = best.filter(|_| !tied).context("找不到唯一正片")?;
+    let (bytes, (file, name, extension)) = selection.finish()?;
     let root = file.root.context("正片缺少 V2 哈希")?;
     let mut layer = None;
     let mut torrent = [b"d4:info".as_slice(), raw].concat();
@@ -310,7 +303,7 @@ pub(crate) fn layout(
     Ok(Video {
         index: 0,
         name,
-        bytes: largest,
+        bytes,
         extension,
         piece,
         torrent,
@@ -322,7 +315,7 @@ pub(crate) fn layout(
             count: file.count,
             total: tree.pieces,
             piece,
-            bytes: largest,
+            bytes,
             layer,
             hybrid,
         }),

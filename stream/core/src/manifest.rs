@@ -223,7 +223,7 @@ pub fn validate(
     peers: Vec<SocketAddr>,
     safety: &MediaSafety,
 ) -> Result<Video> {
-    validate_request(data, expected.map(Identity::V1), peers, safety)
+    validate_request(data, expected.map(Identity::V1), peers, safety, None)
 }
 
 pub fn validate_request(
@@ -231,6 +231,7 @@ pub fn validate_request(
     expected: Option<Identity>,
     peers: Vec<SocketAddr>,
     safety: &MediaSafety,
+    episode_file: Option<&str>,
 ) -> Result<Video> {
     ensure!(
         data.first() == Some(&b'd') && data.len() <= MAX_METADATA,
@@ -250,7 +251,7 @@ pub fn validate_request(
     if fields.contains_key(&ByteBuf(b"file tree")) || fields.contains_key(&ByteBuf(b"meta version"))
     {
         encoding_prefix(raw, true)?;
-        return v2::layout(top, fields, raw, expected, peers);
+        return v2::layout(top, fields, raw, expected, peers, episode_file);
     }
     ensure!(
         !matches!(expected, Some(Identity::V2 { .. })),
@@ -271,9 +272,7 @@ pub fn validate_request(
     )?)?;
     let mut paths = Paths::default();
     let mut total = 0u64;
-    let mut best = None;
-    let mut largest = 0;
-    let mut tied = false;
+    let mut selection = VideoSelection::new(episode_file);
     for (index, item) in info.iter_file_details()?.enumerate() {
         let attrs = item.attrs();
         ensure!(
@@ -294,31 +293,66 @@ pub fn validate_request(
         let Some((name, ext)) = candidate(&parts, item.len)? else {
             continue;
         };
-        if item.len > largest {
-            largest = item.len;
-            best = Some((index, name.to_owned(), ext));
-            tied = false;
-        } else if item.len == largest {
-            tied = true;
-        }
+        selection.consider(name, item.len, || (index, name.to_owned(), ext));
     }
     let count = total.div_ceil(info.piece_length as u64);
     ensure!(
         count != 0 && count * 20 == info.pieces.0.len() as u64,
         "分片数量不一致"
     );
-    let (index, name, extension) = best.filter(|_| !tied).context("找不到唯一正片")?;
+    let (bytes, (index, name, extension)) = selection.finish()?;
     let torrent = [b"d4:info".as_slice(), parsed.info_bytes.0, b"e"].concat();
     Ok(Video {
         index,
         name,
-        bytes: largest,
+        bytes,
         extension,
         piece: info.piece_length,
         torrent,
         peers,
         v2: None,
     })
+}
+
+pub(crate) struct VideoSelection<'a, T> {
+    episode_file: Option<&'a str>,
+    best: Option<(u64, T)>,
+    tied: bool,
+}
+
+impl<'a, T> VideoSelection<'a, T> {
+    pub(crate) fn new(episode_file: Option<&'a str>) -> Self {
+        Self {
+            episode_file,
+            best: None,
+            tied: false,
+        }
+    }
+
+    pub(crate) fn consider(&mut self, name: &str, bytes: u64, item: impl FnOnce() -> T) {
+        if self.episode_file.is_some_and(|wanted| wanted != name) {
+            return;
+        }
+        if let Some((previous, _)) = &self.best {
+            if self.episode_file.is_some() || bytes == *previous {
+                self.tied = true;
+                return;
+            }
+            if bytes < *previous {
+                return;
+            }
+        }
+        self.best = Some((bytes, item()));
+        self.tied = false;
+    }
+
+    pub(crate) fn finish(self) -> Result<(u64, T)> {
+        if self.episode_file.is_some() {
+            ensure!(!self.tied, "种子有多个同名剧集视频，无法确定播放文件");
+            return self.best.context("种子没有指定的剧集视频文件");
+        }
+        self.best.filter(|_| !self.tied).context("找不到唯一正片")
+    }
 }
 
 pub(crate) fn candidate<'a>(parts: &[&'a str], length: u64) -> Result<Option<(&'a str, String)>> {

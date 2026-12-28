@@ -164,6 +164,9 @@ final class RustBt implements MediaTransport {
         final state = _command('btStats', {'stream': stream});
         final problem = failure(state);
         if (problem == null && state['url'] != null) {
+          if (body['episodeFile'] != null && state['name'] != body['episodeFile']) {
+            throw const WorkerProblem('BT 核心返回的文件与所选剧集不符，已停止打开。');
+          }
           final match = _matchEndpoint(state['url']);
           if (match == null ||
               match[2] != stream ||

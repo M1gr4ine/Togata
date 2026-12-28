@@ -78,6 +78,8 @@ const TRACKERS: [&str; 3] = [
 #[derive(Deserialize)]
 struct Open {
     input: String,
+    #[serde(rename = "episodeFile")]
+    episode_file: Option<String>,
     metadata: Option<String>,
     folder: Option<PathBuf>,
     #[serde(default, rename = "initialPeers")]
@@ -215,6 +217,9 @@ impl Transfer {
     }
 
     fn start(mut request: Open) -> Result<String> {
+        if let Some(name) = &request.episode_file {
+            manifest::segment(name).context("剧集文件名须为有效的单个文件名")?;
+        }
         request.network = request.network.for_open(request.probe)?;
         let mut random = [0; 24];
         getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("无法生成播放标识"))?;
@@ -432,8 +437,13 @@ impl Transfer {
         };
         let peers = prioritized_peers(initial_peers, peers);
         self.state.lock().unwrap()["stage"] = json!("manifest");
-        let mut video =
-            manifest::validate_request(&data, magnet.as_ref().map(|m| m.id), peers, &safety)?;
+        let mut video = manifest::validate_request(
+            &data,
+            magnet.as_ref().map(|m| m.id),
+            peers,
+            &safety,
+            request.episode_file.as_deref(),
+        )?;
         if let Some(magnet) = &magnet
             && video.torrent.len() <= manifest::MAX_PREFETCHED_METADATA
         {

@@ -423,6 +423,60 @@ async fn selects_real_movie_over_larger_excerpts_and_disguised_files() -> Result
 }
 
 #[tokio::test]
+async fn episode_selection_v1_matches_an_exact_safe_basename() -> Result<()> {
+    let seed = tempfile::tempdir()?;
+    std::fs::create_dir(seed.path().join("season1"))?;
+    std::fs::create_dir(seed.path().join("season2"))?;
+    std::fs::write(seed.path().join("第01集.mp4"), [1; 16384])?;
+    std::fs::write(seed.path().join("第02集.mp4"), [2; 65536])?;
+    std::fs::write(seed.path().join("season1/第03集.mp4"), [3; 32768])?;
+    std::fs::write(seed.path().join("season2/第03集.mp4"), [4; 49152])?;
+    std::fs::write(seed.path().join("preview.sample.mp4"), [5; 131072])?;
+    let created = create_torrent(seed.path(), CreateTorrentOptions::default()).await?;
+    let bytes = created.as_bytes()?;
+    let safety = safety::MediaSafety::new()?;
+    let expected = Some(Identity::V1(created.info_hash()));
+    let open =
+        |data: &[u8], file| manifest::validate_request(data, expected, vec![], &safety, file);
+
+    let first = open(&bytes, Some("第01集.mp4"))?;
+    assert_eq!((first.name.as_str(), first.bytes), ("第01集.mp4", 16384));
+    let second = open(&first.torrent, Some("第02集.mp4"))?;
+    assert_eq!((second.name.as_str(), second.bytes), ("第02集.mp4", 65536));
+    assert_ne!(first.index, second.index);
+    assert_eq!(open(&bytes, None)?.index, second.index);
+    assert_eq!(first.torrent, second.torrent);
+    for name in ["第01集.MP4", "missing.mp4", "preview.sample.mp4"] {
+        let error = open(&bytes, Some(name))
+            .err()
+            .context("accepted wrong file")?;
+        assert!(error.to_string().contains("没有指定"));
+    }
+    let duplicate = open(&bytes, Some("第03集.mp4"))
+        .err()
+        .context("accepted ambiguous file")?;
+    assert!(duplicate.to_string().contains("多个同名"));
+    Ok(())
+}
+
+#[test]
+fn episode_selection_rejects_paths_before_starting_a_transfer() {
+    for invalid in [
+        "",
+        "../episode.mp4",
+        r"dir\episode.mp4",
+        "C:episode.mp4",
+        "NUL.mp4",
+    ] {
+        let request = json!({"op":"btOpen","input":"unused","episodeFile":invalid}).to_string();
+        let error = command(request.as_bytes())
+            .err()
+            .expect("accepted unsafe episodeFile");
+        assert!(error.to_string().contains("有效的单个文件名"));
+    }
+}
+
+#[tokio::test]
 async fn rejects_unsafe_unicode_aliases_and_malformed_v2_identity() -> Result<()> {
     use librqbit_bencode::{BencodeValue, ByteBuf, bencode_serialize_to_writer, dyn_from_bytes};
 

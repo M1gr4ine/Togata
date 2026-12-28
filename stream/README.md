@@ -61,6 +61,8 @@ Android 和 iOS 通过 [Dart FFI](../lib/transport.dart) 的 `RustRelay.open` �
 
 ## 四端共享 BT 核心与统计契约
 
+`btOpen.episodeFile` 指定单集视频的完整文件名，不含路径。V1、V2 和混合种子均要求清单中只有一个文件匹配。缺失或重名会报错，客户端也会核对返回的 `name`。未指定分集文件时仍按原有规则选片。
+
 Windows、macOS、iOS 和 Android 都由 [RustBt](../lib/transport.dart) 调用 [stream/core](core/src/lib.rs)。桌面从 [FilmDesk](../lib/desk.dart) 进入，手机从 [播放器](../lib/mobile/player.dart) 或[静音核验](../lib/mobile/media.dart)进入。Windows 的 `media/togata_core.dll`、Android 的 `libtogata_core.so` 和苹果两端静态链接的 `libtogata_core.a` 提供同一套 FFI。桌面中继的逐行 JSON 协议只用于普通媒体。
 
 - **输入与选片。** [清单检查](core/src/manifest.rs)接受 V1、V2 和混合磁力，以及本机 `.torrent` 文件。清单最多 8 MiB。拒绝私有种子、危险路径、链接与特殊文件，需要能选出唯一正片。Windows 保留 AMSI 检查。V1 使用[本地维护的 librqbit](vendor/librqbit-8.1.1/TOGATA.md)。
