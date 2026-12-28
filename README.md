@@ -30,6 +30,12 @@
 
 > **Windows 旧版用户**　从带随附片库的版本升级，请[手动解压到新目录并关联原资料](使用说明.md#首次迁移)，不要覆盖旧程序。
 
+<p align="center">
+  <a href="docs/images/home-desktop.webp"><img src="docs/images/home-desktop.webp" width="74%" alt="Togata 桌面首页，《星际穿越》推荐和本期片单"></a>&nbsp;<a href="docs/images/home-mobile.webp"><img src="docs/images/home-mobile.webp" width="22.7%" alt="Togata 手机发现页，《星际穿越》推荐和三列精选电影海报"></a>
+  <br>
+  <sub><a href="docs/images/home-desktop.webp">桌面首页</a> · <a href="docs/images/home-mobile.webp">手机发现页</a>　《星际穿越》（2014） · <a href="content/CATALOG-CREDITS.md">图源 TMDB</a></sub>
+</p>
+
 [![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
 
 <sub>《搏击俱乐部》（1999） · 导演 大卫·芬奇 · <a href="https://stillslab.com/gallery/fight-club">片帧来源 StillsLab</a>。播放器界面与进度仅作演示，影片未随软件分发。</sub>
