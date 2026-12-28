@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'catalog/catalog.dart';
+import 'downloads.dart';
 import 'environment.dart';
 import 'grade_index.dart';
 import 'player/engine.dart' show isDesktopFile;
@@ -28,6 +29,7 @@ class FilmDesk {
   final Worker streams;
   // Playback and strict probes share Rust's short-lived, verified source cache.
   final MediaTransport media;
+  late final downloads = MovieDownloads(paths.profile, mobile: false, add: _addDownload);
   bool _closing = false;
   void Function()? _arrivalsChanged;
 
@@ -180,6 +182,32 @@ class FilmDesk {
   }
 
   BtTitle? bookmark(Film movie) => checked?.titleFor(movie) ?? bt?.titleForBookmark(movie);
+
+  Future<String> download(Ticket ticket) {
+    if (ticket.torrent) {
+      return downloads.start(
+        ticket.film,
+        ticket.route ?? ticket.edition?.route ?? MovieSource(provider: 'BT'),
+        torrentRequest: () async => torrentRequest(ticket.bt ?? await option(ticket.edition!)),
+        mode: 'system',
+      );
+    }
+    final route = ticket.route!;
+    final source = route.hls && route.targetHeight == 0 && route.knownSize
+        ? route.copyWith(targetHeight: route.tier)
+        : route;
+    return downloads.start(ticket.film, source, streams: streams, mode: net.mediaMode(source));
+  }
+
+  Future<void> _addDownload(Film film) async {
+    profile.imports.insert(0, film);
+    try {
+      await profile.save();
+    } catch (_) {
+      profile.imports.remove(film);
+      rethrow;
+    }
+  }
 
   DateTime? get nextExpiry {
     final online = index.nextExpiry, torrent = checked?.nextExpiryAt();
@@ -503,7 +531,7 @@ class FilmDesk {
     if (loaded) catalog.arrivals.dispose();
     _arrivalsChanged = null;
     try {
-      await cancelWarmup();
+      await Future.wait([cancelWarmup(), downloads.cancel()]);
     } finally {
       net.dispose();
       await Future.wait([streams.dispose(), media.dispose(), profile.close()]);

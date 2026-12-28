@@ -190,6 +190,27 @@ void main() {
     return (profile: profile, inputs: inputs);
   }
 
+  test('下载的 HLS 保存为本机 TS 后能暂停定位到两个关键帧之间', () async {
+    final path = p.join(work.path, '下载.ts');
+    final result = await Process.run(ffmpeg, [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-i',
+      sources.first.url,
+      '-c',
+      'copy',
+      path,
+    ]);
+    expect(result.exitCode, 0, reason: result.stderr);
+    session = Screening(desk, _Headless(), Ticket(importMovie(path), paused: true), notices.add);
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    await session.seek(3.6);
+    await waitFor(() => !session.seeking && (session.at - 3.6).abs() < .05, '本机 TS 定位');
+    expect(session.state.paused, isTrue);
+  });
+
   test('首条源失效后等待后续结果，3 秒内补到同版的首选画质可升级', () async {
     final movie = Film(id: 'check:1', title: '换线回归', year: 2026, indexed: true, durationSeconds: 9);
     session = Screening(desk, _Headless(), Ticket(movie), notices.add);

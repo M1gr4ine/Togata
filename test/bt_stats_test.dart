@@ -172,6 +172,8 @@ class _MobileBtTestLibrary extends ChangeNotifier implements MobileLibrary {
   final MediaTransport Function() factory;
 
   @override
+  late final downloads = real.downloads;
+  @override
   Paths get paths => real.paths;
   @override
   Profile get profile => real.profile;

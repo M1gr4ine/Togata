@@ -52,7 +52,7 @@ abstract final class PortableBridge {
   static String call(String op, Map<String, dynamic> args) => _Core.command(op, args)['value'] as String;
 }
 
-final class RustRelay {
+interface class RustRelay {
   RustRelay._(this.uri);
 
   static Future<bool> vpnRoutes(InternetAddress address) async {
@@ -73,12 +73,12 @@ final class RustRelay {
 
   static void networkChanged() => _Core.command('networkChanged', const {});
 
-  factory RustRelay.open(String url, {required bool hls, bool vodOnly = false}) {
+  factory RustRelay.open(String url, {required bool hls, bool vodOnly = false, String? mode}) {
     final reply = _Core.command('relayOpen', {
       'url': url,
       'hls': hls,
       'vodOnly': vodOnly,
-      'mode': mediaMode?.call(url, hls) ?? 'system',
+      'mode': mode ?? mediaMode?.call(url, hls) ?? 'system',
     });
     return RustRelay._(Uri.parse(reply['url']));
   }

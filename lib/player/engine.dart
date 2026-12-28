@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show max;
 
 import '../worker.dart';
 import 'mpv_api.dart';
@@ -115,6 +116,7 @@ class Engine {
   int _generation = 0, _revision = 0, _wanted = 0, _lastSeekMs = -1000;
   ({int id, double target, int sent})? _pending;
   bool _remoteFile = false, _torrent = false;
+  double _seekPreroll = 0;
   MediaTransport? _transport;
   String? _stream;
   int _serial = 0;
@@ -223,11 +225,15 @@ class Engine {
     _transport = transport;
     _stream = stream;
     _remoteFile = !hls && (source.startsWith('https://') || source.startsWith('http://'));
+    // Local TS has no keyframe index. Seeking directly to the timestamp can
+    // skip forward to the next keyframe, past the requested video frame.
+    _seekPreroll = !hls && !_remoteFile && source.toLowerCase().endsWith('.ts') ? 2 : 0;
     _torrent = torrentBytes > 0;
     _last = const PlaybackSnapshot();
     await call('load', {
       'generation': generation,
       'source': source,
+      'seekPreroll': _seekPreroll,
       'start': start,
       'pause': pause,
       'volume': volume,
@@ -241,6 +247,8 @@ class Engine {
   }
 
   Future<void> set(String key, Object value) async => await call('set', (key, value));
+  Future<void> setSubtitlePreroll({required bool image}) =>
+      set('file-local-options/hr-seek-demuxer-offset', max(_seekPreroll, image ? 1.0 : 0.0));
   Future<void> command(List<String> arguments) async => await call('command', arguments);
 
   void _cancelSeek() {
@@ -521,6 +529,7 @@ class _EngineHost {
     api.set('aid', 'auto');
     api.set('sub-delay', 0);
     final local = [
+      if (options['seekPreroll'] > 0) 'hr-seek-demuxer-offset=' + options['seekPreroll'].toString(),
       // A compressed 200 response to a byte-range request hides the file size
       // and makes libmpv treat an otherwise seekable HTTP video as a live stream.
       if (!isFile && !_relay && !options['hls'] && _recovery == null)

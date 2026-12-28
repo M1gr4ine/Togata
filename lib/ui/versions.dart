@@ -10,6 +10,7 @@ import '../player/bt_probe.dart';
 import '../player/ticket.dart';
 import 'artwork.dart';
 import 'bt_network.dart';
+import 'download.dart';
 import 'theme.dart';
 
 String sourceName(MovieSource source) => sentence([
@@ -75,10 +76,11 @@ Future<Ticket?> chooseTorrent(
   BtFilter filter = const BtFilter(),
   double? position,
   bool switching = false,
+  bool downloading = false,
   String? exclude,
 }) => sideSheet<Ticket>(
   context,
-  (ctx) => _Versions(desk, movie, title, query, filter, position, switching, exclude),
+  (ctx) => _Versions(desk, movie, title, query, filter, position, switching, downloading, exclude),
 );
 
 class _Versions extends StatefulWidget {
@@ -90,6 +92,7 @@ class _Versions extends StatefulWidget {
     this.filter,
     this.position,
     this.switching,
+    this.downloading,
     this.exclude,
   );
   final FilmDesk desk;
@@ -98,7 +101,7 @@ class _Versions extends StatefulWidget {
   final String query;
   final BtFilter filter;
   final double? position;
-  final bool switching;
+  final bool switching, downloading;
   final String? exclude;
   @override
   State<_Versions> createState() => _VersionsState();
@@ -276,28 +279,34 @@ class _VersionsState extends State<_Versions> {
 
   Future<void> _confirm(BtOption option) async {
     final measured = _verified(option);
-    if (measured != null) {
+    if (measured != null && !widget.downloading) {
       final previous = widget.switching ? movie?.durationSeconds ?? 0 : 0;
       if (!await confirmEdition(context, desk, measured, previousSeconds: previous) || !mounted) return;
     } else {
       List<String>? mirrors = const [];
+      final confirmTitle = widget.switching ? '确认切换' : '确认 BT 播放';
+      final action = widget.switching ? '确认切换' : '开始 BT 播放';
       final answer = await sideSheet<List<String>>(
         context,
         (ctx) => Panel.list(
-          widget.switching ? '确认切换' : '确认 BT 播放',
+          widget.downloading ? '确认 BT 下载' : confirmTitle,
           [
             Section(option.name),
             Hint(_option(option)),
             if (widget.switching) const Hint('站点标称的版本可能是不同剪辑，切换后从头播放。', warning: true),
-            const Hint(_peerNote),
-            Hint(desk.paths.macOS ? '多文件种子优先选择正片。' : '多文件种子优先选择正片。系统防护未放行时将停止播放。'),
-            if (desk.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
+            Hint(widget.downloading ? btDownloadNotice : _peerNote),
+            Hint(
+              !desk.paths.macOS
+                  ? '多文件种子优先选择正片。系统防护未放行时将停止${widget.downloading ? '下载' : '播放'}。'
+                  : '多文件种子优先选择正片。',
+            ),
+            if (measured == null && desk.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
           ],
           footer: FilledButton(
             onPressed: () {
               if (mirrors != null) Navigator.pop(ctx, mirrors);
             },
-            child: Text(widget.switching ? '确认切换' : '开始 BT 播放'),
+            child: Text(widget.downloading ? '开始下载' : action),
           ),
         ),
       );
@@ -341,7 +350,7 @@ class _VersionsState extends State<_Versions> {
       for (final s in sources)
         if (errors[s] case final problem?) '${s.label} · $problem',
     ];
-    return Panel.list('BT 片源', [
+    return Panel.list(widget.downloading ? '选择 BT 下载版本' : 'BT 片源', [
       if (widget.movie != null) ...[Section(widget.movie!.title), Hint(meta(widget.movie!))],
       TextField(
         controller: search,
@@ -382,7 +391,7 @@ class _VersionsState extends State<_Versions> {
               ? '${selected!.label} 没有符合条件的版本。可切换来源，或按片名查找更多版本。'
               : '未找到其他版本。试试英文原名和年份。',
         ),
-      if (choices.isNotEmpty) const Hint('标称画质和做种数来自站点。开播后按 I 看实际尺寸。'),
+      if (choices.isNotEmpty) Hint(widget.downloading ? '标称画质和做种数来自站点。' : '标称画质和做种数来自站点。开播后按 I 看实际尺寸。'),
       for (final option in choices)
         ActionRow(
           option.name,

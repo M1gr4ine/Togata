@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +12,7 @@ import '../ui/artwork.dart' show Wordmark;
 import '../ui/theme.dart';
 import 'browser.dart';
 import 'discovery.dart';
+import 'downloads.dart';
 import 'frames.dart';
 import 'imports.dart' show showMobileImports;
 import 'library.dart';
@@ -48,7 +51,7 @@ class _MobileHome extends StatefulWidget {
   State<_MobileHome> createState() => _MobileHomeState();
 }
 
-class _MobileHomeState extends State<_MobileHome> {
+class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
   MobileLibrary get library => widget.library;
   final pages = PageController();
   final discovery = ScrollController();
@@ -70,9 +73,18 @@ class _MobileHomeState extends State<_MobileHome> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     library.startArrivals();
     library.profile.onPersisted = scheduleProfileSync;
     profileSyncChanges(library.profile).addListener(_syncChanged);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final downloads = library.downloads;
+    if ((state == AppLifecycleState.paused || state == AppLifecycleState.detached) && downloads.torrent) {
+      unawaited(downloads.cancel());
+    }
   }
 
   void _syncChanged() {
@@ -81,6 +93,7 @@ class _MobileHomeState extends State<_MobileHome> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     profileSyncChanges(library.profile).removeListener(_syncChanged);
     stopProfileSync(library.profile);
     library.profile.onPersisted = null;
@@ -516,6 +529,18 @@ class _MobileHomeState extends State<_MobileHome> {
           detail: '视频、片单、种子文件或磁力链接',
           icon: Icons.create_new_folder_outlined,
           onTap: () => _action(() => showMobileImports(context, library)),
+        ),
+        ListenableBuilder(
+          listenable: library.downloads,
+          builder: (context, _) {
+            final status = library.downloads.status;
+            return ActionRow(
+              '影片下载',
+              detail: status.isEmpty ? '下载的影片保存在个人片库' : status,
+              icon: Icons.download_outlined,
+              onTap: () => showMobileDownloadStatus(context, library),
+            );
+          },
         ),
         ActionRow(
           '画质与核验',

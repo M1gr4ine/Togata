@@ -15,6 +15,7 @@ import '../transport.dart';
 import '../ui/theme.dart';
 import '../worker.dart';
 import 'android_mpv.dart';
+import 'downloads.dart';
 import 'library.dart';
 import 'media.dart';
 import 'playback_session.dart';
@@ -118,6 +119,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   int? preview;
   double? brightness, volume;
   double drag = 0, speed = 1, aspect = 16 / 9;
+  (int, int)? hlsSize;
   String error = '', stats = '', hint = '';
   List<Map> audioTracks = const [], textTracks = const [];
   bool get ready => texture != null && (started || !buffering) && error.isEmpty;
@@ -341,6 +343,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           ? '正在获取 BT 清单'
           : '';
       playing = ended = started = false;
+      hlsSize = null;
       embeddedTrack = null;
       holding = false;
       hint = '';
@@ -533,6 +536,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         audioTracks = (state['audioTracks'] as List? ?? []).cast<Map>();
         textTracks = (state['textTracks'] as List? ?? []).cast<Map>();
         aspect = (state['aspect'] as num? ?? 16 / 9).toDouble().clamp(.1, 10.0);
+        if (route.hls && (state['width'] ?? 0) > 0 && (state['height'] ?? 0) > 0) {
+          hlsSize = (state['width'] as int, state['height'] as int);
+        }
         playing = state['playing'] == true;
         ended = state['ended'] == true;
         buffering = isBuffering;
@@ -891,6 +897,25 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   String _speedText(double rate) => '${rate == rate.toInt() ? rate.toInt() : rate}×';
+
+  Future<void> _downloadCurrent() {
+    final source = route;
+    final size = hlsSize;
+    return startMobileDownload(
+      context,
+      widget.library,
+      widget.film,
+      size == null
+          ? source
+          : source.copyWith(
+              width: size.$1,
+              height: size.$2,
+              measured: true,
+              durationSeconds: (duration / 1000).round(),
+            ),
+      version: choices.versions[index],
+    );
+  }
 
   Future<void> _routes() async {
     final revision = epoch;
@@ -1329,6 +1354,21 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               ),
             ),
             if (compact && ready && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
+            if (ready)
+              ListenableBuilder(
+                listenable: widget.library.downloads,
+                builder: (_, _) {
+                  if (widget.library.downloads.active) {
+                    return _button(
+                      '下载进度',
+                      Icons.downloading_rounded,
+                      () => showMobileDownloadStatus(context, widget.library),
+                    );
+                  }
+                  if (isMobileLocalMovie(route)) return _button('已在本机', Icons.download_done_outlined, null);
+                  return _button('下载', Icons.download_outlined, _downloadCurrent);
+                },
+              ),
             if (ready && !ended)
               _button('留影', Icons.photo_camera_outlined, capturing || buffering ? null : _capture),
             if (ready || route.provider == 'BT') _button('播放信息', Icons.info_outline_rounded, _info),

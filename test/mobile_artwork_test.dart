@@ -21,6 +21,8 @@ class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
   String? openedPlayer;
 
   @override
+  late final downloads = real.downloads;
+  @override
   Profile get profile => real.profile;
   @override
   Paths get paths => real.paths;

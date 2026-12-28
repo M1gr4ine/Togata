@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/downloads.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/browser.dart';
 import 'package:togata/mobile/library.dart';
@@ -71,6 +72,14 @@ class _Transfer implements MediaTransport {
 class _Library extends ChangeNotifier implements MobileLibrary {
   _Library(this.profile, this.bt);
   final playback = _Transfer()..suspend = true;
+  @override
+  late final downloads = MovieDownloads(
+    paths.profile,
+    mobile: true,
+    add: (_) async {
+      throw StateError('本测试不应下载影片');
+    },
+  );
   @override
   MediaTransport createBtTransfer() => playback;
   @override
@@ -575,6 +584,31 @@ void main() {
     expect(find.text('以后直接播放已核验版本'), findsNothing);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
+    expect(library.playback.commands, isEmpty);
+  });
+
+  testWidgets('直接播放偏好不代替详情页选定 BT 版的下载确认', (tester) async {
+    profile.directVerifiedBt = true;
+    final title = targets.first.title;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobileDetail(library, title.film, torrent: title),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择下载线路'), findsOneWidget);
+    final version = find.textContaining('站点报告 9 个做种').last;
+    await tester.ensureVisible(version);
+    await tester.tap(version);
+    await tester.pumpAndSettle();
+    expect(find.text('确认 BT 下载'), findsOneWidget);
+    expect(find.text('开始下载'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(library.downloads.active, isFalse);
     expect(library.playback.commands, isEmpty);
   });
 

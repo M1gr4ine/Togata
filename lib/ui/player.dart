@@ -18,6 +18,7 @@ import '../speech/speech.dart';
 import '../worker.dart';
 import 'api.dart';
 import 'artwork.dart';
+import 'download.dart';
 import 'theme.dart';
 import 'versions.dart';
 
@@ -32,6 +33,7 @@ class PlayerView extends StatefulWidget {
     required this.exit,
     required this.open,
     required this.changeMovie,
+    required this.download,
     super.key,
   });
 
@@ -40,6 +42,7 @@ class PlayerView extends StatefulWidget {
   final Ticket ticket;
   final Future<void> Function() leave, exit, open;
   final Future<void> Function(Ticket) changeMovie;
+  final Future<String> Function(Ticket) download;
   @override
   State<PlayerView> createState() => PlayerViewState();
 }
@@ -230,6 +233,26 @@ class PlayerViewState extends State<PlayerView> {
     ),
   );
 
+  Future<void> _downloadCurrent() async {
+    if (desk.downloads.active) {
+      await _overlay(() => showDownloads(context, desk));
+      return;
+    }
+    final source = session.source;
+    final route = source != null && source.hls && session.tier > 0
+        ? source.copyWith(targetHeight: session.tier)
+        : source;
+    final ticket = Ticket(session.film, route: route, bt: session.torrent);
+    if (ticket.torrent) {
+      var agreed = false;
+      await _overlay(() async {
+        agreed = await confirm(context, '下载 BT 版本', btDownloadNotice, '开始下载');
+      });
+      if (!mounted || exiting || !agreed) return;
+    }
+    await widget.download(ticket);
+  }
+
   bool keyboard(KeyEvent event) {
     if (exiting || panel) return false;
     final key = event.logicalKey;
@@ -353,6 +376,25 @@ class PlayerViewState extends State<PlayerView> {
             onPressed: _info,
             icon: const Icon(Icons.center_focus_weak_rounded, size: 21),
             label: Text(status.isEmpty ? '播放信息' : status),
+          ),
+          AnimatedBuilder(
+            animation: desk.downloads,
+            builder: (context, child) {
+              final active = desk.downloads.active;
+              final source = session.source;
+              final supported =
+                  session.bt ? session.torrent != null : source != null && canDownloadSource(source);
+              final label = source?.local == true
+                  ? '已在本机'
+                  : source != null && !supported
+                  ? '该线路不支持下载'
+                  : '下载当前线路';
+              return IconButton(
+                onPressed: active || session.ready && supported ? _downloadCurrent : null,
+                tooltip: active ? '下载进度' : label,
+                icon: Icon(active ? Icons.downloading_rounded : Icons.download_outlined),
+              );
+            },
           ),
           const SizedBox(width: 10),
           TextButton.icon(

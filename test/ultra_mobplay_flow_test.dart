@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/downloads.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/player.dart';
@@ -14,13 +15,36 @@ import 'package:togata/worker.dart';
 
 import 'support/mobile_bt.dart';
 
+class _DownloadProbe extends MovieDownloads {
+  _DownloadProbe(String profile)
+    : super(profile, mobile: true, add: (_) async => throw StateError('本测试不应写入影片'));
+
+  final requests = <MovieSource>[];
+
+  @override
+  Future<String> start(
+    Film film,
+    MovieSource source, {
+    required String mode,
+    Future<Message> Function()? torrentRequest,
+    MediaTransport? streams,
+  }) async {
+    requests.add(source);
+    return '已收到下载请求。';
+  }
+}
+
 class _Library extends ChangeNotifier implements MobileLibrary {
   _Library(Directory temp) : paths = Paths(temp.path, temp.path);
 
   @override
   final Paths paths;
   @override
+  late final _DownloadProbe downloads = _DownloadProbe(paths.profile);
+  @override
   late final profile = Profile(paths)..showChineseSubtitles = false;
+  @override
+  late final net = CatalogWeb(profile.networkRules, paths.cache);
   @override
   String get btCache => p.join(paths.profile, 'bt');
   @override
@@ -81,6 +105,7 @@ class _Native {
   int position = 0, length = 600000;
   int? reportedPosition;
   final Map<int, int> lengths = {};
+  final Map<int, (int, int)> dimensions = {};
 
   Future<Object?> call(MethodCall call) async {
     final args = call.arguments as Map;
@@ -105,13 +130,14 @@ class _Native {
         delays.add(args['seconds']);
       case 'state':
         final sid = opens.length == 1 ? '2' : '8';
+        final (width, height) = dimensions[opens.length] ?? (1920, 1080);
         return {
           'durationMs': lengths[opens.length] ?? length,
           'positionMs': reportedPosition ?? position,
           'playing': !paused,
           'frameReady': frame,
-          'width': 1920,
-          'height': 1080,
+          'width': width,
+          'height': height,
           'buffering': false,
           'audioTracks': [
             {'id': '1', 'label': '原声', 'selected': true},
@@ -167,7 +193,7 @@ void main() {
     await temp.delete(recursive: true);
   });
 
-  Future<void> start(WidgetTester tester, List<MovieSource> routes, {int? positionMs}) async {
+  Future<void> start(WidgetTester tester, List<MovieSource> routes, {int? positionMs, Film? movie}) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 860);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -175,7 +201,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
-        home: MobilePlayerPage(library: library, film: film, routes: routes, positionMs: positionMs),
+        home: MobilePlayerPage(library: library, film: movie ?? film, routes: routes, positionMs: positionMs),
       ),
     );
     await tester.pump();
@@ -188,6 +214,25 @@ void main() {
     await tester.tap(button.hitTestable().first);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('播放器下载用换线后的 HLS 地址和实测分辨率，不重开播放', (tester) async {
+    final first = MovieSource(url: 'https://example.com/first.m3u8', label: '主清单甲');
+    final second = MovieSource(url: 'https://example.com/second.m3u8', label: '主清单乙');
+    native.dimensions[2] = (1280, 720);
+    await start(tester, [first, second], movie: film.copyWith(personal: true));
+    await tap(tester, find.text('画质'));
+    await tap(tester, find.text('主清单乙'));
+    expect(native.opens.last['url'], second.url);
+    await tap(tester, find.byTooltip('下载'));
+    final source = library.downloads.requests.single;
+    expect(source.url, second.url);
+    expect(source.hls, isTrue);
+    expect(source.knownSize, isTrue);
+    expect((source.width, source.height), (1280, 720));
+    expect(native.opens, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+    library.net.dispose();
+  });
 
   testWidgets('普通同剪辑换线保留暂停、原进度、倍速、延迟及重编号字幕，图片轨不叠字', (tester) async {
     await library.remember(film, 28234, 600000);

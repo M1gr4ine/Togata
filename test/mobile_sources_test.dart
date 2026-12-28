@@ -22,6 +22,8 @@ class _FixtureLibrary extends ChangeNotifier implements MobileLibrary {
   _FixtureLibrary(this.real, this.catalog);
   final MobileLibrary real;
   @override
+  late final downloads = real.downloads;
+  @override
   final Catalog catalog;
   @override
   Profile get profile => real.profile;

@@ -17,6 +17,7 @@ import '../profile.dart';
 import '../sync/settings.dart' show profileSyncChanges, scheduleProfileSync, stopProfileSync;
 import '../update.dart';
 import 'artwork.dart';
+import 'download.dart';
 import 'player.dart';
 import 'settings.dart';
 import 'theme.dart';
@@ -199,6 +200,26 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   }
 
   void save() => unawaited(prefs.save().catchError(report));
+
+  Future<String> _download(Ticket ticket) async {
+    final String result;
+    try {
+      result = await desk.download(ticket);
+    } catch (e) {
+      final failure = errorText(e);
+      if (mounted && !quitting) report(e);
+      return failure;
+    }
+    if (mounted && !quitting) {
+      if (playerKey.currentState case final player?) {
+        player.notify(result);
+      } else {
+        if (desk.loaded) change(_refresh);
+        tell(result);
+      }
+    }
+    return result;
+  }
 
   void _syncChanged() {
     if (!mounted || quitting) return;
@@ -428,11 +449,12 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     if (prefs.selectedSites == null) await _sites();
   }
 
-  Widget _rail() {
+  Widget _rail(double height) {
     final selected = _railMotion.index;
+    final compact = height < 9 * _railStep + 78;
     Widget link(IconData icon, String hint, VoidCallback action, {int? slot}) => SizedBox(
       width: 70,
-      height: _railStep,
+      height: compact && slot == null ? 48 : _railStep,
       child: Center(
         child: Semantics(
           selected: slot == null ? null : slot == selected,
@@ -467,7 +489,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
               ),
             ),
           ),
-          const SizedBox(height: 18),
+          SizedBox(height: compact ? 10 : 18),
           _railMotion.track(
             context,
             Column(
@@ -492,6 +514,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
           ),
           link(Icons.shuffle_rounded, '随机放映 · ${desktopModifier}R', _random),
           const Spacer(),
+          link(Icons.download_rounded, '影片下载', () => showDownloads(context, desk)),
           link(
             Icons.contrast_rounded,
             '切换外观 · ${desktopModifier}1 / ${desktopModifier}2',
@@ -546,6 +569,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         exit: quit,
         open: _import,
         changeMovie: _play,
+        download: _download,
       );
     }
     final cover = mode == PageMode.home;
@@ -554,7 +578,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         children: [
           Row(
             children: [
-              SizedBox(width: 70, child: _rail()),
+              SizedBox(width: 70, child: LayoutBuilder(builder: (context, box) => _rail(box.maxHeight))),
               Expanded(
                 child: Stack(
                   fit: StackFit.expand,

@@ -20,6 +20,8 @@ class _TestLibrary extends ChangeNotifier implements MobileLibrary {
   _TestLibrary(this.real);
   final MobileLibrary real;
   @override
+  late final downloads = real.downloads;
+  @override
   Paths get paths => real.paths;
   @override
   Profile get profile => real.profile;

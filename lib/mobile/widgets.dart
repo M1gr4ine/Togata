@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../catalog/catalog.dart';
 import '../profile.dart' show Frame;
 import '../ui/theme.dart';
+import 'downloads.dart';
 import 'library.dart';
 import 'media.dart';
 import 'player.dart';
@@ -371,7 +372,7 @@ class _MobileDetailState extends State<MobileDetail> {
     );
   }
 
-  Future<void> _findSources() async {
+  Future<void> _findSources({bool download = false}) async {
     final active = library.enabled;
     final custom = library.profile.custom;
     final target = library.profile.filterTier;
@@ -418,11 +419,14 @@ class _MobileDetailState extends State<MobileDetail> {
         failure ??= '查找失败，请稍后重试。';
       },
       onDone: () {
-        if (mounted && current == revision)
-          setState(() {
-            looking = false;
-            if (found.isEmpty) sourceStatus = failure ?? '没有找到可播放线路，请更换片源重试。';
-          });
+        if (!mounted || current != revision) return;
+        setState(() {
+          looking = false;
+          if (found.isEmpty) sourceStatus = failure ?? '没有找到可播放线路，请更换片源重试。';
+        });
+        if (download && found.isNotEmpty && ModalRoute.isCurrentOf(context) == true) {
+          unawaited(_download(routes, const [], bt: false));
+        }
       },
     );
   }
@@ -508,8 +512,10 @@ class _MobileDetailState extends State<MobileDetail> {
     return mounted;
   }
 
-  Future<void> _playMeasured(BtEdition edition) async {
-    if (btLooking || !await _consent(measured: true) || !mounted) return;
+  Future<void> _openMeasured(BtEdition edition, {bool download = false}) async {
+    if (btLooking) return;
+    if (!download && !await _consent(measured: true)) return;
+    if (!mounted) return;
     final current = ++btRevision;
     setState(() {
       btLooking = true;
@@ -536,7 +542,11 @@ class _MobileDetailState extends State<MobileDetail> {
       });
       if (ModalRoute.isCurrentOf(context) == true &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        await _startPlayer([source], versions: [option]);
+        if (download) {
+          await startMobileDownload(context, library, film, source, version: option);
+        } else {
+          await _startPlayer([source], versions: [option]);
+        }
       }
     } catch (_) {
       if (mounted && current == btRevision) setState(() => btStatus = '暂时无法核对目录版本，请重试。');
@@ -548,7 +558,7 @@ class _MobileDetailState extends State<MobileDetail> {
   Future<void> _playBt(BtOption option) async {
     final editions = quality.editions(film, title: torrent);
     final checked = editions.where((row) => row.matches(option)).firstOrNull;
-    if (checked != null) return _playMeasured(checked);
+    if (checked != null) return _openMeasured(checked);
     if (!await _consent(measured: false) || !mounted) return;
     final versions = options.where((item) => btSource == null || btSource!.includes(item.provider)).toList();
     final sources = [
@@ -556,6 +566,77 @@ class _MobileDetailState extends State<MobileDetail> {
         MovieSource(provider: 'BT', url: version.magnet, label: version.name, tier: version.tier),
     ];
     await _startPlayer(sources, index: versions.indexOf(option), versions: versions);
+  }
+
+  Future<void> _download(List<MovieSource> routes, List<BtEdition> editions, {required bool bt}) async {
+    if (library.downloads.active) return showMobileDownloadStatus(context, library);
+    if (bt && options.isEmpty && editions.isEmpty) {
+      await _openBt();
+      if (!mounted) return;
+    }
+    final choices = <(String, String, Future<void> Function())>[
+      for (final (index, source) in routes.indexed)
+        if (!isMobileLocalMovie(source))
+          (
+            source.label.isEmpty
+                ? (source.provider.isEmpty ? '线路 ${index + 1}' : source.provider)
+                : source.label,
+            [
+              source.quality,
+              publicWeb(source.url)?.host ?? '',
+            ].where((value) => value.isNotEmpty).join(' · '),
+            () => startMobileDownload(context, library, film, source),
+          ),
+      for (final edition in editions)
+        (
+          '${edition.listing.provider} · 实测 ${edition.route.quality}',
+          'BT',
+          () => _openMeasured(edition, download: true),
+        ),
+      for (final option in options.where(
+        (option) =>
+            (btSource == null || btSource!.includes(option.provider)) &&
+            !editions.any((edition) => edition.matches(option)),
+      ))
+        (
+          option.name,
+          option.details,
+          () => startMobileDownload(
+            context,
+            library,
+            film,
+            MovieSource(provider: 'BT', url: option.magnet, label: option.name, tier: option.tier),
+            version: option,
+          ),
+        ),
+    ];
+    if (choices.isEmpty) return;
+    if (choices.length == 1) return choices.single.$3();
+    final selected = await showModalBottomSheet<int>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text('选择下载线路', style: headline(20)),
+            ),
+            for (final (index, (title, detail, _)) in choices.indexed)
+              ActionRow(
+                title,
+                detail: detail,
+                icon: Icons.download_outlined,
+                onTap: () => Navigator.pop(sheet, index),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && selected != null) await choices[selected].$3();
   }
 
   Future<void> _resumeLast() async {
@@ -605,7 +686,7 @@ class _MobileDetailState extends State<MobileDetail> {
       setState(() => btStatus = '上次的 BT 版本不可用，请重新选择版本。');
       return;
     }
-    await _playMeasured(edition);
+    await _openMeasured(edition);
   }
 
   Future<void> _systemPlay(BuildContext context, MovieSource source) async {
@@ -766,7 +847,7 @@ class _MobileDetailState extends State<MobileDetail> {
                           )
                         else if ((bt || routes.isEmpty) && preferred != null)
                           FilledButton.icon(
-                            onPressed: btLooking ? null : () => _playMeasured(preferred),
+                            onPressed: btLooking ? null : () => _openMeasured(preferred),
                             icon: const Icon(Icons.play_arrow_rounded),
                             label: Text('播放 BT · 实测 ${preferred.route.quality}'),
                           )
@@ -788,6 +869,34 @@ class _MobileDetailState extends State<MobileDetail> {
                             icon: const Icon(Icons.search),
                             label: const Text('查找播放线路'),
                           ),
+                        ListenableBuilder(
+                          listenable: library.downloads,
+                          builder: (context, _) {
+                            final active = library.downloads.active;
+                            final available =
+                                bt ||
+                                editions.isNotEmpty ||
+                                options.isNotEmpty ||
+                                routes.any((route) => !isMobileLocalMovie(route));
+                            VoidCallback? download;
+                            if (active || available && !btLooking) {
+                              download = () => _download(routes, editions, bt: bt);
+                            } else if (routes.isEmpty && !film.personal && !looking && !btLooking) {
+                              download = () => _findSources(download: true);
+                            }
+                            return OutlinedButton.icon(
+                              onPressed: download,
+                              icon: Icon(active ? Icons.downloading_rounded : Icons.download_outlined),
+                              label: Text(
+                                active
+                                    ? '下载进度'
+                                    : !available && routes.isNotEmpty
+                                    ? '已在本机'
+                                    : '下载',
+                              ),
+                            );
+                          },
+                        ),
                         if (systemRoutes.isNotEmpty && !bt)
                           TextButton.icon(
                             onPressed: () => _systemPlay(context, systemRoutes.first),
@@ -850,7 +959,7 @@ class _MobileDetailState extends State<MobileDetail> {
                             '${edition.measurement.width} × ${edition.measurement.height} · '
                             '${(edition.measurement.seconds / 60).round()} 分钟 · 已核验',
                         icon: Icons.play_circle_outline_rounded,
-                        onTap: btLooking ? null : () => _playMeasured(edition),
+                        onTap: btLooking ? null : () => _openMeasured(edition),
                       ),
                     if (bt && torrent != null && torrent!.tiers.isNotEmpty)
                       Text(

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
+import '../downloads.dart';
 import '../environment.dart';
 import '../profile.dart';
 import '../transport.dart';
@@ -123,6 +124,13 @@ class MobileLibrary extends ChangeNotifier {
   final String btCache;
   final MethodChannel channel;
   MediaTransport createBtTransfer() => RustBt();
+  late final downloads = MovieDownloads(
+    paths.profile,
+    mobile: true,
+    add: (film) async {
+      await addMobileImports([film]);
+    },
+  );
   final List<Film> _opened;
   BtCatalog? _bt;
   Future<BtCatalog>? _loadingBt;
@@ -482,6 +490,7 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    await downloads.cancel();
     _arrivalsStarted = false;
     catalog.arrivals.dispose();
     await _historyWriter;

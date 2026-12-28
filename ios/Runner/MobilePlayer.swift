@@ -481,6 +481,7 @@ private final class IOSPlaybackSession {
   private var pendingSeek: (target: Double, sent: Double, ticket: Int64?, seen: Bool)?
   private var queuedSeek: DispatchWorkItem?
   private var lastSeek = -1.0
+  private var seekPreroll = 0
   private var interruptTicket: Int64?
   private let queue: DispatchQueue
 
@@ -491,7 +492,10 @@ private final class IOSPlaybackSession {
 
   func start(input: IOSMediaInput, position: Double, speed: Double, volume: Double,
              paused: Bool, torrentBytes: Int64) throws {
+    // Local TS needs preroll to avoid landing on the next keyframe.
+    seekPreroll = !input.remote && input.address.lowercased().hasSuffix(".ts") ? 2 : 0
     var options = [
+      ("hr-seek-demuxer-offset", String(seekPreroll)),
       ("vo", "libmpv"), ("hwdec", "videotoolbox-copy"), ("keep-open", "yes"),
       ("sub-visibility", "no"), ("sid", "no"), ("osd-level", "0"),
       ("pause", paused ? "yes" : "no"),
@@ -760,7 +764,7 @@ private final class IOSPlaybackSession {
       if method == "subtitle", id.isEmpty {
         try core.set("sub-visibility", "no")
         try core.set("sid", "no")
-        try core.set("file-local-options/hr-seek-demuxer-offset", "0")
+        try core.set("file-local-options/hr-seek-demuxer-offset", String(seekPreroll))
       } else {
         let rows = tracks(core, method == "subtitle" ? "sub" : "audio")
         guard let track = rows.first(where: { $0["id"] as? String == id }) else {
@@ -770,7 +774,7 @@ private final class IOSPlaybackSession {
         if method == "subtitle", !image { try core.set("sub-visibility", "no") }
         try core.set(method == "subtitle" ? "sid" : "aid", id)
         if method == "subtitle" {
-          try core.set("file-local-options/hr-seek-demuxer-offset", image ? "1" : "0")
+          try core.set("file-local-options/hr-seek-demuxer-offset", String(max(seekPreroll, image ? 1 : 0)))
         }
         if image { try core.set("sub-visibility", "yes") }
       }

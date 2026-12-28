@@ -227,7 +227,7 @@ class AndroidMpv {
         if (!audio && key.isEmpty) {
           await session.engine.set('sub-visibility', false);
           await session.engine.set('sid', 'no');
-          await session.engine.set('file-local-options/hr-seek-demuxer-offset', 0.0);
+          await session.engine.setSubtitlePreroll(image: false);
           return;
         }
         final track = session.snapshot.tracks
@@ -238,10 +238,8 @@ class AndroidMpv {
         // cannot flash on the Surface underneath Flutter's translated text.
         if (!audio && !track.image) await session.engine.set('sub-visibility', false);
         await session.engine.set(audio ? 'aid' : 'sid', track.id);
-        // lavf can otherwise start at a keyframe after the bitmap's display
-        // set. Limit the extra second of preroll to active image subtitles.
-        if (!audio)
-          await session.engine.set('file-local-options/hr-seek-demuxer-offset', track.image ? 1.0 : 0.0);
+        // Bitmap cues need at least a second of preroll for the display set.
+        if (!audio) await session.engine.setSubtitlePreroll(image: track.image);
         if (track.image) await session.engine.set('sub-visibility', true);
       default:
         throw ArgumentError.value(name);

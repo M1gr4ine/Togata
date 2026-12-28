@@ -14,6 +14,7 @@ import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
+import 'package:togata/player/ticket.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/ui/artwork.dart';
 import 'package:togata/ui/studio.dart';
@@ -74,6 +75,18 @@ class _DelayedDirectoryDesk extends FilmDesk {
   Future<void> loadDirectory() async {
     await super.indexSites();
     _directoryReady.complete();
+  }
+}
+
+class _DownloadDesk extends _DelayedDirectoryDesk {
+  _DownloadDesk(super.paths, super.profile);
+
+  final downloadsRequested = <Ticket>[];
+
+  @override
+  Future<String> download(Ticket ticket) async {
+    downloadsRequested.add(ticket);
+    return '已下载';
   }
 }
 
@@ -265,6 +278,84 @@ Future<void> _hoverPoster(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('详情下载选择的线路，不打开放映', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1318, 826);
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-studio-download-');
+    final paths = _StudioPaths(folder.path);
+    final profile = _StudioProfile(paths)
+      ..selectedSites = {}
+      ..warmup = false;
+    final desk = _DownloadDesk(paths, profile);
+    final key = GlobalKey<StudioState>();
+    final theme = ValueNotifier(false);
+    try {
+      await tester.runAsync(desk.load);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final studio = key.currentState!;
+      Future<void> openDetails(Film film) async {
+        studio.change(() => studio.focus[studio.heroIndex] = film);
+        await tester.pumpAndSettle();
+        final hero = find.byWidgetPredicate(
+          (widget) => widget is Artwork && widget.film == film && widget.wide,
+        );
+        await tester.tap(hero.first);
+        await tester.pumpAndSettle();
+      }
+
+      final other = MovieSource(label: '第二条线路', url: 'https://example.org/other.mp4');
+      final film = Film(
+        id: 'personal:download-test',
+        title: '下载线路测试',
+        personal: true,
+        backdrop: studio.focus[studio.heroIndex].backdrop,
+        sources: [MovieSource(label: '第一条线路', url: 'https://example.org/first.mp4'), other],
+      );
+      await openDetails(film);
+      await tester.tap(find.widgetWithText(OutlinedButton, '下载'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择下载线路'), findsOneWidget);
+      await tester.tap(find.textContaining('第二条线路').hitTestable().first);
+      await tester.pumpAndSettle();
+      expect(desk.downloadsRequested.single.route, same(other));
+      expect(desk.downloadsRequested.single.film, same(film));
+      expect(studio.watching, isNull);
+      expect(find.descendant(of: find.byType(Panel), matching: find.text('已下载')), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pumpAndSettle();
+      await openDetails(
+        film.copyWith(
+          sources: [
+            MovieSource(url: 'http://example.org/first.mp4'),
+            MovieSource(url: 'https://example.org/second.mpd'),
+          ],
+        ),
+      );
+      expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '下载')).onPressed, isNull);
+      expect(find.byTooltip('该线路不支持下载'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(800, 530);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byTooltip('影片下载'));
+      await tester.pumpAndSettle();
+      expect(find.text('影片下载'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  });
+
   testWidgets('首页横幅在不同缩放下平滑过渡到片架底色', (tester) async {
     addTearDown(tester.view.reset);
     final folder = Directory.systemTemp.createTempSync('togata-hero-');
