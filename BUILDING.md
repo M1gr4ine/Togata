@@ -1,6 +1,6 @@
 # Togata · 构建与测试
 
-> 本文对应 Togata 3.2.1 的源码与构建流程。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
+> 本文对应 Togata 3.2.2 的源码与构建流程。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
 
 四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
