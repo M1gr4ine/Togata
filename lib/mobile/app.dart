@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import '../catalog/catalog.dart';
 import '../portable/settings.dart' show showPortableSettings;
 import '../sync/settings.dart'
-    show showSyncSettings, scheduleProfileSync, profileSyncChanges, stopProfileSync;
+    show showSyncSettings, startProfileSync, profileSyncChanges, stopProfileSync;
 import '../ui/artwork.dart' show Wordmark;
 import '../ui/episodes.dart';
 import '../ui/theme.dart';
@@ -76,8 +76,12 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     library.startArrivals();
-    library.profile.onPersisted = scheduleProfileSync;
     profileSyncChanges(library.profile).addListener(_syncChanged);
+    unawaited(startProfileSync(
+      library.profile,
+      alive: () => mounted,
+      report: (message) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message))),
+    ));
   }
 
   @override
@@ -97,7 +101,6 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     profileSyncChanges(library.profile).removeListener(_syncChanged);
     stopProfileSync(library.profile);
-    library.profile.onPersisted = null;
     discovery.dispose();
     saved.dispose();
     watched.dispose();
@@ -578,7 +581,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
         ActionRow(
           '跨设备同步',
           icon: Icons.sync_rounded,
-          onTap: () => _action(() => showSyncSettings(context, library.profile)),
+          onTap: () => _action(() => showSyncSettings(context, library.profile, mobile: library.channel)),
         ),
         ActionRow(
           '迁移翻译 API',

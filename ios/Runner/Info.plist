@@ -31,6 +31,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>使用摄像头扫描 Cloudflare 同步二维码。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>跟随系统网络设置时，可能需要连接局域网代理来访问片库和媒体。启用 BT 端口映射后，还会向本地路由器申请临时端口。</string>
 	<key>UIApplicationSceneManifest</key>

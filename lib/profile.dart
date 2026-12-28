@@ -720,9 +720,6 @@ class Profile {
   };
 
   bool _dirty = false;
-  // Activated by the application after opening the local profile. Background
-  // imports, verification tools and previews must never start a network sync.
-  void Function(Profile)? onPersisted;
   Future<void>? _writer;
   Future<void> save() {
     _dirty = true;
@@ -737,7 +734,6 @@ class Profile {
         final bytes = await Isolate.run(() => utf8.encode(jsonEncode(snapshot)));
         await atomicWrite(paths.library, bytes);
       }
-      onPersisted?.call(this);
     } finally {
       _writer = null;
     }
@@ -746,7 +742,6 @@ class Profile {
   Future<void> settle() async => await _writer;
 
   Future<void> close() async {
-    onPersisted = null;
     await settle();
     await _lock?.close();
     _lock = null;

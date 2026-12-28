@@ -43,9 +43,12 @@ try {
     Invoke-BuildTool $flutter $pub
     $assemble = @('--no-version-check','assemble','--output=build/android-aot',
       '-dTargetFile=lib/main_android.dart','-dTargetPlatform=android','-dAndroidArchs=android-arm64 android-x64','-dMinSdkVersion=26','-dBuildMode=release',
-      '-dDartObfuscation=false','-dTreeShakeIcons=true',
-      'android_aot_bundle_release_android-arm64','android_aot_bundle_release_android-x64')
-    Invoke-BuildTool $flutter $assemble
+      '-dDartObfuscation=false','-dTreeShakeIcons=true')
+    if ($env:TOGATA_SYNC_ORIGIN) {
+        $syncDefine = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("TOGATA_SYNC_ORIGIN=$env:TOGATA_SYNC_ORIGIN"))
+        $assemble += "-dDartDefines=$syncDefine"
+    }
+    Invoke-BuildTool $flutter ($assemble + @('android_aot_bundle_release_android-arm64','android_aot_bundle_release_android-x64'))
 
     $stage = Join-Path $PSScriptRoot 'build/mobile'
     if (Test-Path -LiteralPath $stage) {

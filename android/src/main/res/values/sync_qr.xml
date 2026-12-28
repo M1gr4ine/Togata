@@ -1,0 +1,19 @@
+<resources>
+    <string name="sync_qr_title">Cloudflare 同步</string>
+    <string name="sync_qr_prompt">只扫自己电脑的二维码，扫码后将自动合并两端记录</string>
+    <string name="sync_qr_scan_tab">扫码</string>
+    <string name="sync_qr_manual_tab">手动输入</string>
+
+    <style name="SyncQrModeTab">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingHorizontal">12dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:button">@null</item>
+        <item name="android:background">@drawable/sync_qr_tab_indicator</item>
+        <item name="android:foreground">?android:attr/selectableItemBackground</item>
+        <item name="android:textAppearance">@android:style/TextAppearance.Material.Button</item>
+    </style>
+</resources>

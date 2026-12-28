@@ -228,8 +228,15 @@ Future<BtCatalog> _catalog(_Desk desk, CatalogFetch fetch) async {
   return BtCatalog.load(desk.paths.profile, fetch: fetch);
 }
 
-Screening _session(_Desk desk, _Decoder decoder, Ticket ticket) {
-  final session = Screening(desk, _Window(), ticket, (_) {}, createEngine: () async => decoder);
+Screening _session(_Desk desk, _Decoder decoder, Ticket ticket, {Future<void> Function(Profile)? sync}) {
+  final session = Screening(
+    desk,
+    _Window(),
+    ticket,
+    (_) {},
+    createEngine: () async => decoder,
+    onPlaybackSaved: sync,
+  );
   addTearDown(() async {
     await session.finish();
     session.dispose();
@@ -238,6 +245,30 @@ Screening _session(_Desk desk, _Decoder decoder, Ticket ticket) {
 }
 
 void main() {
+  for (final complete in [false, true]) {
+    test('桌面${complete ? '看完后退出' : '中途退出'}，只在本机历史落盘后通知同步一次', () async {
+      final desk = await _desk();
+      final decoder = _Decoder();
+      final snapshots = <Viewed>[];
+      final session = _session(
+        desk,
+        decoder,
+        Ticket(_film, bt: _option(_hybrid)),
+        sync: (profile) async {
+          snapshots.add(Profile.read(profile.paths).last(_film)!);
+        },
+      );
+      await session.start();
+      expect(session.ready, isTrue, reason: session.error);
+      decoder.emit('state', 125);
+      expect(snapshots, isEmpty);
+      if (complete) decoder.emit('ended', 7200);
+      await session.finish();
+      expect(snapshots.single.finished, complete);
+      if (!complete) expect(snapshots.single.position, 125);
+    });
+  }
+
   for (final macOS in [false, true]) {
     test('${macOS ? 'macOS' : 'Windows'} 续播回退五秒，连续快进沿用待定位目标，同剪辑换线保留速度和暂停', () async {
       final desk = await _desk(macOS: macOS);

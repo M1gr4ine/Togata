@@ -1,0 +1,13 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true">
+        <layer-list>
+            <item android:gravity="bottom|center_horizontal" android:width="48dp" android:height="3dp">
+                <shape android:shape="rectangle">
+                    <corners android:topLeftRadius="3dp" android:topRightRadius="3dp"/>
+                    <solid android:color="?android:attr/colorAccent"/>
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item android:drawable="@android:color/transparent"/>
+</selector>

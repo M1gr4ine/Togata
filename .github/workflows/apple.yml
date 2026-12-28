@@ -25,6 +25,8 @@ permissions:
 jobs:
   apple:
     name: Togata / ${{ matrix.platform }}
+    env:
+      TOGATA_SYNC_ORIGIN: ${{ vars.TOGATA_SYNC_ORIGIN }}
     strategy:
       fail-fast: false
       matrix:

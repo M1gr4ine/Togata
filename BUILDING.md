@@ -31,6 +31,22 @@
 
 连接复用参考 [Kazumi 的客户端工厂](https://github.com/Predidit/Kazumi/blob/2378aa6104338b9a68ff518732d08178467eb6ca/lib/request/core/dio_factory.dart)，地址优选参考 [SteamCommunity 302 的 CDN 优选说明](https://www.dogfight360.com/blog/knowledge-base/steamcommunity_302_13_manual/?noamp=mobile)。Togata 仅在应用内使用当前域名自己的解析结果。
 
+## Cloudflare 同步服务地址
+
+构建四端客户端时，可用 `TOGATA_SYNC_ORIGIN` 预填已部署的 HTTPS `workers.dev` 服务地址。把示例替换成自己的 Worker 地址，再运行对应平台的构建脚本。
+
+```powershell
+$env:TOGATA_SYNC_ORIGIN = 'https://togata-sync.example.workers.dev'
+```
+
+```bash
+export TOGATA_SYNC_ORIGIN='https://togata-sync.example.workers.dev'
+```
+
+设置地址后，桌面首次选择「跨设备同步 → Cloudflare」会自动生成独立空间的配对配置、配对码和二维码。未设置时，可在桌面手动填写已部署的服务地址并创建空间。手机扫码会读取二维码内的服务地址和配对码，也可手动输入两项配置。
+
+通过 [Apple builds](.github/workflows/apple.yml) 构建时，可用同名的 GitHub 仓库变量预填地址。
+
 ## Windows 构建
 
 在仓库根目录打开 PowerShell 7。使用 Windows x64、MSVC x64 和 Windows SDK（含 C++/WinRT）、Flutter Windows、Rust stable MSVC 和 Python 3.9+。本地工具链为 Flutter 3.50.4、Dart 3.14.4 和 Rust 1.95。先启用 x64 开发者环境，或把 `TOGATA_VC_SETUP` 指向 x64 环境批处理。脚本优先使用 `.tools/flutter`，否则读取 `FLUTTER_ROOT` 或 PATH。确保 `cargo`、`rustc` 和 `python` 在 PATH 中，保留 [librqbit 本地修改](stream/vendor/librqbit-8.1.1/TOGATA.md)。首次构建需能下载依赖并准备好 Windows Flutter 引擎。

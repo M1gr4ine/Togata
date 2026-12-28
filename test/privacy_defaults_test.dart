@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -44,7 +45,11 @@ void main() {
                     builder: (ctx) => Column(
                       children: [
                         TextButton(
-                          onPressed: () => showSyncSettings(ctx, profile),
+                          onPressed: () => showSyncSettings(
+                            ctx,
+                            profile,
+                            mobile: const MethodChannel('app.togata/mobile'),
+                          ),
                           child: const Text('跨设备同步'),
                         ),
                         TextButton(
@@ -65,12 +70,16 @@ void main() {
 
       if (!mobile) await tap('存储与隐私');
       await tap('跨设备同步');
-      expect(find.text('预览同步'), findsOneWidget);
+      expect(find.text('Cloudflare'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tap('WebDAV');
+      expect(find.text('立即同步'), findsOneWidget);
       expect(find.text('确认同步'), findsNothing);
       expect(find.byType(SwitchListTile), findsNothing);
       for (final field in tester.widgetList<TextField>(find.byType(TextField))) {
         expect(field.controller?.text ?? '', isEmpty);
       }
+      await tap('返回');
       await tap('关闭');
       await tap('迁移翻译 API');
       expect(find.text('导出本机配置'), findsOneWidget);

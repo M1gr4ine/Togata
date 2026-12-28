@@ -14,7 +14,7 @@ import '../desktop.dart';
 import '../grade_index.dart';
 import '../player/ticket.dart';
 import '../profile.dart';
-import '../sync/settings.dart' show profileSyncChanges, scheduleProfileSync, stopProfileSync;
+import '../sync/settings.dart' show profileSyncChanges, startProfileSync, stopProfileSync;
 import '../update.dart';
 import 'artwork.dart';
 import 'download.dart';
@@ -98,7 +98,6 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    prefs.onPersisted = scheduleProfileSync;
     profileSyncChanges(prefs).addListener(_syncChanged);
     _railMotion = _TabMotion(this, Axis.vertical);
     _libraryMotion = _TabMotion(this, Axis.horizontal);
@@ -112,6 +111,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || quitting) return;
+      unawaited(startProfileSync(prefs, desktop: desktop, alive: () => mounted && !quitting, report: tell));
       desk.paths.log('flutter first frame dpi=${(View.of(context).devicePixelRatio * 96).round()}');
       desk.configureArrivals(() {
         desk.net.approveCovers(desk.catalog.arrivals.films.map((film) => film.poster));
@@ -247,7 +247,6 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   void dispose() {
     profileSyncChanges(prefs).removeListener(_syncChanged);
     stopProfileSync(prefs);
-    prefs.onPersisted = null;
     HardwareKeyboard.instance.removeHandler(_keyboard);
     _cancelBrowsing();
     search.dispose();

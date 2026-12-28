@@ -1,0 +1,12 @@
+{
+  "name": "togata-sync-trial",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [{ "name": "SPACE", "class_name": "SyncSpace" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SyncSpace"] }]
+}

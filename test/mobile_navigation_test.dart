@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -9,6 +10,7 @@ import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/browser.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/widgets.dart';
+import 'package:togata/sync/pairing.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -60,6 +62,88 @@ void main() {
   final hero = find.byKey(const PageStorageKey('mobile.discovery.heroes'));
   Film currentHero(WidgetTester tester) =>
       tester.widget<MobileCover>(find.descendant(of: hero, matching: find.byType(MobileCover))).film;
+
+  testWidgets('我的 → 跨设备同步，仅 Cloudflare 唤起扫码，支持手填、取消、拒绝授权和核对配置', (tester) async {
+    await launch(tester, size: const Size(360, 720));
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const endpoint = 'https://togata-sync-trial.test-account.workers.dev/sync.dat';
+    final pairing = CloudPair.create('https://togata-sync.test-account.workers.dev');
+    final scans = <Object?>[
+      null,
+      {'mode': 'manual'},
+      PlatformException(code: 'camera_denied'),
+      'https://test.workers.dev.example.com/sync.dat',
+      '$endpoint?secret=private',
+      pairing.qr,
+      endpoint,
+    ];
+    var count = 0;
+    messenger.setMockMethodCallHandler(library.channel, (call) async {
+      expect(call.method, 'scanSyncQr');
+      expect(call.arguments, isNull);
+      final result = scans[count++];
+      if (result is PlatformException) throw result;
+      return result;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(library.channel, null));
+    await tap(tester, find.widgetWithText(InkWell, '我的'));
+    await tester.scrollUntilVisible(
+      find.text('跨设备同步'),
+      260,
+      scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).last,
+    );
+    await tap(tester, find.text('跨设备同步'));
+    await tap(tester, find.text('WebDAV'));
+    expect(find.text('HTTPS WebDAV 文件地址'), findsOneWidget);
+    await tester.enterText(field.at(2), '仅供测试');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(count, 0);
+    Future<void> openScanner() async {
+      final before = count;
+      await tester.tap(find.text('Cloudflare'));
+      for (var i = 0; i < 50 && count == before; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(count, before + 1);
+    }
+
+    final fields = find.descendant(of: find.byType(Dialog), matching: field);
+    await openScanner();
+    expect(find.text('WebDAV'), findsOneWidget);
+    await openScanner();
+    expect(find.text('手动输入'), findsOneWidget);
+    expect(tester.widgetList<TextField>(fields).map((f) => f.obscureText), [false, true]);
+    expect(tester.widget<TextField>(fields.last).controller!.text, isEmpty);
+    await tester.enterText(fields.first, pairing.origin);
+    await tap(tester, find.text('立即同步'));
+    expect(find.textContaining('配对码无效'), findsOneWidget);
+    await tap(tester, find.text('扫码'));
+    expect(find.textContaining('允许 Togata 使用相机'), findsOneWidget);
+    for (var i = 0; i < 2; i++) {
+      await tap(tester, find.text('扫码'));
+      expect(find.textContaining(i == 0 ? '有效的 HTTPS' : '请扫描 Togata'), findsOneWidget);
+      expect(find.textContaining('private'), findsNothing);
+    }
+    await tap(tester, find.text('扫码'));
+    expect(find.text('已扫描同步空间'), findsOneWidget);
+    expect(find.text(pairing.origin), findsOneWidget);
+    expect(fields, findsNothing);
+    await tap(tester, find.text('手动输入'));
+    expect(tester.widget<TextField>(fields.last).controller!.text, pairing.code);
+    expect(await tester.runAsync(CloudPairStore(library.paths).read), isNull);
+    await tap(tester, find.text('返回'));
+    await openScanner();
+    expect(count, scans.length);
+    expect(find.text('WebDAV 同步'), findsOneWidget);
+    expect(tester.widget<TextField>(fields.first).controller!.text, endpoint);
+    expect(tester.widgetList<TextField>(fields).skip(1).every((f) => f.controller!.text.isEmpty), isTrue);
+    await tap(tester, find.text('返回'));
+    expect(find.text('WebDAV'), findsOneWidget);
+    await tap(tester, find.text('关闭'));
+  });
 
   testWidgets('横滑主栏目跟手翻页，片库海报先切子页，边界滑回相邻栏目', (tester) async {
     await launch(tester);

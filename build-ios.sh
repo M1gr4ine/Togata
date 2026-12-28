@@ -11,6 +11,9 @@ case "${1:-device}" in
   device) platform=iphoneos; flags=(--release --no-codesign) ;;
   *) echo "用法：bash build-ios.sh [simulator|device]" >&2; exit 1 ;;
 esac
+if [[ -n "${TOGATA_SYNC_ORIGIN:-}" ]]; then
+  flags+=("--dart-define=TOGATA_SYNC_ORIGIN=$TOGATA_SYNC_ORIGIN")
+fi
 
 bash tool/prepare-apple.sh
 flutter pub get --enforce-lockfile

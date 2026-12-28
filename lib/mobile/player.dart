@@ -11,6 +11,7 @@ import '../catalog/catalog.dart';
 import '../player/bt_stats.dart';
 import '../profile.dart' show Frame, HistorySource;
 import '../speech/speech.dart';
+import '../sync/settings.dart' show syncPlayback;
 import '../transport.dart';
 import '../ui/episode_bt.dart';
 import '../ui/theme.dart';
@@ -118,6 +119,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   String? stream;
   Timer? ticker, hide, clearHint;
   int epoch = 0, position = 0, duration = 0, buffered = 0, savedAt = 0;
+  Future<bool>? progressSave;
+  bool savedEnd = false;
   bool controls = true, playing = false, buffering = true, ended = false, started = false;
   bool busy = false, fill = false, menu = false;
   bool landscape = false, forcedLandscape = false, holding = false, leftSide = false;
@@ -210,11 +213,15 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
-  void _save() {
-    if (!started || position < 1000 && !ended) return;
-    savedAt = position;
-    unawaited(
-      widget.library
+  void _save({bool syncAfterSave = false}) {
+    final library = widget.library;
+    final profile = library.profile;
+    if (!profile.remember) return;
+    if (started && (position >= 1000 || ended) && !(ended && savedEnd)) {
+      savedAt = position;
+      savedEnd = ended;
+      late final Future<bool> save;
+      save = library
           .remember(
             widget.film,
             position,
@@ -222,10 +229,30 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             finished: ended,
             source: HistorySource.capture(route, option: choices.versions[index]),
           )
-          .catchError((Object _) {
-            if (mounted) _message('无法保存观看进度。');
-          }),
-    );
+          .then<bool>(
+            (_) => true,
+            onError: (Object _) {
+              if (identical(progressSave, save)) savedEnd = false;
+              if (mounted) _message('无法保存观看进度。');
+              return false;
+            },
+          );
+      progressSave = save;
+    }
+    // A route change can leave the latest progress save pending while its replacement loads.
+    if (progressSave case final save? when syncAfterSave && foreground) {
+      unawaited(
+        save.then((saved) async {
+          if (!saved ||
+              !identical(progressSave, save) ||
+              WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+            return;
+          }
+          progressSave = null;
+          await syncPlayback(profile);
+        }),
+      );
+    }
   }
 
   Future<void> _close(int id) async {
@@ -262,7 +289,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     hide?.cancel();
     clearHint?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    _save();
+    _save(syncAfterSave: true);
     unawaited(_closeSource(normal: true));
     speech.dispose();
     captions.dispose();
@@ -357,6 +384,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           ? '正在获取 BT 清单'
           : '';
       playing = ended = started = false;
+      savedEnd = false;
       hlsSize = null;
       embeddedTrack = null;
       holding = false;
@@ -555,6 +583,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         }
         playing = state['playing'] == true;
         ended = state['ended'] == true;
+        if (wasEnded && !ended) savedEnd = false;
         buffering = isBuffering;
         if (length > 0) duration = length;
         buffered = state['bufferedMs'] ?? 0;
@@ -638,7 +667,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         unawaited(_closeSource(normal: true));
       }
       if (playing && !wasPlaying && controls) _show();
-      if (ended && !wasEnded || !playing && wasPlaying || (position - savedAt).abs() > 10000) _save();
+      if (ended && !wasEnded) {
+        _save(syncAfterSave: true);
+      } else if (!playing && wasPlaying || (position - savedAt).abs() > 10000) {
+        _save();
+      }
     } on WorkerProblem catch (e) {
       if (mounted && epoch == revision) _failPlayback(e.message);
     } on PlatformException catch (e) {

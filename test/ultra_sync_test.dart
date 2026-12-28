@@ -9,7 +9,6 @@ import 'package:togata/environment.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/sync/merge.dart';
 import 'package:togata/sync/session.dart';
-import 'package:togata/sync/settings.dart';
 import 'package:togata/sync/transport.dart';
 
 // Opaque in-memory handles stand in for the portable group's separate codec.
@@ -19,7 +18,7 @@ class _Server {
   int reads = 0, writes = 0;
   RemoteFile? current;
   bool offline = false;
-  Completer<void>? hold;
+  ({Completer<void> started, Completer<void> release})? hold;
   Future<String> seal(String data, String pass) async {
     final id = 'mock-envelope-${vault.length}';
     vault[id] = (pass, data);
@@ -44,7 +43,10 @@ class _Client implements SyncFile {
   @override
   Future<RemoteFile?> read() async {
     server.reads++;
-    await server.hold?.future;
+    if (server.hold case final hold?) {
+      hold.started.complete();
+      await hold.release.future;
+    }
     if (cancelled) throw cancelledSync;
     if (server.offline) throw const SocketException('fixture-only-detail');
     return server.current;
@@ -69,16 +71,8 @@ Film _movie(int number) => Film(
 );
 const _failure = TypeMatcher<SyncFailure>();
 Future<void> _sync(SyncSession session) async {
-  await session.preview();
-  await session.apply();
-}
-
-Future<void> _until(bool Function() done) async {
-  for (int i = 0; i < 300; i++) {
-    if (done()) return;
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-  }
-  fail('自动同步未在限定时间内结束');
+  await session.syncNow();
+  if (session.plan != null) await session.apply();
 }
 
 void main() {
@@ -89,7 +83,12 @@ void main() {
   late List<SyncSession> sessions;
   bool foreground = true;
   final film = _movie(1), second = _movie(2);
-  SyncSession device(Profile profile, {String phrase = 'mock passphrase', EnvelopeOperation? seal}) {
+  SyncSession device(
+    Profile profile, {
+    String phrase = 'mock passphrase',
+    EnvelopeOperation? seal,
+    bool resumeAutomatic = false,
+  }) {
     final session = SyncSession(
       profile,
       SyncTarget('https://storage.invalid/example.dat', user: 'mock-user', password: 'mock-app-password'),
@@ -98,7 +97,7 @@ void main() {
       transport: () => _Client(server),
       open: server.open,
       seal: seal ?? server.seal,
-      delay: const Duration(milliseconds: 15),
+      resumeAutomatic: resumeAutomatic,
     );
     sessions.add(session);
     return session;
@@ -133,7 +132,137 @@ void main() {
     await sandbox.delete(recursive: true);
   });
 
-  test('默认关闭。手动预览只读，确认后两端共享时间、看完标记和三项偏好，撤销仅恢复本机', () async {
+  test('默认关闭。首次创建一步完成，普通新增可在一次同步中双向合并', () async {
+    a.toggle(film);
+    await left.pullOnStartup();
+    await left.syncPlayback();
+    expect(left.enableAutomatic, throwsA(_failure));
+    expect(server.reads, 0);
+    expect(server.writes, 0);
+    expect(Directory(a.paths.profile).listSync(), isEmpty);
+
+    final shown = <SyncPlan?>[];
+    left.addListener(() => shown.add(left.plan));
+    right.addListener(() => shown.add(right.plan));
+    await left.syncNow();
+    expect(server.writes, 1);
+    expect(left.confirmed, isTrue);
+    expect(left.automatic, isFalse);
+
+    b.toggle(second);
+    await right.syncNow();
+    expect(server.writes, 2);
+    expect(b.saved(film) && b.saved(second), isTrue);
+    expect(right.confirmed, isTrue);
+    expect(right.automatic, isFalse);
+    await left.syncNow();
+    expect(a.saved(second), isTrue);
+    expect(server.writes, 2);
+    expect(shown, everyElement(isNull));
+  });
+
+  test('第二台电脑加入后，手机保留原空间，第一台电脑重启取回合并结果', () async {
+    final folder = await Directory(p.join(sandbox.path, 'new-desktop')).create();
+    final third = Profile(Paths(sandbox.path, folder.path));
+    addTearDown(third.close);
+    final newDesktop = device(third);
+    final thirdFilm = _movie(3);
+    a.toggle(film);
+    b.toggle(second);
+    third.toggle(thirdFilm);
+    await left.syncNow();
+    await right.syncNow();
+    await left.pullAfterPairing();
+    left.lock();
+    await newDesktop.syncNow();
+    await right.syncNow();
+    await newDesktop.pullAfterPairing();
+    final writes = server.writes;
+    await device(a, resumeAutomatic: true).pullOnStartup();
+    expect(server.writes, writes);
+    for (final profile in [a, b, third]) {
+      expect(
+        profile.watchlist.map((f) => f.identity),
+        unorderedEquals([film.identity, second.identity, thirdFilm.identity]),
+      );
+    }
+  });
+
+  test('首次同步合并两端想看与观看历史，重复电影和剧集各保留更长的进度', () async {
+    final episode = Film(id: 'episode:sync-show:2', title: '测试剧第 2 集', year: 2023, indexed: true);
+    final earlier = DateTime.now().subtract(const Duration(minutes: 2));
+    final later = earlier.add(const Duration(minutes: 1));
+    a.replaceSyncedLists(
+      [film, second],
+      [
+        Viewed(film, 240, 5400, earlier, false),
+        Viewed(second, 75, 5400, later, false),
+        Viewed(episode, 60, 2400, later, false),
+      ],
+    );
+    final third = _movie(3);
+    b.replaceSyncedLists(
+      [film, third],
+      [
+        Viewed(film, 120, 1300, later, false),
+        Viewed(third, 95, 5400, later, false),
+        Viewed(episode, 220, 2400, earlier, false),
+      ],
+    );
+
+    await left.syncNow();
+    await right.syncNow();
+    expect(right.plan, isNull);
+    final reads = server.reads;
+    await left.pullAfterPairing();
+    expect(server.reads - reads, 1);
+    expect(server.writes, 2);
+    expect(left.automatic, isFalse);
+    expect(left.plan, isNull);
+    for (final profile in [a, b, Profile.read(a.paths), Profile.read(b.paths)]) {
+      expect(
+        profile.watchlist.map((f) => f.identity),
+        unorderedEquals([film.identity, second.identity, third.identity]),
+      );
+      expect(
+        profile.history.map((v) => v.film.identity),
+        unorderedEquals([film.identity, second.identity, third.identity, episode.identity]),
+      );
+      expect(profile.last(film)?.position, 240);
+      expect(profile.last(film)?.duration, 5400);
+      expect(profile.last(film)?.updated.microsecondsSinceEpoch, earlier.microsecondsSinceEpoch);
+      expect(profile.last(episode)?.position, 220);
+      expect(profile.last(episode)?.updated.microsecondsSinceEpoch, earlier.microsecondsSinceEpoch);
+    }
+    expect(server.writes, 2);
+  });
+
+  test('首次重复进度优先保留已看完，位置相同时保留较新的观看时间', () async {
+    final earlier = DateTime.now().subtract(const Duration(minutes: 2));
+    final later = earlier.add(const Duration(minutes: 1));
+    a.replaceSyncedLists([], [
+      Viewed(film, 900, 5400, later, false),
+      Viewed(second, 180, 5400, earlier, false),
+    ]);
+    b.replaceSyncedLists([], [
+      Viewed(film, 600, 5400, earlier, true),
+      Viewed(second, 180, 5400, later, false),
+    ]);
+
+    await left.syncNow();
+    await right.syncNow();
+    expect(right.plan, isNull);
+    await left.syncNow();
+    for (final profile in [a, b]) {
+      expect(profile.history, hasLength(2));
+      expect(profile.last(film)?.finished, isTrue);
+      expect(profile.last(film)?.position, 600);
+      expect(profile.last(film)?.updated.microsecondsSinceEpoch, earlier.microsecondsSinceEpoch);
+      expect(profile.last(second)?.updated.microsecondsSinceEpoch, later.microsecondsSinceEpoch);
+    }
+  });
+
+  test('偏好冲突等待确认，两端共享时间、看完标记和三项偏好，撤销仅恢复本机', () async {
     a
       ..toggle(film)
       ..record(film, 237.5, 5400)
@@ -147,20 +276,12 @@ void main() {
       ..query('本机搜索')
       ..directVerifiedBt = true
       ..volume = 12;
-    scheduleProfileSync(a);
-    stopProfileSync(a);
-    left.schedule();
-    expect(left.enableAutomatic, throwsA(_failure));
-    expect(server.reads, 0);
-    await left.preview();
-    expect(left.plan!.creating, isTrue);
-    expect(server.writes, 0);
-    expect(Directory(a.paths.profile).listSync(), isEmpty);
-    await left.apply();
-    expect(left.automatic, isFalse);
-    await right.preview();
+    await left.syncNow();
+    await right.syncNow();
     expect(b.saved(film), isFalse);
     expect(b.history, isEmpty);
+    expect(server.writes, 1);
+    expect(right.enableAutomatic, throwsA(_failure));
     expect(right.plan!.changes.where((c) => c.conflict), hasLength(3));
     await right.apply();
     expect(b.saved(film) && b.saved(second), isTrue);
@@ -274,17 +395,23 @@ void main() {
       ..toggle(film)
       ..clearProgress();
     await b.save();
-    await expectLater(right.preview(), throwsA(_failure));
+    await expectLater(right.syncNow(), throwsA(_failure));
     expect(right.status.contains('fixture-only-detail'), isFalse);
     expect(server.writes, 1);
     right.lock();
     final restarted = device(Profile.read(b.paths));
     server.offline = false;
-    await restarted.preview();
+    await restarted.syncNow();
     expect(restarted.plan!.changes.where((c) => c.deletion), hasLength(2));
+    expect(server.writes, 1);
+    expect(server.payload, contains(film.title));
     await restarted.apply();
     expect(server.payload, isNot(contains(film.title)));
-    await _sync(left);
+    await left.syncNow();
+    expect(left.plan!.changes.where((c) => c.deletion), hasLength(2));
+    expect(a.saved(film), isTrue);
+    expect(a.last(film), isNotNull);
+    await left.apply();
     expect(a.saved(film), isFalse);
     expect(a.last(film), isNull);
     final old = Profile(b.paths)..toggle(film);
@@ -311,7 +438,7 @@ void main() {
       ..record(film, 12, 5400)
       ..record(second, 501, 5400);
     await _sync(left);
-    await right.preview();
+    await right.syncNow();
     final rows = right.plan!.changes;
     expect(rows.where((v) => v.conflict), hasLength(2));
     right.choose({for (final row in rows) row.key: row.name.contains(film.title)});
@@ -319,95 +446,175 @@ void main() {
     await _sync(left);
     expect(a.last(film)!.position, 12);
     expect(a.last(second), isNull);
-    await left.preview();
-    expect(left.plan!.changes, isEmpty);
+    final writes = server.writes;
+    await left.syncNow();
+    expect(left.plan, isNull);
+    expect(server.writes, writes);
   });
 
-  test('预览过期、同时创建、条件写入失败和远端回退均不会覆盖新数据', () async {
+  test('同时创建、待确认变更失效和远端回退均不会覆盖新数据', () async {
     a.toggle(film);
     b.toggle(second);
-    await Future.wait([left.preview(), right.preview()]);
-    await left.apply();
+    final started = Completer<void>(), release = Completer<void>();
+    final creating = device(
+      b,
+      seal: (data, pass) async {
+        if (!started.isCompleted) {
+          started.complete();
+          await release.future;
+        }
+        return server.seal(data, pass);
+      },
+    );
+    final staleCreation = expectLater(creating.syncNow(), throwsA(same(staleRemote)));
+    await started.future.timeout(const Duration(seconds: 3));
+    await left.syncNow();
     final first = server.current;
-    await expectLater(right.apply(), throwsA(same(staleRemote)));
+    release.complete();
+    await staleCreation;
     expect(b.saved(film), isFalse);
     await _sync(right);
-    await left.preview();
-    b.record(second, 90, 5400);
-    await _sync(right);
-    await expectLater(left.apply(), throwsA(same(staleRemote)));
-    expect(a.saved(second), isFalse);
     await _sync(left);
     a.toggle(film);
-    await left.preview();
+    await left.syncNow();
+    expect(left.plan!.changes.single.deletion, isTrue);
     a.record(second, 120, 5400);
     await expectLater(left.apply(), throwsA(same(staleLocal)));
     expect(a.last(second)!.position, 120);
-    await left.preview();
+    await left.syncNow();
     b.toggle(_movie(3));
     await _sync(right);
     await expectLater(left.apply(), throwsA(same(staleRemote)));
     expect(a.saved(_movie(3)), isFalse);
     server.current = first;
-    await expectLater(left.preview(), throwsA(_failure));
+    await expectLater(left.syncNow(), throwsA(_failure));
     server.current = null;
-    await expectLater(left.preview(), throwsA(_failure));
+    await expectLater(left.syncNow(), throwsA(_failure));
   });
 
   test('错误口令、未知密文、本机写入失败均不导入，也无明文回退', () async {
     a.toggle(film);
     await _sync(left);
-    await expectLater(device(b, phrase: 'other mock phrase').preview(), throwsA(_failure));
+    await expectLater(device(b, phrase: 'other mock phrase').syncNow(), throwsA(_failure));
     await Directory(b.paths.library).create();
-    await right.preview();
-    await expectLater(right.apply(), throwsA(_failure));
+    await expectLater(right.syncNow(), throwsA(_failure));
     expect(b.saved(film), isFalse);
     expect(right.canUndo, isFalse);
     server.current = (envelope: 'corrupt', etag: '"bad"');
-    await expectLater(right.preview(), throwsA(_failure));
+    await expectLater(right.syncNow(), throwsA(_failure));
     expect(server.writes, 1);
   });
 
-  test('前台自动同步、保存回调不递归、冲突暂停和用户停止后不再请求', () async {
+  test('播放期间只保存本机进度，前台退出时上传一次，禁用或退到后台不发送', () async {
     await _sync(left);
     await _sync(right);
-    b.onPersisted = (_) => right.schedule();
-    right.enableAutomatic();
-    a.toggle(second);
-    await _sync(left);
+    final reads = server.reads;
+    final writes = server.writes;
+    await left.syncPlayback();
+    expect(server.reads, reads);
+    left.enableAutomatic();
+    for (final position in [30.0, 70.0, 120.0]) {
+      a.record(film, position, 5400);
+      await a.save();
+    }
+    expect(Profile.read(a.paths).last(film)?.resume, 120);
+    expect(server.reads, reads);
+    expect(server.writes, writes);
     foreground = false;
-    right.schedule();
-    final before = server.reads;
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(server.reads, before);
+    await left.syncPlayback();
+    expect(server.reads, reads);
     foreground = true;
-    right.schedule();
-    await _until(() => b.saved(second) && !right.busy);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(server.reads, before + 2); // Read and validate ETag again before applying.
-    b.toggle(film);
-    await b.save();
-    await _until(() => server.writes == 3 && !right.busy);
-    b.toggle(second);
-    await b.save();
-    await _until(() => !right.automatic);
-    expect(right.status, contains('暂停'));
-    expect(server.writes, 3);
-    right.enableAutomatic();
-    server.hold = Completer<void>();
-    right.schedule();
-    await _until(() => right.busy);
+    await left.syncPlayback();
+    expect(server.reads, reads + 1);
+    expect(server.writes, writes + 1);
+
+    await right.pullOnStartup();
+    expect(server.reads, reads + 1);
+    expect(b.last(film), isNull);
     right.lock();
-    server.hold!.complete();
-    await _until(() => !right.busy);
-    final after = server.reads;
-    right.schedule();
-    await Future<void>.delayed(const Duration(milliseconds: 60));
-    expect(server.reads, after);
-    expect(server.writes, 3);
+    right = device(b, resumeAutomatic: true);
+    await right.pullOnStartup();
+    expect(server.reads, reads + 2);
+    expect(server.writes, writes + 1);
+    expect(Profile.read(b.paths).last(film)?.resume, 120);
   });
 
-  test('自动拉取期间远端再次变化，本机拒绝旧预览并在下次重新合并', () async {
+  test('启动保留已同步影片的实际回看位置，未上传的新进度留到退出时同步', () async {
+    a.record(film, 260, 5400);
+    await left.syncNow();
+    await right.syncNow();
+    right.lock();
+    b.record(second, 90, 5400);
+    await b.save();
+    a.record(film, 180, 5400);
+    await left.syncNow();
+
+    right = device(b, resumeAutomatic: true);
+    expect(right.automatic, isTrue);
+    expect(right.confirmed, isTrue);
+    final writes = server.writes;
+    await right.pullOnStartup();
+    expect(server.writes, writes);
+    expect(right.status, contains('已拉取'));
+    expect(server.payload, isNot(contains(second.title)));
+    final saved = Profile.read(b.paths);
+    expect(saved.last(film)?.resume, 180);
+    expect(saved.last(second)?.resume, 90);
+
+    await right.syncPlayback();
+    expect(server.writes, writes + 1);
+    await left.syncNow();
+    expect(a.last(second)?.resume, 90);
+  });
+
+  test('自动同步发现删除时暂停确认，用户锁定可中断正在进行的请求', () async {
+    a.toggle(second);
+    await left.syncNow();
+    await right.syncNow();
+    right.enableAutomatic();
+    b.toggle(second);
+    await b.save();
+    await right.syncPlayback();
+    expect(right.automatic, isFalse);
+    expect(right.status, contains('暂停'));
+    expect(right.plan!.changes.single.deletion, isTrue);
+    expect(server.writes, 1);
+    expect(right.enableAutomatic, throwsA(_failure));
+    await right.apply();
+    right.enableAutomatic();
+    server.offline = true;
+    await right.syncPlayback();
+    expect(right.status, contains('同步未完成'));
+    expect(right.automatic, isTrue);
+    server.offline = false;
+
+    final started = Completer<void>(), release = Completer<void>();
+    server.hold = (started: started, release: release);
+    final syncing = right.syncPlayback();
+    await started.future.timeout(const Duration(seconds: 3));
+    right.lock();
+    release.complete();
+    await syncing;
+    final after = server.reads;
+    await right.syncPlayback();
+    expect(server.reads, after);
+    expect(server.writes, 2);
+  });
+
+  test('已有同步的远端文件消失会暂停自动同步，也不会手动覆盖', () async {
+    await left.syncNow();
+    left.enableAutomatic();
+    server.current = null;
+    await left.pullOnStartup();
+    expect(left.automatic, isFalse);
+    expect(left.status, contains('同步文件已被删除'));
+    expect(left.plan, isNull);
+    expect(server.writes, 1);
+    await expectLater(left.syncNow(), throwsA(_failure));
+    expect(server.writes, 1);
+  });
+
+  test('自动拉取期间远端再次变化，本机拒绝过时变更并在下次重新合并', () async {
     await _sync(left);
     final started = Completer<void>(), release = Completer<void>();
     var hold = false;
@@ -426,17 +633,17 @@ void main() {
     a.toggle(film);
     await _sync(left);
     hold = true;
-    reader.schedule();
+    final syncing = reader.syncPlayback();
     await started.future.timeout(const Duration(seconds: 3));
     a.toggle(second);
     await _sync(left);
     hold = false;
     release.complete();
-    await _until(() => !reader.busy);
+    await syncing;
     expect(b.watchlist, isEmpty);
     expect(reader.status, staleRemote.message);
-    reader.schedule();
-    await _until(() => !reader.busy && b.saved(film) && b.saved(second));
+    await reader.syncPlayback();
+    expect(b.saved(film) && b.saved(second), isTrue);
     expect(server.writes, 3);
   });
 
@@ -450,15 +657,14 @@ void main() {
         return server.seal(data, pass);
       },
     );
-    await delayed.preview();
-    final applying = expectLater(delayed.apply(), throwsA(same(cancelledSync)));
-    await start.future;
+    final applying = expectLater(delayed.syncNow(), throwsA(same(cancelledSync)));
+    await start.future.timeout(const Duration(seconds: 3));
     delayed.lock();
     release.complete();
     await applying;
     expect(server.writes, 0);
     b.remember = false;
-    await expectLater(right.preview(), throwsA(_failure));
+    await expectLater(right.syncNow(), throwsA(_failure));
     expect(server.reads, 1);
   });
 

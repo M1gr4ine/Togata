@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,8 +12,10 @@ import 'transport.dart';
 
 typedef EnvelopeOperation = Future<String> Function(String data, String passphrase);
 
-/// No request at construction or application startup. A successful, explicitly
-/// confirmed first merge is required before automatic transfers are allowed.
+enum _SyncMode { manual, startup, playback, pairing }
+
+/// Construction never starts a request. Automatic sync starts after manual
+/// sync and explicit activation, or resumes with previously saved consent.
 final class SyncSession extends ChangeNotifier {
   SyncSession(
     this.profile,
@@ -25,9 +26,10 @@ final class SyncSession extends ChangeNotifier {
     EnvelopeOperation open = PortableCodec.open,
     required bool Function() active,
     this.onChanged,
-    this.delay = const Duration(seconds: 12),
-    this.interval = const Duration(minutes: 3),
-  }) : _transport = transport ?? (() => HttpsSyncFile(target)),
+    bool resumeAutomatic = false,
+  }) : _automatic = resumeAutomatic,
+       _confirmed = resumeAutomatic,
+       _transport = transport ?? (() => HttpsSyncFile(target)),
        _seal = seal,
        _open = open,
        _passphrase = passphrase,
@@ -47,7 +49,6 @@ final class SyncSession extends ChangeNotifier {
 
   final Profile profile;
   final String host;
-  final Duration delay, interval;
   final File _checkpoint;
   final bool Function() _active;
   final VoidCallback? onChanged;
@@ -56,8 +57,7 @@ final class SyncSession extends ChangeNotifier {
   String _passphrase;
   SyncFile? _client;
   int _generation = 0;
-  bool _busy = false, _saving = false, _confirmed = false;
-  Timer? _periodic, _scheduled;
+  bool _busy = false, _automatic, _confirmed;
   SyncMerge? _merge;
   String? _etag, _previous;
   SyncPlan? _plan;
@@ -65,7 +65,7 @@ final class SyncSession extends ChangeNotifier {
   String _status = '尚未同步';
 
   String get status => _status;
-  bool get automatic => _periodic != null;
+  bool get automatic => _automatic;
   bool get confirmed => _confirmed;
   bool get busy => _busy;
   bool get closed => _transport == null;
@@ -86,7 +86,7 @@ final class SyncSession extends ChangeNotifier {
     try {
       await action(generation);
     } catch (e) {
-      final failure = e is SyncFailure ? e : const SyncFailure('未完成同步，请检查网络与本机存储后重新预览。');
+      final failure = e is SyncFailure ? e : const SyncFailure('同步未完成，请检查网络与本机存储后重试。');
       if (generation == _generation) _status = failure.message;
       throw failure;
     } finally {
@@ -115,9 +115,17 @@ final class SyncSession extends ChangeNotifier {
     }
   }
 
-  Future<void> preview() => _run(_read);
+  Future<void> syncNow() => _run((generation) => _sync(generation, _SyncMode.manual));
 
-  Future<void> _read(int generation) async {
+  // Acknowledging the phone requires a successful pull even if day-to-day
+  // automatic sync is disabled. Propagate any failure to the pairing UI.
+  Future<void> pullAfterPairing() => _run((generation) => _sync(generation, _SyncMode.pairing));
+
+  Future<void> pullOnStartup() => _syncAutomatically(_SyncMode.startup);
+
+  Future<void> syncPlayback() => _syncAutomatically(_SyncMode.playback);
+
+  Future<void> _sync(int generation, _SyncMode mode) async {
     discard();
     String? checkpoint;
     if (await _checkpoint.exists()) {
@@ -130,13 +138,39 @@ final class SyncSession extends ChangeNotifier {
     _check(generation);
     final remote = await (_client = _transport!()).read();
     _check(generation);
+    if (mode == _SyncMode.pairing && remote == null) throw staleRemote;
+    if (mode != _SyncMode.manual && remote == null) {
+      _automatic = false;
+      if (checkpoint == null) {
+        _status = '远端文件不存在，自动同步已暂停。请手动同步。';
+        return;
+      }
+    }
     final contents = remote == null ? null : await _decode(remote.envelope);
     _check(generation);
-    _merge = SyncMerge(profile, remote: contents, checkpoint: checkpoint);
-    _etag = remote?.etag;
-    _previous = checkpoint;
-    _plan = _merge!.preview();
-    _status = '预览就绪，尚未写入。';
+    final merge = SyncMerge(profile, remote: contents, checkpoint: checkpoint);
+    final next = merge.preview();
+    final tag = remote?.etag;
+    if (mode == _SyncMode.pairing && next.uploads && !next.needsReview) throw staleLocal;
+    if (next.needsReview) {
+      _status = automatic ? '发现冲突或删除，自动同步已暂停。' : '请确认冲突或删除。';
+      _automatic = false;
+      _merge = merge;
+      _plan = next;
+      _etag = tag;
+      _previous = checkpoint;
+      return;
+    }
+    await _commit(
+      generation,
+      next,
+      tag: tag,
+      previous: checkpoint,
+      manual: mode == _SyncMode.manual,
+      pullCheckpoint: mode == _SyncMode.startup || mode == _SyncMode.pairing
+          ? merge.checkpointForPull(next)
+          : null,
+    );
   }
 
   void choose(Map<String, bool> preferLocal) {
@@ -153,29 +187,38 @@ final class SyncSession extends ChangeNotifier {
     _previous = null;
   }
 
-  Future<void> apply() => _run((generation) => _commit(generation, manual: true));
-
-  Future<void> _commit(int generation, {required bool manual}) async {
+  Future<void> apply() => _run((generation) async {
     final next = _plan;
-    if (next == null) throw const SyncFailure('请先预览本机与远端的差异。');
+    if (next == null) throw const SyncFailure('没有待确认的同步变更。');
     final tag = _etag, previous = _previous;
     discard();
+    await _commit(generation, next, tag: tag, previous: previous, manual: true);
+  });
+
+  Future<void> _commit(
+    int generation,
+    SyncPlan next, {
+    required String? tag,
+    required String? previous,
+    required bool manual,
+    String? pullCheckpoint,
+  }) async {
     void guard() {
       _check(generation);
       if (!next.before.matches(profile)) throw staleLocal;
     }
 
     guard();
-    final checkpoint = next.checkpoint;
+    final checkpoint = pullCheckpoint ?? next.checkpoint;
     final local = checkpoint != previous ? await _encrypt(checkpoint) : null;
     guard();
-    if (next.uploads) {
+    if (pullCheckpoint == null && next.uploads) {
       final encrypted = await _encrypt(next.remoteData);
       guard();
       await (_client = _transport!()).write(encrypted, matching: tag);
-    } else if (manual || next.downloads) {
-      // A pull can also go stale while waiting in the dialog or encrypting
-      // the checkpoint. Recheck before installing any incoming change.
+    } else if (pullCheckpoint == null && (manual || next.downloads)) {
+      // Revalidate interactive merges. Startup only caches the snapshot it
+      // received, and the next upload will read the current version again.
       final current = await (_client = _transport!()).read();
       if (current?.etag != tag) throw staleRemote;
     }
@@ -188,26 +231,23 @@ final class SyncSession extends ChangeNotifier {
       try {
         await atomicWrite(_checkpoint.path, utf8.encode(local));
       } catch (_) {
-        throw const SyncFailure('合并已完成，但本机同步基准未能保存。请检查存储并重新预览。');
+        throw const SyncFailure('合并已完成，但本机同步基准未能保存。请检查存储后重新同步。');
       }
     }
     _check(generation);
     if (manual) _confirmed = true;
     final now = DateTime.now().toString().substring(0, 16);
-    _status = '已同步 · $now';
+    _status = pullCheckpoint == null ? '已同步 · $now' : '已拉取 · $now';
   }
 
   Future<void> _install(SyncSnapshot from, SyncSnapshot to) async {
     if (!from.matches(profile)) throw staleLocal;
-    _saving = true;
     try {
       to.restore(profile);
       await profile.save();
     } catch (_) {
       if (to.matches(profile)) from.restore(profile);
-      throw const SyncFailure('本机保存失败。远端可能已更新，请检查存储后重新预览。');
-    } finally {
-      _saving = false;
+      throw const SyncFailure('本机保存失败。远端可能已更新，请检查存储后重新同步。');
     }
     if (!closed) onChanged?.call();
   }
@@ -220,61 +260,36 @@ final class SyncSession extends ChangeNotifier {
       await _install(pair.$2, pair.$1);
       _undo = null;
       _confirmed = false;
-      _status = '已撤销本机合并，远端未改动。下次同步前请核对预览。';
+      _status = '已撤销本机合并，远端未改动。';
     });
   }
 
   void enableAutomatic() {
     if (!confirmed || busy || closed || !profile.remember || _plan != null) {
-      throw const SyncFailure('请先手动确认一次合并。');
+      throw const SyncFailure('请先完成一次手动同步。');
     }
-    _periodic ??= Timer.periodic(interval, (_) => _tick());
+    _automatic = true;
     notifyListeners();
   }
 
-  /// Throttle frequent playback saves instead of indefinitely debouncing them.
-  void schedule() {
-    if (!profile.remember) {
-      lock();
-      return;
-    }
-    if (!_saving && !canUndo) _undo = null;
-    if (!automatic || _saving || closed) return;
-    _scheduled ??= Timer(delay, () {
-      _scheduled = null;
-      _tick();
-    });
-  }
-
-  Future<void> _tick() async {
+  Future<void> _syncAutomatically(_SyncMode mode) async {
     if (!automatic || busy || closed || _plan != null || !_active()) return;
     if (!profile.remember) {
       lock();
       return;
     }
     try {
-      await _run((generation) async {
-        await _read(generation);
-        if (_plan!.needsReview) {
-          pause();
-          _status = '检测到冲突或删除，自动同步已暂停。请手动预览。';
-          return;
-        }
-        await _commit(generation, manual: false);
-      });
+      await _run((generation) => _sync(generation, mode));
     } on SyncFailure {
-      // Keep local changes. A later foreground tick reads a fresh ETag and
-      // performs a new three-way merge rather than retrying a stale PUT.
+      // The failure is reported in session status. A later event reads a fresh
+      // ETag and merges again.
       discard();
     }
   }
 
-  /// Invalidate both timers and in-flight continuations, even during the KDF.
+  /// Invalidate in-flight continuations, even during the KDF.
   void pause() {
-    _periodic?.cancel();
-    _periodic = null;
-    _scheduled?.cancel();
-    _scheduled = null;
+    _automatic = false;
     interrupt();
   }
 
@@ -282,7 +297,7 @@ final class SyncSession extends ChangeNotifier {
     _generation++;
     _client?.cancel();
     discard();
-    if (busy) _status = '同步已中止，请重新预览以确认服务器状态。';
+    if (busy) _status = '同步已中止，请重新同步以核对服务器状态。';
     if (!closed) notifyListeners();
   }
 

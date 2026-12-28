@@ -15,6 +15,7 @@ import '../player/screening.dart';
 import '../player/ticket.dart';
 import '../player/translation.dart';
 import '../speech/speech.dart';
+import '../sync/settings.dart' show syncPlayback;
 import '../worker.dart';
 import 'api.dart';
 import 'artwork.dart';
@@ -65,7 +66,7 @@ class PlayerViewState extends State<PlayerView> {
   @override
   void initState() {
     super.initState();
-    session = Screening(desk, window, widget.ticket, notify);
+    session = Screening(desk, window, widget.ticket, notify, onPlaybackSaved: syncPlayback);
     speech = SpeechController(library: desk.dll, notice: notify)..addListener(_speechChanged);
     session.addListener(_update);
     unawaited(session.start());

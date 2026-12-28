@@ -47,5 +47,6 @@ android {
 dependencies {
     implementation "io.flutter:flutter_embedding_release:$engineVersion"
     implementation 'androidx.core:core:1.15.0'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation fileTree(dir: new File(generated, 'media'), include: ['rustls-platform-verifier-*.aar'])
 }

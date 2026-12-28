@@ -1,0 +1,16 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:fitsSystemWindows="true">
+
+    <RadioGroup android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:checkedButton="@+id/sync_qr_scan"
+        android:background="?android:attr/colorBackground">
+        <RadioButton android:id="@id/sync_qr_scan" style="@style/SyncQrModeTab"
+            android:text="@string/sync_qr_scan_tab"/>
+        <RadioButton android:id="@+id/sync_qr_manual" style="@style/SyncQrModeTab"
+            android:text="@string/sync_qr_manual_tab"/>
+    </RadioGroup>
+
+    <com.journeyapps.barcodescanner.DecoratedBarcodeView android:id="@+id/sync_qr_camera"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
+</LinearLayout>

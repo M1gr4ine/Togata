@@ -17,8 +17,14 @@ import 'engine.dart';
 import 'ticket.dart';
 
 class Screening extends ChangeNotifier {
-  Screening(this.desk, this.window, this.ticket, this.message, {Future<Engine> Function()? createEngine})
-    : film = ticket.film {
+  Screening(
+    this.desk,
+    this.window,
+    this.ticket,
+    this.message, {
+    Future<Engine> Function()? createEngine,
+    this.onPlaybackSaved,
+  }) : film = ticket.film {
     _relayEvents = desk.streams.events.listen(_relayEvent);
     if (desk.paths.macOS) window.onVideoFailure = _fail;
     engine = Future.sync(createEngine ?? () => Engine.create(desk.dll, window.video));
@@ -27,6 +33,7 @@ class Screening extends ChangeNotifier {
   final FilmDesk desk;
   final Desktop window;
   final ValueChanged<String> message;
+  final Future<void> Function(Profile)? onPlaybackSaved;
   Profile get prefs => desk.profile;
   late final Future<Engine> engine;
   Engine? _engine;
@@ -49,6 +56,8 @@ class Screening extends ChangeNotifier {
   BtStats? rates;
   final _clock = Stopwatch()..start();
   int _savedAt = 0;
+  int _progressRevision = 0, _syncRevision = 0;
+  Future<void>? _endSync;
   int _lastUpdate = 0, _longestUpdateGap = 0;
   int? _stallAt;
   int get elapsed => _clock.elapsedMilliseconds;
@@ -815,17 +824,36 @@ class Screening extends ChangeNotifier {
   }
 
   void _savePosition({bool end = false}) {
-    if (!ready || finished || seeking) return;
+    if (!_recordPosition(end: end)) return;
+    final saved = prefs.save();
+    final completion = (end ? _syncAfterSave(saved) : saved).catchError((Object e) => message('未能保存进度：$e'));
+    if (end) _endSync = completion;
+    unawaited(completion);
+  }
+
+  bool _recordPosition({bool end = false}) {
+    if (!ready || finished || seeking) return false;
     _savedAt = _clock.elapsedMilliseconds;
-    if (prefs.record(
+    final recorded = prefs.record(
       film,
       state.position,
       state.duration,
       finished: end,
       source: source == null ? null : HistorySource.capture(source!, option: bt ? torrent : null),
-    )) {
-      unawaited(prefs.save().catchError((Object e) => message('未能保存进度：$e')));
-    }
+    );
+    if (recorded) _progressRevision++;
+    return recorded;
+  }
+
+  Future<void> _syncAfterSave(Future<void> saved) async {
+    final revision = _progressRevision;
+    final pending = _endSync;
+    await saved;
+    await pending;
+    final sync = onPlaybackSaved;
+    if (sync == null || revision <= _syncRevision) return;
+    _syncRevision = revision;
+    await sync(prefs);
   }
 
   void _fail(Object reason) {
@@ -959,7 +987,7 @@ class Screening extends ChangeNotifier {
     _closed = true;
     _clearMedia();
     if (desk.paths.macOS) window.onVideoFailure = null;
-    _savePosition();
+    _recordPosition();
     _wake(false);
     window.showVideo(Rect.zero);
     try {
@@ -967,7 +995,7 @@ class Screening extends ChangeNotifier {
         if (_playerEvents != null) _playerEvents!.cancel(),
         _relayEvents.cancel(),
         _reset(),
-        prefs.save(),
+        _syncAfterSave(prefs.save()),
       ]);
     } finally {
       try {

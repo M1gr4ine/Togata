@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D9068ABC00000000000000BA /* SyncQrScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9068ABC00000000000000AA /* SyncQrScanner.swift */; };
 		D9068ABC00000000000000B7 /* MPVKit in Frameworks */ = {isa = PBXBuildFile; productRef = D9068ABC00000000000000A7 /* MPVKit */; };
 		D9068ABC00000000000000B8 /* licenses in Resources */ = {isa = PBXBuildFile; fileRef = D9068ABC00000000000000A8 /* licenses */; };
 		D9068ABC00000000000000B9 /* probe.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = D9068ABC00000000000000A9 /* probe.mp4 */; };
@@ -51,6 +52,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		D9068ABC00000000000000AA /* SyncQrScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncQrScanner.swift; sourceTree = "<group>"; };
 		D9068ABC00000000000000A8 /* licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = licenses; path = ../artifacts/apple-core/ios/licenses; sourceTree = SOURCE_ROOT; };
 		D9068ABC00000000000000A9 /* probe.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; name = probe.mp4; path = ../test/fixtures/probe.mp4; sourceTree = SOURCE_ROOT; };
 		D9068ABC00000000000000A1 /* SecretVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecretVault.swift; sourceTree = "<group>"; };
@@ -149,6 +151,7 @@
 				D9068ABC00000000000000A2 /* SubtitlePicker.swift */,
 				D9068ABC00000000000000A3 /* MobilePlayer.swift */,
 				D9068ABC00000000000000A4 /* MediaProbe.swift */,
+				D9068ABC00000000000000AA /* SyncQrScanner.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -318,6 +321,7 @@
 				D9068ABC00000000000000B2 /* SubtitlePicker.swift in Sources */,
 				D9068ABC00000000000000B3 /* MobilePlayer.swift in Sources */,
 				D9068ABC00000000000000B4 /* MediaProbe.swift in Sources */,
+				D9068ABC00000000000000BA /* SyncQrScanner.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 			);

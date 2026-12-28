@@ -57,7 +57,11 @@ cargo fetch --locked --manifest-path stream/Cargo.toml
 cargo build --release --locked --manifest-path stream/Cargo.toml --target "$target" --target-dir artifacts/macos-stream
 python3 tool/rust_notices.py artifacts/macos-stream/Rust-THIRD-PARTY-NOTICES.txt "$target"
 
-flutter build macos --release --no-pub --target lib/main.dart
+flags=(--release --no-pub --target lib/main.dart)
+if [[ -n "${TOGATA_SYNC_ORIGIN:-}" ]]; then
+  flags+=("--dart-define=TOGATA_SYNC_ORIGIN=$TOGATA_SYNC_ORIGIN")
+fi
+flutter build macos "${flags[@]}"
 app=build/macos/Build/Products/Release/Togata.app
 binary="$app/Contents/MacOS/Togata"
 otool -L "$binary" | grep 'libmpv'

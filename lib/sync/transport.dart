@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../portable/codec.dart';
+
 /// Only these fixed messages reach the settings panel. Platform exceptions can
 /// contain a full URL, remote response text or an Authorization header.
 final class SyncFailure implements Exception {
@@ -13,11 +15,13 @@ final class SyncFailure implements Exception {
 }
 
 const maxEnvelopeBytes = 2 * 1024 * 1024;
-const staleRemote = SyncFailure('另一台设备已更新文件，请重新预览。');
+const staleRemote = SyncFailure('另一台设备已更新文件，请重新同步。');
 const cancelledSync = SyncFailure('本次同步已取消。');
 const oversizedSync = SyncFailure('同步文件超过容量限制，请检查文件或精简想看列表。');
 
 typedef RemoteFile = ({String envelope, String etag});
+
+enum PairStep { wait, join, ready, done, ack, cancel }
 
 abstract interface class SyncFile {
   Future<RemoteFile?> read();
@@ -57,10 +61,11 @@ final class SyncTarget {
   final String user, password;
 }
 
-/// A single user-selected object, never a directory or a discovery endpoint.
-/// The server must implement strong ETags and conditional PUT atomically.
+/// HTTPS transport for a single sync file and Cloudflare's pairing endpoint.
+/// Sync file updates require atomic conditional PUT with strong ETags.
 final class HttpsSyncFile implements SyncFile {
   HttpsSyncFile(this.target, {this.timeout = const Duration(seconds: 25)});
+  static const _inviteHeader = 'X-Togata-Invite';
   final SyncTarget target;
   final Duration timeout;
   HttpClient? _active;
@@ -73,12 +78,43 @@ final class HttpsSyncFile implements SyncFile {
   }
 
   @override
-  Future<RemoteFile?> read() => _request(null, null);
+  Future<RemoteFile?> read() => _fileRequest(null, null);
 
   @override
   Future<void> write(String envelope, {required String? matching}) async {
     if (matching != null) _strong(matching);
-    await _request(envelope, matching);
+    await _fileRequest(envelope, matching);
+  }
+
+  Future<String?> pair(String id, PairStep step, {String? invitation}) async {
+    _checkInvitation(invitation, allowed: step == PairStep.join);
+    return _request<String?>(
+      'POST',
+      target.endpoint.replace(path: '/v1/pair'),
+      (response) => switch (response.statusCode) {
+        204 => _checkInvitation(response.headers.value(_inviteHeader), allowed: step == PairStep.wait),
+        400 || 404 => throw const SyncFailure('此服务不支持扫码配对，请手动输入服务地址和配对码。'),
+        409 => throw const SyncFailure('扫码配对步骤不一致，请重新开始。'),
+        410 => throw const SyncFailure('二维码已过期或对方已取消，请重新扫码。'),
+        _ => throw const SyncFailure('服务器未完成扫码配对，请重新开始。'),
+      },
+      prepare: (req) {
+        req.headers
+          ..set('X-Togata-Pair', id)
+          ..set('X-Togata-Step', invitation == null ? step.name : 'add');
+        if (invitation != null) req.headers.set(_inviteHeader, invitation);
+        req.contentLength = 0;
+      },
+      pairStep: step,
+    );
+  }
+
+  String? _checkInvitation(String? invitation, {required bool allowed}) {
+    if (invitation != null &&
+        (!allowed || invitation.length > 1024 || !PortableCodec.isEnvelope(invitation))) {
+      throw const SyncFailure('配对邀请密文无效，请重新开始。');
+    }
+    return invitation;
   }
 
   String _strong(String? tag) {
@@ -88,44 +124,15 @@ final class HttpsSyncFile implements SyncFile {
     return tag;
   }
 
-  Future<RemoteFile?> _request(String? envelope, String? tag) async {
-    if (_cancelled) throw cancelledSync;
-    if (_active != null) throw const SyncFailure('已有同步正在进行。');
-    final client = _active = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10)
-      ..autoUncompress = false;
-    Future<RemoteFile?> send() async {
-      final req = await client.openUrl(envelope == null ? 'GET' : 'PUT', target.endpoint);
-      if (_cancelled || _active != client) {
-        req.abort();
-        throw cancelledSync;
-      }
-      req.followRedirects = false;
-      req.headers
-        ..set(HttpHeaders.acceptEncodingHeader, 'identity')
-        ..set(HttpHeaders.cacheControlHeader, 'no-cache, no-store');
-      if (target.user.isNotEmpty) {
-        final credentials = utf8.encode(target.user + ':' + target.password);
-        req.headers.set(HttpHeaders.authorizationHeader, 'Basic ' + base64Encode(credentials));
-      }
-      if (envelope != null) {
-        final bytes = utf8.encode(envelope);
-        if (bytes.isEmpty || bytes.length > maxEnvelopeBytes) throw oversizedSync;
-        req.headers
-          ..set(tag == null ? HttpHeaders.ifNoneMatchHeader : HttpHeaders.ifMatchHeader, tag ?? '*')
-          ..contentType = ContentType.binary;
-        req.contentLength = bytes.length;
-        req.add(bytes);
-      }
-      final response = await req.close();
+  Future<RemoteFile?> _fileRequest(String? envelope, String? tag) => _request<RemoteFile?>(
+    envelope == null ? 'GET' : 'PUT',
+    target.endpoint,
+    (response) async {
       final code = response.statusCode;
-      if (_cancelled) throw cancelledSync;
-      if (code >= 300 && code < 400) throw const SyncFailure('同步不跟随重定向，请填写最终文件地址。');
-      if (code == 401 || code == 403) throw const SyncFailure('服务器拒绝访问，请检查账号和文件权限。');
       if (code == 409 || code == 412) throw staleRemote;
       if (envelope != null) {
         if (code == 200 || code == 201 || code == 204) return null;
-        throw const SyncFailure('未确认文件已保存，请检查目录和写入权限后重新预览。');
+        throw const SyncFailure('未确认文件已保存，请检查目录和写入权限后重新同步。');
       }
       if (code == 404) return null;
       if (code != 200) throw const SyncFailure('读取同步文件失败，请检查文件地址和服务器状态。');
@@ -138,19 +145,73 @@ final class HttpsSyncFile implements SyncFile {
       }
       if (bytes.isEmpty) throw const SyncFailure('服务器文件为空，未覆盖。请改用新的文件名。');
       return (envelope: utf8.decode(bytes.takeBytes()), etag: etag);
+    },
+    prepare: envelope == null
+        ? null
+        : (req) {
+            final bytes = utf8.encode(envelope);
+            if (bytes.isEmpty || bytes.length > maxEnvelopeBytes) throw oversizedSync;
+            req.headers
+              ..set(tag == null ? HttpHeaders.ifNoneMatchHeader : HttpHeaders.ifMatchHeader, tag ?? '*')
+              ..contentType = ContentType.binary;
+            req.contentLength = bytes.length;
+            req.add(bytes);
+          },
+  );
+
+  Future<T> _request<T>(
+    String method,
+    Uri endpoint,
+    FutureOr<T> Function(HttpClientResponse) receive, {
+    void Function(HttpClientRequest)? prepare,
+    PairStep? pairStep,
+  }) async {
+    if (_cancelled) throw cancelledSync;
+    if (_active != null) throw const SyncFailure('已有同步正在进行。');
+    final client = _active = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..autoUncompress = false;
+    Future<T> send() async {
+      final req = await client.openUrl(method, endpoint);
+      if (_cancelled || _active != client) {
+        req.abort();
+        throw cancelledSync;
+      }
+      req.followRedirects = false;
+      req.headers
+        ..set(HttpHeaders.acceptEncodingHeader, 'identity')
+        ..set(HttpHeaders.cacheControlHeader, 'no-cache, no-store');
+      if (target.user.isNotEmpty) {
+        final credentials = utf8.encode(target.user + ':' + target.password);
+        req.headers.set(HttpHeaders.authorizationHeader, 'Basic ' + base64Encode(credentials));
+      }
+      prepare?.call(req);
+      final response = await req.close();
+      final code = response.statusCode;
+      if (_cancelled) throw cancelledSync;
+      if (code >= 300 && code < 400) throw const SyncFailure('同步不跟随重定向，请填写最终文件地址。');
+      if (code == 401 || code == 403) throw const SyncFailure('服务器拒绝访问，请检查账号和文件权限。');
+      return receive(response);
     }
 
+    // Allow the Worker to return a status after its 85-second wait.
+    final requestTimeout = switch (pairStep) {
+      PairStep.wait || PairStep.join || PairStep.ready || PairStep.done => const Duration(seconds: 95),
+      _ => timeout,
+    };
     try {
-      return await send().timeout(timeout);
+      return await send().timeout(requestTimeout);
     } on SyncFailure {
       rethrow;
     } on TlsException {
       throw const SyncFailure('HTTPS 证书或连接校验失败。');
     } on TimeoutException {
-      throw const SyncFailure('同步超时，服务器状态待确认。请联网后重新预览。');
+      if (pairStep != null) throw const SyncFailure('扫码配对超时，请重新开始。');
+      throw const SyncFailure('同步超时，服务器状态待确认。请联网后重新同步。');
     } catch (_) {
       if (_cancelled) throw cancelledSync;
-      throw const SyncFailure('无法完成同步，请检查网络和文件格式后重新预览。');
+      if (pairStep != null) throw const SyncFailure('无法完成扫码配对，请检查网络后重新开始。');
+      throw const SyncFailure('无法完成同步，请检查网络和文件格式后重新同步。');
     } finally {
       _active = null;
       client.close(force: true);

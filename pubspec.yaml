@@ -12,6 +12,7 @@ dependencies:
   crypto: ^3.0.6
   ffi: ^2.1.4
   path: ^1.9.1
+  qr: ^4.0.1
   archive: ^4.0.7
 dev_dependencies:
   flutter_test:

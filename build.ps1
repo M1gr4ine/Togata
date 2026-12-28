@@ -46,9 +46,14 @@ try {
         $pub = @('--no-version-check','pub','get','--enforce-lockfile')
         if ($Offline) { $pub += '--offline' }
         Run $flutter $pub
-        Run $flutter @('--no-version-check','assemble','--output=build/win',
+        $assemble = @('--no-version-check','assemble','--output=build/win',
             '-dTargetFile=lib/main.dart','-dTargetPlatform=windows-x64','-dBuildMode=release',
-            '-dDartObfuscation=false','-dTreeShakeIcons=true','release_bundle_windows-x64_assets')
+            '-dDartObfuscation=false','-dTreeShakeIcons=true')
+        if ($env:TOGATA_SYNC_ORIGIN) {
+            $syncDefine = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("TOGATA_SYNC_ORIGIN=$env:TOGATA_SYNC_ORIGIN"))
+            $assemble += "-dDartDefines=$syncDefine"
+        }
+        Run $flutter ($assemble + 'release_bundle_windows-x64_assets')
         Run './windows/compile.cmd' @($stage,$destination)
         $runner = 'windows/flutter/ephemeral'
         $data = Join-Path $destination 'data'

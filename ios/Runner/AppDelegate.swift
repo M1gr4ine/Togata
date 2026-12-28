@@ -35,6 +35,8 @@ import UniformTypeIdentifiers
     let mobile = FlutterMethodChannel(name: "app.togata/mobile", binaryMessenger: messenger)
     mobile.setMethodCallHandler { [weak self] call, result in
       switch call.method {
+      case "scanSyncQr":
+        SyncQrScanner.show(from: registrar.viewController, result: result)
       case "pickImport", "readPortable", "writePortable":
         guard let self, let controller = registrar.viewController else {
           result(FlutterError(code: "picker", message: "文件选择器无法打开。", details: nil))

@@ -379,7 +379,7 @@ class _SettingsState extends State<Settings> {
       '跨设备同步',
       icon: Icons.sync_rounded,
       onTap: () => _act(() async {
-        await showSyncSettings(context, prefs);
+        await showSyncSettings(context, prefs, desktop: widget.desktop);
       }),
     ),
     ActionRow(

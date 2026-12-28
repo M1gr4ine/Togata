@@ -8,5 +8,9 @@ Android 系统证书适配库见 media.lock.json 和 Rust-THIRD-PARTY-NOTICES.tx
 AndroidX 来自 Android Open Source Project，https://github.com/androidx/androidx
 ListenableFuture 来自 Google Guava，https://github.com/google/guava
 Kotlin 标准库来自 JetBrains，https://github.com/JetBrains/kotlin
+ZXing Android Embedded 4.3.0 来自 Journey Mobile、ZXing authors 及项目贡献者，https://github.com/journeyapps/zxing-android-embedded/tree/v4.3.0
+ZXing Core 3.4.1 来自 ZXing authors，https://github.com/zxing/zxing/tree/zxing-3.4.1
+ZXing Core 中的 Barcode4J 代码版权归 Jeremias Märki（2002–2010）及 Dietmar Bürkle（2005–2006）所有。部分代码依 Apache 许可证第 5 条贡献，贡献者名单见 http://barcode4j.sourceforge.net/contributors.html
+完整许可文本见 Apache-2.0.txt。
 
 影片署名与许可另列如下。

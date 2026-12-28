@@ -3,6 +3,7 @@ package app.togata.next;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.net.ConnectivityManager;
 import android.net.Uri;
@@ -22,6 +23,7 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -42,12 +44,14 @@ public final class MainActivity extends FlutterActivity {
     private static native void initTransport(Context application, MobileDns dns);
     private static native void networkChanged();
 
+    private static final int SCAN_SYNC_QR = 4642;
     // Serialize catalog installation across activity recreations. Dart reads ordinary files.
     private static final ExecutorService assets = Executors.newSingleThreadExecutor();
     private MethodChannel channel;
     private MobilePlayer mobilePlayer;
     private MobileUpdate mobileUpdate;
     private final MobileImports mobileImports = new MobileImports();
+    private MethodChannel.Result syncQrResult;
     private boolean playerFullscreen;
     private MobileDns.Changes networkChanges;
 
@@ -81,6 +85,9 @@ public final class MainActivity extends FlutterActivity {
                 case "readPortable":
                 case "writePortable":
                     mobileImports.pick(this, call, result);
+                    break;
+                case "scanSyncQr":
+                    scanSyncQr(result);
                     break;
                 case "updateInfo":
                     mobileUpdate.info(result);
@@ -123,6 +130,12 @@ public final class MainActivity extends FlutterActivity {
         }
         MobileExtras.detach(this);
         mobileImports.detach();
+        if (syncQrResult != null) {
+            MethodChannel.Result result = syncQrResult;
+            syncQrResult = null;
+            finishActivity(SCAN_SYNC_QR);
+            result.success(null);
+        }
         mobileUpdate.detach();
         mobileUpdate = null;
         if (mobilePlayer != null) {
@@ -176,10 +189,53 @@ public final class MainActivity extends FlutterActivity {
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == SCAN_SYNC_QR) {
+            MethodChannel.Result result = syncQrResult;
+            syncQrResult = null;
+            if (result != null) {
+                switch (resultCode) {
+                    case RESULT_CANCELED -> result.success(null);
+                    case SyncQrActivity.CAMERA_DENIED ->
+                        result.error("camera_denied", "请允许 Togata 使用相机。", null);
+                    case SyncQrActivity.CAMERA_UNAVAILABLE ->
+                        result.error("camera_unavailable", "相机当前不可用。", null);
+                    case SyncQrActivity.MANUAL_INPUT ->
+                        result.success(Collections.singletonMap("mode", "manual"));
+                    case RESULT_OK -> {
+                        String text = data == null ? null : data.getStringExtra(SyncQrActivity.SCAN_TEXT);
+                        if (text == null || text.isEmpty()) {
+                            result.error("scan_failed", "未读取到二维码内容。", null);
+                        } else {
+                            result.success(text);
+                        }
+                    }
+                    default -> result.error("scan_failed", "二维码扫描失败。", null);
+                }
+            }
+            return;
+        }
         if (mobileImports.handle(this, requestCode, resultCode, data)) return;
         if (mobileUpdate != null && mobileUpdate.onActivityResult(requestCode)) return;
         if (MobileExtras.handle(this, requestCode, resultCode, data)) return;
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private void scanSyncQr(MethodChannel.Result result) {
+        if (syncQrResult != null) {
+            result.error("scan_failed", "请先结束当前扫码。", null);
+            return;
+        }
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            result.error("camera_unavailable", "此设备没有可用相机。", null);
+            return;
+        }
+        syncQrResult = result;
+        try {
+            startActivityForResult(new Intent(this, SyncQrActivity.class), SCAN_SYNC_QR);
+        } catch (ActivityNotFoundException | SecurityException ex) {
+            syncQrResult = null;
+            result.error("scan_failed", "无法打开扫码页面。", null);
+        }
     }
 
     private static Map<String, String> installCatalog(Context context) throws Exception {

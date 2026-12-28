@@ -4,7 +4,7 @@ import '../catalog/catalog.dart';
 import '../profile.dart';
 import 'transport.dart';
 
-const staleLocal = SyncFailure('本机记录已变化，请重新预览。');
+const staleLocal = SyncFailure('本机记录已变化，请重新同步。');
 const _invalid = SyncFailure('文件不是有效的 Togata 同步记录，未应用任何内容。');
 const _rollback = SyncFailure('同步文件已被删除、替换或回退。请恢复原文件，或改用新的文件名。');
 const _maxRows = 12000;
@@ -247,7 +247,7 @@ final class SyncPlan {
   int get hidden => _document.hidden.length;
   bool get uploads => creating || changes.any((c) => c.upload);
   bool get downloads => changes.any((c) => c.download);
-  bool get needsReview => creating || changes.any((c) => c.conflict || c.deletion);
+  bool get needsReview => changes.any((c) => c.conflict || c.deletion);
   String get remoteData => _document.encode(local: false);
   String get checkpoint => _document.encode(local: true);
 }
@@ -356,7 +356,7 @@ final class SyncMerge {
   final _reservedIds = <String>{}, _reservedIdentities = <String>{};
 
   void _add(String key, Object value, Film film) {
-    if (_local.containsKey(key)) throw const SyncFailure('本机片库有重复的影片记录，请整理后重新预览。');
+    if (_local.containsKey(key)) throw const SyncFailure('本机片库有重复的影片记录，请整理后重新同步。');
     _local[key] = value;
     _films[key] = film;
   }
@@ -367,6 +367,13 @@ final class SyncMerge {
     final restored = _profile.restore(_film(movie));
     if (_key(key[0], restored) != key || _shareable(restored) == null) throw _invalid;
     return restored;
+  }
+
+  String checkpointForPull(SyncPlan plan) {
+    // Use the remote revision and rows. Local changes keep their pending status.
+    final server = _remote!;
+    final hidden = plan._document.hidden.where((key) => server.rows[key] is _Progress).toSet();
+    return _Document(server.epoch, server.revision, server.rows, hidden).encode(local: true);
   }
 
   SyncPlan preview({Map<String, bool> preferLocal = const {}}) {
@@ -381,6 +388,13 @@ final class SyncMerge {
         merged[key] = here;
       } else if (_same(here, there) || _same(here, base[key])) {
         merged[key] = there;
+      } else if (_base == null && here is _Progress && there is _Progress) {
+        final keepLocal = here.finished != there.finished
+            ? here.finished
+            : here.position != there.position
+            ? here.position > there.position
+            : here.at > there.at;
+        merged[key] = keepLocal ? here : there;
       } else if (base.containsKey(key) && _same(there, base[key])) {
         merged[key] = here;
       } else {
