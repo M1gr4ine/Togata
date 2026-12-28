@@ -1,4 +1,4 @@
-# PowerShell 7. Build and sign a release APK. No device operations.
+# PowerShell 7. Build and sign one release APK per ABI. No device operations.
 [CmdletBinding()]
 param([switch]$Offline)
 Set-StrictMode -Version Latest
@@ -104,49 +104,43 @@ try {
     if ($Offline) { $options += '--offline' }
     Invoke-BuildTool $gradle ($options + 'assembleRelease')
     $android = "$env:ANDROID_HOME/build-tools/35.0.0"
-    $packages = @(
-        @{ Filter = '*-universal-release-unsigned.apk'; Name = 'Togata-Android.apk'; Abis = @('arm64-v8a','x86_64') }
-        @{ Filter = '*-arm64-v8a-release-unsigned.apk'; Name = 'Togata-Android-arm64-v8a.apk'; Abis = @('arm64-v8a') }
-    )
-    foreach ($package in $packages) {
-        $unsigned = @(Get-ChildItem 'build/android-host/outputs/apk/release' -Filter $package.Filter -File)
-        if ($unsigned.Count -ne 1) { throw "Expected one unsigned APK matching $($package.Filter)." }
-        $signed = Join-Path $stage $package.Name
+    foreach ($abi in $engines.Keys) {
+        $unsigned = @(Get-ChildItem 'build/android-host/outputs/apk/release' -Filter "*-$abi-release-unsigned.apk" -File)
+        if ($unsigned.Count -ne 1) { throw "Expected one unsigned APK for $abi." }
+        $signed = Join-Path $stage "Togata-Android-$abi.apk"
         Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'sign','--ks',$keyStore,
             '--ks-pass',"file:$secret",'--v4-signing-enabled','false','--out',$signed,$unsigned[0].FullName)
         Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'verify',$signed)
         $manifest = & "$android/aapt2.exe" dump badging $signed
         if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='28' versionName='3\.2\.1' ") -or
             !($manifest -match "^launchable-activity: name='app\.togata\.next\.MainActivity'")) {
-            throw "Unexpected Android package or launcher in $($package.Name)."
+            throw "Unexpected Android package or launcher in $signed."
         }
         $zip = [IO.Compression.ZipFile]::OpenRead($signed)
         try {
             $actualAbis = @($zip.Entries | Where-Object { $_.FullName -match '^lib/([^/]+)/[^/]+\.so$' } |
                 ForEach-Object { $_.FullName.Split('/')[1] } | Sort-Object -Unique)
-            if (Compare-Object $package.Abis $actualAbis) { throw "Unexpected native ABIs in $($package.Name)." }
-            foreach ($abi in $package.Abis) {
-                $libraries = @('libtogata_core.so','libapp.so','libflutter.so') + @($mpvLock.abis[$abi].libraries.Keys)
-                foreach ($name in $libraries) {
-                    if (!$zip.GetEntry("lib/$abi/$name")) { throw "Missing $name ($abi) in $($package.Name)." }
-                }
+            if ($actualAbis.Count -ne 1 -or $actualAbis[0] -ne $abi) { throw "Unexpected native ABIs in $signed." }
+            $libraries = @('libtogata_core.so','libapp.so','libflutter.so') + @($mpvLock.abis[$abi].libraries.Keys)
+            foreach ($name in $libraries) {
+                if (!$zip.GetEntry("lib/$abi/$name")) { throw "Missing $name in $signed." }
             }
             foreach ($path in @('assets/MPV-LICENSES.txt','assets/MPV-SOURCES.txt','assets/mpv.lock.json',
                 'assets/content/films.json','assets/content/stations/bt-features.json',
                 'assets/content/fonts/OFL.txt','assets/flutter_assets/AssetManifest.bin',
                 'assets/flutter_assets/assets/SmileySans-Oblique.ttf',
                 'assets/Togata-GPL-3.0.txt','assets/Rust-THIRD-PARTY-NOTICES.txt','assets/NOTICES.txt')) {
-                if (!$zip.GetEntry($path)) { throw "Missing $path in $($package.Name)." }
+                if (!$zip.GetEntry($path)) { throw "Missing $path in $signed." }
             }
             foreach ($path in @('assets/content/fonts/SmileySans-Oblique.ttf','assets/content/videos/dailydweebs.mp4')) {
-                if ($zip.GetEntry($path)) { throw "Unexpected $path in $($package.Name)." }
+                if ($zip.GetEntry($path)) { throw "Unexpected $path in $signed." }
             }
         } finally { $zip.Dispose() }
     }
     New-Item -Type Directory -Force -Path "$root/outputs" | Out-Null
-    foreach ($package in $packages) {
-        $result = Join-Path "$root/outputs" $package.Name
-        Copy-Item -LiteralPath (Join-Path $stage $package.Name) -Destination $result -Force
+    foreach ($abi in $engines.Keys) {
+        $result = Join-Path "$root/outputs" "Togata-Android-$abi.apk"
+        Copy-Item -LiteralPath "$stage/Togata-Android-$abi.apk" -Destination $result -Force
         Get-FileHash -LiteralPath $result | Format-List
     }
 } finally { Pop-Location }

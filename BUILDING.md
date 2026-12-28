@@ -2,7 +2,7 @@
 
 > 本文对应 Togata 3.2.1 的源码与构建流程。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
 
-四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出通用包 `outputs/Togata-Android.apk` 和 ARM64 包 `outputs/Togata-Android-arm64-v8a.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
+四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
 ## 分工
 
@@ -69,9 +69,9 @@ pwsh -File tool/prepare-android-mpv.ps1
 ./build-android.ps1 -Offline
 ```
 
-两个安装包使用相同签名和应用 ID `app.togata`，最低 Android 8.0。通用包支持 arm64-v8a 和 x86_64，ARM64 包仅支持 arm64-v8a。脚本通过 apksigner 检查签名，并核对应用 ID、版本、入口和各包的本机库。依赖清单和许可证在 APK 的 `assets` 目录内。
+两个安装包使用相同签名和应用 ID `app.togata`，最低 Android 8.0。每个 APK 仅包含文件名对应架构的原生库。脚本通过 apksigner 检查签名，并核对应用 ID、版本、入口和各包的本机库。依赖清单和许可证在 APK 的 `assets` 目录内。
 
-要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `android/build.gradle` 和 `build-android.ps1` 的版本检查。手机内更新使用通用包。GitHub Release 里同时上传 `Togata-Android.apk` 和 `SHA256SUMS.txt`；若另提供 ARM64 包，也将其摘要写入清单。Windows 打包脚本只生成 ZIP 的校验行，发布前把 APK 的 SHA-256 也写进同一份清单，摘要与文件名之间留两个半角空格。
+要让[手机内更新](使用说明.md#手机内更新)识别新版，发布时用 `v主.次.补丁` 正式标签，APK 的 `versionName` 与去掉 `v` 的标签一致，`versionCode` 比上一版高，并使用同一签名。同步修改 `android/build.gradle` 和 `build-android.ps1` 的版本检查。GitHub Release 同时上传两个 APK，并将各自的 SHA-256 写入同一份 `SHA256SUMS.txt`。摘要与文件名之间留两个半角空格。
 
 ## iOS 和 macOS
 

@@ -161,7 +161,7 @@ void main() {
     const releases = 'https://github.com/M1gr4ine/Togata/releases';
     const tag = 'v3.1.0';
     const ipa = 'Togata-iOS.ipa';
-    const apk = 'Togata-Android.apk';
+    const apk = 'Togata-Android-arm64-v8a.apk';
     const manifest = 'SHA256SUMS.txt';
     const download = '$releases/download/$tag';
     const notes = 'iOS 更新测试说明';

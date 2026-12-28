@@ -51,7 +51,7 @@ flutter pub get --enforce-lockfile
 - 桌面版替换前，用户已授权直接关闭待更新的 Togata 窗口，即使正在播放也无需再次确认。优先正常退出，让程序保存观看进度并释放文件。只关闭本次要替换的实例，保留原有资料目录、片库、设置和启动参数。
 - Windows 构建前先核对桌面 `Togata.lnk` 的实际目标和 `--profile`，不要假定它指向默认目录。同结构优先更新当前安装目录。旧结构不兼容时在新目录完整构建，切换快捷方式并沿用原资料路径。交付前重新读取快捷方式，核对目标、工作目录、图标和参数，确认其指向本次构建。不得删除仍存放用户资料的旧目录。
 - Windows 用 `./build.ps1`，默认入口是 `outputs/Togata/Togata.exe`。旧版目录不可混装，首次迁移用新目录完整构建，例如 `./build.ps1 -Folder Togata-Rust`，需要便携包时用同名参数 `./package.ps1 -Folder Togata-Rust`。已有完整新目录时，`-ClientOnly` 更新客户端，`-SkipClient` 更新 Rust 中继和 `media/togata_core.dll`。
-- Android 用 `./build-android.ps1`，生成双 ABI 通用包 `outputs/Togata-Android.apk` 和 ARM64 包 `outputs/Togata-Android-arm64-v8a.apk`。它会核对 `android/media.lock.json`、`android/mpv.lock.json` 并签名，签名文件留在本机。应用 ID 是 `app.togata`，Java 命名空间是 `app.togata.next`。
+- Android 用 `./build-android.ps1`，生成 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。它会核对 `android/media.lock.json`、`android/mpv.lock.json` 并签名，签名文件留在本机。应用 ID 是 `app.togata`，Java 命名空间是 `app.togata.next`。
 - Windows 和 Android 构建脚本支持 `-Offline`，前提是依赖已缓存。不要改 `build/`、`artifacts/` 或 `outputs/` 里的副本来修源码。临时文件放 `_work/<任务名>/`。
 - 在 Mac 上用 `bash build-ios.sh simulator`、`bash build-ios.sh device` 或 `bash build-macos.sh`，见 [iOS 和 macOS](BUILDING.md#ios-和-macos)。
 - 保留工作区已有改动。交付时用中文说明改了什么、跑了哪些检查。区分离线测试、真机播放和公网验证。提交、推送、发布各自需要用户明确授权。

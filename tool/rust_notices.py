@@ -22,7 +22,7 @@ elif target.endswith("-linux-android"):
     platform = "Android"
 else:
     platform = "Windows"
-# A universal Android build ships both native dependency graphs.
+# Both Android APKs share one notices file.
 targets = ["aarch64-linux-android", "x86_64-linux-android"] if platform == "Android" else [target]
 packages = {}
 vendored = (repo / "stream/vendor").resolve()

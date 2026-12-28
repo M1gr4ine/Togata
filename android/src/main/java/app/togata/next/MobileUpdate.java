@@ -45,7 +45,10 @@ final class MobileUpdate {
         this.activity = activity;
         packages = activity.getPackageManager();
         packageName = activity.getPackageName();
-        apk = new File(activity.getCacheDir(), "updates/Togata-Android.apk");
+        String abi = Arrays.stream(Build.SUPPORTED_ABIS)
+            .filter(name -> name.equals("arm64-v8a") || name.equals("x86_64"))
+            .findFirst().orElseThrow(IllegalStateException::new);
+        apk = new File(activity.getCacheDir(), "updates/Togata-Android-" + abi + ".apk");
     }
 
     void info(MethodChannel.Result result) {

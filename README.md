@@ -8,7 +8,7 @@
 
 [![最新版](https://img.shields.io/github/v/release/M1gr4ine/Togata?style=flat-square&label=Release&color=e55635)](https://github.com/M1gr4ine/Togata/releases/latest)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-323b47?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)
-[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-38634a?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Android.apk)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-38634a?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest)
 [![iOS 15+](https://img.shields.io/badge/iOS-15%2B-2467a8?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa)
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-555b67?style=flat-square)](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip)
 [![Rust](https://img.shields.io/badge/Rust-9c4226?style=flat-square&logo=rust&logoColor=white)](stream/)
@@ -24,7 +24,7 @@
 
 你可以直接打开电脑里的电影，也可以翻着海报挑片，比较同一部电影的普通片源和 BT 版本。在 Windows 上，一张「留影」还能带你回到片中的那一秒。
 
-**正式版下载**　[Windows x64](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)　·　[Android](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Android.apk)　·　[iOS 未签名 IPA](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa)　·　[macOS Apple 芯片](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip)
+**正式版下载**　[Windows x64](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)　·　[Android](https://github.com/M1gr4ine/Togata/releases/latest)　·　[iOS 未签名 IPA](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa)　·　[macOS Apple 芯片](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip)
 
 [使用说明](使用说明.md)　·　[版本与校验值](https://github.com/M1gr4ine/Togata/releases/latest)
 
@@ -39,7 +39,7 @@
 | 平台 | 怎么开始 |
 | --- | --- |
 | [Windows x64](使用说明.md#windows-x64) | 把整个 ZIP 解压到可写目录，双击 `Togata.exe`。不用另装播放器、SDK 或翻译模型。 |
-| [Android 8.0 及以上](使用说明.md#android) | 安装 `Togata-Android.apk`，支持 `arm64-v8a` 和 `x86_64` 设备。 |
+| [Android 8.0 及以上](使用说明.md#android) | 按设备架构选择 `Togata-Android-arm64-v8a.apk` 或 `Togata-Android-x86_64.apk`。 |
 | [iOS 15 及以上](使用说明.md#ios) | [Togata-iOS.ipa](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa) 未签名，需要自行签名后安装。 |
 | [macOS · Apple 芯片](使用说明.md#macos) | 先用 Homebrew 安装 `mpv`，再解压 [Togata-macOS.zip](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip) 打开应用。 |
 

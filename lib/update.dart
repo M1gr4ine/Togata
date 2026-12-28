@@ -210,7 +210,7 @@ final class AppleUpdate extends _PackageUpdate {
 
 final class AndroidUpdate extends _PackageUpdate {
   AndroidUpdate(this.apk, {required String currentVersion, UpdateRequest? request})
-    : super('Togata-Android.apk', _maxFile, currentVersion, request);
+    : super(p.basename(apk.path), _maxFile, currentVersion, request);
 
   final File apk;
 
