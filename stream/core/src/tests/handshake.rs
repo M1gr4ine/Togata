@@ -81,21 +81,6 @@ async fn fragmented_and_coalesced_frames_release_only_a_matching_header() -> Res
                     if let Some(url) = state["url"].as_str() {
                         let (_, bytes) = range(url, "0-8191").await?;
                         ensure!(bytes == data[..8192]);
-                        // Keep a player GET pending. The optional decoder must not
-                        // consume or replace its seek ticket, even on a failed GET.
-                        let owner = OPEN.lock().unwrap()[id.as_str().unwrap()].clone();
-                        let body = owner.begin_body();
-                        let pending = owner.begin_read(&body).unwrap();
-                        let audio = state["audioUrl"].as_str().context("missing cache URL")?;
-                        ensure!(audio.contains("/speech.") && audio != url);
-                        let (reply, bytes) = range(audio, "1-5000").await?;
-                        ensure!(reply.starts_with("HTTP/1.1 206") && bytes == data[1..=5000]);
-                        let (reply, _) = range(&format!("{audio}?x"), "0-1").await?;
-                        ensure!(reply.starts_with("HTTP/1.1 404"));
-                        let (reply, _) = range(&audio.replace("/speech.", "/video."), "0-1").await?;
-                        ensure!(reply.starts_with("HTTP/1.1 404"));
-                        ensure!(!body.is_cancelled());
-                        ensure!(ffi(json!({"op":"btSeekArm","stream":id}))["ticket"] == pending.ticket);
                     }
                     break Ok::<_, anyhow::Error>(state);
                 }
@@ -313,7 +298,7 @@ async fn monotorrent_fixture() -> Result<()> {
     let mut stats = status();
     ffi(json!({"op":"btClose","stream":id}));
     let fields = stats.as_object_mut().unwrap();
-    for key in ["url", "audioUrl", "stream", "name", "failure"] {
+    for key in ["url", "stream", "name", "failure"] {
         fields.remove(key);
     }
     println!("mode={mode} prefetched={} {stats}", metadata.is_some());

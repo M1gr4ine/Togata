@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -31,6 +32,7 @@ import org.robolectric.shadows.ShadowContentResolver;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
+/** Exercises Android's document picker and content streams for imports and exports. */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {27, 35}, manifest = Config.NONE)
 public class MobileImportsChecks {
@@ -151,6 +153,44 @@ public class MobileImportsChecks {
             invalid.await();
             assertEquals("document", invalid.error);
         }
+    }
+
+    @Test public void savesSubtitleInUtf8ToChosenDocument() throws Exception {
+        String subtitle = "1\n00:00:01,000 --> 00:00:03,000\n简体中文字幕\n";
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        resolver.registerOutputStreamSupplier(document, () -> output);
+        Reply save = request("saveSubtitle", Map.of("text", subtitle, "name", "ignored.txt"));
+        IntentForResult pick = intent(Intent.ACTION_CREATE_DOCUMENT);
+        assertEquals("Togata.zh-Hans.srt", pick.intent.getStringExtra(Intent.EXTRA_TITLE));
+        assertEquals("application/x-subrip", pick.intent.getType());
+        assertEquals(0, save.completed);
+        picker.handle(activity, pick.requestCode, Activity.RESULT_OK, new Intent().setData(document));
+        save.await();
+        assertEquals(true, save.data);
+        assertArrayEquals(subtitle.getBytes(StandardCharsets.UTF_8), output.toByteArray());
+    }
+
+    @Test public void subtitleReportsCancellationAndWriteFailureSeparately() throws Exception {
+        Reply canceled = request("saveSubtitle", Map.of("text", "示例"));
+        picker.handle(activity, intent(Intent.ACTION_CREATE_DOCUMENT).requestCode, Activity.RESULT_CANCELED, null);
+        canceled.await();
+        assertEquals(false, canceled.data);
+
+        resolver.registerOutputStreamSupplier(document, () -> new OutputStream() {
+            @Override public void write(int value) throws IOException { throw new IOException("fixture"); }
+        });
+        Reply failed = request("saveSubtitle", Map.of("text", "示例"));
+        picker.handle(activity, intent(Intent.ACTION_CREATE_DOCUMENT).requestCode, Activity.RESULT_OK,
+            new Intent().setData(document));
+        failed.await();
+        assertEquals("document", failed.error);
+    }
+
+    @Test public void invalidSubtitleDoesNotOpenPicker() {
+        for (Object invalid : List.of(123, "", "\0", "汉".repeat(6 << 20))) {
+            assertEquals("invalid", request("saveSubtitle", Map.of("text", invalid)).error);
+        }
+        assertNull(shadowOf(activity).getNextStartedActivityForResult());
     }
 
     @Test public void portableTextAcceptsLimitAndRejectsOneByteMore() throws Exception {

@@ -1,0 +1,245 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:togata/catalog/catalog.dart';
+import 'package:togata/environment.dart';
+import 'package:togata/player/caption_project.dart';
+import 'package:togata/player/translation.dart';
+
+void main() {
+  late HttpServer server;
+  late Directory root;
+  late ApiProfile api;
+  late List<JsonMap> requests;
+  late JsonMap Function(JsonMap) respond;
+  final film = Film(
+    title: '夜车',
+    originalTitle: 'Night Train',
+    year: 2001,
+    director: 'Test Director',
+    imdb: 'tt1234567',
+    description: '车站里的一次误会',
+    website: 'https://example.invalid/private',
+    sources: [MovieSource(url: 'https://example.invalid/private?token=secret')],
+  );
+
+  setUp(() async {
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    root = await Directory.systemTemp.createTemp('togata-translation-');
+    api = ApiProfile(
+      endpoint: 'http://127.0.0.1:${server.port}',
+      name: '本机模拟',
+      model: 'sample',
+      key: 'fixture-only-1234',
+    );
+    requests = [];
+    respond = (data) {
+      if (data.containsKey('dialogue')) return {'guide': '笔记${requests.length}'};
+      return {
+        'translations': [
+          for (final row in (data['lines'] as List).reversed)
+            {'id': row['id'], 'text': '${row['draft'] == null ? '初译' : '定稿'}${row['text']}'},
+        ],
+      };
+    };
+    server.listen((request) async {
+      final payload = jsonDecode(await utf8.decoder.bind(request).join());
+      final data = jsonDecode(payload['messages'].last['content']) as JsonMap;
+      requests.add(data);
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': jsonEncode(respond(data))},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+  });
+
+  tearDown(() async {
+    await server.close(force: true);
+    await root.delete(recursive: true);
+  });
+
+  FullCaptionJob job(List<TimedCaption> cues, {int at = 0, void Function()? changed}) => FullCaptionJob(
+    paths: Paths(root.path, root.path),
+    film: film,
+    api: api,
+    cues: cues,
+    positionMs: () => at,
+    onChanged: changed ?? () {},
+    service: CaptionService.new,
+  );
+
+  test('快速仍只发待译内容，智能按时间补上下文、剧集和称呼，不带播放地址或私人文件名', () async {
+    final client = CaptionService(api);
+    addTearDown(client.close);
+    const one = (start: 100000, end: 101000, text: 'You told her?');
+    const two = (start: 101000, end: 102000, text: 'I did.');
+    const three = (start: 103000, end: 104000, text: 'When?');
+    await client.translate([two.text]);
+    expect(requests.single.keys, ['lines']);
+    final result = await smartTranslate(
+      client,
+      film: film,
+      episode: (imdb: 'tt7654321', season: 2, episode: 3),
+      targets: [two],
+      translated: {one: '你跟她说了？', (start: 1, end: 1000, text: '遥远对白'): '旧译'},
+      nearby: [one, two, three],
+      terms: {},
+    );
+    expect(result, ['初译I did.']);
+    final sent = requests.last;
+    expect(sent['film'], containsPair('imdb', 'tt7654321'));
+    expect(sent['film'], containsPair('season', 2));
+    expect(sent['film'], containsPair('episode', 3));
+    expect(sent['before'], [
+      {'text': one.text, 'translation': '你跟她说了？'},
+    ]);
+    expect(sent['after'], [three.text]);
+    expect(sent['lines'], [
+      {'id': 0, 'text': two.text},
+    ]);
+    await smartTranslate(
+      client,
+      film: Film(personal: true, title: 'private-filename', imdb: 'bad-id'),
+      targets: [one],
+      translated: {},
+      nearby: [one],
+      terms: {},
+    );
+    expect(requests.last['film'], isEmpty);
+    expect(jsonEncode(requests), isNot(contains('private')));
+    expect(jsonEncode(requests), isNot(contains(api.key)));
+  });
+
+  test('智能翻译跨场景保留模型确定的称呼，不重发远处对白', () async {
+    final client = CaptionService(api);
+    addTearDown(client.close);
+    final terms = <String, String>{};
+    const one = (start: 100, end: 510, text: 'Hi, Jo.');
+    const two = (start: 502000, end: 503000, text: 'Jo!');
+    respond = (data) => {
+      'translations': [
+        {'id': 0, 'text': '小乔'},
+      ],
+      'terms': {'Jo': '小乔'},
+    };
+    for (final cue in [one, two]) {
+      await smartTranslate(
+        client,
+        film: film,
+        targets: [cue],
+        translated: {},
+        nearby: [one, two],
+        terms: terms,
+      );
+    }
+    expect(requests.first['terms'], isEmpty);
+    expect(requests.last['terms'], {'Jo': '小乔'});
+    expect(requests.last['before'], isEmpty);
+  });
+
+  test('精译先读完全部对白，按播放位置优先校对，逆序回包按原时间轴生成 SRT，重开命中缓存', () async {
+    final cues = [for (var i = 0; i < 51; i++) (start: i * 1000 + 4, end: i * 1000 + 942, text: 'Line $i')];
+    late final FullCaptionJob full;
+    String? duringReview;
+    full = job(
+      cues,
+      at: 25000,
+      changed: () {
+        if (full.status.startsWith('正在校对') && full.translated.isEmpty) {
+          duringReview = full.displayText(cues[24]);
+          expect(full.output, isNull);
+        }
+      },
+    );
+    await full.run();
+    expect(duringReview, '初译Line 24');
+    expect(full.displayText(cues[24]), '定稿Line 24');
+    expect(requests.first['dialogue'], cues.map((cue) => cue.text));
+    for (final request in requests) {
+      expect(request['film'], containsPair('imdb', film.imdb));
+      expect(request['film'], containsPair('originalTitle', film.originalTitle));
+      expect(request['film'], containsPair('year', film.year));
+      expect(jsonEncode(request), isNot(contains('example.invalid')));
+    }
+    expect((requests[1]['lines'] as List).first['text'], 'Line 24');
+    expect((requests[2]['lines'] as List).first['draft'], '初译Line 24');
+    expect(requests.skip(1).every((request) => request['guide'] == '笔记1'), isTrue);
+    expect((requests[3]['before'] as List).last['translation'], '定稿Line 47');
+    final file = await full.output!.readAsString();
+    expect(file, startsWith('1\r\n00:00:00,004 --> 00:00:00,942\r\n'));
+    expect(parseCaptions(file), [
+      for (final cue in cues) (start: cue.start, end: cue.end, text: '定稿${cue.text}'),
+    ]);
+    requests.clear();
+    final replay = job(cues);
+    await replay.run();
+    expect(requests, isEmpty);
+    expect(replay.translated, full.translated);
+    expect(await replay.output!.readAsString(), file);
+    await job([cues.first]).run();
+    expect(requests.first['dialogue'], ['Line 0']);
+  });
+
+  test('长轨衔接通读笔记，取消后不再发送，恢复时只补未校对部分', () async {
+    final cues = [
+      for (var i = 0; i < 50; i++) (start: i * 1000, end: i * 1000 + 900, text: '$i ${'x' * 500}'),
+    ];
+    late final FullCaptionJob first;
+    first = job(
+      cues,
+      changed: () {
+        if (first.translated.isNotEmpty) first.cancel();
+      },
+    );
+    await first.run();
+    expect(first.output, isNull);
+    expect(requests[1]['guide'], '笔记1');
+    expect([...requests[0]['dialogue'] as List, ...requests[1]['dialogue'] as List], cues.map((c) => c.text));
+    expect(requests.length, 4);
+    expect(requests[2]['guide'], '笔记2');
+    requests.clear();
+    final resumed = job(cues);
+    await resumed.run();
+    expect(requests.first['guide'], '笔记2');
+    expect((requests.first['lines'] as List).first['text'], cues[first.translated.length].text);
+    expect(resumed.translated.length, cues.length);
+  });
+
+  test('字幕正文中的箭头保留，混有超限对白时明确失败，不把缺行字幕当整片', () async {
+    const arrow = '00:00:00,000 --> 00:00:01,200\nA --> B\n\n';
+    expect(parseCaptions(arrow).single.text, 'A --> B');
+    String long(int size) => '${arrow}00:00:02,000 --> 00:00:05,000\n${'x' * size}\n';
+    expect(() => parseCaptions(long(4097)), throwsFormatException);
+    await expectLater(job(parseCaptions(long(641))).run(), throwsFormatException);
+    expect(requests, isEmpty);
+  });
+
+  test('通读泄露密钥、校对漏行均停止，不交付半成品', () async {
+    final cues = parseCaptions('00:01.010 --> 00:02.900\nLook.\n');
+    respond = (data) => {'guide': '内容${api.key}'};
+    await expectLater(job(cues).run(), throwsFormatException);
+    expect(requests, hasLength(1));
+    final bad = job(cues);
+    respond = (data) {
+      if (data.containsKey('dialogue')) return {'guide': '背景'};
+      if ((data['lines'] as List).first['draft'] != null) return {'translations': []};
+      return {
+        'translations': [
+          {'id': 0, 'text': '看。'},
+        ],
+      };
+    };
+    await expectLater(bad.run(), throwsFormatException);
+    expect(bad.output, isNull);
+    expect(bad.translated, isEmpty);
+    expect(bad.displayText(cues.single), isNull);
+    expect(root.listSync(recursive: true).where((e) => e.path.endsWith('.srt')), isEmpty);
+  });
+}

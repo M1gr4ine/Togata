@@ -283,7 +283,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('跨分类和档位不打断放映，同剪辑 BT 经确认续播；只读听译缺失时拒绝启动', (tester) async {
+  testWidgets('跨分类和档位不打断放映，同剪辑 BT 经确认续播', (tester) async {
     await start(tester, [direct, bt], positionMs: 23456);
     await tap(tester, find.text('画质'));
     await tap(tester, find.text('BT 片源'));
@@ -299,9 +299,6 @@ void main() {
     await tap(tester, find.byTooltip('播放信息'));
     expect(find.textContaining('有效握手 9'), findsOneWidget);
     await tap(tester, find.byTooltip('关闭'));
-    await tap(tester, find.byTooltip('字幕'));
-    await tap(tester, find.text('语音听译'));
-    expect(find.textContaining('没有独立的音频读取通道'), findsOneWidget);
     await tap(tester, find.text('版本'));
     await tap(tester, find.text('普通片源'));
     await tap(tester, find.text('普通甲'));

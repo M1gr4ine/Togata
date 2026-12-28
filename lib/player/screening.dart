@@ -62,8 +62,6 @@ class Screening extends ChangeNotifier {
   int? _stallAt;
   int get elapsed => _clock.elapsedMilliseconds;
   String? _relay, _peer;
-  String? resolvedMedia, speechBtUrl;
-  bool get speechRelay => _relay != null && !bt;
   WorkerCall? _opening;
   Timer? _timeout, _statTimer;
   StreamSubscription<PlaybackEvent>? _playerEvents;
@@ -98,10 +96,6 @@ class Screening extends ChangeNotifier {
 
   bool _current(int request) => !_closed && _revision == request;
 
-  void _clearMedia() {
-    resolvedMedia = speechBtUrl = null;
-  }
-
   Message _btStats(Message state) =>
       {...state}..removeWhere((key, _) => key == 'url' || key == 'audioUrl' || key == 'stream');
 
@@ -113,7 +107,15 @@ class Screening extends ChangeNotifier {
         return;
       }
       _playerEvents = player.events.listen(_event, onError: _fail);
-      captions = CaptionSession(desk, window, player, message);
+      captions = CaptionSession(
+        desk,
+        window,
+        player,
+        message,
+        onChanged: () {
+          if (!_closed) notifyListeners();
+        },
+      );
       await play(ticket);
     } catch (e) {
       _fail(e);
@@ -143,7 +145,6 @@ class Screening extends ChangeNotifier {
     if (!sameFilm(film, request.film)) speed = 1;
     _savePosition();
     ready = finished = seeking = false;
-    _clearMedia();
     error = '';
     progress = automaticRetry
         ? '连接中断，正在恢复播放'
@@ -185,7 +186,6 @@ class Screening extends ChangeNotifier {
   });
 
   Future<void> _release() async {
-    _clearMedia();
     _timeout?.cancel();
     _statTimer?.cancel();
     ++_generation;
@@ -394,7 +394,6 @@ class Screening extends ChangeNotifier {
     );
     _savePosition();
     ready = seeking = false;
-    _clearMedia();
     destination = null;
     progress = direct ? '缓存连接中断，正在直连原片' : '正在切换同版线路';
     window.showVideo(Rect.zero);
@@ -412,7 +411,6 @@ class Screening extends ChangeNotifier {
   }
 
   Future<void> _dropRoute() async {
-    _clearMedia();
     final stream = _relay;
     _relay = null;
     ++_generation;
@@ -475,7 +473,8 @@ class Screening extends ChangeNotifier {
       }
     }
     if (!_current(revision)) return;
-    final played = await _load(url, request, requested);
+    final preroll = !request.paused && captions!.shouldPreroll(film);
+    final played = await _load(url, request, requested, preroll: preroll);
     if (!_current(revision)) return;
     if (route.local) {
       try {
@@ -503,7 +502,7 @@ class Screening extends ChangeNotifier {
       desk.index.observe(updated);
       desk.index.remember(film);
     }
-    _accept(played, external, url: url, hls: route.hls ? Uri.parse(url) : null);
+    await _accept(played, external, preroll: preroll, hls: route.hls ? Uri.parse(url) : null);
   }
 
   Future<void> _openBt(int revision) async {
@@ -546,7 +545,8 @@ class Screening extends ChangeNotifier {
     }
     notifyListeners();
     _statTimer = Timer.periodic(const Duration(seconds: 1), (_) => _poll(peer, revision));
-    final played = await _load(reply['url'], ticket, 0, bytes: reply['bytes']);
+    final preroll = !ticket.paused && captions!.shouldPreroll(film);
+    final played = await _load(reply['url'], ticket, 0, bytes: reply['bytes'], preroll: preroll);
     if (!_current(revision)) return;
     if (played.audio.isEmpty || played.codec.isEmpty || played.duration <= 0)
       throw const WorkerProblem('BT 视频缺少音轨或完整时长。');
@@ -583,7 +583,7 @@ class Screening extends ChangeNotifier {
       bytes: reply['bytes'],
       measured: true,
     );
-    _accept(played, [], audioUrl: RustBt.speechReader(reply));
+    await _accept(played, [], preroll: preroll);
   }
 
   Future<void> _poll(String peer, int revision) async {
@@ -611,7 +611,13 @@ class Screening extends ChangeNotifier {
     }
   }
 
-  Future<PlaybackSnapshot> _load(String url, Ticket request, int requested, {int bytes = 0}) async {
+  Future<PlaybackSnapshot> _load(
+    String url,
+    Ticket request,
+    int requested, {
+    int bytes = 0,
+    required bool preroll,
+  }) async {
     final view = prefs.remember ? prefs.last(film) : null;
     final previous = request.previousDuration ?? (request.position == null ? view?.duration : null) ?? 0;
     final wanted = resumeAt(
@@ -634,7 +640,7 @@ class Screening extends ChangeNotifier {
         url,
         generation: generation,
         start: start,
-        pause: request.paused || deferred,
+        pause: request.paused || deferred || preroll,
         hls: source!.hls,
         volume: prefs.volume,
         muted: prefs.muted,
@@ -682,7 +688,9 @@ class Screening extends ChangeNotifier {
           throw const WorkerProblem('无法定位到上次观看的位置。');
         }
       }
-      if (deferred && !request.paused && generation == _generation) await _engine!.set('pause', false);
+      if (deferred && !request.paused && !preroll && generation == _generation) {
+        await _engine!.set('pause', false);
+      }
       if (request.reopened && (decoded.position - correct).abs() > 1)
         throw const WorkerProblem('重开线路仍未到达目标位置。');
       return decoded;
@@ -694,30 +702,38 @@ class Screening extends ChangeNotifier {
     }
   }
 
-  // Expose only the accepted local file or this session's loopback endpoint.
-  // A direct network source (even a user-supplied loopback URL) is ineligible.
-  String? _resolvedMedia(String url) {
-    if (_relay == null) {
-      return source!.local && isDesktopFile(url, macOS: desk.paths.macOS) ? url : null;
-    }
-    final uri = Uri.tryParse(url);
-    if (uri == null ||
-        uri.scheme != 'http' ||
-        uri.host != '127.0.0.1' ||
-        uri.userInfo.isNotEmpty ||
-        !uri.hasPort ||
-        uri.port < 1024 ||
-        uri.port > 65535 ||
-        uri.hasQuery ||
-        uri.hasFragment)
-      return null;
-    return url;
-  }
-
-  void _accept(PlaybackSnapshot decoded, List<Caption> subtitles, {Uri? hls, String? url, String? audioUrl}) {
-    resolvedMedia = !bt && url != null ? _resolvedMedia(url) : null;
-    speechBtUrl = bt ? audioUrl : null;
+  Future<void> _accept(
+    PlaybackSnapshot decoded,
+    List<Caption> subtitles, {
+    required bool preroll,
+    Uri? hls,
+  }) async {
+    final revision = _revision, generation = _generation;
     state = decoded;
+    final caption = captions!;
+    final preparing = caption
+        .begin(
+          decoded,
+          subtitles,
+          hls: hls,
+          film: film,
+          episode: torrent?.episodeRef,
+          route: torrent == null ? source!.url : stableId(torrent!.magnet),
+        )
+        .then((_) async {
+          if (_current(revision) && generation == _generation) await caption.prefetch();
+        })
+        .catchError((Object e) {
+          if (_current(revision) && generation == _generation) message('字幕：$e');
+        });
+    if (preroll) {
+      progress = '正在预译播放起点的字幕';
+      notifyListeners();
+      await preparing.timeout(const Duration(milliseconds: 2500), onTimeout: () {});
+      if (!_current(revision) || generation != _generation) return;
+    } else {
+      unawaited(preparing);
+    }
     _stallAt = null;
     ready = true;
     hadFrame = true;
@@ -728,17 +744,7 @@ class Screening extends ChangeNotifier {
     _wake(!state.paused);
     notifyListeners();
     desk.paths.log('player started ${state.width}x${state.height} ${state.decoder} pos=${state.position}');
-    unawaited(
-      captions!
-          .begin(
-            state,
-            subtitles,
-            hls: hls,
-            movie: film.identity,
-            route: torrent == null ? source!.url : stableId(torrent!.magnet),
-          )
-          .catchError((Object e) => message('字幕：$e')),
-    );
+    if (preroll) await _engine!.set('pause', false);
   }
 
   void _mediaEvent(Message event) {
@@ -794,9 +800,8 @@ class Screening extends ChangeNotifier {
       rates?.observe(elapsed, next, positioning: true);
       _savePosition(end: true);
       finished = true;
-      _clearMedia();
       _wake(false);
-      unawaited(captions!.clear());
+      unawaited(captions!.playbackEnded());
       notifyListeners();
       return;
     }
@@ -818,7 +823,10 @@ class Screening extends ChangeNotifier {
       _stallAt = null;
     }
     rates?.observe(_clock.elapsedMilliseconds, next, positioning: seeking);
-    if (!seeking) captions!.onState(next);
+    if (!seeking) {
+      captions!.onState(next);
+      if (event.name == 'seeked' && next.paused) unawaited(captions!.prefetch());
+    }
     if (playing && _clock.elapsedMilliseconds - _savedAt >= 5000) _savePosition();
     notifyListeners();
   }
@@ -862,7 +870,6 @@ class Screening extends ChangeNotifier {
     final failed = source;
     if (failed != null && !bt && !failed.local) desk.forget(failed.url);
     ready = seeking = false;
-    _clearMedia();
     error = reason.toString();
     progress = '';
     window.showVideo(Rect.zero);
@@ -905,7 +912,7 @@ class Screening extends ChangeNotifier {
     try {
       desk.paths.log('seek request pos=$target');
       rates?.observe(_clock.elapsedMilliseconds, state, positioning: true);
-      await _engine!.seek(target, prepare: captions!.reset());
+      await _engine!.seek(target, prepare: captions!.reset(cancelFull: false));
       if (jump != _jump || !_current(revision) || !seeking) return;
       _timeout = Timer(Duration(seconds: bt ? 90 : 15), () async {
         if (!seeking || jump != _jump || !_current(revision)) return;
@@ -946,7 +953,7 @@ class Screening extends ChangeNotifier {
   }
 
   Future<void> audio(int track) async {
-    await captions!.reset();
+    await captions!.reset(cancelFull: false);
     await _engine!.set('aid', track);
   }
 
@@ -985,7 +992,6 @@ class Screening extends ChangeNotifier {
       );
     }
     _closed = true;
-    _clearMedia();
     if (desk.paths.macOS) window.onVideoFailure = null;
     _recordPosition();
     _wake(false);

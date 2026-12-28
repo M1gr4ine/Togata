@@ -106,7 +106,6 @@ extension _Menus on PlayerViewState {
               detail: item.codec,
               chosen: item.selected,
               onTap: () async {
-                if (!item.selected) speech.stop();
                 await session.audio(item.id);
                 if (ctx.mounted) Navigator.pop(ctx);
               },
@@ -156,10 +155,7 @@ extension _Menus on PlayerViewState {
     );
   });
 
-  Future<void> _captionMenu() {
-    _syncSpeech();
-    return _menu(_subtitleButton, (ctx) => _Captions(session, speech));
-  }
+  Future<void> _captionMenu() => _menu(_subtitleButton, (ctx) => _Captions(session), width: 390);
 }
 
 class PlaybackRoutes extends StatefulWidget {
@@ -603,9 +599,8 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
 }
 
 class _Captions extends StatefulWidget {
-  const _Captions(this.session, this.speech);
+  const _Captions(this.session);
   final Screening session;
-  final SpeechController speech;
   @override
   State<_Captions> createState() => _CaptionsState();
 }
@@ -617,24 +612,10 @@ class _CaptionsState extends State<_Captions> {
 
   Future<void> act(Future<void> Function() action) async {
     try {
-      if (widget.speech.active) widget.speech.stop();
       await action();
       if (mounted) setState(() => issue = '');
     } catch (e) {
       if (mounted) setState(() => issue = errorText(e));
-    }
-  }
-
-  Future<void> _listen() async {
-    try {
-      final started = await widget.speech.toggle(context, profile: () => ai.api ?? ai.vault.current);
-      if (!mounted) return;
-      if (started) await ai.select(null);
-      if (mounted) setState(() => issue = '');
-    } catch (_) {
-      if (!mounted) return;
-      widget.speech.stop();
-      setState(() => issue = '无法启用语音听译，请检查服务设置。');
     }
   }
 
@@ -665,26 +646,19 @@ class _CaptionsState extends State<_Captions> {
     if (selected != null) await ai.changeApi(selected);
   }
 
-  Future<void> _files() => sideSheet<void>(
+  Future<void> _timing() => sideSheet<void>(
     context,
     (ctx) => AnimatedBuilder(
       animation: session,
       builder: (context, child) {
         final delay = session.state.delay;
-        return Panel.list('文件与时间', [
-          ActionRow(
-            '导入字幕文件',
-            detail: 'SRT · WebVTT · ASS · SSA',
-            icon: Icons.note_add_outlined,
-            onTap: () {
-              Navigator.pop(ctx);
-              session.window.pick(subtitle: true);
-            },
-          ),
-          Section('字幕延迟 · ${delay.toStringAsFixed(1)} 秒'),
+        return Panel.list('字幕延迟', [
+          Center(child: Text('${delay.toStringAsFixed(1)} 秒', style: headline(20))),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 7,
             runSpacing: 7,
+            alignment: WrapAlignment.center,
             children: [
               for (final shift in [-5.0, -.5, 0.0, .5, 5.0])
                 Pill(
@@ -699,107 +673,63 @@ class _CaptionsState extends State<_Captions> {
     ),
   );
 
-  Future<void> _preview(List<MediaTrack> subs) async {
-    if (ai.mode == CaptionMode.text) {
-      await ai.select(session.state.selected('sub'));
-      return;
+  Future<void> _setTranslation(bool enabled) async {
+    if (enabled && ai.availableTranslationApi == null) {
+      await _api();
+      if (!mounted || ai.availableTranslationApi == null) return;
     }
-    if (ai.api == null) {
-      throw const FormatException('请先选择或配置字幕翻译 API。');
-    }
-    final choices = subs.where((track) => track.text).toList();
-    final selected = choices.where((track) => track.selected).firstOrNull;
-    if (selected != null) {
-      await ai.select(selected, translate: true);
-      return;
-    }
-    final source = ai.previewSource;
-    if (source != null) {
-      await ai.openCaption(source, translate: true);
-      return;
-    }
-    if (choices.isEmpty) {
-      throw const FormatException('没有可预译的文字字幕。请选择随片字幕或导入字幕文件。');
-    }
-    final track = await sideSheet<MediaTrack>(
-      context,
-      (ctx) => Panel.list('选择文字轨', [
-        for (final item in choices)
-          ActionRow(
-            item.label,
-            detail: item.external ? '外挂或随片字幕' : '内置字幕预译',
-            chosen: item.selected,
-            onTap: () => Navigator.pop(ctx, item),
-          ),
-      ]),
-    );
-    if (track != null && mounted) await ai.select(track, translate: true);
+    await ai.setTranslationEnabled(enabled);
   }
-
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: session,
     builder: (context, child) {
       final subs = session.state.tracks.where((t) => t.type == 'sub').toList();
-      return Panel.list('字幕与翻译', [
-        Row(
-          children: [
-            Pill('关闭翻译', ai.api == null, () => act(() => ai.changeApi(null))),
-            const SizedBox(width: 6),
-            Pill('选择 API', ai.api != null, () => act(_api)),
-            const Spacer(),
-            TextButton(onPressed: _files, child: const Text('文件与时间')),
+      return Panel.list('字幕', [
+        SubtitleControls(
+          tracks: [
+            for (final track in subs)
+              (
+                label: track.label,
+                source: track.image
+                    ? '图片字幕'
+                    : !track.external
+                    ? '视频自带'
+                    : ai.isImported(track)
+                    ? '文件导入'
+                    : '片源提供',
+                selected: track.selected,
+                select: () => act(() => ai.select(track)),
+              ),
+            for (final track in ai.pending)
+              (
+                label: track.label,
+                source: '片源提供',
+                selected: false,
+                select: () => act(() => ai.openCaption(track)),
+              ),
           ],
-        ),
-        if (ai.api case final selected?)
-          ActionRow(
-            selected.name,
-            detail: sentence([selected.vendor, selected.model]),
-            onTap: () => act(_api),
-          ),
-        const SizedBox(height: 10),
-        ActionRow(
-          '提前预译',
-          chosen: ai.mode == CaptionMode.text,
-          onTap: () => act(() => _preview(subs)),
-        ),
-        AnimatedBuilder(
-          animation: widget.speech,
-          builder: (context, _) => ActionRow(
-            widget.speech.active ? '停止语音听译' : '语音听译',
-            detail: widget.speech.status,
-            chosen: widget.speech.active,
-            onTap: _listen,
-          ),
-        ),
-        if (ai.status.isNotEmpty) Hint(ai.status),
-        if (issue.isNotEmpty) Hint(issue, warning: true),
-        const Section('字幕轨'),
-        ActionRow(
-          '关闭字幕',
-          chosen:
-              !widget.speech.active &&
-              ai.mode == CaptionMode.original &&
-              session.state.selected('sub') == null,
-          onTap: () => act(() => ai.select(null)),
-        ),
-        if (subs.isEmpty && ai.pending.isEmpty) const Hint('暂无字幕轨'),
-        for (final track in subs)
-          ActionRow(
-            track.label,
-            detail: sentence([track.external ? '外挂或随片字幕' : '内置字幕', track.codec]),
-            chosen: track.selected && ai.mode == CaptionMode.original,
-            onTap: () => act(() => ai.select(track)),
-          ),
-        for (final track in ai.pending)
-          ActionRow(
-            track.label,
-            detail: sentence(['随片字幕', track.language]),
-            onTap: () => act(() => ai.openCaption(track)),
-          ),
-        TextButton(
-          onPressed: () => act(() => ai.manageApi(() => showApiSettings(context, ai.vault))),
-          child: const Text('管理翻译 API'),
+          turnOff: () => act(() => ai.select(null)),
+          importFile: () {
+            Navigator.pop(context);
+            session.window.pick(subtitle: true);
+          },
+          delay: session.state.delay,
+          adjustDelay: _timing,
+          mode: ai.translationMode,
+          chooseMode: (mode) => act(() => ai.changeTranslationMode(mode)),
+          api: ai.availableTranslationApi?.name ?? '',
+          chooseApi: () => act(_api),
+          manageApi: () => act(() => ai.manageApi(() => showApiSettings(context, ai.vault))),
+          translationEnabled: ai.translationEnabled,
+          setTranslationEnabled: (enabled) => act(() => _setTranslation(enabled)),
+          status: ai.status,
+          issue: issue,
+          image: session.state.selected('sub')?.image == true,
+          export: ai.output == null ? null : () => act(() async {
+            await Clipboard.setData(ClipboardData(text: ai.output!.path));
+            session.message('已复制精译字幕路径。');
+          }),
         ),
       ]);
     },

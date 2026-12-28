@@ -7,7 +7,6 @@ import 'package:togata/catalog/catalog.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/playback_session.dart';
 import 'package:togata/profile.dart';
-import 'package:togata/transport.dart';
 import 'package:togata/worker.dart';
 
 import 'support/mobile_bt.dart';
@@ -155,19 +154,6 @@ void main() {
       'metadataStats': {'negotiationAttempts': 4},
     }, 100000, 1.5);
     expect(negotiating, contains('清单连接   ·   协商尝试 4'));
-  });
-
-  test('听译仅接收独立 BT 只读入口，不能复用视频或外部地址', () {
-    const root = 'http://127.0.0.1:40445';
-    final stream = 'a' * 48;
-    final video = '$root/$stream/video.mp4', audio = '$root/${'b' * 48}/speech.mp4';
-    String? reader(String? value) => RustBt.speechReader({'stream': stream, 'url': video, 'audioUrl': value});
-    expect(reader(audio), audio);
-    expect(reader(null), isNull);
-    expect(reader(video), isNull);
-    expect(reader('$root/$stream/speech.mp4'), isNull);
-    expect(reader('$audio?bad'), isNull);
-    expect(reader(audio.replaceFirst('127.0.0.1', 'example.invalid')), isNull);
   });
 
   test('留影只写应用截图目录，不覆盖、不接受截断文件，遵守记录开关', () async {

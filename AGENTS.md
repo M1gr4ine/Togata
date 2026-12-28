@@ -13,7 +13,7 @@
 | Android | `lib/main_android.dart` → `lib/mobile/`。原生通道在 [MainActivity.java](android/src/main/java/app/togata/next/MainActivity.java) 注册。播放从 `android_mpv.dart` 进入 `lib/player/engine.dart`，静音核验在 `android_probe.dart`。`app.togata/player` 只接 `MobilePlayer.java` 的 Surface、音频焦点和系统控制，回环地址校验见 `LoopbackMedia.java`，系统 VPN 路由见 `MobileDns.java`。 |
 | iOS 和 macOS | Xcode 工程在 `ios` 和 `macos`，分别从 `lib/main_ios.dart` 和 `lib/main.dart` 启动。共用的 BT 代码在 `stream/core`。 |
 | 各端共用的逻辑 | 片库和搜索在 `lib/catalog/`，观看记录在 `lib/profile.dart`。手机端也引用 `lib/ui/theme.dart`、`lib/player/subtitles.dart` 和 `lib/player/translation.dart`，改这些文件前先查桌面和手机两端调用。 |
-| 同步、迁移和听译 | 跨设备同步见 `lib/sync/`，翻译 API 加密迁移见 `lib/portable/`，语音听译与单次授权见 `lib/speech/`，BT 独立读取见 `stream/core/src/cached_speech.rs`。 |
+| 同步、迁移和字幕翻译 | 跨设备同步见 `lib/sync/`，翻译 API 加密迁移见 `lib/portable/`。四端字幕面板在 `lib/ui/subtitle_controls.dart`，通读、预译上下文和精译缓存见 `lib/player/caption_project.dart`。 |
 
 ## 改动时留意
 
@@ -38,7 +38,7 @@ flutter pub get --enforce-lockfile
 |---|---|
 | 文档 | 核对相对链接、锚点、图片和命令，执行 `git diff --check`。不用为纯文档改动打包。 |
 | Dart / Flutter | `dart analyze lib bench test tool`，再选对应的测试，如 `flutter test --no-pub test/profile_test.dart`。改共用逻辑时也跑相关的 `test/mobile_*_test.dart`。 |
-| Windows 播放 | 完整构建并备好测试用 FFmpeg 后，运行 `flutter test --no-pub --reporter expanded test tool/screening_test.dart tool/speech_test.dart`。`TOGATA_TEST_INSTALL` 指向完整安装目录，默认 `outputs/Togata`。另把 `TOGATA_TEST_MPV_DLL` 指向同目录的 `libmpv-2.dll`。 |
+| Windows 播放 | 完整构建并备好测试用 FFmpeg 后，运行 `flutter test --no-pub --reporter expanded test tool/screening_test.dart tool/android_playback_test.dart`。`TOGATA_TEST_INSTALL` 指向完整安装目录，默认 `outputs/Togata`。另把 `TOGATA_TEST_MPV_DLL` 指向同目录的 `libmpv-2.dll`。 |
 | Windows 构建与更新 | `./test/update_bundle.ps1` 和 `flutter test --no-pub test/update_test.dart`。完整 ZIP 由 `tool/package_check.dart` 调用正式更新解压逻辑验收。 |
 | Rust 中继 | `cargo test --locked --manifest-path stream/Cargo.toml --target-dir artifacts/win3-stream`，再加 `--features fixture` 跑离线样片。不要把 fixture 构建打进发行包。 |
 | 四端 BT | 配好 `TOGATA_TEST_FFMPEG` 后执行 `cargo test --locked --lib --manifest-path stream/core/Cargo.toml`。V2 和混合种子样本见 `stream/core/src/tests/v2.rs`。 |

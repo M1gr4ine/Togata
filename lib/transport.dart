@@ -96,7 +96,7 @@ final class RustBt implements MediaTransport {
   RustBt.forTesting(this._command);
 
   static final _endpoint = RegExp(
-    r'^http://127\.0\.0\.1:([1-9]\d{3,4})/([a-f0-9]{48})/(video|speech)\.[A-Za-z0-9]{1,8}$',
+    r'^http://127\.0\.0\.1:([1-9]\d{3,4})/([a-f0-9]{48})/video\.[A-Za-z0-9]{1,8}$',
   );
 
   static RegExpMatch? _matchEndpoint(Object? address) {
@@ -105,16 +105,6 @@ final class RustBt implements MediaTransport {
     if (match == null) return null;
     final port = int.parse(match[1]!);
     return port >= 1024 && port <= 65535 ? match : null;
-  }
-
-  // The read-only endpoint has its own token. Never let a secondary decoder
-  // acquire the player's seek ticket by opening the primary endpoint again.
-  static String? speechReader(Message opened) {
-    final video = _matchEndpoint(opened['url']);
-    final audio = _matchEndpoint(opened['audioUrl']);
-    if (video == null || video[2] != opened['stream'] || video[3] != 'video') return null;
-    if (audio == null || audio[1] != video[1] || audio[2] == video[2] || audio[3] != 'speech') return null;
-    return audio[0];
   }
 
   final Message Function(String, Message) _command;
@@ -173,7 +163,6 @@ final class RustBt implements MediaTransport {
           final match = _matchEndpoint(state['url']);
           if (match == null ||
               match[2] != stream ||
-              match[3] != 'video' ||
               state['stream'] != stream ||
               state['headerReady'] != true) {
             throw const WorkerProblem('BT 片头或本机播放地址核验失败。', 'bt-invalid-stream');

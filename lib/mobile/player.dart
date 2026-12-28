@@ -5,15 +5,15 @@ import 'dart:io';
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../player/bt_stats.dart';
+import '../player/caption_project.dart' show TranslationMode;
 import '../profile.dart' show Frame, HistorySource;
-import '../speech/speech.dart';
 import '../sync/settings.dart' show syncPlayback;
 import '../transport.dart';
 import '../ui/episode_bt.dart';
+import '../ui/subtitle_controls.dart';
 import '../ui/theme.dart';
 import '../worker.dart';
 import 'android_mpv.dart';
@@ -92,12 +92,15 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   static const bridge = MethodChannel('app.togata/player');
   static final android = Platform.isAndroid ? AndroidMpv() : null;
   static final recentBt = MobileRecentBt();
-  late final captions = MobileCaptions(widget.library, widget.film);
-  late final speech = SpeechController(notice: _message);
-  late final subtitleChanges = Listenable.merge([captions, speech]);
-  String? speechMedia;
+  late final captions = MobileCaptions(
+    widget.library,
+    widget.film,
+    episodeRef: () => choices.versions[index]?.episodeRef,
+    notice: _message,
+  );
   int captionRevision = 0, delayMs = 0;
-  bool initializedCaptions = false, restoreTranslation = false;
+  bool initializedCaptions = false, preparingCaptions = false;
+  int? lastCaptionRead;
   late final choices = _MobileChoices(widget);
   late int index = widget.index;
   MovieSource get route => choices.routes[index];
@@ -130,7 +133,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   (int, int)? hlsSize;
   String error = '', stats = '', hint = '';
   List<Map> audioTracks = const [], textTracks = const [];
-  bool get ready => texture != null && (started || !buffering) && error.isEmpty;
+  bool get ready => texture != null && !preparingCaptions && (started || !buffering) && error.isEmpty;
 
   @override
   void initState() {
@@ -187,7 +190,6 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = state == AppLifecycleState.resumed;
-    if (!foreground) speech.pause();
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _stopHold();
       if (texture != null) unawaited(_call('pause'));
@@ -197,6 +199,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         route.provider == 'BT') {
       ++epoch;
       ticker?.cancel();
+      captions.cancelTranslation();
       final id = texture;
       if (id != null) unawaited(_close(id));
       unawaited(_closeSource());
@@ -265,9 +268,6 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   Future<void> _closeSource({bool normal = false}) {
-    speechMedia = null;
-    speech.stop();
-    _updateSpeech();
     relay?.close();
     relay = null;
     final bt = transfer, id = stream;
@@ -291,7 +291,6 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     WidgetsBinding.instance.removeObserver(this);
     _save(syncAfterSave: true);
     unawaited(_closeSource(normal: true));
-    speech.dispose();
     captions.dispose();
     details.dispose();
     final id = texture;
@@ -357,15 +356,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       saved: saved,
     );
     ++captionRevision;
+    lastCaptionRead = null;
     if (restart) {
       restoreTrack = null;
-      restoreTranslation = false;
       delayMs = captions.delayMs = 0;
       unawaited(captions.select(null));
     } else if (embedded) {
       restoreTrack = embeddedTrack;
-      restoreTranslation = captions.translating;
       unawaited(captions.select(null));
+    } else {
+      captions.changeRoute();
     }
     setState(() {
       pendingStart = target.targetMs > 0 && target.previousMs > 0 ? target : null;
@@ -387,6 +387,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       savedEnd = false;
       hlsSize = null;
       embeddedTrack = null;
+      preparingCaptions = false;
       holding = false;
       hint = '';
       audioTracks = textTracks = const [];
@@ -394,7 +395,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       buffered = 0;
       preview = null;
     });
-    captions.update(position);
+    captions.update(position, seeking: true);
     try {
       if (old != null) await closing;
       if (!mounted || revision != epoch) return;
@@ -412,7 +413,6 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         if (!mounted || epoch != revision) return;
       }
       var address = url;
-      String? audioUrl;
       var torrentBytes = 0;
       if (route.provider == 'BT') {
         final bt = transfer = widget.library.createBtTransfer();
@@ -431,14 +431,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         if (!mounted || epoch != revision) return;
         stream = opened['stream'];
         address = opened['url'];
-        audioUrl = RustBt.speechReader(opened);
         torrentBytes = opened['bytes'] as int? ?? 0;
         btInfo = {'bytes': torrentBytes};
       } else if ((Platform.isAndroid || Platform.isIOS) && publicWeb(url)?.scheme == 'https') {
         final nextRelay = relay = RustRelay.open(url, hls: route.hls);
         address = nextRelay.uri.toString();
       }
-      final startPaused = paused || target.deferred || !foreground;
+      preparingCaptions = !initializedCaptions && !paused && foreground && captions.canPreload;
+      final startPaused = paused || target.deferred || !foreground || preparingCaptions;
       final options = <String, Object>{
         'url': address,
         if (transfer != null) 'bt': true,
@@ -458,15 +458,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         await _close(id);
         return;
       }
-      speechMedia = transfer != null
-          ? audioUrl
-          : relay != null || p.isAbsolute(address)
-          ? address
-          : null;
       setState(() => texture = id);
       if (startPaused || !foreground) await _control(id, 'pause');
       if (!mounted || epoch != revision) return;
-      ticker = Timer.periodic(const Duration(milliseconds: 240), (_) => _poll());
+      if (initializedCaptions && captions.selectedTrack != null) unawaited(captions.resumeTranslation());
+      ticker = Timer.periodic(const Duration(milliseconds: 80), (timer) {
+        final refresh = timer.tick % 3 == 0;
+        if (refresh || playing && (embedded || captions.selectedTrack != null)) {
+          unawaited(_poll(refreshStats: refresh));
+        }
+      });
       await _poll();
     } catch (e) {
       if (!mounted || revision != epoch) return;
@@ -479,7 +480,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
-  Future<void> _poll() async {
+  Future<void> _poll({bool refreshStats = true}) async {
     final id = texture;
     if (busy || id == null || !mounted) return;
     busy = true;
@@ -494,14 +495,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           await bt.call('btSeek', {'stream': stream, 'ticket': ticket});
           if (!mounted || revision != epoch) return;
         }
-        final info = await bt.call('btStats', {'stream': stream});
-        if (!mounted || revision != epoch) return;
-        btInfo = {'bytes': btInfo['bytes'] ?? 0, ...info};
-        if (RustBt.failure(info) case final problem?) {
-          details.value = mobileTransferDetails(btInfo, duration, speed);
-          throw problem;
+        if (refreshStats) {
+          final info = await bt.call('btStats', {'stream': stream});
+          if (!mounted || revision != epoch) return;
+          btInfo = {'bytes': btInfo['bytes'] ?? 0, ...info};
+          if (RustBt.failure(info) case final problem?) {
+            details.value = mobileTransferDetails(btInfo, duration, speed);
+            throw problem;
+          }
+          stats = mobileTransferSummary(info);
         }
-        stats = mobileTransferSummary(info);
       }
       if (state['error'] case final String message when message.isNotEmpty) {
         _failPlayback(message, retryable: true);
@@ -560,13 +563,13 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         pendingStart = null;
         if (!matches || target.deferred) {
           position = matches ? target.targetMs : 0;
-          captions.update(position);
+          captions.update(position, seeking: true);
           if (position != target.openMs) {
             _expectSeek(position);
             await _control(id, 'seek', {'positionMs': position});
           }
           if (!mounted || revision != epoch) return;
-          if ((target.deferred || fallbackIndex != null) && !paused && foreground) {
+          if ((target.deferred || fallbackIndex != null) && !paused && foreground && !preparingCaptions) {
             await _control(id, 'play');
           }
           return;
@@ -587,10 +590,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         buffering = isBuffering;
         if (length > 0) duration = length;
         buffered = state['bufferedMs'] ?? 0;
-        if (!buffering && (playing || ended || length > 0)) {
+        if (!buffering && (playing || ended || length > 0 || preparingCaptions && state['frameReady'] == true)) {
           started = true;
           hadFrame = true;
-          if (foreground) paused = !playing && !ended;
+          if (foreground && !preparingCaptions) paused = !playing && !ended;
         }
         final actual = state['positionMs'] as int?;
         if (started && actual != null) {
@@ -634,33 +637,38 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         }
       }
       _updateDetails(state);
-      _updateSpeech();
-      captions.update(position);
-      if (!initializedCaptions && started && !buffering && !ended) {
+      captions.update(position, paused: !playing && !buffering);
+      if (!initializedCaptions && started && !buffering && !ended && seekingTo == null) {
         initializedCaptions = true;
-        unawaited(_initializeCaptions());
+        if (preparingCaptions) {
+          // Only hold the initial frame. A slow file or API may finish in the background.
+          await _initializeCaptions().timeout(const Duration(milliseconds: 2500), onTimeout: () {});
+          if (!mounted || revision != epoch) return;
+          setState(() => preparingCaptions = false);
+          if (foreground && !paused) {
+            captions.update(position);
+            await _control(id, 'play');
+          }
+          if (!mounted || revision != epoch) return;
+        } else {
+          unawaited(_initializeCaptions());
+        }
       } else if (restoreTrack != null && started && !buffering && !ended) {
         final track = restoreTrack!.match(textTracks);
         restoreTrack = null;
         if (track == null) {
           await captions.select(null);
-          if (mounted && revision == epoch) _message('未找到唯一匹配的内封字幕，请重新选择。');
+          if (mounted && revision == epoch) _message('视频自带的字幕没有唯一匹配项，请重新选择。');
         } else {
-          await _selectEmbedded(track, translate: restoreTranslation);
+          await _selectEmbedded(track);
         }
         if (!mounted || revision != epoch) return;
       } else if (embedded && !embeddedTrack!.image && seekingTo == null) {
         final selected = textTracks.any((t) => t['id'] == embeddedTrack!.id && t['selected'] == true);
         final start = state['subtitleStartMs'] as int? ?? 0;
         final end = state['subtitleEndMs'] as int? ?? 0;
-        // mpv has already applied sub-delay to cue visibility. Align its raw
-        // timestamps with that clock, leaving the Dart delay at zero.
-        final timed = end > start && start >= 0 && end + delayMs > 0;
-        captions.updateEmbedded(
-          selected ? state['subtitle'] ?? '' : '',
-          timed ? (start + delayMs).clamp(0, end + delayMs) : 0,
-          timed ? end + delayMs : 0,
-        );
+        captions.updateEmbedded(selected ? state['subtitle'] ?? '' : '', start, end);
+        if (selected && captions.translating && !ended) unawaited(_readAhead(id));
       }
       if (ended && transfer != null) {
         ticker?.cancel();
@@ -689,6 +697,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
     ++epoch;
     ticker?.cancel();
+    preparingCaptions = false;
+    captions.cancelTranslation();
     if (texture != null) {
       _save();
       unawaited(_close(texture!));
@@ -740,6 +750,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   void _expectSeek(int value) {
     ++seekRevision;
+    lastCaptionRead = null;
     seekingTo = value;
     seekAge
       ..reset()
@@ -758,15 +769,13 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       _expectSeek(position);
       preview = null;
     });
-    captions.update(position);
-    _updateSpeech(seeking: true);
+    captions.update(position, seeking: true);
     if (controls) _show();
     unawaited(_call('seek', {'positionMs': position}));
   }
 
   void _toggle() {
     _show();
-    if (playing) speech.pause();
     if (ended && route.provider == 'BT') {
       unawaited(_open(index));
       return;
@@ -808,7 +817,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   double _sideWidth(Size size) => (size.width * .56).clamp(230, 320);
 
-  Future<T?> _sheet<T>(String title, List<Widget> children) async {
+  Future<T?> _sheet<T>(String title, List<Widget> children, {bool subtitles = false}) async {
     _stopHold();
     hide?.cancel();
     setState(() => menu = true);
@@ -832,18 +841,21 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               data: magazineTheme(false),
               child: Material(
                 color: const Color(0xf2111110),
+                borderRadius: subtitles && !side ? const BorderRadius.vertical(top: Radius.circular(22)) : null,
+                clipBehavior: subtitles ? Clip.antiAlias : Clip.none,
                 child: SafeArea(
+                  top: side || !subtitles,
                   left: !side,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxWidth: side ? _sideWidth(size) : size.width,
-                      maxHeight: side ? size.height : size.height * .68,
+                      maxWidth: side ? _sideWidth(size) : (subtitles ? 560 : size.width),
+                      maxHeight: side ? size.height : size.height * (subtitles ? .82 : .68),
                     ),
                     child: Column(
                       mainAxisSize: side ? MainAxisSize.max : MainAxisSize.min,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 5, 6, 4),
+                          padding: EdgeInsets.fromLTRB(18, subtitles && !side ? 10 : 5, 6, 4),
                           child: Row(
                             children: [
                               Expanded(
@@ -1082,71 +1094,51 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         ),
     ]);
     if (!mounted || revision != epoch || id == null) return;
-    speech.stop();
     await _call('audio', {'id': id});
-  }
-
-  void _updateSpeech({bool seeking = false}) {
-    final bt = route.provider == 'BT';
-    final media = started && !ended && error.isEmpty ? speechMedia : null;
-    final audio = audioTracks.where((t) => t['selected'] == true).firstOrNull;
-    speech.update(
-      media: media,
-      bt: bt,
-      btReader: bt && media != null,
-      relay: bt ? media != null : relay != null,
-      hls: !bt && route.hls,
-      audioId: int.tryParse(audio?['id']?.toString() ?? ''),
-      positionMs: position,
-      durationMs: duration,
-      playing: foreground && playing && !buffering && preview == null,
-      seeking: seeking || seekingTo != null || preview != null,
-    );
-  }
-
-  Future<void> _toggleSpeech() async {
-    final revision = epoch, id = texture;
-    if (id == null) return;
-    if (!speech.active && route.provider == 'BT' && speechMedia == null) {
-      _message('此 BT 会话没有独立的音频读取通道，无法开启听译。');
-      return;
-    }
-    _updateSpeech();
-    final enabled = await speech.toggle(
-      context,
-      profile: () async {
-        final store = MobileTranslationStore(widget.library.paths);
-        await store.load();
-        return store.current;
-      },
-    );
-    if (!enabled || !mounted || epoch != revision) return;
-    ++captionRevision;
-    restoreTrack = null;
-    await captions.select(null);
-    if (!mounted || revision != epoch) return;
-    try {
-      await _control(id, 'subtitle', {'id': ''});
-      if (mounted && revision == epoch) setState(() => embeddedTrack = null);
-    } on PlatformException {
-      if (!mounted || revision != epoch) return;
-      speech.stop();
-      _message('暂时无法关闭原字幕，听译已停止。');
-    }
   }
 
   Future<void> _initializeCaptions() async {
     final generation = ++captionRevision, revision = epoch;
     final sid = await captions.initializeWithEmbedded(textTracks);
-    if (!mounted || revision != epoch || generation != captionRevision || sid == null || speech.active)
-      return;
-    final track = textTracks.where((t) => t['id'] == sid && t['image'] != true).firstOrNull;
-    if (track != null) await _selectEmbedded(MobileSubtitleTrack(track), initialized: true);
+    if (!mounted || revision != epoch || generation != captionRevision) return;
+    if (sid != null) {
+      final track = textTracks.where((t) => t['id'] == sid && t['image'] != true).firstOrNull;
+      if (track != null) await _selectEmbedded(MobileSubtitleTrack(track), initialized: true);
+    }
+    if (mounted && revision == epoch && preparingCaptions) await captions.waitForLead();
+  }
+
+  Future<void> _readAhead(int id) async {
+    final at = position - delayMs;
+    if (lastCaptionRead != null && (at - lastCaptionRead!).abs() < 1500) return;
+    lastCaptionRead = at;
+    final revision = captionRevision, seek = seekRevision;
+    final smart = captions.mode == TranslationMode.smart;
+    bool current() => mounted && id == texture && revision == captionRevision && seek == seekRevision;
+    try {
+      final rows = android == null
+          ? await bridge.invokeListMethod<Map>('subtitleCues', {
+              'textureId': id,
+              'positionMs': at,
+              'smart': smart,
+            })
+          : await android!.subtitleCues(id, at, smart);
+      if (!current() || rows == null) return;
+      captions.prefetchEmbedded([
+        for (final row in rows)
+          (
+            start: ((row['start'] as num) * 1000).round(),
+            end: ((row['end'] as num) * 1000).round(),
+            text: row['text'] as String,
+          ),
+      ]);
+    } on PlatformException {
+      if (current()) _message('无法提前读取视频字幕，将按当前对白翻译。');
+    }
   }
 
   Future<void> _selectEmbedded(
     MobileSubtitleTrack track, {
-    bool translate = false,
     bool initialized = false,
   }) async {
     final id = texture, revision = epoch;
@@ -1155,13 +1147,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     bool current() => mounted && revision == epoch && generation == captionRevision;
     setState(() => embeddedTrack = null);
     try {
-      captions.delayMs = 0;
+      captions.delayMs = delayMs;
       if (!initialized) {
-        if (track.image) {
-          await captions.select(null);
-        } else {
-          await captions.selectEmbedded(translate: translate);
-        }
+        await captions.selectEmbedded(translate: false, image: track.image);
       }
       if (!current()) return;
       await _control(id, 'subtitleDelay', {'seconds': delayMs / 1000});
@@ -1169,6 +1157,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       await _control(id, 'subtitle', {'id': track.id});
       if (!current()) return;
       setState(() => embeddedTrack = track);
+      lastCaptionRead = null;
+      if (captions.translating && !track.image) await _readAhead(id);
+      if (!current()) return;
       await _poll();
     } on PlatformException {
       if (!current()) return;
@@ -1194,7 +1185,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               if (embedded) await _control(id, 'subtitleDelay', {'seconds': ms / 1000});
               if (!mounted || revision != epoch) return;
               delayMs = ms;
-              captions.delayMs = embedded ? 0 : ms;
+              captions.delayMs = ms;
+              lastCaptionRead = null;
               if (context.mounted) update(() {});
             } on PlatformException {
               if (mounted && revision == epoch) _message('无法调整字幕时间。');
@@ -1232,68 +1224,57 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final native = textTracks, files = captions.tracks;
     final image = embeddedTrack?.image == true;
     final choice = await _sheet<String>('字幕', [
-      ActionRow(
-        '关闭字幕',
-        chosen: !embedded && !speech.active && captions.selectedTrack == null,
-        onTap: () => Navigator.pop(context, 'off'),
-      ),
-      ActionRow(
-        speech.active ? '停止语音听译' : '语音听译',
-        detail: speech.status,
-        chosen: speech.active,
-        onTap: () => Navigator.pop(context, 'speech'),
-      ),
-      for (final (i, track) in files.indexed)
-        ActionRow(
-          track.label.isNotEmpty ? track.label : '字幕 ${i + 1}',
-          detail: track.language,
-          chosen: track == captions.selectedTrack,
-          onTap: () => Navigator.pop(context, 'file:$i'),
+      ListenableBuilder(
+        listenable: captions,
+        builder: (context, _) => SubtitleControls(
+          tracks: [
+            for (final (i, track) in files.indexed)
+              (
+                label: track.label.isNotEmpty ? track.label : '字幕 ${i + 1}',
+                source: track.url.startsWith('memory:') ? '文件导入' : '片源提供',
+                selected: track == captions.selectedTrack,
+                select: () => Navigator.pop(context, 'file:$i'),
+              ),
+            for (final track in native)
+              (
+                label: track['label'] as String,
+                source: track['image'] == true ? '图片字幕' : '视频自带',
+                selected: embedded && track['id'] == embeddedTrack!.id,
+                select: () => Navigator.pop(context, 'native:${track['id']}'),
+              ),
+          ],
+          turnOff: () => Navigator.pop(context, 'off'),
+          importFile: () => Navigator.pop(context, 'pick'),
+          delay: delayMs / 1000,
+          adjustDelay: () => Navigator.pop(context, 'timing'),
+          mode: captions.mode,
+          chooseMode: (mode) {
+            lastCaptionRead = null;
+            captions.setMode(mode);
+          },
+          api: captions.apiName,
+          chooseApi: () async {
+            await captions.chooseApi(context);
+            if (mounted && landscape) _applyBars(true);
+          },
+          translationEnabled: captions.translationEnabled,
+          setTranslationEnabled: (enabled) {
+            lastCaptionRead = null;
+            unawaited(captions.setTranslationEnabled(enabled));
+          },
+          status: captions.status,
+          image: image,
+          export: captions.output == null ? null : () => Navigator.pop(context, 'export'),
         ),
-      for (final track in native)
-        ActionRow(
-          track['label'],
-          detail: track['image'] == true ? '内封图片字幕' : '内封文字字幕',
-          chosen: embedded && track['id'] == embeddedTrack!.id,
-          onTap: () => Navigator.pop(context, 'native:${track['id']}'),
-        ),
-      ActionRow(
-        '打开外挂字幕',
-        detail: 'SRT / VTT / ASS / SSA',
-        icon: Icons.folder_open,
-        onTap: () => Navigator.pop(context, 'pick'),
       ),
-      ActionRow('字幕延迟', detail: _delayText, onTap: () => Navigator.pop(context, 'timing')),
-      ActionRow('选择 API', onTap: () => Navigator.pop(context, 'api')),
-      ActionRow(
-        captions.translating ? '关闭翻译' : '提前预译',
-        detail: image ? '图片字幕不支持预译' : captions.status,
-        chosen: captions.translating,
-        onTap: image ? null : () => Navigator.pop(context, 'translate'),
-      ),
-    ]);
+    ], subtitles: true);
     if (!mounted || choice == null || revision != epoch) return;
     if (choice == 'timing') return _timing();
-    if (choice == 'speech') return _toggleSpeech();
-    speech.stop();
-    if (choice == 'api') {
-      await captions.chooseApi(context);
-      if (mounted && landscape) _applyBars(true);
-      return;
-    }
-    if (choice == 'translate') {
-      if (captions.translating) {
-        captions.stopTranslation();
-      } else {
-        await captions.prepare();
-      }
-      if (mounted && revision == epoch && captions.status.isNotEmpty) _message(captions.status);
-      return;
-    }
+    if (choice == 'export') return _exportCaptions();
     ++captionRevision;
     if (choice.startsWith('native:')) {
       final track = native.firstWhere((track) => track['id'] == choice.substring(7));
-      await _selectEmbedded(MobileSubtitleTrack(track), translate: false);
+      await _selectEmbedded(MobileSubtitleTrack(track));
       return;
     }
     try {
@@ -1314,6 +1295,21 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       if (mounted && revision == epoch) _message('字幕操作失败，请重新选择。');
     } on FormatException {
       _message('读取字幕失败，请选择 UTF-8 编码的字幕文件。');
+    }
+  }
+
+  Future<void> _exportCaptions() async {
+    final file = captions.output;
+    if (file == null) return;
+    try {
+      final text = await file.readAsString();
+      if (!mounted || captions.output != file) return;
+      final saved = await widget.library.channel.invokeMethod<bool>('saveSubtitle', {'text': text});
+      if (mounted && saved == true) _message('已导出精译字幕。');
+    } on FileSystemException {
+      _message('无法读取已精译的字幕文件。');
+    } on PlatformException {
+      _message('字幕导出失败，请重新选择保存位置。');
     }
   }
 
@@ -1435,10 +1431,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         value: value.toDouble(),
         max: duration.toDouble(),
         secondaryTrackValue: buffered.clamp(0, duration).toDouble(),
-        onChangeStart: (_) {
-          hide?.cancel();
-          speech.pause();
-        },
+        onChangeStart: (_) => hide?.cancel(),
         onChanged: (v) => setState(() => preview = v.round()),
         onChangeEnd: (v) => _seek(v.round()),
         semanticFormatterCallback: (v) => mobileTime(v.round()),
@@ -1510,12 +1503,12 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                 ),
                 if (ready) ...[
                   ListenableBuilder(
-                    listenable: subtitleChanges,
+                    listenable: captions,
                     builder: (_, _) => _button(
                       '字幕',
                       Icons.closed_caption_outlined,
                       _subtitles,
-                      color: captions.selectedTrack != null || embedded || speech.active ? flame : paper,
+                      color: captions.selectedTrack != null || embedded ? flame : paper,
                     ),
                   ),
                   if (!compact && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
@@ -1556,7 +1549,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         ),
       );
     }
-    if (!failed && !buffering && !ended) return const SizedBox.shrink();
+    if (!failed && !buffering && !preparingCaptions && !ended) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
       child: SingleChildScrollView(
@@ -1565,7 +1558,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (buffering && !failed) ...[
+              if ((buffering || preparingCaptions) && !failed) ...[
                 const SizedBox.square(
                   dimension: 20,
                   child: CircularProgressIndicator(color: flame, strokeWidth: 2),
@@ -1579,6 +1572,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                           : '这条线路没有打开'
                     : ended
                     ? '放映结束'
+                    : preparingCaptions && started
+                    ? '正在准备字幕'
                     : started
                     ? '正在缓冲'
                     : '准备放映',
@@ -1641,10 +1636,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             pictureInset > toolbarInset ? pictureInset : toolbarInset,
           ),
           child: ListenableBuilder(
-            listenable: subtitleChanges,
+            listenable: captions,
             builder: (context, _) {
               if (embeddedTrack?.image == true || restoreTrack != null) return const SizedBox.shrink();
-              final line = speech.active ? speech.text : captions.text;
+              final line = captions.text;
               if (line.isEmpty || error.isNotEmpty || preview != null || seekingTo != null || !started) {
                 return const SizedBox.shrink();
               }
@@ -1704,7 +1699,6 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         onHorizontalDragStart: canSeek
             ? (_) {
                 hide?.cancel();
-                speech.pause();
                 drag = position.toDouble();
               }
             : null,

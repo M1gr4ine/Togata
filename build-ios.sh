@@ -52,28 +52,6 @@ for symbol in togata_core_command togata_core_free; do
   fi
 done
 
-# MPVKit can supply libmpv statically or as a linked, embedded framework.
-# Check definitions, not undefined references in the Runner symbol table.
-mpv_exports=$exports
-linked=$(otool -L "$app/Runner")
-while read -r image _; do
-  case "$image" in
-    @rpath/*[Mm][Pp][Vv]*.framework/*) file="$app/Frameworks/${image#@rpath/}" ;;
-    @executable_path/Frameworks/*[Mm][Pp][Vv]*.framework/*) file="$app/${image#@executable_path/}" ;;
-    *) continue ;;
-  esac
-  definitions=$(nm -gUj -arch "$arch" "$file")
-  mpv_exports+=$'\n'"$definitions"
-done <<< "$linked"
-for symbol in mpv_client_api_version mpv_create mpv_initialize mpv_terminate_destroy \
-              mpv_set_option_string mpv_set_property_string mpv_get_property mpv_observe_property \
-              mpv_command_ret mpv_wait_event mpv_set_wakeup_callback mpv_free_node_contents mpv_error_string; do
-  if ! grep -Fxq "_$symbol" <<< "$mpv_exports"; then
-    echo "缺少 Dart FFI 所需的 libmpv 符号：$symbol" >&2
-    exit 1
-  fi
-done
-
 if [[ "$platform" == iphonesimulator ]]; then
   echo "已构建模拟器应用 $app"
   exit 0

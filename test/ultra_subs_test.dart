@@ -212,17 +212,18 @@ cue-id
     expect(await captions.initializeWithEmbedded(tracks.take(3)), isNull);
   });
 
-  test('manual preparation, duplicate polls, half-open intervals, cache and stop', () async {
+  test('translation switch, duplicate polls, half-open intervals, cache and stop', () async {
     await captions.selectEmbedded(translate: false);
     captions.update(1000);
     captions.updateEmbedded('Hi', 1000, 2200);
     expect(captions.text, 'Hi');
-    await captions.prepare();
+    await captions.setTranslationEnabled(true);
+    captions.prefetchEmbedded([(start: 1000, end: 2200, text: 'Hi')]);
     for (var i = 0; i < 5; i++) {
       captions.update(1100 + i);
       captions.updateEmbedded('Hi', 1000, 2200);
     }
-    expect(captions.text, isEmpty);
+    expect(captions.text, 'Hi');
     expect(calls.single.lines, ['Hi']);
     calls.single.result.complete(['你好']);
     await _flush();
@@ -234,7 +235,7 @@ cue-id
     captions.updateEmbedded('Hi', 1000, 2200);
     expect(captions.text, '你好');
     expect(calls, hasLength(1));
-    captions.stopTranslation();
+    await captions.setTranslationEnabled(false);
     expect(captions.text, 'Hi');
     captions.updateEmbedded('', 0, 0);
     expect(captions.text, isEmpty);
@@ -310,13 +311,15 @@ cue-id
       [''],
       ['sensitive $_key'],
     ]) {
-      await captions.prepare();
+      await captions.setTranslationEnabled(false);
+      await captions.setTranslationEnabled(true);
       calls.last.result.complete(bad);
       await _flush();
       expect(captions.text, 'Original');
       expect(captions.translating, isFalse);
     }
-    await captions.prepare();
+    await captions.setTranslationEnabled(false);
+    await captions.setTranslationEnabled(true);
     calls.last.result.complete(['成功']);
     await _flush();
     expect(captions.text, '成功');
@@ -326,14 +329,16 @@ cue-id
     store.loading = Completer<void>();
     final pending = captions.selectEmbedded(translate: true);
     captions.updateEmbedded('Stale', 0, 3000);
-    await captions.addExternal('简体中文.ass', _ass);
+    final imported = captions.addExternal('简体中文.ass', _ass);
+    await captions.setTranslationEnabled(false);
     store.loading!.complete();
     await pending;
+    await imported;
     captions.update(1230);
     expect(captions.text, 'First, second\nLast line');
     expect(calls, isEmpty);
     store.fail = true;
-    await captions.prepare();
+    await captions.setTranslationEnabled(true);
     expect(captions.text, 'First, second\nLast line');
     expect(captions.status.contains(_key), isFalse);
   });
@@ -358,9 +363,9 @@ cue-id
     captions.update(1500);
     expect(captions.text, 'Delayed');
     captions.update(2000);
-    captions.updateEmbedded('', 0, 0);
     expect(captions.text, 'Delayed');
     captions.update(2500);
+    captions.updateEmbedded('', 0, 0);
     expect(captions.text, isEmpty);
     captions.delayMs = -500;
     captions.updateEmbedded('Early', 3000, 4000);
@@ -376,8 +381,11 @@ cue-id
     expect(calls.last.lines, ['Later']);
     calls.last.result.complete(['稍后']);
     await _flush();
-    expect(captions.text, '稍后');
+    expect(captions.text, 'Later');
     await expectLater(captions.addExternal('bad.ass', '[Events]'), throwsFormatException);
+    expect(captions.text, 'Later');
+    captions.update(29999, seeking: true);
+    captions.update(30000);
     expect(captions.text, '稍后');
   });
 
@@ -478,7 +486,7 @@ cue-id
     expect(calls.single.lines.first, 'Repeated');
     expect(calls.single.lines.last, 'line 6');
     captions.update(1000);
-    expect(captions.text, 'x' * 641);
+    expect(captions.text.split('\n'), ['x' * 641, 'Repeated', 'Repeated', for (var i = 0; i < 8; i++) 'line $i']);
     calls.single.result.complete(List.filled(8, '译文'));
     await _flush();
     expect(calls.last.lines, ['line 7']);

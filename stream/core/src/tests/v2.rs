@@ -412,18 +412,6 @@ async fn roundtrip(hybrid: bool, local: bool, salt: u8) -> Result<()> {
     assert_eq!(state["payload"], PIECE);
     assert!(state["received"].as_u64().unwrap() > PIECE as u64);
     assert!(state["uploaded"].as_u64().unwrap() > 68);
-    let audio = state["audioUrl"]
-        .as_str()
-        .context("missing independent audio URL")?;
-    ensure!(audio != url && audio.split('/').nth(3) != url.split('/').nth(3));
-    let (headers, bytes) = timeout(Duration::from_secs(2), range(audio, "10-127")).await??;
-    ensure!(headers.starts_with("HTTP/1.1 206") && bytes == fixture.data[10..=127]);
-    let (missing, bytes) = timeout(Duration::from_secs(2), range(audio, "65536-65547")).await??;
-    ensure!(missing.starts_with("HTTP/1.1 503") && bytes.is_empty());
-    let (bad, _) = range(&format!("{audio}?extra"), "0-2").await?;
-    ensure!(bad.starts_with("HTTP/1.1 404"));
-    assert_eq!(session.status()["received"], state["received"]);
-    assert_eq!(session.status()["verifiedPieces"], 1);
     for (a, b) in [
         (0, 9),
         (fixture.data.len() - 127, fixture.data.len() - 1),
@@ -436,8 +424,6 @@ async fn roundtrip(hybrid: bool, local: bool, salt: u8) -> Result<()> {
             "range mismatch"
         );
     }
-    let (headers, bytes) = timeout(Duration::from_secs(2), range(audio, "65524-65551")).await??;
-    ensure!(headers.starts_with("HTTP/1.1 206") && bytes == fixture.data[65524..=65551]);
     let (head, _) = range(url, &format!("{}-", fixture.data.len())).await?;
     ensure!(head.starts_with("HTTP/1.1 416"));
     let (head, _) = range(&format!("{url}?x"), "1-2").await?;
@@ -641,17 +627,6 @@ async fn v2_seek_interrupts_stalled_piece_and_reconnects() -> Result<()> {
         }
     })
     .await?;
-    let audio = state["audioUrl"]
-        .as_str()
-        .context("missing cached reader")?;
-    let (headers, bytes) = timeout(Duration::from_secs(2), range(audio, "22-59")).await??;
-    ensure!(headers.starts_with("HTTP/1.1 206") && bytes == fixture.data[22..=59]);
-    let (headers, _) = timeout(Duration::from_secs(2), range(audio, "65536-65542")).await??;
-    ensure!(headers.starts_with("HTTP/1.1 503"));
-    assert_eq!(
-        ffi(json!({"op":"btSeekArm","stream":session.0}))["ticket"],
-        ticket
-    );
     assert_eq!(
         ffi(json!({"op":"btSeek","stream":session.0,"ticket":ticket}))["interrupted"],
         true
@@ -724,7 +699,7 @@ async fn v2_quota_revokes_active_range_at_exact_byte() -> Result<()> {
     assert_eq!(state["verifiedPieces"], 1);
     assert_eq!(state["probeLimit"], true);
     assert_eq!(state["failureCode"], "bt-probe-limit");
-    assert!(state["url"].is_null() && state["audioUrl"].is_null());
+    assert!(state["url"].is_null());
     let _ = timeout(Duration::from_secs(3), task).await??;
     Ok(())
 }
@@ -821,11 +796,7 @@ async fn v2_negotiation_once_only_after_zero_reply_and_with_shared_budget() -> R
                 "partial" => assert_eq!(counts["handshakePartial"], 1),
                 _ => assert_eq!(counts["handshakeRejected"], 1),
             }
-            ensure!(
-                state["url"].is_null()
-                    && state["audioUrl"].is_null()
-                    && state["failure"].is_string()
-            );
+            ensure!(state["url"].is_null() && state["failure"].is_string());
             ensure!(
                 timeout(Duration::from_millis(100), listener.accept())
                     .await

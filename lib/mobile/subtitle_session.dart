@@ -79,6 +79,8 @@ class MobileCaptions extends ChangeNotifier {
   MobileCaptions(
     this.library,
     this.film, {
+    this.episodeRef,
+    this.notice,
     MobileTranslationStore? store,
     CaptionService Function(ApiProfile)? service,
   }) : _store = store ?? MobileTranslationStore(library.paths),
@@ -86,28 +88,48 @@ class MobileCaptions extends ChangeNotifier {
 
   final MobileLibrary library;
   final Film film;
+  final EpisodeRef? Function()? episodeRef;
+  final void Function(String)? notice;
   final MobileTranslationStore _store;
   final CaptionService Function(ApiProfile) _service;
   final List<Caption> _tracks = [];
   final Map<Caption, List<MobileCue>> _external = {};
   final Map<MobileCue, String> _translated = {};
+  final Map<MobileCue, String> _displayed = {};
+  Map<String, String> _terms = {};
   List<MobileCue> _cues = [];
   List<int> _prefixEnd = [];
   Caption? selectedTrack;
   List<Caption> get tracks => List.unmodifiable(_tracks);
+  TranslationMode _mode = TranslationMode.quick;
+  TranslationMode get mode => _mode;
+  String get apiName => (_api ?? _override)?.name ?? '';
+  bool? _translationChoice;
+  bool _automaticTranslation = false;
+  bool get canPreload =>
+      library.profile.showChineseSubtitles &&
+      library.profile.translateCaptions &&
+      File(_store._file).existsSync();
+  bool get translationEnabled =>
+      _translationChoice ?? (library.profile.translateCaptions && _automaticTranslation);
   bool translating = false;
   String text = '', status = '';
+  File? get output => _full?.output;
+  bool get refining => translating && mode == TranslationMode.full && output == null;
 
   // A native snapshot already combines simultaneous dialogue. Keep recent
   // snapshots for positive offsets, with the original cue as the cache key.
   final Map<MobileCue, int> _embeddedEnds = {};
+  List<MobileCue> _embeddedAhead = const [];
   MobileCue? _latest;
   String _untimed = '';
-  bool _embedded = false;
-  int _position = 0, _epoch = 0, _delay = 0;
+  bool _embedded = false, _image = false;
+  bool _paused = false;
+  int _position = 0, _epoch = 0, _requestRevision = 0, _delay = 0;
   bool _disposed = false;
   ApiProfile? _api, _override;
   CaptionService? _active;
+  FullCaptionJob? _full;
   List<MobileCue> _pending = const [];
 
   int get _at => _position - _delay;
@@ -128,22 +150,28 @@ class MobileCaptions extends ChangeNotifier {
   bool _current(int epoch) => !_disposed && epoch == _epoch;
 
   void _cancel() {
+    _requestRevision++;
     _active?.close();
     _active = null;
+    _full?.cancel();
+    _full = null;
     _pending = const [];
   }
 
-  int _reset({Caption? track, bool embedded = false}) {
+  int _reset({Caption? track, bool embedded = false, bool image = false}) {
     final epoch = ++_epoch;
     _cancel();
     _embedded = embedded;
+    _image = image;
     selectedTrack = track;
     _latest = null;
     _untimed = '';
     _embeddedEnds.clear();
+    _embeddedAhead = const [];
     _cues = [];
     _prefixEnd = [];
     _translated.clear();
+    _displayed.clear();
     _api = null;
     translating = false;
     text = status = '';
@@ -186,9 +214,10 @@ class MobileCaptions extends ChangeNotifier {
       ..addAll(_external.keys);
     final epoch = _reset();
     if (!library.profile.showChineseSubtitles) return null;
-    final loaded = !library.profile.translateCaptions || await _loadStore();
+    final request = _requestRevision;
+    final loaded = !(_translationChoice ?? library.profile.translateCaptions) || await _loadStore();
     if (!_current(epoch)) return null;
-    final api = loaded && library.profile.translateCaptions ? _configured : null;
+    final api = loaded && (_translationChoice ?? library.profile.translateCaptions) ? _configured : null;
 
     var best = 0;
     var translate = false;
@@ -205,7 +234,7 @@ class MobileCaptions extends ChangeNotifier {
           : rank;
       if (score <= best) return;
       best = score;
-      translate = foreign && api != null;
+      translate = foreign;
       file = caption;
       sid = id;
     }
@@ -239,11 +268,16 @@ class MobileCaptions extends ChangeNotifier {
       _embedded = true;
       sid = nativeSid;
       translate = nativeTranslate;
-      status = '随片字幕加载失败，已切换到内封字幕';
+      status = '片源提供的字幕加载失败，已切换到视频自带字幕';
     }
     if (!_current(epoch)) return null;
-    if (!loaded) status = '读取翻译配置失败，显示原文';
-    _start(translate ? api : null);
+    _automaticTranslation = translate;
+    if (_requestRevision == request) {
+      _applyConfigured(loaded);
+    } else {
+      _paint();
+      await resumeTranslation();
+    }
     return sid;
   }
 
@@ -252,7 +286,7 @@ class MobileCaptions extends ChangeNotifier {
     if (imported != null) return imported;
     final path = await captionSource(track, library.paths, library.net.fetch);
     final file = File(path);
-    if (await file.length() > _maxBytes) throw const FormatException('字幕文件过大。');
+    if (await file.length() > maxCaptionBytes) throw const FormatException('字幕文件过大。');
     return parseMobileCaptions(utf8.decode(await file.readAsBytes()));
   }
 
@@ -267,7 +301,7 @@ class MobileCaptions extends ChangeNotifier {
       return true;
     } catch (_) {
       if (_current(epoch)) {
-        status = '字幕加载失败，请选择其他 $_formats 字幕';
+        status = '字幕加载失败，请选择其他 $captionFormats 字幕';
         _notify();
       }
       return false;
@@ -276,41 +310,118 @@ class MobileCaptions extends ChangeNotifier {
 
   void _start(ApiProfile? api) {
     _api = api;
-    translating = api != null;
-    if (translating) status = _embedded ? '等待内封文字字幕' : '正在准备预译';
+    _terms = {};
+    final needsWholeTrack = mode == TranslationMode.full && _embedded;
+    translating = api != null && !needsWholeTrack;
+    if (needsWholeTrack && api != null) {
+      status = '视频自带字幕只能分段读取，请切换智能翻译或导入完整字幕。';
+    } else if (api != null) {
+      status = mode == TranslationMode.full
+          ? '正在准备精译'
+          : _embedded
+          ? '等待视频中的文字字幕'
+          : '正在准备预译';
+      if (mode == TranslationMode.full) unawaited(_refine(api));
+    }
     _refresh(_at);
     _notify();
   }
 
-  Future<void> _startTranslation(int epoch, {bool automatic = false}) async {
-    final loaded = await _loadStore();
-    if (!_current(epoch)) return;
+  void setMode(TranslationMode next) {
+    if (_disposed || mode == next) return;
+    _mode = next;
+    final api = _api;
+    if (api == null) {
+      _notify();
+      return;
+    }
+    _cancel();
+    _translated.clear();
+    _start(api);
+  }
+
+  Future<void> _refine(ApiProfile api) async {
+    final request = _requestRevision;
+    try {
+      final identity = await captionIdentity(film, episodeRef?.call(), library.torrents);
+      if (request != _requestRevision) return;
+      late final FullCaptionJob job;
+      job = _full = FullCaptionJob(
+        film: identity.film,
+        episode: identity.episode,
+        paths: library.paths,
+        api: api,
+        service: _service,
+        cues: _cues,
+        positionMs: () => _at,
+        onChanged: () {
+          if (request != _requestRevision) return;
+          status = job.status;
+          if (job.output != null) notice?.call(status);
+          _paint();
+          _notify();
+        },
+      );
+      await job.run();
+    } catch (error) {
+      if (request != _requestRevision) return;
+      _cancel();
+      _failTranslation(error);
+    }
+  }
+
+  void _applyConfigured(bool loaded) {
+    if (!translationEnabled || !_hasTextTrack) {
+      _start(null);
+      return;
+    }
     final api = loaded ? _configured : null;
     if (!loaded) {
       status = '读取翻译配置失败，显示原文';
-    } else if (api == null && !automatic) {
+    } else if (api == null) {
       status = '未配置或未启用翻译 API，显示原文';
     }
     _start(api);
   }
 
-  Future<void> select(Caption? track, {bool translate = false}) async {
-    if (_disposed) return;
-    final epoch = _reset(track: track);
-    if (track == null || !await _loadFile(track, epoch) || !_current(epoch)) return;
-    if (translate) {
-      await _startTranslation(epoch);
-    } else {
-      _start(null);
-    }
+  bool get _hasTextTrack => _embedded && !_image || _cues.isNotEmpty;
+
+  Future<void> resumeTranslation() async {
+    if (_disposed || !translationEnabled || !_hasTextTrack || _api != null) return;
+    final request = ++_requestRevision;
+    final loaded = await _loadStore();
+    if (request == _requestRevision) _applyConfigured(loaded);
   }
 
-  /// A new native selection always starts a fresh timeline, even if the
-  /// previous track had identical timestamps. Use prepare() for the same sid.
-  Future<void> selectEmbedded({required bool translate}) async {
+  Future<void> setTranslationEnabled(bool enabled) async {
     if (_disposed) return;
-    final epoch = _reset(embedded: true);
-    if (translate) await _startTranslation(epoch);
+    _translationChoice = enabled;
+    if (!enabled) {
+      _displayed.clear();
+      _stopTranslation();
+      return;
+    }
+    if (!_hasTextTrack) {
+      status = _image ? '图片字幕不支持文字翻译。' : '选择文字字幕后自动翻译。';
+    }
+    _notify();
+    await resumeTranslation();
+  }
+
+  Future<void> select(Caption? track, {bool translate = false}) async {
+    if (_disposed) return;
+    if (translate) _translationChoice = true;
+    final epoch = _reset(track: track);
+    if (track == null || !await _loadFile(track, epoch) || !_current(epoch)) return;
+    _start(null);
+    await resumeTranslation();
+  }
+
+  Future<void> selectEmbedded({required bool translate, bool image = false}) async {
+    if (_disposed) return;
+    if (translate) _translationChoice = true;
+    _reset(embedded: true, image: image);
+    await resumeTranslation();
   }
 
   Future<void> addExternal(String label, String source, {String language = ''}) async {
@@ -322,31 +433,34 @@ class MobileCaptions extends ChangeNotifier {
     _tracks.add(track);
     final epoch = _reset(track: track);
     if (!await _loadFile(track, epoch) || !_current(epoch)) return;
-    if (library.profile.translateCaptions && _automatic(track)) {
-      await _startTranslation(epoch, automatic: true);
-    } else {
-      _start(null);
-    }
+    _automaticTranslation = _automatic(track);
+    _start(null);
+    await resumeTranslation();
   }
 
-  void update(int positionMs) {
+  void update(int positionMs, {bool seeking = false, bool paused = false}) {
     if (_disposed) return;
     final previous = _at;
     _position = positionMs < 0 ? 0 : positionMs;
-    if (_embedded && (_at - previous).abs() > 3000) {
+    _paused = paused;
+    final seek =
+        seeking || (_embedded && _untimed.isEmpty ? previous - _at > 3000 : (_at - previous).abs() > 3000);
+    if (seek) _displayed.clear();
+    if (_embedded && seek) {
       // A backward seek can put the discarded line inside the new lookahead
       // window. Wait for fresh native cues instead of resending old dialogue.
       _untimed = '';
-      _embeddedEnds.removeWhere((cue, end) => cue != _latest || cue.start > _at || end <= _at);
-      if (_embeddedEnds.isEmpty) _latest = null;
+      _embeddedEnds.clear();
+      _embeddedAhead = const [];
+      _latest = null;
     }
-    _refresh(previous);
+    _refresh(previous, seeking: seek);
   }
 
   /// Native times are in media milliseconds, before applying delayMs.
   /// Repeated polls, including an unchanged empty line, must be idempotent.
   void updateEmbedded(String text, int startMs, int endMs) {
-    if (_disposed || !_embedded) return;
+    if (_disposed || !_embedded || _image) return;
     final value = text.trim();
     final valid = value.isNotEmpty && !value.contains('\x00') && value.length <= 4096;
     final timed = valid && startMs >= 0 && endMs > startMs;
@@ -355,12 +469,12 @@ class MobileCaptions extends ChangeNotifier {
     if (next == _latest && untimed == _untimed) return;
     final previous = _latest;
     if (previous != null &&
-        previous.start <= _position &&
-        previous.end > _position &&
-        (next == null || next.start <= _position)) {
+        previous.start <= _at &&
+        previous.end > _at &&
+        (next == null || next.start <= _at)) {
       // An early clear or replacement supersedes mpv's estimated end time.
       // Retain its earlier interval for a delayed display.
-      _embeddedEnds[previous] = _position;
+      _embeddedEnds[previous] = _at;
     }
     _latest = next;
     _untimed = untimed;
@@ -376,6 +490,16 @@ class MobileCaptions extends ChangeNotifier {
     _refresh(_at);
   }
 
+  /// Lookahead is available for translation only. Native snapshots control visibility.
+  void prefetchEmbedded(List<MobileCue> cues) {
+    if (_disposed || !_embedded || _image) return;
+    _embeddedAhead = [
+      for (final cue in cues)
+        if (cue != _latest || _embeddedAhead.contains(cue)) cue,
+    ];
+    if (translating && mode != TranslationMode.full && _active == null) unawaited(_work());
+  }
+
   int _firstPotential() {
     var low = 0, high = _prefixEnd.length;
     while (low < high) {
@@ -389,12 +513,15 @@ class MobileCaptions extends ChangeNotifier {
     return low;
   }
 
-  Iterable<MobileCue> _window(int ahead) sync* {
+  Iterable<MobileCue> _window(int ahead, {bool prefetch = false}) sync* {
     if (_embedded) {
       for (final entry in _embeddedEnds.entries) {
         if (entry.value > _at && entry.value > entry.key.start && entry.key.start <= _at + ahead) {
           yield entry.key;
         }
+      }
+      if (prefetch) {
+        yield* _embeddedAhead.where((cue) => cue.end > _at && cue.start <= _at + ahead);
       }
     } else {
       for (var i = _firstPotential(); i < _cues.length && _cues[i].start <= _at + ahead; i++) {
@@ -404,9 +531,19 @@ class MobileCaptions extends ChangeNotifier {
     }
   }
 
+  String? _translation(MobileCue cue) => _full?.displayText(cue) ?? _translated[cue];
+
   void _paint() {
-    String line(MobileCue cue) => translating && cue.text.length <= 640 ? _translated[cue] ?? '' : cue.text;
-    final active = _window(0);
+    final active = _window(0).toList();
+    _displayed.removeWhere((cue, _) => !active.contains(cue));
+    String line(MobileCue cue) {
+      final translated = _translation(cue) ?? cue.text;
+      if (_paused) return _displayed[cue] = translated;
+      // Without native lookahead the current cue is the first chance to translate it.
+      if (_embedded && !_displayed.containsKey(cue) && !_embeddedAhead.contains(cue)) return translated;
+      return _displayed.putIfAbsent(cue, () => translated);
+    }
+
     final String next;
     if (_embedded) {
       final cue = active.lastOrNull;
@@ -421,60 +558,95 @@ class MobileCaptions extends ChangeNotifier {
     }
   }
 
-  void _refresh(int previous) {
+  void _refresh(int previous, {bool seeking = false}) {
     if (_active != null) {
-      final seek = (_at - previous).abs() > 3000;
-      final expired =
-          _embedded && !_pending.any((cue) => (_embeddedEnds[cue] ?? 0) > _at && cue.start <= _at + 20000);
-      if (seek && !_embedded || expired) _cancel();
+      final expired = !_pending.any((cue) => (_embeddedEnds[cue] ?? cue.end) > _at);
+      if (seeking || !_embedded && (_at - previous).abs() > 3000 || expired) _cancel();
     }
     _paint();
-    if (translating && _active == null) unawaited(_work());
+    if (translating && mode != TranslationMode.full && _active == null) unawaited(_work());
   }
 
-  /// Restore the original immediately without losing the current native cue.
-  void stopTranslation() {
+  void cancelTranslation() {
     if (_disposed) return;
     _epoch++;
+    _stopTranslation();
+  }
+
+  void _stopTranslation() {
+    final cancelled = refining;
     _cancel();
     _translated.clear();
-    status = '';
+    status = cancelled ? '已取消精译，恢复原文。' : '';
     _start(null);
   }
 
-  Future<void> prepare() async {
-    if (_disposed) return;
-    if (!_embedded && selectedTrack == null) {
-      status = '请先选择字幕';
-      _notify();
-      return;
+  void changeRoute() {
+    _displayed.clear();
+    cancelTranslation();
+  }
+
+  Future<void> waitForLead() async {
+    if (!translating) return;
+    final at = _at;
+    final epoch = _epoch;
+    final lead = {
+      for (final cue in (_embedded ? _embeddedAhead : _window(8000)))
+        if (cue.end > at && cue.start <= at + 8000 && cue.text.length <= 640) cue,
+    }.take(3).toList();
+    if (lead.isEmpty) return;
+    final ready = Completer<void>();
+    void onChange() {
+      if (!ready.isCompleted &&
+          (!_current(epoch) || _at != at || !translating || lead.every((cue) => _translation(cue) != null))) {
+        ready.complete();
+      }
     }
-    if (translating) {
-      await _work();
-      return;
+
+    addListener(onChange);
+    try {
+      onChange();
+      await ready.future.timeout(const Duration(milliseconds: 2500), onTimeout: () {});
+    } finally {
+      removeListener(onChange);
     }
-    if (!_embedded && _cues.isEmpty) {
-      await select(selectedTrack, translate: true);
-      return;
+    if (_current(epoch) && _at == at && translating && _paused) {
+      _displayed.clear();
+      _paint();
     }
-    await _startTranslation(++_epoch);
   }
 
   Future<void> _work() async {
     final api = _api;
     if (_active != null || _disposed || !translating || api == null) return;
     final seen = <MobileCue>{};
-    final batch = _window(20000)
+    final batch = _window(20000, prefetch: true)
         .where((cue) => cue.text.length <= 640 && !_translated.containsKey(cue) && seen.add(cue))
         .take(8)
         .toList();
     if (batch.isEmpty) return;
+    if (mode == TranslationMode.smart && _embedded) batch.sort((a, b) => a.start.compareTo(b.start));
     final epoch = _epoch;
     CaptionService? client;
     try {
       client = _active = _service(api);
       _pending = batch;
-      final translated = await client.translate(batch.map((cue) => cue.text).toList());
+      final List<String> translated;
+      if (mode == TranslationMode.smart) {
+        final identity = await captionIdentity(film, episodeRef?.call(), library.torrents);
+        if (!_current(epoch) || client != _active) return;
+        translated = await smartTranslate(
+          client,
+          film: identity.film,
+          episode: identity.episode,
+          targets: batch,
+          translated: _translated,
+          nearby: _embedded ? [..._embeddedEnds.keys, ..._embeddedAhead] : _cues,
+          terms: _terms,
+        );
+      } else {
+        translated = await client.translate(batch.map((cue) => cue.text).toList());
+      }
       if (!_current(epoch) || client != _active) return;
       if (translated.length != batch.length ||
           translated.any(
@@ -494,20 +666,25 @@ class MobileCaptions extends ChangeNotifier {
       status = '已预译 ${_translated.length} 条字幕';
       _paint();
       _notify();
-    } catch (_) {
+    } catch (error) {
       if (!_current(epoch) || client != _active) return;
-      translating = false;
-      _api = null;
-      _translated.clear();
-      status = '字幕预译失败，已显示原文，可手动重试预译';
-      _paint();
-      _notify();
+      _failTranslation(error);
     } finally {
       if (_current(epoch) && client == _active) {
         _cancel();
         if (translating) unawaited(_work());
       }
     }
+  }
+
+  void _failTranslation(Object error) {
+    translating = false;
+    _api = null;
+    _translated.clear();
+    status = '${captionTranslationFailure(error)}\n后续显示原文，可重新开启翻译重试。';
+    notice?.call(status);
+    _paint();
+    _notify();
   }
 
   Future<void> chooseApi(BuildContext context) async {
@@ -554,22 +731,16 @@ class MobileCaptions extends ChangeNotifier {
     _override = options.where((entry) => entry.id == selected).firstOrNull;
     final next = _configured;
     final old = _api;
-    final restart =
-        translating &&
-        (old?.id != next?.id ||
-            old?.address != next?.address ||
-            old?.model != next?.model ||
-            old?.key != next?.key);
-    if (restart && next == null) {
-      stopTranslation();
-    } else if (restart) {
-      _epoch++;
+    if (translationEnabled &&
+        _hasTextTrack &&
+        (old == null ||
+            old.id != next?.id ||
+            old.address != next?.address ||
+            old.model != next?.model ||
+            old.key != next?.key)) {
       _cancel();
       _translated.clear();
-    }
-    status = next == null ? '默认配置未启用，显示原文' : '本片字幕翻译使用 ${next.name}';
-    if (restart && next != null) {
-      _start(next);
+      _applyConfigured(true);
     } else {
       _notify();
     }

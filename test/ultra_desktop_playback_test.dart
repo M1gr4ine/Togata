@@ -20,7 +20,7 @@ import 'package:togata/worker.dart';
 
 final _stream = 'a' * 48;
 final _video = 'http://127.0.0.1:45678/$_stream/video.mp4';
-final _audio = 'http://127.0.0.1:45678/${'b' * 48}/speech.mp4';
+final _oldAudioUrl = 'http://127.0.0.1:45678/${'b' * 48}/speech.mp4';
 final _relay = 'http://127.0.0.1:45679/${'c' * 48}/index.m3u8';
 final _v2 = 'urn:btmh:1220${'D' * 64}';
 final _hybrid = 'magnet:?xt=urn:btih:${'A' * 40}&xt=$_v2';
@@ -63,7 +63,6 @@ class _Decoder extends Fake implements Engine {
   double duration = 7200, lastStart = 0, lastSpeed = 1;
   double? startOverride, seekOverride;
   bool lastPaused = false, probe = false, failNextLoad = false;
-  void Function()? onLoad;
 
   @override
   Stream<PlaybackEvent> get events => _events.stream;
@@ -113,7 +112,6 @@ class _Decoder extends Fake implements Engine {
       expect(muted, isTrue);
       expect(budgetMiB, 64);
     }
-    onLoad?.call();
     if (failNextLoad) {
       failNextLoad = false;
       emit('error', 0);
@@ -144,7 +142,6 @@ class _Decoder extends Fake implements Engine {
 
 class _BtFixture {
   final calls = <String>[], requests = <Message>[];
-  String? audioUrl = _audio;
   bool limited = false, stale = false;
   int polls = 0;
   late final transport = RustBt.forTesting((op, body) {
@@ -158,7 +155,7 @@ class _BtFixture {
       return {
         'stream': stale && polls > 1 ? 'stale' : _stream,
         'url': _video,
-        'audioUrl': audioUrl,
+        'audioUrl': _oldAudioUrl,
         'name': 'Fixture.mp4',
         'bytes': 1 << 24,
         'payload': 4096,
@@ -179,7 +176,6 @@ class _Desk extends FilmDesk {
   final relayAttempts = <String>[];
   List<MovieSource>? playbackRoutes;
   String? failRelayFor;
-  bool failRelay = false;
 
   @override
   Film current(Film film) => playbackRoutes == null ? super.current(film) : film;
@@ -193,7 +189,7 @@ class _Desk extends FilmDesk {
     relayAttempts.add(source.url);
     return WorkerCall(
       1,
-      failRelay || source.url == failRelayFor
+      source.url == failRelayFor
           ? Future.error(const WorkerProblem('清单核验失败'))
           : Future.value({
               'stream': 'r',
@@ -275,16 +271,9 @@ void main() {
       final decoder = _Decoder();
       desk.profile.record(_film, 130, 7200);
       final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
-      decoder.onLoad = () {
-        expect(session.resolvedMedia, isNull);
-        expect(session.speechBtUrl, isNull);
-      };
       await session.start();
       expect(session.ready, isTrue, reason: session.error);
       expect(decoder.seeks, [125]);
-      expect(session.speechRelay, isFalse);
-      expect(session.speechBtUrl, _audio);
-      expect(session.resolvedMedia, isNull);
       expect(session.stats.containsKey('audioUrl'), isFalse);
       await session.rate(1.5);
       await Future.wait([session.seekBy(10), session.seekBy(10)]);
@@ -311,7 +300,7 @@ void main() {
       expect(desk.btFixture.requests.every((request) => request['probe'] == false), isTrue);
       expect(desk.btFixture.requests.every((request) => request['input'] == _hybrid), isTrue);
       decoder.emit('ended', 7200);
-      expect(session.speechBtUrl, isNull);
+      expect(session.finished, isTrue);
       expect(jsonEncode(desk.profile.toJson()), isNot(contains('127.0.0.1')));
     });
   }
@@ -486,22 +475,20 @@ void main() {
     });
   }
 
-  test('已核验版与传入磁力不符时在开流前拒绝，不继承旧缓存或听译地址', () async {
+  test('已核验版与传入磁力不符时关闭旧流，在开流前拒绝新版本', () async {
     final desk = await _desk();
     final session = _session(desk, _Decoder(), Ticket(_film, bt: _option(_hybrid)));
     await session.start();
-    expect(session.speechBtUrl, _audio);
+    expect(session.ready, isTrue, reason: session.error);
     await session.play(Ticket(_film, bt: _option('magnet:?xt=$_v2'), edition: _edition));
     expect(session.error, contains('标识'));
     expect(session.ready, isFalse);
-    expect(session.speechBtUrl, isNull);
     expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btClose']);
     expect(desk.profile.measurements, isEmpty);
   });
 
-  test('其他剪辑不套用保存的进度，未提供独立音频缓存时不复用 BT 播放地址', () async {
+  test('其他剪辑不套用保存的进度', () async {
     final desk = await _desk();
-    desk.btFixture.audioUrl = _video;
     final decoder = _Decoder()..duration = 7400;
     desk.profile.record(_film, 1500, 7200);
     final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
@@ -509,36 +496,22 @@ void main() {
     expect(session.ready, isTrue, reason: session.error);
     expect(decoder.seeks, isEmpty);
     expect(session.at, 0);
-    expect(session.resolvedMedia, isNull);
-    expect(session.speechBtUrl, isNull);
   });
 
-  test('只允许已成功打开的本地文件和普通 Rust 中继用于听译，直链、换线、清单失败时清空', () async {
+  test('HLS 清单核验失败时停在打开阶段', () async {
     final desk = await _desk();
     final decoder = _Decoder();
-    final file = p.join(desk.paths.profile, 'fixture.mp4');
-    final session = _session(desk, decoder, Ticket(_film, route: MovieSource(url: file)));
-    decoder.onLoad = () => expect(session.resolvedMedia, isNull);
+    final route = MovieSource(url: 'https://fixture.invalid/master.m3u8');
+    final hls = Ticket(_film, route: route);
+    final session = _session(desk, decoder, hls);
     await session.start();
     expect(session.ready, isTrue, reason: session.error);
-    expect(session.resolvedMedia, file);
-    expect(session.speechRelay, isFalse);
-    final hls = Ticket(_film, route: MovieSource(url: 'https://fixture.invalid/master.m3u8'));
-    final switching = session.play(hls);
-    expect(session.resolvedMedia, isNull);
-    await switching;
-    expect(session.ready, isTrue, reason: session.error);
-    expect(session.resolvedMedia, _relay);
-    expect(session.speechRelay, isTrue);
-    await session.play(Ticket(_film, route: MovieSource(url: _video)));
-    expect(session.resolvedMedia, isNull);
-    expect(session.speechRelay, isFalse);
-    desk.failRelay = true;
-    final generation = decoder.generation;
+    desk.failRelayFor = route.url;
+    final loads = decoder.loads;
     await session.play(hls);
+    expect(session.ready, isFalse);
     expect(session.error, contains('核验失败'));
-    expect(decoder.generation, generation);
-    expect(session.resolvedMedia, isNull);
+    expect(decoder.loads, loads);
   });
 
   test('仅匹配的 V1 目录请求可附带预取清单，错误格式直接拒绝，网络失败允许核心取清单', () async {

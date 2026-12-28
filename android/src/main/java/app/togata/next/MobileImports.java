@@ -32,7 +32,7 @@ import java.util.concurrent.Executors;
 final class MobileImports {
     private static final int FIRST_DOCUMENT = 4645;
     private static final int LAST_DOCUMENT = 0xffff;
-    private static final int PORTABLE = 16 << 20;
+    private static final int LARGE_TEXT = 16 << 20;
     private static final int TEXT = 4_000_000;
     private static final int TORRENT = 8 << 20;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
@@ -75,19 +75,23 @@ final class MobileImports {
             String kind = call.method;
             byte[] export = null;
             Intent intent;
-            if ("writePortable".equals(kind)) {
-                String name = call.argument("name");
-                String text = call.argument("data");
-                if (!safeName(name) || text == null || text.length() > PORTABLE || text.indexOf('\0') >= 0) {
-                    result.error("invalid", "请使用有效的文件名和不超过 16 MiB 的文本。", null);
+            boolean subtitle = "saveSubtitle".equals(kind);
+            if (subtitle || "writePortable".equals(kind)) {
+                String name = subtitle ? "Togata.zh-Hans.srt" : call.argument("name");
+                Object payload = call.argument(subtitle ? "text" : "data");
+                String invalid = subtitle ? "请提供不超过 16 MiB 的有效字幕文本。"
+                    : "请使用有效的文件名和不超过 16 MiB 的文本。";
+                if ((!subtitle && !safeName(name)) || !(payload instanceof String text)
+                        || (subtitle && text.isEmpty()) || text.length() > LARGE_TEXT || text.indexOf('\0') >= 0) {
+                    result.error("invalid", invalid, null);
                     return;
                 }
                 export = text.getBytes(StandardCharsets.UTF_8);
-                if (export.length > PORTABLE) {
-                    result.error("invalid", "请使用有效的文件名和不超过 16 MiB 的文本。", null);
+                if (export.length > LARGE_TEXT) {
+                    result.error("invalid", invalid, null);
                     return;
                 }
-                String mime = name.endsWith(".json") ? "application/json"
+                String mime = subtitle ? "application/x-subrip" : name.endsWith(".json") ? "application/json"
                     : name.endsWith(".txt") ? "text/plain" : "application/octet-stream";
                 intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime)
                     .putExtra(Intent.EXTRA_TITLE, name);
@@ -184,7 +188,7 @@ final class MobileImports {
         }
         if ("readPortable".equals(request.kind)) {
             try (InputStream input = resolver.openInputStream(uri)) {
-                return readText(input, PORTABLE, request);
+                return readText(input, LARGE_TEXT, request);
             }
         }
         String name;

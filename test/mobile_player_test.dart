@@ -10,6 +10,8 @@ import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/media.dart';
 import 'package:togata/mobile/player.dart';
+import 'package:togata/mobile/translation.dart';
+import 'package:togata/player/translation.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
@@ -150,6 +152,64 @@ void main() {
     expect(library.profile.last(short)?.resume, 0);
   });
 
+  testWidgets('启用默认翻译后先选字幕并预读，空窗口不延迟开播', (tester) async {
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final store = MobileTranslationStore(library.paths);
+    messenger.setMockMethodCallHandler(store.channel, (call) async => call.arguments);
+    addTearDown(() => messenger.setMockMethodCallHandler(store.channel, null));
+    final profile = ApiProfile(
+      name: 'Fixture',
+      endpoint: 'https://example.invalid/v1',
+      model: 'test',
+      key: 'fixture-key',
+      enabled: true,
+      id: 'fixture',
+    );
+    await tester.runAsync(() => store.save([profile], profile.id));
+    final events = <String>[];
+    var playing = false;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method != 'state') events.add(call.method);
+      switch (call.method) {
+        case 'open':
+          expect(call.arguments['paused'], isTrue);
+          return 601;
+        case 'state':
+          return {
+            'positionMs': 0,
+            'durationMs': 60000,
+            'playing': playing,
+            'buffering': false,
+            'textTracks': [
+              {'id': '9', 'label': 'English', 'lang': 'en', 'selected': events.contains('subtitle')},
+            ],
+          };
+        case 'subtitle':
+          expect(call.arguments['id'], '9');
+        case 'subtitleCues':
+          expect(call.arguments['positionMs'], 0);
+          expect(call.arguments['smart'], isFalse);
+          return [];
+        case 'play':
+          playing = true;
+      }
+      return null;
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(library: fake, film: short, routes: [short.sources.first]),
+      ),
+    );
+    for (var i = 0; i < 60 && !playing; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(events, containsAllInOrder(['open', 'subtitle', 'subtitleCues', 'play']));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final size in [const Size(320, 640), const Size(800, 360)]) {
     testWidgets('内置播放暂停、拖动、变速、切轨、关闭与续播 $size', (tester) async {
       library.profile.showChineseSubtitles = false;
@@ -228,6 +288,29 @@ void main() {
       expect(events.last.arguments['speed'], 1.25);
       await tap(find.byTooltip('关闭'));
       await tap(find.byTooltip('字幕'));
+      expect(find.text('视频自带'), findsOneWidget);
+      final translationSwitch = find.byType(Switch);
+      await tester.ensureVisible(translationSwitch);
+      await tester.pump();
+      expect(tester.widget<Switch>(translationSwitch).value, isFalse);
+      await tap(translationSwitch);
+      expect(tester.widget<Switch>(translationSwitch).value, isTrue);
+      expect(find.text('快速翻译'), findsOneWidget);
+      expect(find.text('精译整片'), findsOneWidget);
+      await tester.ensureVisible(find.text('智能翻译'));
+      await tester.pump();
+      await tap(find.text('智能翻译'));
+      await tap(find.byTooltip('关闭'));
+      await tap(find.byTooltip('字幕'));
+      expect(tester.widget<Switch>(translationSwitch).value, isTrue);
+      await tester.ensureVisible(translationSwitch);
+      await tester.pump();
+      await tap(translationSwitch);
+      expect(tester.widget<Switch>(translationSwitch).value, isFalse);
+      final selected = find.ancestor(of: find.text('智能翻译'), matching: find.byType(Semantics));
+      expect(tester.widgetList<Semantics>(selected).any((s) => s.properties.selected == true), isTrue);
+      await tester.ensureVisible(find.text('中文'));
+      await tester.pump();
       await tap(find.text('中文'));
       expect(events.last.arguments['id'], 't:1');
       expect(find.text('内封内容'), findsOneWidget);

@@ -22,10 +22,12 @@ class MediaTrack {
       codec = track['codec'] ?? '',
       selected = track['selected'] == true,
       external = track['external'] == true,
+      externalFilename = track['external-filename'],
       cc = track['hearing-impaired'] == true,
       forced = track['forced'] == true;
   final int id, index;
   final String type, language, title, codec;
+  final String? externalFilename;
   final bool selected, external, cc, forced;
 
   bool get image =>
@@ -363,7 +365,7 @@ class _EngineHost {
       );
       return;
     }
-    api.start({
+    final options = {
       for (final key in [
         'config',
         'load-scripts',
@@ -440,7 +442,8 @@ class _EngineHost {
         'd3d11-warp': 'auto',
         'dither-depth': 'auto',
       },
-    }, _drain);
+    };
+    api.start(options, _drain, watchSubtitleTiming: true);
     if (Platform.isMacOS && window != 0) api.attachTexture();
   }
 
@@ -481,7 +484,8 @@ class _EngineHost {
       case 'get':
         return api.property(data);
       case 'cues':
-        return api.cues(data);
+      case 'contextCues':
+        return api.cues(data, context: action == 'contextCues');
       default:
         throw ArgumentError.value(action);
     }

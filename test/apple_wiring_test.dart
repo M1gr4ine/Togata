@@ -110,27 +110,6 @@ void main() {
     for (final name in ['togata_core_command', 'togata_core_free']) {
       expect(ios, contains('-Wl,-u,_$name'));
     }
-    final flags = _capture(
-      ios,
-      r'^OTHER_LDFLAGS = (.+)$',
-    ).replaceAllMapped(RegExp(r'\$\((TOGATA_MPV_\w+)\)'), (m) => _capture(ios, '^${m[1]} = (.+)\$'));
-    for (final name in [
-      'mpv_client_api_version',
-      'mpv_create',
-      'mpv_initialize',
-      'mpv_terminate_destroy',
-      'mpv_set_option_string',
-      'mpv_set_property_string',
-      'mpv_get_property',
-      'mpv_observe_property',
-      'mpv_command_ret',
-      'mpv_wait_event',
-      'mpv_set_wakeup_callback',
-      'mpv_free_node_contents',
-      'mpv_error_string',
-    ]) {
-      expect(flags, contains('-Wl,-u,_$name'));
-    }
   });
 
   test('Apple 平台声明本地网络用途，并保持 HTTP 与麦克风权限收敛', () {

@@ -1,9 +1,9 @@
-part of 'translation.dart';
+import 'dart:convert';
 
-typedef MobileCue = ({int start, int end, String text});
+typedef TimedCaption = ({int start, int end, String text});
 
-const _maxBytes = 2 * 1024 * 1024;
-const _formats = 'SRT、WebVTT、ASS 或 SSA';
+const maxCaptionBytes = 2 * 1024 * 1024;
+const captionFormats = 'SRT、WebVTT、ASS 或 SSA';
 
 final _cueTime = RegExp(r'^(?:(\d{1,3}):)?(\d{2}):(\d{2})[,.](\d{3})$');
 final _assTime = RegExp(r'^(\d{1,3}):(\d{2}):(\d{2})\.(\d{1,3})$');
@@ -36,7 +36,7 @@ String _assText(String line) {
   return plain.toString().replaceAll(r'\N', '\n').replaceAll(r'\n', '\n').replaceAll(r'\h', ' ').trim();
 }
 
-Iterable<MobileCue> _assEvents(List<String> rows) sync* {
+Iterable<TimedCaption> _assEvents(List<String> rows) sync* {
   var inEvents = false;
   // ASS Layer and SSA Marked occupy the same slot in the standard layout.
   var startIndex = 1, endIndex = 2, textIndex = 9;
@@ -75,7 +75,7 @@ Iterable<MobileCue> _assEvents(List<String> rows) sync* {
   }
 }
 
-Iterable<MobileCue> _timedText(List<String> rows) sync* {
+Iterable<TimedCaption> _timedText(List<String> rows) sync* {
   final setting = RegExp(r'\s');
   final metadata = RegExp(r'^(?:NOTE(?:\s|$)|STYLE$|REGION$)');
   final webVtt = rows.first.trimLeft().startsWith('WEBVTT');
@@ -93,7 +93,10 @@ Iterable<MobileCue> _timedText(List<String> rows) sync* {
     final end = _milliseconds(row.substring(arrow + 3).trim().split(setting).first, _cueTime);
     if (start == null || end == null || end <= start) continue;
     final lines = <String>[];
-    while (i + 1 < rows.length && rows[i + 1].trim().isNotEmpty && !rows[i + 1].contains('-->')) {
+    while (i + 1 < rows.length && rows[i + 1].trim().isNotEmpty) {
+      final next = rows[i + 1];
+      final arrow = next.indexOf('-->');
+      if (arrow >= 0 && _milliseconds(next.substring(0, arrow), _cueTime) != null) break;
       final line = rows[++i].replaceAll(_tags, '').trim();
       if (line.isNotEmpty) lines.add(line);
     }
@@ -109,24 +112,27 @@ Iterable<MobileCue> _timedText(List<String> rows) sync* {
 }
 
 /// Bounded, plain-text cues on the media timeline in milliseconds.
-List<MobileCue> parseMobileCaptions(String input) {
-  if (input.length > _maxBytes || input.contains('\x00') || utf8.encode(input).length > _maxBytes) {
+List<TimedCaption> parseCaptions(String input) {
+  if (input.length > maxCaptionBytes ||
+      input.contains('\x00') ||
+      utf8.encode(input).length > maxCaptionBytes) {
     throw const FormatException('字幕文件过大或不是文本。');
   }
   final text = input.replaceAll('\r\n', '\n').replaceAll('\r', '\n').replaceFirst('\ufeff', '');
   final rows = const LineSplitter().convert(text);
-  final result = <MobileCue>[];
+  final result = <TimedCaption>[];
   if (rows.isNotEmpty) {
     final parsed = _eventSection.hasMatch(text) ? _assEvents(rows) : _timedText(rows);
     for (final cue in parsed) {
       // The translation service has a tighter 640-character limit. Longer
       // dialogue stays readable locally without being included in requests.
-      if (cue.text.isEmpty || cue.text.length > 4096) continue;
+      if (cue.text.isEmpty) continue;
+      if (cue.text.length > 4096) throw const FormatException('单条字幕超过 4096 字，请拆分后再导入。');
       if (result.length == 50000) throw const FormatException('字幕条数过多。');
       result.add(cue);
     }
   }
-  if (result.isEmpty) throw const FormatException('没有找到有效的 $_formats 字幕。');
+  if (result.isEmpty) throw const FormatException('没有找到有效的 $captionFormats 字幕。');
   result.sort((a, b) => a.start.compareTo(b.start));
   return List.unmodifiable(result);
 }

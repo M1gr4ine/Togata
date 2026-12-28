@@ -10,16 +10,15 @@ import '../desk.dart';
 import '../desktop.dart';
 import '../player/bt_stats.dart';
 import '../player/captions.dart';
-import '../player/engine.dart';
 import '../player/screening.dart';
 import '../player/ticket.dart';
 import '../player/translation.dart';
-import '../speech/speech.dart';
 import '../sync/settings.dart' show syncPlayback;
 import '../worker.dart';
 import 'api.dart';
 import 'artwork.dart';
 import 'download.dart';
+import 'subtitle_controls.dart';
 import 'theme.dart';
 import 'versions.dart';
 
@@ -50,8 +49,6 @@ class PlayerView extends StatefulWidget {
 
 class PlayerViewState extends State<PlayerView> {
   late final Screening session;
-  late final SpeechController speech;
-  String _spoken = '';
   Desktop get window => widget.desktop;
   FilmDesk get desk => widget.desk;
   bool controls = true, panel = false, remaining = false, exiting = false;
@@ -67,52 +64,12 @@ class PlayerViewState extends State<PlayerView> {
   void initState() {
     super.initState();
     session = Screening(desk, window, widget.ticket, notify, onPlaybackSaved: syncPlayback);
-    speech = SpeechController(library: desk.dll, notice: notify)..addListener(_speechChanged);
     session.addListener(_update);
     unawaited(session.start());
   }
 
-  void _speechChanged() {
-    if (!mounted || exiting) return;
-    final line = speech.active ? speech.text : '';
-    if (_spoken != line) {
-      _spoken = line;
-      final captions = session.captions;
-      if (captions != null) {
-        unawaited(
-          captions.showSpeech(line).catchError((Object _) {
-            if (mounted && !exiting && line.isNotEmpty && speech.active) {
-              speech.stop();
-              notify('听译字幕未能显示，已停止听译。');
-            }
-          }),
-        );
-      }
-    }
-  }
-
-  void _syncSpeech() {
-    final s = session.state;
-    final bt = session.bt;
-    final source = bt ? session.speechBtUrl : session.resolvedMedia;
-    int millis(double seconds) => seconds.isFinite ? (seconds * 1000).round() : 0;
-    speech.update(
-      media: session.ready && !session.finished && session.error.isEmpty ? source : null,
-      relay: bt ? source != null : session.speechRelay,
-      btReader: bt && source != null,
-      hls: !bt && session.source?.hls == true,
-      bt: bt,
-      audioId: s.selected('audio')?.id,
-      positionMs: millis(s.position),
-      durationMs: millis(s.duration),
-      playing: session.playing && !s.buffering,
-      seeking: session.seeking || dragging != null,
-    );
-  }
-
   void _update() {
     if (!mounted || exiting) return;
-    _syncSpeech();
     if (!session.playing || session.state.buffering || session.seeking) {
       _fade?.cancel();
       _fade = null;
@@ -161,21 +118,16 @@ class PlayerViewState extends State<PlayerView> {
     if (mounted) setState(() {});
   }
 
-  Future<void> replace(Ticket ticket) {
-    speech.stop();
-    return session.play(ticket);
-  }
+  Future<void> replace(Ticket ticket) => session.play(ticket);
 
   Future<void> importMovie() => _overlay(widget.open);
   Future<void> addSubtitle(String path) async {
-    speech.stop();
     if (!session.ready) throw StateError('请等待影片打开后添加字幕。');
     await session.captions!.add(path);
     notify('已载入字幕');
   }
 
   Future<void> finish() async {
-    speech.stop();
     exiting = true;
     _fade?.cancel();
     _toast?.cancel();
@@ -195,8 +147,6 @@ class PlayerViewState extends State<PlayerView> {
 
   @override
   void dispose() {
-    speech.removeListener(_speechChanged);
-    speech.dispose();
     _fade?.cancel();
     _toast?.cancel();
     session.removeListener(_update);
@@ -455,7 +405,6 @@ class PlayerViewState extends State<PlayerView> {
                     enabled: session.canSeek && !session.finished,
                     change: (value) => setState(() {
                       dragging = value;
-                      if (value != null && speech.active) speech.pause();
                       session.choosing = value != null || panel;
                     }),
                     jump: (value) {
@@ -629,7 +578,9 @@ class PlayerViewState extends State<PlayerView> {
                 const SizedBox(height: 16),
                 Text(
                   failed
-                      ? session.hadFrame ? '播放中断' : '这条线路没有打开'
+                      ? session.hadFrame
+                            ? '播放中断'
+                            : '这条线路没有打开'
                       : session.finished
                       ? '放映结束'
                       : session.progress.isEmpty

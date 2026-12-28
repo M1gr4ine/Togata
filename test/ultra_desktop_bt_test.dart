@@ -248,29 +248,19 @@ void main() {
     ]);
   });
 
-  test('回环地址、片头与会话必须一致，只读听译地址不得复用视频令牌', () async {
+  test('核对回环播放地址、片头和会话，拒绝不匹配的结果', () async {
     final stream = 'a' * 48;
     final other = 'b' * 48;
     final video = 'http://127.0.0.1:45678/$stream/video.mp4';
-    final audio = 'http://127.0.0.1:45678/$other/speech.mp4';
     final opened = {'stream': stream, 'url': video, 'headerReady': true};
-    expect(RustBt.speechReader({...opened, 'audioUrl': audio}), audio);
-    for (final input in [
-      null,
-      video,
-      audio.replaceFirst(other, stream),
-      '$audio?x=1',
-      audio.replaceFirst('127.0.0.1', 'example.invalid'),
-      audio.replaceFirst('45678', '45679'),
-      audio.replaceFirst('45678', '70000'),
-    ]) {
-      expect(RustBt.speechReader({...opened, 'audioUrl': input}), isNull);
-    }
     for (final invalid in [
       {...opened, 'stream': other},
-      {...opened, 'url': audio},
       {...opened, 'headerReady': false},
       {...opened, 'url': video.replaceFirst(stream, other)},
+      {...opened, 'url': video.replaceFirst('video.mp4', 'file.mp4')},
+      {...opened, 'url': '$video?x=1'},
+      {...opened, 'url': video.replaceFirst('127.0.0.1', 'example.invalid')},
+      {...opened, 'url': video.replaceFirst('45678', '70000')},
     ]) {
       var closed = false;
       final transfer = RustBt.forTesting((op, body) {

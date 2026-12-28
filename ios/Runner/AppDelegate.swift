@@ -37,7 +37,7 @@ import UniformTypeIdentifiers
       switch call.method {
       case "scanSyncQr":
         SyncQrScanner.show(from: registrar.viewController, result: result)
-      case "pickImport", "readPortable", "writePortable":
+      case "pickImport", "readPortable", "writePortable", "saveSubtitle":
         guard let self, let controller = registrar.viewController else {
           result(FlutterError(code: "picker", message: "文件选择器无法打开。", details: nil))
           return
@@ -155,10 +155,14 @@ private final class ImportPicker: NSObject, UIDocumentPickerDelegate {
     let args = call.arguments as? [String: Any]
     kind = call.method
     pending = result
-    if kind == "writePortable" {
-      guard let name = args?["name"] as? String, Self.safeName(name),
-            let text = args?["data"] as? String, text.utf8.count <= 16 << 20, !text.utf8.contains(0) else {
-        finish(FlutterError(code: "invalid", message: "请使用有效的文件名和不超过 16 MiB 的文本。", details: nil))
+    let subtitle = kind == "saveSubtitle"
+    if subtitle || kind == "writePortable" {
+      let name = subtitle ? "Togata.zh-Hans.srt" : args?["name"] as? String
+      guard let name, subtitle || Self.safeName(name),
+            let text = args?[subtitle ? "text" : "data"] as? String,
+            !subtitle || !text.isEmpty, text.utf8.count <= 16 << 20, !text.utf8.contains(0) else {
+        let message = subtitle ? "请提供不超过 16 MiB 的有效字幕文本。" : "请使用有效的文件名和不超过 16 MiB 的文本。"
+        finish(FlutterError(code: "invalid", message: message, details: nil))
         return
       }
       let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -213,7 +217,7 @@ private final class ImportPicker: NSObject, UIDocumentPickerDelegate {
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
     guard current === controller else { return }
-    finish(kind == "writePortable" ? false : nil)
+    finish(staging != nil ? false : nil)
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -223,8 +227,8 @@ private final class ImportPicker: NSObject, UIDocumentPickerDelegate {
       return
     }
     current = nil
+    if staging != nil { finish(true); return }
     let operation = kind
-    if operation == "writePortable" { finish(true); return }
     DispatchQueue.global(qos: .userInitiated).async {
       let response = Self.read(url, kind: operation)
       DispatchQueue.main.async { self.finish(response) }

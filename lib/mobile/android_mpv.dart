@@ -253,6 +253,13 @@ class AndroidMpv {
     return session.volume = value;
   });
 
+  Future<List<Map>> subtitleCues(int id, int positionMs, bool smart) => _serial(() async {
+    final session = _active;
+    if (session == null || session.id != id) return <Map>[];
+    final rows = await session.engine.call(smart ? 'contextCues' : 'cues', positionMs / 1000) as List;
+    return rows.cast<Map>();
+  });
+
   Map<String, dynamic> state(int id) {
     final session = _session(id);
     final current = session.snapshot;

@@ -10,6 +10,7 @@ import 'package:togata/catalog/catalog.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
+import 'package:togata/player/caption_project.dart';
 import 'package:togata/player/captions.dart';
 import 'package:togata/player/screening.dart';
 import 'package:togata/player/ticket.dart';
@@ -143,6 +144,7 @@ void main() {
     Future<void>? release,
     int statusCode = HttpStatus.ok,
     bool enabled = false,
+    List<JsonMap>? contexts,
   }) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -154,8 +156,9 @@ void main() {
       final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, dynamic>;
       final messages = body['messages'] as List;
       final payload = jsonDecode(messages.last['content'] as String) as Map<String, dynamic>;
-      final lines = (payload['lines'] as List).cast<Map<String, dynamic>>();
-      inputs.add(lines.map((line) => line['text'] as String).toList());
+      contexts?.add(payload);
+      final lines = (payload['lines'] as List?)?.cast<Map<String, dynamic>>();
+      if (lines != null) inputs.add(lines.map((line) => line['text'] as String).toList());
       if (release != null) await release;
       if (statusCode != HttpStatus.ok) {
         request.response.statusCode = statusCode;
@@ -169,9 +172,13 @@ void main() {
             {
               'message': {
                 'content': jsonEncode({
-                  'translations': [
-                    for (final line in lines) {'id': line['id'], 'text': '测试译文'},
-                  ],
+                  if (lines == null)
+                    'guide': '角色称呼使用小李'
+                  else
+                    'translations': [
+                      for (final line in lines)
+                        {'id': line['id'], 'text': line.containsKey('draft') ? '测试定稿' : '测试译文'},
+                    ],
                 }),
               },
             },
@@ -345,7 +352,7 @@ void main() {
         Caption(url: base.resolve('0.vtt').toString(), label: '简中', language: 'zh-Hans'),
         Caption(url: base.resolve('1.vtt').toString(), label: 'English', language: 'en'),
       ],
-      movie: film.identity,
+      film: film,
       route: film.id,
       hls: base,
     );
@@ -363,31 +370,31 @@ void main() {
     expect(ai.api, isNull);
   });
 
-  test('真实 libmpv 读取外挂英文字幕，模拟 API 预译并恢复原文', () async {
-    final caption = File(p.join(work.path, 'fixture-en.srt'));
+  test('真实 libmpv 自动预译开场外挂字幕，开播后按原时间显示译文', () async {
+    final caption = File(p.setExtension(sources.first.url, '.en.srt'));
     await caption.writeAsString(
       '1\n00:00:00,000 --> 00:00:04,000\nHello, this is a local test.\n\n'
       '2\n00:00:04,000 --> 00:00:08,400\nThe next sentence.\n',
     );
     final film = importMovie(sources.first.url);
-    session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
+    final (:profile, :inputs) = await translationStub(enabled: true);
+    final headless = _Headless();
+    await Vault(desk.paths, headless.protect).save([profile], profile.id);
+    session = Screening(desk, headless, Ticket(film), notices.add);
     await session.start();
     expect(session.ready, isTrue, reason: session.error);
     final ai = session.captions!;
-    await ai.add(caption.path);
-    await waitFor(() => session.state.selected('sub')?.title == 'fixture-en.srt', '选择外挂英文字幕');
+    expect(inputs.first, contains('Hello, this is a local test.'));
+    expect(ai.status, startsWith('已预译'));
+    await waitFor(() => session.state.selected('sub')?.external == true, '选择外挂英文字幕');
     final engine = await session.engine;
     final cues = await engine.call('cues', 0.0) as List;
     expect(cues.map((cue) => cue['text']), contains('Hello, this is a local test.'));
+    final quick = await engine.call('cues', 4.5) as List;
+    final smart = await engine.call('contextCues', 4.5) as List;
+    expect(quick.map((cue) => cue['text']), ['The next sentence.']);
+    expect(smart.map((cue) => cue['text']), ['Hello, this is a local test.', 'The next sentence.']);
 
-    final (:profile, :inputs) = await translationStub();
-    await ai.changeApi(profile);
-    await ai.select(session.state.selected('sub'), translate: true);
-    expect(inputs, isEmpty);
-    await session.toggle();
-    await waitFor(() => ai.status.startsWith('已预译'), '模拟 API 预译');
-    expect(inputs, isNotEmpty);
-    expect(inputs.first, contains('Hello, this is a local test.'));
     await waitFor(() => session.at > .2, '播放器推进');
     await waitFor(() => ai.mode == CaptionMode.text, '预译模式');
     expect(await engine.call('get', 'sub-visibility'), isFalse);
@@ -398,46 +405,69 @@ void main() {
     expect(notices.where((notice) => notice.contains('失败')), isEmpty);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('慢速预译时隐藏原字幕，跳转空档仍隐藏，关闭后恢复', () async {
-    final caption = File(p.join(work.path, 'slow-en.srt'));
+  test('真实 libmpv 暂停时切换到精译，读取完整外挂字幕并校对导出', () async {
+    final caption = File(p.join(work.path, 'whole.srt'));
     await caption.writeAsString(
-      '1\n00:00:00,000 --> 00:00:03,000\nSlow first line.\n\n'
-      '2\n00:00:05,000 --> 00:00:08,400\nSecond line.\n',
+      '1\n00:00:00,000 --> 00:00:03,000\nFirst line.\n\n'
+      '2\n00:01:02,000 --> 00:01:04,500\nFinal line.\n',
     );
-    final film = importMovie(sources.first.url);
+    final film = importMovie(sources.first.url).copyWith(imdb: 'tt1234567');
     session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
     await session.start();
     expect(session.ready, isTrue, reason: session.error);
     final ai = session.captions!;
     await ai.add(caption.path);
-    await waitFor(() => session.state.selected('sub')?.title == 'slow-en.srt', '选择外挂字幕');
-    final engine = await session.engine;
-    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    await waitFor(() => session.state.selected('sub')?.title == 'whole.srt', '外挂字幕启用');
+    final contexts = <JsonMap>[];
+    final stub = await translationStub(contexts: contexts);
+    await ai.changeApi(stub.profile);
+    await ai.select(session.state.selected('sub'), translate: true);
+    await ai.changeTranslationMode(TranslationMode.full);
+    await waitFor(() => ai.output != null || ai.mode == CaptionMode.original, '精译结束');
+    expect(ai.output, isNotNull, reason: ai.status);
+    expect(contexts.first['dialogue'], ['First line.', 'Final line.']);
+    expect(contexts.first['film'], containsPair('imdb', film.imdb));
+    expect(contexts.last['guide'], '角色称呼使用小李');
+    final parsed = parseCaptions(await ai.output!.readAsString());
+    expect(parsed.last, (start: 62000, end: 64500, text: '测试定稿'));
+    expect(session.state.paused, isTrue);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('预译等候到上限仍开播，慢回复保留本句原文，定位后按时间复用译文', () async {
+    final caption = File(p.setExtension(sources.first.url, '.en.srt'));
+    await caption.writeAsString(
+      '1\n00:00:00,000 --> 00:00:03,000\nSlow first line.\n\n'
+      '2\n00:00:05,000 --> 00:00:08,400\nSecond line.\n',
+    );
+    final film = importMovie(sources.first.url);
     final release = Completer<void>();
     addTearDown(() {
       if (!release.isCompleted) release.complete();
     });
-    final (:profile, :inputs) = await translationStub(release: release.future);
-    await ai.changeApi(profile);
-    await ai.select(session.state.selected('sub'), translate: true);
-    expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '预译一经启用就隐藏原文');
-    final hiddenCues = await engine.call('cues', 0.0) as List;
-    expect(hiddenCues.map((cue) => cue['text']), contains('Slow first line.'));
-    await session.toggle();
+    final (:profile, :inputs) = await translationStub(release: release.future, enabled: true);
+    final headless = _Headless();
+    await Vault(desk.paths, headless.protect).save([profile], profile.id);
+    session = Screening(desk, headless, Ticket(film), notices.add);
+    final loading = session.start();
     await waitFor(() => inputs.isNotEmpty, '等待慢速模拟 API 收到首条字幕');
     expect(inputs.first, contains('Slow first line.'));
-    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(session.ready, isFalse);
+    expect(session.state.paused, isTrue);
+    await waitFor(() => session.at > .2, '首句原文开始播放');
+    await loading;
+    final ai = session.captions!;
+    final engine = await session.engine;
     expect(ai.status.startsWith('已预译'), isFalse);
-    expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '等待首个译文时隐藏原文');
+    expect(await engine.call('get', 'sub-visibility'), isTrue);
     release.complete();
     await waitFor(() => ai.status.startsWith('已预译'), '慢速预译完成');
-    expect(await engine.call('get', 'sub-visibility'), isFalse);
+    expect(await engine.call('get', 'sub-visibility'), isTrue, reason: '首句已显示原文，不中途切译文');
     await session.seek(4);
     await waitFor(() => !session.seeking && session.at >= 4, '跳转到字幕空档');
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '字幕空档不能显示原文');
+    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    expect(await engine.call('get', 'sub-text'), isIn([null, '']));
     await session.seek(1);
-    await waitFor(() => !session.seeking && session.at >= 1 && session.at < 3, '跳回首条字幕');
+    await waitFor(() => !session.seeking && session.at >= 1.2 && session.at < 3, '跳回首条字幕');
     expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '跳转后仍处于预译模式');
     await ai.changeApi(null);
     expect(ai.mode, CaptionMode.original);
@@ -459,7 +489,7 @@ void main() {
     final (:profile, :inputs) = await translationStub(statusCode: HttpStatus.internalServerError);
     await ai.changeApi(profile);
     await ai.select(session.state.selected('sub'), translate: true);
-    expect(await engine.call('get', 'sub-visibility'), isFalse);
+    expect(await engine.call('get', 'sub-visibility'), isTrue);
     await session.toggle();
     await waitFor(() => ai.mode == CaptionMode.original && ai.status.contains('失败'), '预译失败回退');
     expect(inputs.first, contains('Failure fixture.'));
@@ -525,14 +555,12 @@ void main() {
       expect(track.codec, codec == 'srt' ? 'subrip' : codec);
       expect(ai.api?.id, profile.id);
       expect(ai.mode, CaptionMode.text);
-      expect(inputs, isEmpty, reason: '暂停时不请求翻译');
-
       final engine = await session.engine;
-      expect(await engine.call('get', 'sub-visibility'), isFalse);
-      await session.toggle();
       await waitFor(() => ai.status.startsWith('已预译'), '自动预译内封字幕');
       expect(inputs, isNotEmpty);
       expect(inputs.first, contains('Automatic embedded subtitle.'));
+      expect(session.state.paused, isTrue);
+      expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '暂停首帧已呈现到达的译文');
       expect(ai.mode, CaptionMode.text);
       expect(notices.where((notice) => notice.contains('失败')), isEmpty);
     }, timeout: const Timeout(Duration(minutes: 1)));

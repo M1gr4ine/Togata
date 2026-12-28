@@ -2,7 +2,6 @@
 #[cfg(target_os = "android")]
 mod android;
 mod bridge;
-mod cached_speech;
 #[cfg(any(test, windows, target_os = "android", target_vendor = "apple"))]
 mod discovery;
 mod dual_stack;
@@ -283,7 +282,6 @@ impl Transfer {
                 state["rate"] = json!(0);
                 state["failure"] = json!(error.to_string());
                 state["url"] = Value::Null;
-                state["audioUrl"] = Value::Null;
             }
             transfer.stop.cancel();
         });
@@ -547,7 +545,6 @@ impl Transfer {
     }
 
     async fn expose(self: &Arc<Self>, video: &manifest::Video, source: Source) -> Result<()> {
-        let audio_path = cached_speech::path(&video.extension)?;
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .context("无法创建本机播放端口")?;
@@ -563,7 +560,6 @@ impl Transfer {
             state.as_object_mut().unwrap().remove("discovery");
             state["stage"] = json!("decode");
             state["url"] = json!(format!("http://{host}{path}"));
-            state["audioUrl"] = json!(format!("http://{host}{audio_path}"));
             path
         };
         let endpoint = Endpoint {
@@ -572,11 +568,9 @@ impl Transfer {
             length: video.bytes,
             host,
             path: path.clone(),
-            audio_path: audio_path.clone(),
         };
         let app = Router::new()
             .route(&path, get(read_range))
-            .route(&audio_path, get(read_range))
             .with_state(endpoint);
         serve_ranges(listener, app).await
     }
@@ -732,7 +726,6 @@ struct Endpoint {
     length: u64,
     host: String,
     path: String,
-    audio_path: String,
 }
 
 async fn read_range(
@@ -747,13 +740,10 @@ async fn read_range(
         length,
         host,
         path,
-        audio_path,
     } = endpoint;
-    let audio = uri.path() == audio_path;
-    let expected = if audio { &audio_path } else { &path };
     if uri.scheme().is_some()
         || uri.authority().is_some()
-        || uri.path_and_query().map(|part| part.as_str()) != Some(expected.as_str())
+        || uri.path_and_query().map(|part| part.as_str()) != Some(path.as_str())
         || headers.get_all(header::HOST).iter().count() != 1
         || headers.get(header::HOST).and_then(|h| h.to_str().ok()) != Some(&host)
         || transfer.stop.is_cancelled()
@@ -789,9 +779,6 @@ async fn read_range(
     reply = reply.header(header::CONTENT_LENGTH, size);
     if method == Method::HEAD {
         return Ok(reply.body(Body::empty()).unwrap());
-    }
-    if audio {
-        return cached_speech::body(transfer, source, reply, start, size).await;
     }
     let mut stream = match &source {
         Source::V1(torrent, file) => {
@@ -835,7 +822,7 @@ async fn read_range(
             };
             chunk.truncate(n);
             left -= n as u64;
-            // HTTP body bytes, including re-reads. Never count the separate speech reader.
+            // HTTP body bytes, including re-reads.
             transfer.served.fetch_add(n as u64, Ordering::Relaxed);
             if let Some(window) = &window {
                 window.advance(start + (size - left));

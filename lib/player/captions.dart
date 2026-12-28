@@ -1,12 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../desk.dart';
 import '../desktop.dart';
+import 'caption_project.dart';
 import 'engine.dart';
 import 'subtitles.dart';
 import 'translation.dart';
@@ -111,16 +114,14 @@ MediaTrack? matchingTrack(Iterable<MediaTrack> tracks, MediaTrack previous, {req
   return candidates.where((t) => t.id == previous.id).firstOrNull ?? candidates.firstOrNull;
 }
 
-typedef Cue = ({double start, double end, String text});
-
-List<Cue> captionBatch(Iterable<Cue> lines, double at, Set<Cue> known) {
-  final result = <Cue>[];
-  double? previous;
+List<TimedCaption> captionBatch(Iterable<TimedCaption> lines, int at, Set<TimedCaption> known) {
+  final result = <TimedCaption>[];
+  int? previous;
   for (final line in lines) {
-    if (line.end <= at || line.end <= line.start || line.start > at + 20 || line.text.trim().isEmpty) {
+    if (line.end <= at || line.end <= line.start || line.start > at + 20000 || line.text.trim().isEmpty) {
       continue;
     }
-    if (previous != null && line.start - previous > 6) break;
+    if (previous != null && line.start - previous > 6000) break;
     previous = line.end;
     if (known.contains(line)) continue;
     result.add(line);
@@ -135,6 +136,7 @@ class CaptionSession {
     this.window,
     this.engine,
     this.notice, {
+    this.onChanged,
     CaptionService Function(ApiProfile)? service,
   }) : _service = service ?? CaptionService.new {
     vault = Vault(desk.paths, window.protect);
@@ -144,37 +146,79 @@ class CaptionSession {
   final Desktop window;
   final Engine engine;
   final void Function(String) notice;
+  final void Function()? onChanged;
   final CaptionService Function(ApiProfile) _service;
   late final Vault vault;
   final _clock = Stopwatch()..start();
-  final _translated = <Cue, String>{};
+  final _translated = <TimedCaption, String>{};
+  final _displayedCues = <TimedCaption, String?>{};
+  List<TimedCaption> _window = const [], _fullCues = const [];
+  Completer<void>? _fullPreview;
+  Map<String, String> _terms = {};
   final _services = <CaptionService>{};
   PlaybackSnapshot _state = const PlaybackSnapshot();
   CaptionMode mode = CaptionMode.original;
+  TranslationMode _translationMode = TranslationMode.quick;
+  TranslationMode get translationMode => _translationMode;
+  FullCaptionJob? _fullJob;
+  File? get output => _fullJob?.output;
+  late Film _film;
+  EpisodeRef? _episode;
   String status = '', _display = '';
-  bool _busy = false, _configuring = false;
+  Future<void>? _pendingWindow;
+  bool _configuring = false;
   bool? _manualApi;
+  bool? _translationRequested;
+  bool get translationEnabled => _translationRequested ?? mode == CaptionMode.text;
+  ApiProfile? get availableTranslationApi => api ?? (vault.current?.enabled == true ? vault.current : null);
   String _movie = '', _route = '';
   double _offset = 0;
   int _duration = 0;
   final _imported = <String, Caption>{};
+  final _attached = <int, String>{};
   ({CaptionMode mode, MediaTrack? track, String route})? _selection;
-  bool _resetting = false;
-  int _epoch = 0, _choice = 0, _next = 0;
+  bool _resetting = false, _ended = false;
+  int _epoch = 0, _fullEpoch = 0, _choice = 0, _next = 0;
   final pending = <Caption>[];
   Uri? _hls;
-  int? _textId;
+  MediaTrack? _track;
   ApiProfile? api;
   bool get _idle => _configuring || _state.paused || _state.buffering;
+  bool get _continueSelectedTranslation =>
+      _track?.text == true &&
+      (mode == CaptionMode.text || _translationRequested == true && _selection?.track != null);
+  int get _positionMs => ((_state.position - _state.delay) * 1000).round();
+
+  bool shouldPreroll(Film next) {
+    final same = !_ended && next.identity == _movie;
+    final preference = same ? _translationRequested : null;
+    if (!(preference ?? (desk.profile.showChineseSubtitles && desk.profile.translateCaptions))) return false;
+    if (same && _selection != null && _selection?.track?.text != true) return false;
+    try {
+      vault.load();
+    } catch (_) {
+      // begin reports the configuration failure without interrupting playback.
+      return false;
+    }
+    if (same && _manualApi == true) return api != null && vault.contains(api!);
+    return vault.current?.enabled == true;
+  }
 
   Future<void> begin(
     PlaybackSnapshot state,
     List<Caption> external, {
-    required String movie,
+    required Film film,
     required String route,
+    EpisodeRef? episode,
     Uri? hls,
   }) async {
     final current = ++_choice;
+    final movie = film.identity;
+    if (_ended || movie != _movie) {
+      _translationMode = TranslationMode.quick;
+      _translationRequested = null;
+    }
+    _ended = false;
     if (movie != _movie) {
       _selection = null;
       _manualApi = null;
@@ -187,6 +231,8 @@ class CaptionSession {
         _selection = (mode: CaptionMode.original, track: null, route: route);
     }
     _movie = movie;
+    _film = film;
+    _episode = episode;
     _route = route;
     _duration = state.duration.round();
     _state = state;
@@ -211,7 +257,7 @@ class CaptionSession {
         continue;
       }
       try {
-        await engine.command(['sub-add', sub.url, 'auto', sub.label, sub.language]);
+        await _attachPath(sub, sub.url, current);
       } catch (e) {
         if (current == _choice) notice('无法载入 ${sub.label}：$e');
       }
@@ -225,9 +271,9 @@ class CaptionSession {
         await engine.set('sid', 'no');
         return;
       }
-      if (choice.mode == CaptionMode.text && _manualApi == null && vault.current?.enabled == true)
-        api = vault.current;
-      final translate = choice.mode == CaptionMode.text && api != null;
+      final requested = _translationRequested ?? choice.mode == CaptionMode.text;
+      if (requested && _manualApi == null) api = availableTranslationApi;
+      final translate = requested && prior.text && api != null;
       final found = matchingTrack(subs, prior, sameRoute: route == choice.route);
       if (found != null) {
         await select(found, translate: translate, manual: false);
@@ -256,8 +302,8 @@ class CaptionSession {
     final profile = desk.profile;
     final hls = _hls;
     final useApi = _manualApi == true ? api != null : _manualApi != false && vault.current?.enabled == true;
-    bool autoText(String language, String title) =>
-        profile.translateCaptions && useApi && automaticText(language, title);
+    final requested = _translationRequested ?? profile.translateCaptions;
+    bool autoText(String language, String title) => requested && useApi && automaticText(language, title);
     // Embedded and external dialogue use the same decoded mpv text cues.
     bool translateTrack(MediaTrack t) => t.text && !t.forced && autoText(t.language, t.title);
     int localScore(MediaTrack t) => translateTrack(t)
@@ -314,18 +360,17 @@ class CaptionSession {
     }
   }
 
-  Caption? get previewSource {
-    final options = pending.where((t) => automaticText(t.language, t.label));
-    return options.where((t) => _english(t.language, t.label)).firstOrNull ?? options.firstOrNull;
-  }
+  bool isImported(MediaTrack track) => _imported.containsKey(_attached[track.id] ?? track.externalFilename);
 
   Future<List<MediaTrack>> _tracks() async {
     final raw = await engine.call('get', 'track-list') as List;
     return raw.map((obj) => MediaTrack(obj)).where((track) => track.type == 'sub').toList();
   }
 
-  Future<void> openCaption(Caption caption, {bool translate = false, bool manual = true}) async {
-    if (translate && api == null) throw const FormatException('请先选择字幕翻译 API，当前字幕保持原文。');
+  Future<void> openCaption(Caption caption, {bool? translate, bool manual = true}) async {
+    if (translate == true && availableTranslationApi == null) {
+      throw const FormatException('请先选择字幕翻译 API，当前字幕保持原文。');
+    }
     final current = ++_choice;
     final track = await _attach(caption, current);
     if (current == _choice && track != null) await select(track, translate: translate, manual: manual);
@@ -334,14 +379,25 @@ class CaptionSession {
   Future<MediaTrack?> _attach(Caption caption, int current) async {
     final path = await captionSource(caption, desk.paths, desk.net.fetch, relay: _hls);
     if (current != _choice) return null;
+    final track = await _attachPath(caption, path, current);
+    if (current != _choice) return null;
+    pending.remove(caption);
+    return track;
+  }
+
+  Future<MediaTrack?> _attachPath(Caption caption, String path, int current) async {
     final previous = (await _tracks()).map((t) => t.id).toSet();
     if (current != _choice) return null;
     await engine.command(['sub-add', path, 'auto', caption.label, caption.language]);
     if (current != _choice) return null;
-    final track = (await _tracks()).where((t) => !previous.contains(t.id)).firstOrNull;
+    final tracks = await _tracks();
     if (current != _choice) return null;
+    final external = tracks.where((t) => t.external);
+    final track =
+        external.where((t) => !previous.contains(t.id)).singleOrNull ??
+        external.where((t) => t.externalFilename == path).firstOrNull;
     if (track == null) throw const FormatException('播放器未识别该字幕轨。');
-    pending.remove(caption);
+    _attached[track.id] = path;
     return track;
   }
 
@@ -351,41 +407,86 @@ class CaptionSession {
         !await File(path).exists())
       throw const FormatException('请选择本机 SRT、ASS、SSA 或 VTT 文件。');
     final current = ++_choice;
-    final label = p.basename(path);
-    await engine.command(['sub-add', path, 'select', label]);
-    if (current != _choice) return;
-    final track = (await _tracks()).where((t) => t.external && t.selected).firstOrNull;
-    if (current != _choice) return;
-    if (track == null) throw const FormatException('未能启用这条字幕。');
-    _imported[path] = Caption(url: path, label: label);
+    final caption = Caption(url: path, label: p.basename(path));
+    final track = await _attachPath(caption, path, current);
+    if (track == null || current != _choice) return;
+    _imported[path] = caption;
     await select(track);
   }
 
-  Future<void> select(MediaTrack? track, {bool translate = false, bool manual = true}) async {
-    if (translate && api == null) throw const FormatException('请先选择字幕翻译 API，当前字幕保持原文。');
-    if (translate && (track == null || !track.text)) throw const FormatException('请选择文字字幕，图片字幕请直接观看。');
+  Future<void> changeTranslationMode(TranslationMode selected) async {
+    if (selected == _translationMode) return;
+    _translationMode = selected;
+    status = '';
+    if (_continueSelectedTranslation) {
+      await select(_track, translate: true, manual: false);
+      unawaited(prefetch());
+    }
+  }
+
+  Future<void> setTranslationEnabled(bool enabled) async {
+    if (enabled && availableTranslationApi == null) {
+      throw const FormatException('请先选择字幕翻译 API，当前字幕保持原文。');
+    }
+    _translationRequested = enabled;
+    if (enabled) {
+      api ??= availableTranslationApi;
+      if (_manualApi == false) _manualApi = null;
+    }
+    final track = _track ?? (_selection == null ? _state.selected('sub') : null);
+    if (track != null) await select(track, translate: enabled ? null : false);
+  }
+
+  Future<void> select(MediaTrack? track, {bool? translate, bool manual = true}) async {
+    if (translate == true && (track == null || !track.text)) {
+      throw const FormatException('请选择文字字幕，图片字幕请直接观看。');
+    }
+    if (manual && track == null && mode == CaptionMode.text) _translationRequested ??= true;
+    final requested = translate ?? (manual && translationEnabled && track?.text == true);
+    if (requested) api ??= availableTranslationApi;
+    final translating = requested && api != null;
+    if (requested && !translating) {
+      if (translate == true) throw const FormatException('请先选择字幕翻译 API，当前字幕保持原文。');
+      notice('未启用字幕翻译 API，已保留原字幕。');
+    }
     final current = ++_choice;
-    await reset();
+    final sameTrack = translating && mode == CaptionMode.text && track!.id == _track?.id;
+    await reset(keepPresentation: sameTrack);
     if (current != _choice) return;
     _translated.clear();
-    mode = translate ? CaptionMode.text : CaptionMode.original;
-    _textId = track?.id;
-    status = translate ? '等待可读取的文字字幕' : '';
-    // Visibility belongs to the selected mode, never to an individual cue.
-    // Hide before selecting a translated track, restore after switching away.
-    if (translate) {
-      await engine.set('sub-visibility', false);
+    _terms = {};
+    mode = translating ? CaptionMode.text : CaptionMode.original;
+    _track = track;
+    status = translating
+        ? translationMode == TranslationMode.full
+              ? '正在读取整轨字幕'
+              : '等待可读取的文字字幕'
+        : '';
+    if (!sameTrack) {
+      await engine.set('sub-visibility', true);
+      if (current != _choice) return;
+      await engine.set('sid', track?.id ?? 'no');
       if (current != _choice) return;
     }
-    await engine.set('sid', track?.id ?? 'no');
-    if (!translate && current == _choice) await engine.set('sub-visibility', true);
-    if (current == _choice && manual) _selection = (mode: mode, track: track, route: _route);
+    if (manual) _selection = (mode: mode, track: track, route: _route);
+    if (translating && translationMode == TranslationMode.full) {
+      _fullPreview = Completer<void>();
+      unawaited(_runFull(_fullEpoch));
+    } else if (translating && _translationRequested == true) {
+      unawaited(prefetch());
+    }
   }
 
   Future<void> changeApi(ApiProfile? selected, {bool manual = true}) async {
     if (selected != null && selected.key.isEmpty) throw const FormatException('请先填写字幕翻译 API 密钥。');
     api = selected;
     if (manual) _manualApi = selected != null;
+    if (manual && selected == null) _translationRequested = false;
+    if (_continueSelectedTranslation && selected != null) {
+      await select(_track, translate: true, manual: false);
+      unawaited(prefetch());
+      return;
+    }
     _translated.clear();
     await reset();
     if (mode == CaptionMode.text && selected == null) {
@@ -416,7 +517,7 @@ class CaptionSession {
     final choice = _choice;
     _configuring = true;
     try {
-      await reset();
+      await reset(cancelFull: false, keepPresentation: true);
       await edit();
     } finally {
       try {
@@ -446,31 +547,50 @@ class CaptionSession {
 
   Future<void> delay(double seconds) async {
     final value = seconds.clamp(-600.0, 600.0);
+    if (mode == CaptionMode.text) await reset(cancelFull: false);
     await engine.set('sub-delay', value);
     _offset = value;
+  }
+
+  Future<void> playbackEnded() {
+    _ended = true;
+    if (mode == CaptionMode.text && _translationMode == TranslationMode.full) return reset(cancelFull: false);
+    return clear();
   }
 
   Future<void> clear() async {
     ++_choice;
     pending.clear();
     mode = CaptionMode.original;
-    _textId = null;
+    _track = null;
+    _attached.clear();
     status = '';
     _translated.clear();
     await reset();
   }
 
-  Future<void> reset() async {
+  Future<void> reset({bool cancelFull = true, bool keepPresentation = false}) async {
     final current = ++_epoch;
     _resetting = true;
-    _busy = false;
+    _pendingWindow = null;
     _next = 0;
+    if (cancelFull) {
+      _fullJob?.cancel();
+      _fullJob = null;
+      ++_fullEpoch;
+      _window = _fullCues = const [];
+      if (_fullPreview case final first? when !first.isCompleted) first.complete();
+      _fullPreview = null;
+    }
     for (final service in _services) {
       service.close();
     }
     _services.clear();
     try {
-      await _show('');
+      if (!keepPresentation) {
+        _displayedCues.clear();
+        await _show('');
+      }
     } finally {
       if (current == _epoch) {
         _resetting = false;
@@ -480,23 +600,49 @@ class CaptionSession {
 
   void onState(PlaybackSnapshot state) {
     _state = state;
-    if (mode == CaptionMode.original || _resetting || _configuring) return;
-    if (state.selected('sub')?.id != _textId) {
+    if (mode == CaptionMode.original || _resetting) return;
+    if (state.selected('sub')?.id != _track?.id) {
       if (_display.isNotEmpty) unawaited(_show(''));
       return;
     }
     _paintCurrent();
-    if (_idle) return;
-    if (_busy || _clock.elapsedMilliseconds < _next) return;
-    unawaited(_work(_epoch));
+    if (translationMode == TranslationMode.full || _idle) return;
+    if (_pendingWindow != null || _clock.elapsedMilliseconds < _next) return;
+    unawaited(_translateWindow());
+  }
+
+  Future<void> prefetch() async {
+    if (mode == CaptionMode.original || _resetting || _configuring) return;
+    if (_translationMode == TranslationMode.full) {
+      await _fullPreview?.future;
+    } else {
+      await _translateWindow(prefetch: true);
+    }
   }
 
   void _paintCurrent() {
-    final at = _state.position - _state.delay;
-    final label = _translated.entries
-        .where((e) => e.key.start <= at && at < e.key.end)
-        .map((e) => e.value)
-        .join('\n');
+    final at = _positionMs;
+    bool activeAt(TimedCaption cue) => cue.start <= at && at < cue.end;
+    final active = (_translationMode == TranslationMode.full ? _fullCues : _window).where(activeAt).toList();
+    if (active.isEmpty) active.addAll(_translated.keys.where(activeAt));
+    active.addAll(_displayedCues.keys.where((cue) => activeAt(cue) && !active.contains(cue)));
+    _displayedCues.removeWhere((cue, _) => !active.contains(cue));
+    final lockOriginal = _track!.external && !_state.paused;
+    final lines = <String>[];
+    var hasTranslation = false;
+    for (final cue in active) {
+      final String? translated;
+      if (_displayedCues.containsKey(cue)) {
+        translated = _displayedCues[cue];
+      } else {
+        translated = _fullJob?.displayText(cue) ?? _translated[cue];
+        // Once playback has shown a file cue, keep its chosen text to the end.
+        if (translated != null || lockOriginal) _displayedCues[cue] = translated;
+      }
+      if (translated != null) hasTranslation = true;
+      lines.add(translated ?? cue.text);
+    }
+    final label = hasTranslation ? lines.join('\n') : '';
     if (label != _display) unawaited(_show(label));
   }
 
@@ -520,14 +666,9 @@ class CaptionSession {
     if (_display.isNotEmpty) unawaited(_show(_display, reposition: true));
   }
 
-  // Route speech through the existing escaped mpv overlay so that the
-  // Windows child video window cannot obscure it. Never replace a text track.
-  Future<void> showSpeech(String label) async {
-    if (mode == CaptionMode.original && !_resetting) await _show(label);
-  }
-
   Future<void> _show(String label, {bool reposition = false}) async {
     if (_display == label && !reposition) return;
+    final changeVisibility = _display.isEmpty != label.isEmpty;
     _display = label;
     final safe = String.fromCharCodes(label.runes.take(230))
         .replaceAll('\\', '＼')
@@ -539,71 +680,152 @@ class CaptionSession {
         : '{\\an2\\pos($_x,$_y)' +
               r'\q0\fnMicrosoft YaHei\fs34\b1\bord2\shad1\1c&HFFFFFF&\3c&H000000&}' +
               safe;
-    await engine.command([
-      'osd-overlay',
-      '73',
-      line.isEmpty ? 'none' : 'ass-events',
-      line,
-      '1280',
-      '720',
-      '10',
+    await Future.wait([
+      engine.command(['osd-overlay', '73', line.isEmpty ? 'none' : 'ass-events', line, '1280', '720', '10']),
+      if (changeVisibility) engine.set('sub-visibility', label.isEmpty),
     ]);
   }
 
-  Future<void> _work(int epoch) async {
-    _busy = true;
+  Future<void> _translateWindow({bool prefetch = false}) {
+    final epoch = _epoch;
+    return _pendingWindow ??= _work(epoch, prefetch: prefetch).whenComplete(() {
+      if (_epoch == epoch) _pendingWindow = null;
+    });
+  }
+
+  Future<void> _work(int epoch, {required bool prefetch}) async {
     _next = _clock.elapsedMilliseconds + 510;
     try {
-      if (mode == CaptionMode.text) await _text(epoch);
+      await _text(epoch, prefetch: prefetch);
     } catch (e) {
-      if (_epoch != epoch) return;
-      mode = CaptionMode.original;
-      _translated.clear();
-      if (_selection?.mode == CaptionMode.text) {
-        _selection = (mode: CaptionMode.original, track: _selection?.track, route: _route);
-      }
-      status = '字幕翻译失败，已恢复原文：$e';
-      notice(status);
-      await _show('');
-      if (_epoch == epoch) await engine.set('sub-visibility', true);
-    } finally {
-      if (_epoch == epoch) _busy = false;
+      if (_epoch == epoch) await _restoreOriginal(e);
     }
   }
 
-  Future<List<String>> _remote(List<String> lines) async {
+  Future<void> _restoreOriginal(Object error) async {
+    final epoch = _fullEpoch;
+    mode = CaptionMode.original;
+    _translated.clear();
+    _fullJob?.cancel();
+    _fullJob = null;
+    if (_selection?.mode == CaptionMode.text) {
+      _selection = (mode: CaptionMode.original, track: _selection?.track, route: _route);
+    }
+    status = '字幕翻译失败，已恢复原文：${captionTranslationFailure(error)}';
+    notice(status);
+    await _show('');
+    if (_fullEpoch == epoch) await engine.set('sub-visibility', true);
+  }
+
+  Future<void> _runFull(int epoch) async {
+    final first = _fullPreview!;
+    try {
+      final source = _attached[_track!.id];
+      if (source == null) {
+        throw const FormatException('当前字幕轨无法读取整轨，请切换到智能翻译或导入字幕文件。');
+      }
+      final String text;
+      if (source.startsWith('memory://')) {
+        text = source.substring('memory://'.length);
+      } else {
+        if (!isLocalPath(source) ||
+            !{'.srt', '.ass', '.ssa', '.vtt'}.contains(p.extension(source).toLowerCase())) {
+          throw const FormatException('精译整片需要 $captionFormats 字幕文件。');
+        }
+        final bytes = await File(source)
+            .openRead(0, maxCaptionBytes + 1)
+            .fold(BytesBuilder(copy: false), (body, block) => body..add(block));
+        if (_fullEpoch != epoch) return;
+        if (bytes.length > maxCaptionBytes) throw const FormatException('字幕文件超过 2 MiB。');
+        try {
+          text = utf8.decode(bytes.takeBytes());
+        } on FormatException {
+          throw const FormatException('字幕文件需要 UTF-8 编码。');
+        }
+      }
+      final cues = _fullCues = parseCaptions(text);
+      final identity = await captionIdentity(_film, _episode, desk.torrents);
+      if (_fullEpoch != epoch) return;
+      final job = _fullJob = FullCaptionJob(
+        film: identity.film,
+        episode: identity.episode,
+        paths: desk.paths,
+        api: api!,
+        service: _service,
+        cues: cues,
+        positionMs: () => _positionMs,
+        onChanged: () {
+          if (_fullEpoch != epoch) return;
+          status = _fullJob!.status;
+          final cue = cues.where((cue) => cue.end > _positionMs).firstOrNull;
+          if (!first.isCompleted && (cue == null || _fullJob!.displayText(cue) != null)) first.complete();
+          if (!_ended && !_resetting && _state.selected('sub')?.id == _track?.id) _paintCurrent();
+          onChanged?.call();
+          if (output != null) notice('精译整片已完成，可在字幕选项复制 SRT 路径。');
+        },
+      );
+      await job.run();
+    } catch (e) {
+      if (_fullEpoch == epoch) await _restoreOriginal(e);
+    } finally {
+      if (!first.isCompleted) first.complete();
+    }
+  }
+
+  Future<void> _text(int epoch, {required bool prefetch}) async {
+    bool current() =>
+        epoch == _epoch &&
+        mode == CaptionMode.text &&
+        (prefetch || !_idle && _state.selected('sub')?.id == _track?.id);
+    final at = _state.position - _state.delay;
+    final smart = translationMode == TranslationMode.smart;
+    final raw = await engine.call(smart ? 'contextCues' : 'cues', at) as List;
+    if (!current()) return;
+    final lines = raw
+        .map<TimedCaption>(
+          (item) => (
+            start: ((item['start'] as double) * 1000).round(),
+            end: ((item['end'] as double) * 1000).round(),
+            text: item['text'] as String,
+          ),
+        )
+        .toList();
+    _window = lines;
+    if (_state.selected('sub')?.id == _track?.id) _paintCurrent();
+    final batch = captionBatch(lines, (at * 1000).round(), _translated.keys.toSet());
+    if (batch.isEmpty) return;
     final selected = api;
-    if (selected == null) throw const FormatException('请先选择字幕翻译 API。');
+    if (selected == null || _manualApi != true && !selected.enabled) {
+      throw const FormatException('字幕翻译 API 未启用。');
+    }
+    final identity = smart ? await captionIdentity(_film, _episode, desk.torrents) : null;
+    if (!current()) return;
     final service = _service(selected);
     _services.add(service);
+    final List<String> translated;
     try {
-      return await service.translate(lines);
+      translated = identity == null
+          ? await service.translate(batch.map((cue) => cue.text).toList())
+          : await smartTranslate(
+              service,
+              film: identity.film,
+              episode: identity.episode,
+              targets: batch,
+              translated: _translated,
+              nearby: lines,
+              terms: _terms,
+            );
     } finally {
       _services.remove(service);
       service.close();
     }
-  }
-
-  Future<void> _text(int epoch) async {
-    final at = _state.position - _state.delay;
-    final raw = await engine.call('cues', at) as List;
-    if (epoch != _epoch || _idle || mode != CaptionMode.text || _state.selected('sub')?.id != _textId) return;
-    final lines = raw.map<Cue>(
-      (item) => (start: item['start'] as double, end: item['end'] as double, text: item['text'] as String),
-    );
-    final batch = captionBatch(lines, at, _translated.keys.toSet());
-    if (batch.isEmpty) return;
-    final texts = batch.map((c) => c.text).toList();
-    if (api == null || _manualApi != true && !api!.enabled) {
-      throw const FormatException('字幕翻译 API 未启用。');
-    }
-    final translated = await _remote(texts);
-    if (epoch != _epoch || _state.selected('sub')?.id != _textId) return;
+    if (epoch != _epoch || !prefetch && _state.selected('sub')?.id != _track?.id) return;
+    if (_state.selected('sub')?.id == _track?.id) _paintCurrent();
     for (final (i, cue) in batch.indexed) {
       _translated[cue] = translated[i];
     }
     status = '已预译 ${_translated.length} 条文字字幕';
-    _paintCurrent();
+    if (_state.selected('sub')?.id == _track?.id) _paintCurrent();
   }
 
   Future<void> dispose() async {

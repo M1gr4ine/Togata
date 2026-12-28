@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../environment.dart';
+import '../player/caption_project.dart';
 import '../player/captions.dart' show automaticText, captionRank;
 import '../player/engine.dart' show MediaTrack;
 import '../player/subtitles.dart';
@@ -15,8 +16,11 @@ import '../player/translation.dart';
 import '../profile.dart' show atomicWrite;
 import 'library.dart';
 
-part 'subtitle_parser.dart';
 part 'subtitle_session.dart';
+
+typedef MobileCue = TimedCaption;
+
+List<MobileCue> parseMobileCaptions(String input) => parseCaptions(input);
 
 /// Encrypted, app-private API profiles. No key is written as plaintext.
 class MobileTranslationStore {

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/translation.dart';
+import 'package:togata/player/caption_project.dart' show TranslationMode;
 import 'package:togata/player/translation.dart';
 
 const sample = '''1
@@ -29,6 +30,36 @@ class FakeService extends Fake implements CaptionService {
   @override
   Future<List<String>> translate(List<String> input, {Duration limit = const Duration(seconds: 8)}) =>
       result.future;
+  @override
+  void close() => closed = true;
+}
+
+class ContextService extends Fake implements CaptionService {
+  ContextService(this.profile);
+  @override
+  final ApiProfile profile;
+  final analysis = Completer<JsonMap>();
+  final guide = Completer<String>();
+  final batches = <({JsonMap context, List<String> lines, List<String>? draft})>[];
+  bool closed = false;
+
+  @override
+  Future<String> analyzeCaptions(JsonMap context) {
+    analysis.complete(context);
+    return guide.future;
+  }
+
+  @override
+  Future<List<String>> translateCaptions(
+    JsonMap context,
+    List<String> lines, {
+    List<String>? draft,
+    Map<String, String>? terms,
+  }) async {
+    batches.add((context: context, lines: lines, draft: draft));
+    return [for (final line in lines) '${draft == null ? '初译' : '校对'} $line'];
+  }
+
   @override
   void close() => closed = true;
 }
@@ -108,12 +139,17 @@ void main() {
     library.profile.translateCaptions = false;
     final entry = api();
     await store.save([entry], entry.id);
-    final captions = MobileCaptions(library, Film(id: 'fixture'), store: store, service: service);
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'fixture'),
+      store: store,
+      service: service,
+    );
     addTearDown(captions.dispose);
     await captions.initializeWithEmbedded(const []);
     await captions.addExternal('English', sample, language: 'en');
     captions.update(1500);
-    await captions.select(captions.selectedTrack, translate: true);
+    await captions.setTranslationEnabled(true);
     return captions;
   }
 
@@ -384,7 +420,7 @@ void main() {
     await captions.addExternal('English', sample, language: 'en');
     captions.update(1500);
     expect(captions.text, 'Hello there.');
-    await captions.prepare();
+    await captions.setTranslationEnabled(true);
     expect(captions.translating, isFalse);
     expect(captions.text, 'Hello there.');
     expect(captions.status, contains('未配置'));
@@ -407,29 +443,91 @@ void main() {
     captions.dispose();
   });
 
-  test('translation waits without original flash and preserves batch order', () async {
+  test('late translation keeps the visible cue stable and applies the next cue on time', () async {
     final result = Completer<List<String>>();
     late FakeService worker;
     final captions = await translatingCaptions((api) => worker = FakeService(api, result));
-    expect(captions.text, isEmpty);
+    expect(captions.text, 'Hello there.');
     expect(captions.translating, isTrue);
     result.complete(['你好。', '你好吗？']);
     await Future<void>.delayed(Duration.zero);
-    expect(captions.text, '你好。');
-    captions.update(5500);
+    expect(captions.text, 'Hello there.');
+    captions.update(4000);
+    expect(captions.text, isEmpty);
+    captions.update(4999);
+    expect(captions.text, isEmpty);
+    captions.update(5000);
     expect(captions.text, '你好吗？');
     expect(worker.closed, isTrue);
+  });
+
+  test('opening translation without a track starts on import and primes the initial subtitle', () async {
+    final entry = api();
+    await store.save([entry], entry.id);
+    final result = Completer<List<String>>();
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'fixture'),
+      store: store,
+      service: (profile) => FakeService(profile, result),
+    );
+    addTearDown(captions.dispose);
+    await captions.setTranslationEnabled(true);
+    expect(captions.translationEnabled, isTrue);
+    expect(captions.translating, isFalse);
+    captions.update(1500, paused: true);
+    await captions.addExternal('fixture.srt', sample);
+    expect(captions.translating, isTrue);
+    final lead = captions.waitForLead();
+    result.complete(['你好。', '你好吗？']);
+    await lead;
+    expect(captions.text, '你好。');
+    captions.update(1600);
+    expect(captions.text, '你好。');
+    await captions.setTranslationEnabled(false);
+    expect(captions.text, 'Hello there.');
+    await captions.select(captions.selectedTrack);
+    expect(captions.translating, isFalse);
+  });
+
+  test('embedded lookahead primes translation but native visibility uses the delayed media clock', () async {
+    final entry = api();
+    await store.save([entry], entry.id);
+    final result = Completer<List<String>>();
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'fixture'),
+      store: store,
+      service: (profile) => FakeService(profile, result),
+    );
+    addTearDown(captions.dispose);
+    await captions.setTranslationEnabled(true);
+    await captions.selectEmbedded(translate: false, image: true);
+    expect(captions.translating, isFalse);
+    await captions.selectEmbedded(translate: false);
+    captions.delayMs = 500;
+    final cue = parseMobileCaptions(sample).first;
+    captions.prefetchEmbedded([cue]);
+    result.complete(['你好。']);
+    await captions.waitForLead();
+    captions.update(1500);
+    expect(captions.text, isEmpty);
+    captions.updateEmbedded(cue.text, cue.start, cue.end);
+    expect(captions.text, '你好。');
+    captions.update(4500);
+    expect(captions.text, isEmpty);
   });
 
   test('late translation is ignored after changing track', () async {
     final result = Completer<List<String>>();
     late FakeService worker;
     final captions = await translatingCaptions((api) => worker = FakeService(api, result));
-    await captions.select(captions.selectedTrack);
+    await captions.select(null);
     expect(worker.closed, isTrue);
     result.complete(['你好。', '你好吗？']);
     await Future<void>.delayed(Duration.zero);
-    expect(captions.text, 'Hello there.');
+    expect(captions.text, isEmpty);
+    expect(captions.translationEnabled, isTrue);
   });
 
   test('seek cancels the old batch and translates the new position', () async {
@@ -440,15 +538,169 @@ void main() {
       workers.add(worker);
       return worker;
     });
-    captions.update(5500);
+    captions.update(5500, seeking: true);
     expect(workers.length, 2);
     expect(workers.first.closed, isTrue);
     second.complete(['你好吗？']);
     await Future<void>.delayed(Duration.zero);
-    expect(captions.text, '你好吗？');
+    expect(captions.text, 'How are you?');
     first.complete(['过期内容', '过期内容']);
     await Future<void>.delayed(Duration.zero);
+    expect(captions.text, 'How are you?');
+    captions.update(4600, seeking: true);
+    captions.update(5500);
     expect(captions.text, '你好吗？');
+  });
+
+  test(
+    'switching a running quick batch to smart sends episode information and surrounding dialogue',
+    () async {
+      final entry = api();
+      await store.save([entry], entry.id);
+      final quick = FakeService(entry, Completer<List<String>>());
+      final smart = ContextService(entry);
+      final captions = MobileCaptions(
+        library,
+        Film(id: 'episode:fixture.2', title: 'Fixture · 第2集'),
+        episodeRef: () => (imdb: 'tt1234567', season: 1, episode: 2),
+        store: store,
+        service: (_) => quick.closed ? smart : quick,
+      );
+      addTearDown(captions.dispose);
+      await captions.addExternal('fixture.srt', sample);
+      captions.update(5500);
+      await captions.setTranslationEnabled(true);
+      expect(captions.mode, TranslationMode.quick);
+
+      captions.setMode(TranslationMode.smart);
+      await Future<void>.delayed(Duration.zero);
+      expect(quick.closed, isTrue);
+      final batch = smart.batches.single;
+      expect(batch.lines, ['How are you?']);
+      expect(batch.context['film'], containsPair('imdb', 'tt1234567'));
+      expect(batch.context['film'], containsPair('episode', 2));
+      expect(batch.context['before'], [containsPair('text', 'Hello there.')]);
+      expect(captions.text, 'How are you?');
+      quick.result.complete(['过期译文']);
+      await Future<void>.delayed(Duration.zero);
+      expect(captions.text, 'How are you?');
+      captions.update(4700, seeking: true);
+      captions.update(5500);
+      expect(captions.text, '初译 How are you?');
+    },
+  );
+
+  test('full refinement reads the complete track, survives a seek, and produces timed SRT', () async {
+    final entry = api();
+    await store.save([entry], entry.id);
+    library.profile.translateCaptions = true;
+    final service = ContextService(entry);
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'fixture', title: 'Fixture', imdb: 'tt1234567'),
+      store: store,
+      service: (_) => service,
+    );
+    addTearDown(captions.dispose);
+    final finished = Completer<File>();
+    captions.addListener(() {
+      if (captions.output case final file? when !finished.isCompleted) finished.complete(file);
+    });
+    captions.setMode(TranslationMode.full);
+    captions.update(1500);
+    await captions.addExternal('fixture.en.srt', sample);
+    final analysis = await service.analysis.future;
+    expect(analysis['dialogue'], ['Hello there.', 'How are you?']);
+    expect(analysis['film'], containsPair('imdb', 'tt1234567'));
+    expect(captions.refining, isTrue);
+    captions.update(5500);
+    expect(service.closed, isFalse);
+    service.guide.complete('保持称谓一致');
+
+    final output = await finished.future;
+    expect(captions.refining, isFalse);
+    expect(service.batches.last.draft, ['初译 Hello there.', '初译 How are you?']);
+    expect(captions.text, 'How are you?');
+    captions.update(4700, seeking: true);
+    captions.update(5500);
+    expect(captions.text, '校对 How are you?');
+    final result = parseMobileCaptions(await output.readAsString());
+    expect(result, [
+      (start: 1000, end: 4000, text: '校对 Hello there.'),
+      (start: 5000, end: 7000, text: '校对 How are you?'),
+    ]);
+  });
+
+  test('cold start resolves episode metadata from the bundled index before reading the track', () async {
+    final entry = api();
+    await store.save([entry], entry.id);
+    final service = ContextService(entry);
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'episode:CCEADE9413D9547F7FE929F0-101175.2', title: '样片 · 第2集'),
+      store: store,
+      service: (_) => service,
+    );
+    addTearDown(captions.dispose);
+    captions.setMode(TranslationMode.full);
+    await captions.addExternal('sample.srt', sample);
+    await captions.setTranslationEnabled(true);
+    final film = (await service.analysis.future)['film'] as JsonMap;
+    expect(film['imdb'], 'tt0375355');
+    expect(film['season'], 2);
+    expect(film['episode'], 2);
+    await captions.setTranslationEnabled(false);
+    service.guide.complete('cancelled');
+    expect(service.closed, isTrue);
+  });
+
+  test('changing subtitle tracks cancels full refinement before translation', () async {
+    final entry = api();
+    await store.save([entry], entry.id);
+    final service = ContextService(entry);
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'fixture'),
+      store: store,
+      service: (_) => service,
+    );
+    addTearDown(captions.dispose);
+    captions.setMode(TranslationMode.full);
+    await captions.addExternal('fixture.srt', sample);
+    await captions.setTranslationEnabled(true);
+    await service.analysis.future;
+    await captions.selectEmbedded(translate: false);
+    service.guide.complete('已取消的结果');
+    await Future<void>.delayed(Duration.zero);
+    expect(service.closed, isTrue);
+    expect(service.batches, isEmpty);
+    expect(captions.output, isNull);
+    expect(captions.translating, isFalse);
+  });
+
+  test('full refinement explains the embedded track limit and can switch to smart', () async {
+    final entry = api();
+    await store.save([entry], entry.id);
+    final service = ContextService(entry);
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'fixture'),
+      store: store,
+      service: (_) => service,
+    );
+    addTearDown(captions.dispose);
+    captions.setMode(TranslationMode.full);
+    await captions.selectEmbedded(translate: true);
+    captions.update(1500);
+    captions.updateEmbedded('Hello there.', 1000, 4000);
+    expect(captions.text, 'Hello there.');
+    expect(captions.translating, isFalse);
+    expect(captions.status, contains('导入完整字幕'));
+    expect(service.analysis.isCompleted, isFalse);
+
+    captions.setMode(TranslationMode.smart);
+    await Future<void>.delayed(Duration.zero);
+    expect(captions.text, '初译 Hello there.');
   });
 
   test('failure restores original until manual retry without disclosing the exception', () async {
@@ -459,7 +711,7 @@ void main() {
       workers.add(worker);
       return worker;
     });
-    expect(captions.text, isEmpty);
+    expect(captions.text, 'Hello there.');
     result.completeError(Exception('fixture-key-123'));
     await Future<void>.delayed(Duration.zero);
     expect(captions.text, 'Hello there.');
@@ -471,12 +723,16 @@ void main() {
     captions.update(1500);
     expect(captions.text, 'Hello there.');
     expect(workers.length, 1);
-    await captions.prepare();
-    expect(captions.text, isEmpty);
+    await captions.setTranslationEnabled(false);
+    await captions.setTranslationEnabled(true);
+    expect(captions.text, 'Hello there.');
     expect(captions.translating, isTrue);
     expect(workers.length, 2);
     retried.complete(['你好。', '你好吗？']);
     await Future<void>.delayed(Duration.zero);
+    expect(captions.text, 'Hello there.');
+    captions.update(900, seeking: true);
+    captions.update(1500);
     expect(captions.text, '你好。');
   });
 
@@ -492,7 +748,7 @@ void main() {
     old.completeError(TimeoutException('fixture-key-123'));
     await Future<void>.delayed(Duration.zero);
     expect(captions.translating, isTrue);
-    expect(captions.text, isEmpty);
+    expect(captions.text, 'How are you?');
     current.completeError(TimeoutException('fixture-key-123'));
     await Future<void>.delayed(Duration.zero);
     expect(captions.translating, isFalse);
@@ -510,7 +766,7 @@ void main() {
     await captions.initializeWithEmbedded(const []);
     await captions.addExternal('English', sample, language: 'en');
     captions.update(1500);
-    await captions.prepare();
+    await captions.setTranslationEnabled(true);
     expect(captions.text, 'Hello there.');
     expect(captions.translating, isFalse);
     expect(await File(library.paths.secrets).readAsBytes(), before);
@@ -529,11 +785,11 @@ void main() {
     );
     await captions.initializeWithEmbedded(const []);
     await captions.addExternal('movie.en.srt', sample);
-    captions.update(1500);
     expect(captions.translating, isTrue);
     expect(captions.text, isEmpty);
     result.complete(['你好。', '你好吗？']);
     await Future<void>.delayed(Duration.zero);
+    captions.update(1500);
     expect(captions.text, '你好。');
     captions.dispose();
   });
@@ -553,6 +809,7 @@ void main() {
     captions.update(1500);
     expect(captions.translating, isFalse);
     expect(captions.text, 'Hello there.');
+    captions.update(0, seeking: true);
     await captions.addExternal('movie.srt', '''1
 00:00:01,000 --> 00:00:04,000
 What are you doing and where are we going to go with the others?
@@ -560,6 +817,8 @@ What are you doing and where are we going to go with the others?
     expect(captions.translating, isTrue);
     result.complete(['你在做什么？']);
     await Future<void>.delayed(Duration.zero);
+    expect(captions.text, isEmpty);
+    captions.update(1000);
     expect(captions.text, '你在做什么？');
     captions.dispose();
   });

@@ -164,7 +164,10 @@ checkRecovery()
       shots = p.join(folder, 'profile', 'screenshots');
       final text = File(p.join(folder, 'caption.srt'));
       final bitmap = File(p.join(folder, 'bitmap.sup'));
-      await text.writeAsString('1\n00:00:01,000 --> 00:00:03,500\nSynthetic text\n');
+      await text.writeAsString(
+        '1\n00:00:01,000 --> 00:00:03,500\nSynthetic text\n\n'
+        '2\n00:00:04,250 --> 00:00:05,250\nUpcoming text\n',
+      );
       await bitmap.writeAsBytes(_bitmap());
       final result = await Process.run(ffmpeg, [
         '-nostdin',
@@ -333,6 +336,7 @@ checkRecovery()
       expect(selected['subtitle'], '');
       expect(selected['subtitleStartMs'], 0);
       expect(selected['subtitleEndMs'], 0);
+      expect(await player.subtitleCues(id, 1750, true), isEmpty);
       expect(await engine.call('get', 'sub-visibility'), isTrue);
       expect(await engine.call('get', 'hr-seek-demuxer-offset'), 1);
       final bitmap = File(p.join(shots, 'Togata-20260102-030405-201.png'));
@@ -341,11 +345,21 @@ checkRecovery()
 
       await player.control(id, 'subtitle', {'id': text['id'] as String});
       await player.control(id, 'seek', {'positionMs': 1950});
-      final cue = await until(id, (s) => s['subtitle'] == 'Synthetic text');
+      final cue = await until(id, (s) => s['subtitle'] == 'Synthetic text' && (s['positionMs'] - 1950).abs() < 50);
       expect(cue['subtitleStartMs'], 1000);
       expect(cue['subtitleEndMs'], 3500);
+      const current = {'start': 1.0, 'end': 3.5, 'text': 'Synthetic text'};
+      const upcoming = {'start': 4.25, 'end': 5.25, 'text': 'Upcoming text'};
+      expect(await player.subtitleCues(id, 1950, false), anyElement(current));
+      expect(await player.subtitleCues(id, 6000, false), isEmpty);
+      expect(await player.subtitleCues(id, 6000, true), anyElement(current));
+      expect(player.state(id)['positionMs'], closeTo(1950, 50));
       expect(await engine.call('get', 'sub-visibility'), isFalse);
       expect(await engine.call('get', 'hr-seek-demuxer-offset'), 0);
+      await player.control(id, 'seek', {'positionMs': 4750});
+      await until(id, (s) => s['subtitle'] == 'Upcoming text' && (s['positionMs'] - 4750).abs() < 50);
+      expect(await player.subtitleCues(id, 2000, false), anyElement(upcoming));
+      expect(player.state(id)['positionMs'], closeTo(4750, 50));
       await player.control(id, 'subtitleDelay', {'seconds': 2.0});
       await player.control(id, 'seek', {'positionMs': 2100});
       await until(id, (s) => s['subtitle'] == '' && s['subtitleEndMs'] == 0);
@@ -355,6 +369,7 @@ checkRecovery()
       expect(delayed['subtitleEndMs'], 3500);
       await player.control(id, 'subtitle', {'id': ''});
       await until(id, (s) => s['subtitle'] == '' && s['subtitleStartMs'] == 0);
+      expect(await player.subtitleCues(id, 3250, true), isEmpty);
       expect(await engine.call('get', 'sub-visibility'), isFalse);
       await expectLater(
         player.control(id, 'subtitleDelay', {'seconds': double.nan}),

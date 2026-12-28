@@ -255,8 +255,8 @@ impl Cache {
     }
 
     // Publish only after the complete piece has passed hash and media checks.
-    // Hold the same lock through pread, discard and slot reuse. A speech read
-    // that arrived before eviction must never see a different piece.
+    // Hold the same lock through pread, discard and slot reuse so a playback
+    // read cannot race the eviction of its piece.
     fn publish(&self, index: u32, data: &[u8], focus: u32) -> Result<usize> {
         let mut ready = self.ready.lock().unwrap();
         let piece = u64::from(self.piece);
@@ -307,8 +307,7 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    // An independent audio reader must never enqueue a request or cancel a
-    // playback read. The ready bit is published only after all writes succeed.
+    // Read the verified piece after the scheduler grants the playback request.
     pub(crate) async fn read_verified_at(&self, offset: u64, size: usize) -> Result<Vec<u8>> {
         let cache = self.cache.clone();
         tokio::task::spawn_blocking(move || cache.read(offset, size)).await?

@@ -203,19 +203,51 @@ final class IOSMpvCore {
     return String(cString: value)
   }
 
+  private func field(_ map: mpv_node, _ name: String) -> mpv_node? {
+    guard map.format == MPV_FORMAT_NODE_MAP, let entries = map.u.list?.pointee,
+          let keys = entries.keys, let values = entries.values else { return nil }
+    for index in 0..<Int(entries.num) {
+      if let key = keys[index], String(cString: key) == name { return values[index] }
+    }
+    return nil
+  }
+
+  func subtitleCues(at position: Double, smart: Bool) -> [[String: Any]] {
+    var node = mpv_node()
+    guard mpv_get_property(handle, "sub-lines", MPV_FORMAT_NODE, &node) >= 0 else { return [] }
+    defer { mpv_free_node_contents(&node) }
+    guard node.format == MPV_FORMAT_NODE_ARRAY, let list = node.u.list?.pointee,
+          let values = list.values else { return [] }
+    let from = smart ? position - 45 : position
+    let to = position + (smart ? 45 : 20)
+    var previous: [[String: Any]] = []
+    var lines: [[String: Any]] = []
+    for index in 0..<Int(list.num) {
+      let row = values[index]
+      guard let startField = field(row, "start"), startField.format == MPV_FORMAT_DOUBLE,
+            let endField = field(row, "end"), endField.format == MPV_FORMAT_DOUBLE else { continue }
+      let start = startField.u.double_, end = endField.u.double_
+      guard start >= 0, start <= to, end > from, end > start, end <= 86_400,
+            let textField = field(row, "text"), textField.format == MPV_FORMAT_STRING,
+            let bytes = textField.u.string else { continue }
+      let text = String(cString: bytes).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !text.isEmpty, text.utf16.count <= 640 else { continue }
+      let cue: [String: Any] = ["start": start, "end": end, "text": text]
+      if end <= position {
+        if previous.count == 12 { previous.removeFirst() }
+        previous.append(cue)
+      } else {
+        lines.append(cue)
+        if lines.count == 64 { break }
+      }
+    }
+    return previous + lines
+  }
+
   func outsideCache(_ seconds: Double) -> Bool {
     var cache = mpv_node()
     guard mpv_get_property(handle, "demuxer-cache-state", MPV_FORMAT_NODE, &cache) >= 0 else { return false }
     defer { mpv_free_node_contents(&cache) }
-
-    func field(_ map: mpv_node, _ name: String) -> mpv_node? {
-      guard map.format == MPV_FORMAT_NODE_MAP, let entries = map.u.list?.pointee,
-            let keys = entries.keys, let values = entries.values else { return nil }
-      for index in 0..<Int(entries.num) {
-        if let key = keys[index], String(cString: key) == name { return values[index] }
-      }
-      return nil
-    }
 
     func boundary(_ value: mpv_node?) -> Double? {
       guard let value else { return nil }
@@ -719,6 +751,10 @@ private final class IOSPlaybackSession {
         self.interruptTicket = nil
       }
       return state
+    case "subtitleCues":
+      let position = try MobilePlayer.number(args, "positionMs") / 1000
+      guard let smart = args["smart"] as? Bool else { throw IOSPlaybackError("字幕预读模式无效。") }
+      return core.subtitleCues(at: position, smart: smart)
     case "play":
       guard error.isEmpty else { throw IOSPlaybackError(error) }
       if core.flag("eof-reached") { try seek(core, to: 0, ticket: nil) }
@@ -827,6 +863,10 @@ final class MobilePlayer {
         return
       }
       guard let session = current, (args["textureId"] as? NSNumber)?.int64Value == session.id else {
+        if call.method == "subtitleCues" {
+          result([[String: Any]]())
+          return
+        }
         result(FlutterError(code: "stale", message: "播放器会话已关闭或切换。", details: nil))
         return
       }

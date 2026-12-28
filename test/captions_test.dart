@@ -10,6 +10,7 @@ import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/player/bt_stats.dart';
+import 'package:togata/player/caption_project.dart';
 import 'package:togata/player/captions.dart';
 import 'package:togata/player/engine.dart';
 import 'package:togata/player/subtitles.dart';
@@ -45,20 +46,54 @@ class _CaptionEngine extends Fake implements Engine {
   Completer<Object?>? pendingCues;
   @override
   Future<Object?> call(String action, [Object? data]) async => switch (action) {
-    'cues' => pendingCues?.future ?? lines,
+    'cues' || 'contextCues' => pendingCues?.future ?? lines,
     'get' when data == 'track-list' => tracks,
     _ => throw StateError('Unexpected engine request: $action'),
   };
   @override
   Future<void> set(String key, Object value) async => changes.add((key, value));
   @override
-  Future<void> command(List<String> arguments) async => commands.add(arguments);
+  Future<void> command(List<String> arguments) async {
+    commands.add(arguments);
+    if (arguments.first == 'sub-add') {
+      tracks.add({
+        'type': 'sub',
+        'id': tracks.length + 1,
+        'title': arguments[3],
+        'external': true,
+        'external-filename': arguments[1],
+      });
+    }
+  }
 }
 
 class _CaptionService extends Fake implements CaptionService {
   final requests = <List<String>>[];
+  final analyses = <JsonMap>[];
+  final contextual = <({JsonMap context, List<String> lines, List<String>? draft})>[];
   bool fail = false, closed = false;
   Completer<List<String>>? pending;
+  final startedAnalysis = Completer<void>();
+  Completer<String>? pendingAnalysis;
+
+  @override
+  Future<String> analyzeCaptions(JsonMap context) async {
+    analyses.add(context);
+    startedAnalysis.complete();
+    return pendingAnalysis?.future ?? '人物表';
+  }
+
+  @override
+  Future<List<String>> translateCaptions(
+    JsonMap context,
+    List<String> lines, {
+    List<String>? draft,
+    Map<String, String>? terms,
+  }) async {
+    contextual.add((context: context, lines: lines, draft: draft));
+    return [for (final text in lines) '译$text'];
+  }
+
   @override
   Future<List<String>> translate(List<String> input, {Duration limit = const Duration(seconds: 8)}) async {
     requests.add(List.of(input));
@@ -117,17 +152,17 @@ void main() {
   });
 
   test('预译跳过已译和过期字幕，只拿接下来 20 秒内的八条，长停顿后不提前发送', () {
-    Cue cue(int second) => (start: second.toDouble(), end: second + 1.0, text: '第 $second 句');
+    TimedCaption cue(int second) => (start: second * 1000, end: (second + 1) * 1000, text: '第 $second 句');
     final near = List.generate(24, cue);
-    expect(captionBatch(near, 6, {cue(6), cue(7)}), near.sublist(8, 16));
-    expect(captionBatch([cue(9), cue(10), cue(18), cue(22)], 9, {}), [cue(9), cue(10)]);
-    expect(captionBatch([cue(55)], 10, {}), isEmpty);
+    expect(captionBatch(near, 6000, {cue(6), cue(7)}), near.sublist(8, 16));
+    expect(captionBatch([cue(9), cue(10), cue(18), cue(22)], 9000, {}), [cue(9), cue(10)]);
+    expect(captionBatch([cue(55)], 10000, {}), isEmpty);
   });
 
   test('空白字幕不进入翻译批次，也不改变有效台词的顺序和内容', () {
-    const first = (start: 0.0, end: 1.0, text: ' Hello ');
-    const blank = (start: 1.0, end: 2.0, text: ' \n\t ');
-    const second = (start: 2.0, end: 3.0, text: 'World');
+    const first = (start: 0, end: 1000, text: ' Hello ');
+    const blank = (start: 1000, end: 2000, text: ' \n\t ');
+    const second = (start: 2000, end: 3000, text: 'World');
     expect(captionBatch([first, blank, second], 0, {}), [first, second]);
     expect(captionBatch([blank], 0, {}), isEmpty);
     expect(captionBatch([first, blank, second], 0, {first}), [second]);
@@ -141,6 +176,8 @@ void main() {
     late _CaptionService service;
     late List<String> notices;
     late CaptionSession session;
+    late Completer<void> saved;
+    final movie = Film(id: 'test', title: '样片', imdb: 'tt0123456');
     final subData = {
       'type': 'sub',
       'id': 1,
@@ -167,7 +204,17 @@ void main() {
         ]);
       service = _CaptionService();
       notices = [];
-      session = CaptionSession(desk, _CaptionWindow(), engine, notices.add, service: (_) => service);
+      saved = Completer<void>();
+      session = CaptionSession(
+        desk,
+        _CaptionWindow(),
+        engine,
+        notices.add,
+        service: (_) => service,
+        onChanged: () {
+          if (session.output != null) saved.complete();
+        },
+      );
       sub = MediaTrack(subData);
       playing = PlaybackSnapshot(position: .5, duration: 30, tracks: [sub]);
       api = ApiProfile(name: '测试', endpoint: 'https://example.org', model: 'test', key: 'test-only');
@@ -186,8 +233,8 @@ void main() {
       expect(service.requests, isEmpty);
       await session.changeApi(api);
       await session.select(sub, translate: true);
-      session.onState(playing);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      session.onState(PlaybackSnapshot(position: .5, paused: true, duration: 30, tracks: [sub]));
+      await session.prefetch();
       expect(service.requests, [
         [' Hello ', 'World'],
       ]);
@@ -204,22 +251,128 @@ void main() {
       expect(notices, isEmpty);
     });
 
-    test('译文间隙和等待下一句时不重新打开原字幕，退出预译恢复原文', () async {
+    test('播放中从快速切到智能，旧请求被关闭，新请求携带当前电影的 IMDb', () async {
+      await session.begin(playing, const [], film: movie, route: 'one');
       await session.changeApi(api);
       await session.select(sub, translate: true);
-      expect(engine.changes.take(2), [('sub-visibility', false), ('sid', 1)]);
+      service.pending = Completer<List<String>>();
       session.onState(playing);
       await Future<void>.delayed(Duration.zero);
-      expect(engine.commands.last[2], 'ass-events');
-      session.onState(PlaybackSnapshot(position: 1.5, duration: 30, tracks: [sub]));
+      expect(service.requests.single, [' Hello ', 'World']);
+
+      await session.changeTranslationMode(TranslationMode.smart);
+      expect(service.closed, isTrue);
+      session.onState(playing);
       await Future<void>.delayed(Duration.zero);
-      expect(engine.commands.last[2], 'none');
+      expect(service.contextual.single.context['film'], containsPair('imdb', movie.imdb));
+      expect(service.contextual.single.lines, [' Hello ', 'World']);
+      service.pending!.complete(['已取消的译文', '已取消的译文']);
+      await Future<void>.delayed(Duration.zero);
       session.onState(PlaybackSnapshot(position: 2.5, duration: 30, tracks: [sub]));
-      await Future<void>.delayed(Duration.zero);
       expect(engine.commands.last[3], contains('译World'));
-      expect(engine.changes, isNot(contains(('sub-visibility', true))));
-      await session.select(sub);
+    });
+
+    test('外部字幕播放中切模式，保留已上屏的本句译文', () async {
+      await session.begin(playing, const [], film: movie, route: 'one');
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(PlaybackSnapshot(position: .5, duration: 30, paused: true, tracks: [sub]));
+      await session.prefetch();
+      session.onState(playing);
+      expect(engine.commands.last[3], contains('译 Hello '));
+      final overlays = engine.commands.length;
+
+      await session.changeTranslationMode(TranslationMode.smart);
+      await session.prefetch();
+      expect(service.contextual.single.context['film'], containsPair('imdb', movie.imdb));
+      expect(engine.commands, hasLength(overlays));
+      expect(engine.changes.last, ('sub-visibility', false));
+    });
+
+    test('精译通读实际挂载的外挂字幕，定位和播完后继续校对并保存完整时间轴', () async {
+      final file = File(p.join(sandbox.path, 'fixture.srt'));
+      await file.writeAsString(
+        '1\n00:00:00,000 --> 00:00:01,000\nFirst\n\n'
+        '2\n00:01:30,000 --> 00:01:32,000\nLast\n',
+      );
+      await session.begin(playing, const [], film: movie, route: 'one');
+      await session.add(file.path);
+      final attached = MediaTrack(engine.tracks.last);
+      await session.changeApi(api);
+      await session.changeTranslationMode(TranslationMode.full);
+      service.pendingAnalysis = Completer<String>();
+      await session.select(attached, translate: true);
+      await service.startedAnalysis.future;
+      expect(service.analyses.single['dialogue'], ['First', 'Last']);
+      expect(service.analyses.single['film'], containsPair('imdb', movie.imdb));
+
+      await session.reset(cancelFull: false);
+      session.onState(PlaybackSnapshot(position: 91, duration: 100, tracks: [attached]));
+      await session.playbackEnded();
+      expect(service.closed, isFalse);
+      service.pendingAnalysis!.complete('人物表');
+      await saved.future;
+      expect(service.contextual.map((entry) => entry.draft), [
+        null,
+        ['译First', '译Last'],
+      ]);
+      expect(await session.output!.readAsString(), contains('00:01:30,000 --> 00:01:32,000\r\n译Last'));
+      expect(service.requests, isEmpty);
+    });
+
+    test('没有可通读的字幕轨时精译不发请求并恢复原文', () async {
+      await session.begin(playing, const [], film: movie, route: 'one');
+      await session.changeApi(api);
+      await session.changeTranslationMode(TranslationMode.full);
+      await session.select(track(2, 'en', '内封字幕'), translate: true);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.analyses, isEmpty);
+      expect(session.output, isNull);
+      expect(session.mode, CaptionMode.original);
+      expect(notices.last, contains('请切换到智能翻译或导入字幕文件'));
+      await session.changeTranslationMode(TranslationMode.smart);
+      expect(session.status, isEmpty);
       expect(engine.changes.last, ('sub-visibility', true));
+    });
+
+    test('外挂慢回复保留本句原文，下一句按延迟后的时间轴显示译文', () async {
+      await session.changeApi(api);
+      service.pending = Completer<List<String>>();
+      await session.select(sub, translate: true);
+      session.onState(PlaybackSnapshot(position: .8, delay: .3, duration: 30, tracks: [sub]));
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.changes, contains(('sub-visibility', true)));
+      service.pending!.complete(['迟到译文', '第二句译文']);
+      await Future<void>.delayed(Duration.zero);
+      session.onState(PlaybackSnapshot(position: 2.299, delay: .3, duration: 30, tracks: [sub]));
+      expect(engine.commands, isEmpty);
+      session.onState(PlaybackSnapshot(position: 2.3, delay: .3, duration: 30, tracks: [sub]));
+      expect(engine.commands.last[3], contains('第二句译文'));
+      expect(engine.changes.last, ('sub-visibility', false));
+      session.onState(PlaybackSnapshot(position: 3.3, delay: .3, duration: 30, tracks: [sub]));
+      expect(engine.commands.last[2], 'none');
+      expect(engine.changes.last, ('sub-visibility', true));
+    });
+
+    test('无轨时打开翻译，选文字轨即预取，关字幕保留意愿，关翻译恢复原文', () async {
+      await session.changeApi(api);
+      await session.setTranslationEnabled(true);
+      expect(session.translationEnabled, isTrue);
+      expect(service.requests, isEmpty);
+      await session.select(sub);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests.single, [' Hello ', 'World']);
+      expect(session.mode, CaptionMode.text);
+      await session.select(MediaTrack({...subData, 'id': 2, 'codec': 'hdmv_pgs_subtitle'}));
+      expect(session.translationEnabled, isTrue);
+      expect(session.mode, CaptionMode.original);
+      expect(service.requests, hasLength(1));
+      await session.select(null);
+      expect(session.translationEnabled, isTrue);
+      expect(session.mode, CaptionMode.original);
+      await session.setTranslationEnabled(false);
+      expect(session.translationEnabled, isFalse);
+      expect(engine.changes, contains(('sub-visibility', true)));
     });
 
     test('跳转后按时间使用已翻译的字幕', () async {
@@ -227,7 +380,7 @@ void main() {
       await session.select(sub, translate: true);
       session.onState(playing);
       await Future<void>.delayed(const Duration(milliseconds: 20));
-      await session.reset();
+      await session.reset(cancelFull: false);
       session.onState(PlaybackSnapshot(position: 2.5, duration: 30, tracks: [sub]));
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(engine.commands.where((args) => args.contains('ass-events')).last[3], contains('译World'));
@@ -246,7 +399,7 @@ void main() {
       service.pending!.complete(['过期一', '过期二']);
       await Future<void>.delayed(Duration.zero);
       expect(session.status, contains('等待'));
-      expect(engine.changes.where((entry) => entry.$1 == 'sub-visibility'), [('sub-visibility', false)]);
+      expect(engine.changes.where((entry) => entry.$1 == 'sub-visibility'), [('sub-visibility', true)]);
       expect(engine.commands.where((args) => args.contains('ass-events')), isEmpty);
     });
 
@@ -283,8 +436,8 @@ void main() {
     test('API 失败后提示并恢复原文，后续播放不自动重试', () async {
       await session.changeApi(api);
       await session.select(sub, translate: true);
-      session.onState(playing);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      session.onState(PlaybackSnapshot(position: .5, paused: true, duration: 30, tracks: [sub]));
+      await session.prefetch();
       session.onState(playing);
       await Future<void>.delayed(Duration.zero);
       expect(engine.commands.where((args) => args.contains('ass-events')), isNotEmpty);
@@ -303,7 +456,7 @@ void main() {
     });
 
     test('默认无配置或关闭时选择原始英文字幕，不发 API', () async {
-      await session.begin(playing, const [], movie: 'test', route: 'one');
+      await session.begin(playing, const [], film: movie, route: 'one');
       expect(session.mode, CaptionMode.original);
       expect(engine.changes, contains(('sid', 1)));
       expect(notices.single, contains('保留原字幕'));
@@ -314,7 +467,7 @@ void main() {
 
     test('已保存但未启用的 API 不会自动发送字幕', () async {
       await session.vault.save([api], api.id);
-      await session.begin(playing, const [], movie: 'test', route: 'one');
+      await session.begin(playing, const [], film: movie, route: 'one');
       expect(session.mode, CaptionMode.original);
       expect(engine.changes, contains(('sid', 1)));
       session.onState(playing);
@@ -332,7 +485,7 @@ void main() {
       );
       await session.vault.save([enabled], enabled.id);
       desk.profile.translateCaptions = false;
-      await session.begin(playing, const [], movie: 'test', route: 'one');
+      await session.begin(playing, const [], film: movie, route: 'one');
       expect(session.mode, CaptionMode.original);
       session.onState(playing);
       await Future<void>.delayed(Duration.zero);
@@ -356,14 +509,19 @@ void main() {
         'codec': 'subrip',
         'selected': true,
       });
-      await session.begin(playing, const [], movie: 'test', route: 'one');
+      await session.begin(playing, const [], film: movie, route: 'one');
       expect(session.mode, CaptionMode.original);
       expect(engine.changes, contains(('sid', 2)));
-      expect(engine.changes.last, ('sub-visibility', true));
+      expect(engine.changes.where((change) => change.$1 == 'sub-visibility').last, ('sub-visibility', true));
       expect(service.requests, isEmpty);
       await session.clear();
       engine.tracks.removeAt(0);
-      await session.begin(playing, const [], movie: 'another', route: 'two');
+      await session.begin(
+        playing,
+        const [],
+        film: Film(id: 'another'),
+        route: 'two',
+      );
       expect(session.mode, CaptionMode.text);
       session.onState(playing);
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -392,7 +550,7 @@ void main() {
         ..add(embedded);
       final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(embedded)]);
 
-      await session.begin(state, const [], movie: 'test', route: 'bt');
+      await session.begin(state, const [], film: movie, route: 'bt');
       expect(session.mode, CaptionMode.text);
       expect(session.api?.id, selected.id);
       expect(engine.changes, contains(('sid', 1)));
@@ -428,7 +586,7 @@ void main() {
         tracks: [MediaTrack(english), MediaTrack(chinese)],
       );
 
-      await session.begin(state, const [], movie: 'test', route: 'bt');
+      await session.begin(state, const [], film: movie, route: 'bt');
       expect(session.mode, CaptionMode.original);
       expect(engine.changes, contains(('sid', 2)));
       session.onState(state);
@@ -457,7 +615,7 @@ void main() {
         ..add(embedded);
       final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(embedded)]);
 
-      await session.begin(state, const [], movie: 'test', route: 'bt');
+      await session.begin(state, const [], film: movie, route: 'bt');
       expect(session.mode, CaptionMode.original);
       expect(session.api, isNull);
       expect(engine.changes, contains(('sid', 1)));
@@ -472,7 +630,7 @@ void main() {
         ..clear()
         ..add(embedded);
       final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(embedded)]);
-      await session.begin(state, const [], movie: 'test', route: 'bt');
+      await session.begin(state, const [], film: movie, route: 'bt');
       expect(session.mode, CaptionMode.original);
       final selected = ApiProfile(
         name: '自动',
@@ -496,7 +654,7 @@ void main() {
         ..clear()
         ..add(embedded);
       final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(embedded)]);
-      await session.begin(state, const [], movie: 'test', route: 'bt');
+      await session.begin(state, const [], film: movie, route: 'bt');
       await session.changeApi(null);
       final selected = ApiProfile(
         name: '自动',
@@ -534,7 +692,12 @@ void main() {
           ..clear()
           ..add(candidate);
         final state = PlaybackSnapshot(position: .5, duration: 30, tracks: [MediaTrack(candidate)]);
-        await session.begin(state, const [], movie: 'test-$i', route: 'bt');
+        await session.begin(
+          state,
+          const [],
+          film: Film(id: 'test-$i'),
+          route: 'bt',
+        );
         expect(session.mode, CaptionMode.original, reason: '轨道 $i');
         session.onState(state);
         await Future<void>.delayed(Duration.zero);
@@ -552,10 +715,10 @@ void main() {
         enabled: true,
       );
       await session.vault.save([enabled], enabled.id);
-      await session.begin(playing, const [], movie: 'test', route: 'one');
+      await session.begin(playing, const [], film: movie, route: 'one');
       expect(session.mode, CaptionMode.text);
       await session.changeApi(null);
-      await session.begin(playing, const [], movie: 'test', route: 'two');
+      await session.begin(playing, const [], film: movie, route: 'two');
       expect(session.mode, CaptionMode.original);
       session.onState(playing);
       await Future<void>.delayed(Duration.zero);

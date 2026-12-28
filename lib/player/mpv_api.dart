@@ -85,7 +85,9 @@ class MpvApi implements Finalizable {
 
   final DynamicLibrary _dll;
   late final Handle _handle;
-  late final _version = _dll.lookupFunction<UnsignedLong Function(), int Function()>('mpv_client_api_version');
+  late final _version = _dll.lookupFunction<UnsignedLong Function(), int Function()>(
+    'mpv_client_api_version',
+  );
   late final _create = _dll.lookupFunction<Handle Function(), Handle Function()>('mpv_create');
   late final _initialize = _dll.lookupFunction<Int32 Function(Handle), int Function(Handle)>(
     'mpv_initialize',
@@ -163,6 +165,7 @@ class MpvApi implements Finalizable {
     void Function() onEvent, {
     List<String> disableOptional = const [],
     bool poll = false,
+    bool watchSubtitleTiming = false,
   }) {
     if (Platform.isAndroid) {
       // Flutter can tear down an isolate without running its Dart dispose().
@@ -191,6 +194,11 @@ class MpvApi implements Finalizable {
     final observed = ['track-list', 'pause', 'paused-for-cache', 'mute', 'speed', 'volume', 'sub-delay'];
     for (var i = 0; i < observed.length; i++) {
       _check(_observe(_handle, i + 1, _name(observed[i]), 0), observed[i]);
+    }
+    if (watchSubtitleTiming) {
+      for (final (key, format) in [('sub-start', 5), ('sub-end', 5), ('sub-text', 1)]) {
+        _check(_observe(_handle, 0, _name(key), format), key);
+      }
     }
     if (poll) {
       // No callbacks into a detached Flutter engine from Android decoder threads.
@@ -226,9 +234,12 @@ class MpvApi implements Finalizable {
     }
   });
 
-  // Copy at most one lookahead window, never a feature-length subtitle track.
-  List<Map<String, dynamic>> cues(double at) => using((a) {
+  // Keep past dialogue separate so it cannot crowd the current cue out of the window.
+  List<Map<String, dynamic>> cues(double at, {bool context = false}) => using((a) {
     final lines = <Map<String, dynamic>>[];
+    final previous = <Map<String, dynamic>>[];
+    final from = context ? at - 45 : at;
+    final to = at + (context ? 45 : 20);
     final node = a<_Node>();
     if (_get(_handle, _name('sub-lines'), 6, node.cast()) < 0) return lines;
     try {
@@ -252,14 +263,20 @@ class MpvApi implements Finalizable {
               text = field.data.text;
           }
         }
-        if (start >= 0 && start <= at + 20 && end > at && end > start && end <= 86400 && text != nullptr) {
+        if (start >= 0 && start <= to && end > from && end > start && end <= 86400 && text != nullptr) {
           final content = text.toDartString().trim();
           if (content.isNotEmpty && content.length <= 640) {
-            lines.add({'start': start, 'end': end, 'text': content});
+            final row = {'start': start, 'end': end, 'text': content};
+            if (end <= at) {
+              if (previous.length == 12) previous.removeAt(0);
+              previous.add(row);
+            } else {
+              lines.add(row);
+            }
           }
         }
       }
-      return lines;
+      return previous.isEmpty ? lines : [...previous, ...lines];
     } finally {
       _freeNode(node);
     }

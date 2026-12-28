@@ -13,7 +13,7 @@
 | [Android 原生通道](android/src/main/java/app/togata/next/)、[iOS 原生通道](ios/Runner/) | Android 从 `android_mpv.dart` 调用 libmpv，`android_probe.dart` 负责静音核验。iOS 由 `MobilePlayer.swift` 和 `MediaProbe.swift` 处理播放及核验。 |
 | [共享传输](stream/core/)、[Dart FFI](lib/transport.dart) | 四端的 V1、V2 和混合磁力、本地种子、BT 核验与按需读取都走 Rust。Windows 加载 `media/togata_core.dll`，Android 加载 `libtogata_core.so`，苹果两端静态链接 `libtogata_core.a`。Windows 的种子与媒体数据仍需经过 AMSI 检查。 |
 | [中继](stream/README.md) | 桌面运行随包的 `togata-stream.exe` 或 `togata-stream`，处理普通媒体探测、Range、HLS、字幕与预读。手机在共享库中调用进程内中继，播放器读取带会话令牌的回环地址。 |
-| [片库](lib/catalog/)、[迁移](lib/portable/)、[同步](lib/sync/)、[听译](lib/speech/) | 四端共用片库和搜索。迁移翻译配置与同步观看资料分开。字幕翻译只发文字，听译默认关闭，每次开启需先确认音频发送范围。 |
+| [片库](lib/catalog/)、[迁移](lib/portable/)、[同步](lib/sync/)、[字幕翻译](lib/player/caption_project.dart) | 四端共用片库、搜索和字幕面板。迁移翻译配置与同步观看资料分开。字幕 API 只发送文字。 |
 | `lib/profile.dart`、`lib/update.dart` | 独立资料目录、观看记录、更新校验与并排解包。 |
 | `test` | Flutter 默认测试目录。依赖 Windows 播放组件的测试单独运行，见[复测](#复测)。 |
 | `tool` | 构建、打包和播放检查脚本。片库采集与校验脚本放在 `tool/catalog`，从仓库根目录运行。 |
@@ -109,7 +109,7 @@ pwsh -File tool/prepare-android-mpv.ps1
 
 ## 复测
 
-以下命令从 Windows 完整构建的仓库根目录执行。`TOGATA_TEST_INSTALL` 选择本次完整构建，省略时 `tool/screening_test.dart` 使用 `outputs/Togata`。用 `./tool/engine-prepare.ps1 -WithFfmpeg` 准备生成测试素材的 FFmpeg，或将 `TOGATA_TEST_FFMPEG` 指向已有的可执行文件。发行包不需要独立的 ffmpeg.exe。字幕、听译和同步测试使用合成数据、模拟服务或本机回环，无需真实密钥。
+以下命令从 Windows 完整构建的仓库根目录执行。`TOGATA_TEST_INSTALL` 选择本次完整构建，省略时 `tool/screening_test.dart` 使用 `outputs/Togata`。用 `./tool/engine-prepare.ps1 -WithFfmpeg` 准备生成测试素材的 FFmpeg，或将 `TOGATA_TEST_FFMPEG` 指向已有的可执行文件。发行包不需要独立的 ffmpeg.exe。字幕和同步测试使用合成数据、模拟服务或本机回环，无需真实密钥。
 
 ```powershell
 $env:PUB_CACHE = Join-Path $PWD '.tools/pub-cache'
@@ -117,7 +117,7 @@ dart analyze lib bench test tool
 $env:TOGATA_TEST_INSTALL = (Resolve-Path 'outputs/Togata-Rust').Path
 $env:TOGATA_TEST_MPV_DLL = Join-Path $env:TOGATA_TEST_INSTALL 'libmpv-2.dll'
 ./test/update_bundle.ps1
-flutter test --no-pub --reporter expanded test tool/screening_test.dart tool/android_playback_test.dart tool/speech_test.dart
+flutter test --no-pub --reporter expanded test tool/screening_test.dart tool/android_playback_test.dart
 cargo test --locked --manifest-path stream/Cargo.toml --target-dir artifacts/win3-stream
 cargo test --locked --features fixture --manifest-path stream/Cargo.toml --target-dir artifacts/win3-stream-fixture
 cargo test --locked --lib --manifest-path stream/core/Cargo.toml --target-dir artifacts/bt-check
@@ -126,7 +126,7 @@ cargo test --locked --lib --manifest-path stream/core/Cargo.toml --target-dir ar
 - 只改 Windows 打包或更新时，可先运行 `./test/update_bundle.ps1` 和 `flutter test --no-pub test/update_test.dart`。它们覆盖旧组件残留、资料保留、异常 ZIP 和逐文件比对。正式交付仍要对完整构建运行 `package.ps1`。
 - BT 核验按单次、单版本共用 64 MiB 节点接收预算，参见[统计与测试范围](stream/README.md#四端共享-bt-核心与统计契约)。核心测试覆盖 V1、V2、混合种子的本机回环读取和拒绝异常数据，公网供片情况需另测。
 - Android 运行 `python android/test/relay_android.py` 检查本地目录、回环地址和 VPN 路由，运行 `./test/ultra_imports_android.ps1` 验证文件选择和导入。需要 Android 35 SDK、缓存的 Flutter Android 引擎和 `.tools/android-framework/{jars,sdk}` 中的 Robolectric。
-- 上面的 Flutter 测试使用 Windows libmpv 和模拟原生通道。Android 与 iOS 真机另查首帧、硬解、退后台、音频焦点、拖动、字幕、留影和文件选择。听译用合成音轨与模拟服务，核对未同意、暂停、换线后均不继续发送。
+- 上面的 Flutter 测试使用 Windows libmpv 和模拟原生通道。Android 与 iOS 真机另查首帧、硬解、退后台、音频焦点、拖动、字幕、留影和文件选择。字幕用模拟服务核对三种模式的发送范围、精译进度、取消和 SRT 导出。
 
 ## 历史对照
 

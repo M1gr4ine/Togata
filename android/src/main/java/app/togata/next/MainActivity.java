@@ -84,6 +84,7 @@ public final class MainActivity extends FlutterActivity {
                 case "pickImport":
                 case "readPortable":
                 case "writePortable":
+                case "saveSubtitle":
                     mobileImports.pick(this, call, result);
                     break;
                 case "scanSyncQr":
