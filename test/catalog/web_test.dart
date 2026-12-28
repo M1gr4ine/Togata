@@ -217,6 +217,131 @@ void main() {
     );
   });
 
+  test('普通片源直连失败按站点区分 DNS、非公网地址、TCP 和 TLS', () async {
+    final client = CatalogWeb(
+      {},
+      cache,
+      systemProxy: (_) async => 'DIRECT',
+      lookup: (host) async => switch (host) {
+        'www.mdzyapi.com' => throw const SocketException('local DNS details'),
+        'api.yyzy-tv.vip' => [InternetAddress('10.0.0.1')],
+        'api.ffzyapi.com' => [InternetAddress('8.8.8.8')],
+        _ => fail('unexpected DNS lookup'),
+      },
+    );
+    clients.add(client);
+    final catalog = await Catalog.open(
+      p.absolute('content'),
+      fetch: (uri, limit) {
+        if (uri.host == '360zyzz.com') throw const HandshakeException('local TLS details');
+        return client.fetch(uri, limit);
+      },
+    );
+    final selected = {'魔都资源', '优质资源', '非凡资源', '360资源'};
+    final enabled = {
+      for (final rule in catalog.rules)
+        if (selected.contains(rule.name)) rule.id,
+    };
+    final events = await IOOverrides.runZoned(
+      () => catalog.searchOnline('复仇者联盟', enabled: enabled).toList(),
+      socketStartConnect: (address, port, {sourceAddress, sourcePort = 0}) async {
+        expect((address as InternetAddress).address, '8.8.8.8');
+        throw const SocketException('local TCP details');
+      },
+    );
+    expect(
+      {for (final event in events) event.name: event.issue},
+      {'魔都资源': '域名解析失败', '优质资源': '没有可连接的公网地址。', '非凡资源': '无法建立 TCP 连接', '360资源': 'TLS 安全连接失败'},
+    );
+  });
+
+  for (final (group, uri) in [
+    ('普通片源', Uri.https('api.yyzy-tv.vip', 'search', {'q': 'fixture'})),
+    ('BT 目录', Uri.https('movies-api.accel.li', '/api/v2/list_movies.json', {'query_term': 'tt1234567'})),
+  ]) {
+    test('Android $group 经 Clash Meta 随机回环地址向原域名发起 CONNECT', () async {
+      const proxy = '127.42.17.8';
+      final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(listener.close);
+      final socket = await Socket.startConnect(listener.address, listener.port);
+      final peer = await listener.first;
+      addTearDown(peer.destroy);
+      final client = CatalogWeb(
+        {},
+        cache,
+        android: true,
+        lookup: (_) async => [InternetAddress('198.18.2.1')],
+        systemProxy: (origin) async {
+          expect(origin, uri.origin);
+          return 'PROXY $proxy:43123';
+        },
+      );
+      clients.add(client);
+      final request = IOOverrides.runZoned(
+        () => client.fetch(uri, 256),
+        socketStartConnect: (address, port, {sourceAddress, sourcePort = 0}) async {
+          expect((address, port), (proxy, 43123));
+          return socket;
+        },
+      );
+      final failed = expectLater(request, throwsA(isA<HttpException>()));
+      final header = await peer.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).first;
+      expect(header, 'CONNECT ${uri.host}:443 HTTP/1.1');
+      peer.write('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+      await peer.flush();
+      await failed;
+    });
+  }
+
+  test('Android 随机回环代理仅接受已收录的 HTTPS 与纯虚拟解析', () {
+    final fake = [InternetAddress('198.18.2.1')];
+    final api = Uri.https('www.mdzyapi.com', 'api');
+    final bt = Uri.https('movies-api.accel.li', '/api/v2/list_movies.json');
+    const proxy = '127.42.17.8';
+    expect(CatalogWeb.canTunnelFakeIp(api, proxy, fake, android: true), isTrue);
+    expect(CatalogWeb.canTunnelFakeIp(api, proxy, fake), isFalse);
+    expect(CatalogWeb.canTunnelFakeIp(bt, proxy, fake, android: true), isTrue);
+    expect(CatalogWeb.canTunnelFakeIp(bt, proxy, fake), isFalse);
+    for (final invalid in [
+      '127.42.17.8.example',
+      '127.42.8',
+      'localhost',
+      '192.168.1.1',
+      '::ffff:127.42.17.8',
+    ]) {
+      expect(CatalogWeb.canTunnelFakeIp(api, invalid, fake, android: true), isFalse);
+    }
+    for (final url in [
+      _approved,
+      _metahub,
+      'https://image.tmdb.org/t/p/w1280/backdrop.jpg',
+      'https://www.mdzypic.com/upload/vod/20261227-1/0123456789abcdef0123456789abcdef.webp',
+      'https://torrentio.strem.fun/stream/series/tt1234567:1:1.json',
+    ]) {
+      expect(CatalogWeb.canTunnelFakeIp(Uri.parse(url), proxy, fake, android: true), isTrue);
+    }
+    for (final url in [
+      'http://www.mdzyapi.com',
+      'https://www.mdzyapi.com.example',
+      'https://www.mdzypic.com/api',
+      'http://movies-api.accel.li',
+      'https://movies-api.accel.li:8443',
+      'https://movies-api.accel.li.example',
+    ]) {
+      expect(CatalogWeb.canTunnelFakeIp(Uri.parse(url), proxy, fake, android: true), isFalse);
+    }
+    for (final other in ['10.0.0.1', '8.8.8.8']) {
+      expect(
+        CatalogWeb.canTunnelFakeIp(api, proxy, [...fake, InternetAddress(other)], android: true),
+        isFalse,
+      );
+    }
+    expect(
+      CatalogWeb.canTunnelFakeIp(bt, proxy, [...fake, InternetAddress('fdfe:dcba:9876::9')], android: true),
+      isFalse,
+    );
+  });
+
   test('direct HTTPS negotiates TLS with the original poster host before sending a request', () async {
     final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final socket = await Socket.startConnect(listener.address, listener.port);

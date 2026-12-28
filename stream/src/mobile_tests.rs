@@ -45,7 +45,7 @@ async fn playlist_fixture(url: Url, method: Method, range: Option<String>) -> Re
             StatusCode::OK,
             "application/vnd.apple.mpegurl",
             "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"audio, original\",URI=\"tracks/audio\"\n\
-             #EXT-X-STREAM-INF:BANDWIDTH=10000,AUDIO=\"sound\"\ntracks/video?ticket=source-secret\n",
+             #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=10000,AUDIO=\"sound\"\ntracks/video?ticket=source-secret\n",
         ))
                 }
                 _ => panic!("unexpected redirect target"),
@@ -101,6 +101,18 @@ async fn playlist_fixture(url: Url, method: Method, range: Option<String>) -> Re
 }
 
 #[test]
+fn legacy_program_id_is_only_a_numeric_variant_attribute() {
+    for tag in [
+        "#EXT-X-STREAM-INF:PROGRAM-ID=\"https://example.org\",BANDWIDTH=10000",
+        "#EXT-X-STREAM-INF:PROGRAM-ID=1,UNKNOWN=2,BANDWIDTH=10000",
+        "#EXT-X-MEDIA:TYPE=AUDIO,PROGRAM-ID=1",
+    ] {
+        let input = format!("#EXTM3U\n{tag}\nvideo.m3u8\n");
+        assert!(hls::rewrite(input.as_bytes(), false, |_, _| Ok("local".into())).is_err());
+    }
+}
+
+#[test]
 fn movie_probe_rejects_live_windows_without_disabling_live_playback() {
     let live = b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nsegment.ts\n";
     let rewrite = |probe| hls::rewrite(live, probe, |_, _| Ok("local.ts".into()));
@@ -140,6 +152,7 @@ async fn redirects_final_base_and_rewrites_master_media_subresources_and_player_
         .text()
         .await?;
     assert!(master.contains("NAME=\"audio, original\""));
+    assert!(master.contains("#EXT-X-STREAM-INF:AUDIO=\"sound\",BANDWIDTH=10000\n"));
     assert!(!master.contains("secret"));
     let master_links = urls(&master);
     assert_eq!(master_links.len(), 2);
@@ -252,6 +265,40 @@ async fn rejects_unsafe_manifest_references_and_unrewritten_manifests_disguised_
         let rejected = player.get(&relay.url).send().await?;
         assert_eq!(rejected.status(), StatusCode::BAD_GATEWAY);
         assert!(rejected.bytes().await?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn probe_reports_the_failed_stage_without_exposing_upstream_details() -> Result<()> {
+    async fn source(url: Url, _: Method, _: Option<String>) -> Result<Incoming> {
+        match url.path() {
+            "/master" => Ok(response(
+                url,
+                StatusCode::OK,
+                "application/vnd.apple.mpegurl",
+                "#EXTM3U\n#EXTINF:2,\npart.ts?ticket=secret\n#EXT-X-ENDLIST\n",
+            )),
+            "/part.ts" => Ok(response(url, StatusCode::BAD_GATEWAY, "text/html", "secret")),
+            "/fake" => Err(net::FakeIpError.into()),
+            _ => Err(anyhow!("private failure with secret")),
+        }
+    }
+    let player = Client::builder().no_proxy().build()?;
+    let relay = open_with("https://entry.example/master", true, true, source)?;
+    let master = player.get(&relay.url).send().await?.text().await?;
+    assert_eq!(relay.probe_issue(), None);
+    let part = player.get(urls(&master)[0]).send().await?;
+    assert_eq!(part.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(relay.probe_issue(), Some("视频分片返回 HTTP 502。"));
+    for (path, message) in [
+        ("fake", "播放清单返回 Fake-IP，当前线路无法安全连接。"),
+        ("failure", "播放清单连接失败。"),
+    ] {
+        let relay = open_with(&format!("https://entry.example/{path}"), true, true, source)?;
+        let rejected = player.get(&relay.url).send().await?;
+        assert_eq!(rejected.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(relay.probe_issue(), Some(message));
     }
     Ok(())
 }

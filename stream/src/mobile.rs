@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -160,6 +160,13 @@ fn playback_client() -> Result<Client> {
 pub struct Relay {
     pub url: String,
     cancel: CancellationToken,
+    issue: Arc<OnceLock<String>>,
+}
+
+impl Relay {
+    pub fn probe_issue(&self) -> Option<&str> {
+        self.issue.get().map(String::as_str)
+    }
 }
 
 impl Drop for Relay {
@@ -233,6 +240,7 @@ struct Playlist {
 
 struct Session {
     vod_only: bool,
+    issue: Arc<OnceLock<String>>,
     address: SocketAddr,
     prefix: String,
     cancel: CancellationToken,
@@ -283,8 +291,10 @@ where
     let name = root.name(0);
     let url = format!("http://{address}{prefix}{name}");
     let cancel = CancellationToken::new();
+    let issue = Arc::new(OnceLock::new());
     let session = Arc::new(Session {
         vod_only,
+        issue: issue.clone(),
         address,
         prefix,
         cancel: cancel.clone(),
@@ -331,7 +341,7 @@ where
             });
         }
     });
-    Ok(Relay { url, cancel })
+    Ok(Relay { url, cancel, issue })
 }
 
 impl Session {
@@ -362,13 +372,44 @@ impl Session {
             },
             None => None,
         };
+        // The decoder sees an empty 502. Keep a safe first cause for this probe
+        // only, without forwarding upstream errors that can contain signed URLs.
+        let issue = self.issue.clone();
+        let vod_only = self.vod_only;
+        let stage = match entry.kind {
+            Kind::Playlist => "播放清单",
+            Kind::Key => "分片密钥",
+            Kind::Segment => "视频分片",
+            Kind::File => "视频文件",
+        };
+        let kind = entry.kind;
+        let request_upstream = move |url, method, range| async move {
+            let result = upstream(url, method, range, kind).await;
+            if vod_only {
+                match &result {
+                    Err(error) if error.is::<net::FakeIpError>() => {
+                        issue.get_or_init(|| format!("{stage}返回 Fake-IP，当前线路无法安全连接。"));
+                    }
+                    Err(_) => {
+                        issue.get_or_init(|| format!("{stage}连接失败。"));
+                    }
+                    // A decoder can probe past EOF and learn the size from a 416.
+                    Ok(reply) if !reply.status.is_success()
+                        && reply.status != StatusCode::RANGE_NOT_SATISFIABLE => {
+                        issue.get_or_init(|| format!("{stage}返回 HTTP {}。", reply.status.as_u16()));
+                    }
+                    Ok(_) => {}
+                }
+            }
+            result
+        };
         if entry.kind == Kind::Playlist {
             let key = (
                 entry.url.clone(),
                 NETWORK_GENERATION.load(Ordering::Acquire),
             );
             let fetched = self.playlists.load(key, async move || {
-                let mut received = upstream(entry.url, Method::GET, None, entry.kind).await?;
+                let mut received = request_upstream(entry.url, Method::GET, None).await?;
                 ensure!(
                     received.status == StatusCode::OK,
                     "播放源返回 HTTP {}。",
@@ -395,7 +436,12 @@ impl Session {
                     )
                     .await
                 }
-                Err(_) => reply::empty(write, "502 Bad Gateway").await,
+                Err(_) => {
+                    if self.vod_only {
+                        self.issue.get_or_init(|| "播放清单读取或格式校验失败。".to_owned());
+                    }
+                    reply::empty(write, "502 Bad Gateway").await
+                }
             };
         }
         let method = if request.head {
@@ -403,7 +449,7 @@ impl Session {
         } else {
             Method::GET
         };
-        let received = upstream(entry.url, method, request.range, entry.kind).await;
+        let received = request_upstream(entry.url, method, request.range).await;
         let Ok(received) = received else {
             return reply::empty(write, "502 Bad Gateway").await;
         };

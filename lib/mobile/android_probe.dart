@@ -54,7 +54,13 @@ final class AndroidProbeService with WidgetsBindingObserver {
     final job = _QueuedProbe(relay.uri, hls);
     _waiting.addLast(job);
     _startAvailable();
-    return job.result.future;
+    return job.result.future.onError<FormatException>((error, stack) {
+      if (hls && error.message == _unmeasured.message) {
+        final issue = RustRelay.probeIssue(job.uri);
+        if (issue != null) throw FormatException(issue);
+      }
+      Error.throwWithStackTrace(error, stack);
+    });
   }
 
   void _startAvailable() {

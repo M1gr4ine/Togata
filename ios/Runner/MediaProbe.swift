@@ -135,7 +135,7 @@ final class MediaProbe {
           "decoded": job.btStream != nil,
         ] as [String: Any])
       } else if ended {
-        complete(job, with: Self.failure("无法核验视频尺寸和时长。"))
+        complete(job, with: FlutterError(code: "probe", message: "无法核验视频尺寸和时长。", details: "unmeasured"))
       } else if DispatchTime.now() >= deadline {
         complete(job, with: Self.failure("视频核验超时，请检查连接或更换线路。"))
       }

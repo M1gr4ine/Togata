@@ -32,6 +32,11 @@ pub fn command(data: &Value) -> Option<Result<Value>> {
             Some(Ok(json!({})))
         }
         "relayOpen" => Some(open(data)),
+        "relayProbeIssue" => {
+            let relays = RELAYS.lock().unwrap();
+            let issue = data["url"].as_str().and_then(|url| relays.get(url)).and_then(Relay::probe_issue);
+            Some(Ok(json!({"issue":issue})))
+        }
         "relayClose" => Some(close(data)),
         _ => None,
     }

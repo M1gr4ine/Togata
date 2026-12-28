@@ -12,7 +12,7 @@ import 'imports.dart';
 import 'models.dart';
 import 'quality.dart';
 import 'site_covers.dart';
-import 'web.dart' show CatalogHttpException;
+import 'web.dart' show CatalogConnectionException, CatalogHttpException;
 
 part 'arrivals.dart';
 part 'series.dart';
@@ -804,6 +804,9 @@ String _reason(Exception error) => switch (error) {
   TimeoutException() => '查询超时',
   FormatException() => error.message,
   HttpException() => error.message,
+  CatalogConnectionException() => error.message,
+  TlsException() => 'TLS 安全连接失败',
+  SocketException() => '网络连接失败',
   IOException() => '暂时连接不上',
   _ => error.toString(),
 };

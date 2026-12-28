@@ -68,7 +68,7 @@ void main() {
   late _FixtureLibrary fixture;
   int fetches = 0;
   final metadata = Uint8List.fromList(utf8.encode('d4:infodee'));
-  HttpException? failure;
+  Exception? Function(Uri)? failure;
   final mediaCalls = <MethodCall>[];
   const media = MethodChannel('app.togata/media');
 
@@ -90,7 +90,7 @@ void main() {
       p.absolute('content'),
       fetch: (uri, maxBytes) async {
         fetches++;
-        if (failure != null) throw failure!;
+        if (failure?.call(uri) case final error?) throw error;
         if (uri.host == 'yts.pw') return metadata;
         return Uint8List.fromList(
           utf8.encode(
@@ -292,7 +292,7 @@ void main() {
   });
 
   testWidgets('普通片源和 BT 目录都连接失败时保留原因，不提示换片源', (tester) async {
-    failure = const HttpException('请检查代理的 Fake-IP 设置。');
+    failure = (_) => const HttpException('请检查代理的 Fake-IP 设置。');
     final rule = fixture.catalog.rules.firstWhere((rule) => !rule.directoryOnly);
     await fixture.setSources({rule.id});
     final film = fixture.catalog.films.firstWhere(
@@ -311,6 +311,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('BT 版本查找失败：请检查代理的 Fake-IP 设置。'), findsOneWidget);
     expect(mediaCalls, isEmpty);
+  });
+
+  testWidgets('查找普通线路时合并同类站点错误，分别显示不同原因', (tester) async {
+    const rules = [
+      SourceRule(name: '甲站', url: 'https://a.example.org/vod'),
+      SourceRule(name: '乙站', url: 'https://b.example.org/vod'),
+      SourceRule(name: '丙站', url: 'https://c.example.org/vod'),
+    ];
+    failure = (uri) => switch (uri.host) {
+      'a.example.org' || 'b.example.org' => const SocketException('offline'),
+      'c.example.org' => const HttpException('请检查代理的 Fake-IP 设置。'),
+      _ => null,
+    };
+    library.profile.custom.addAll(rules);
+    await fixture.setSources({for (final rule in rules) rule.id});
+    final film = Film(id: 'fixture', title: '无线路影片', year: 2024, indexed: true);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查找播放线路'));
+    await tester.pumpAndSettle();
+
+    final status = find.textContaining('网络连接失败');
+    final rows = tester.widget<Text>(status).data!.split('\n');
+    expect(rows, hasLength(2));
+    expect(rows, contains(anyOf('甲站、乙站：网络连接失败', '乙站、甲站：网络连接失败')));
+    expect(rows, contains('丙站：请检查代理的 Fake-IP 设置。'));
+    expect(find.textContaining('请更换片源'), findsNothing);
+    final retry = find.widgetWithText(TextButton, '查找线路');
+    expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+    expect(tester.getBottomLeft(retry).dy, lessThanOrEqualTo(tester.getTopLeft(status).dy));
+    expect(fetches, 3);
   });
 
   testWidgets('同一磁力链接按所选站点传清单，等待节点时可直接切换', (tester) async {
@@ -401,7 +432,7 @@ void main() {
     expect(opens, hasLength(1));
     expect(find.text('正在通过 HTTPS 补充查找节点'), findsOneWidget);
     expect(fetches, 1);
-    failure = const HttpException('offline');
+    failure = (_) => const HttpException('offline');
     await switchTo('版本一');
     expect(fetches, 2);
     expect(transfers[1].closed, isTrue);

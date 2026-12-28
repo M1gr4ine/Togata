@@ -73,6 +73,9 @@ interface class RustRelay {
 
   static void networkChanged() => _Core.command('networkChanged', const {});
 
+  static String? probeIssue(Uri uri) =>
+      _Core.command('relayProbeIssue', {'url': uri.toString()})['issue'] as String?;
+
   factory RustRelay.open(String url, {required bool hls, bool vodOnly = false, String? mode}) {
     final reply = _Core.command('relayOpen', {
       'url': url,

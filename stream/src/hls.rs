@@ -262,6 +262,9 @@ pub fn playlist(base: &Url, lines: &[&str], captions: bool) -> Result<Playlist> 
                 output.parts.len() < max_parts && url_bytes <= MANIFEST_LIMIT,
                 "HLS 分片链接过多。"
             );
+            // A discontinuity applies to the next segment. Some VOD playlists
+            // leave a final marker before ENDLIST with no following segment.
+            output.resets += discontinuities;
             output.parts.push(Part {
                 url,
                 start: output.seconds,
@@ -284,7 +287,6 @@ pub fn playlist(base: &Url, lines: &[&str], captions: bool) -> Result<Playlist> 
             continue;
         }
         if line == "#EXT-X-DISCONTINUITY" {
-            output.resets += 1;
             discontinuities += 1;
             continue;
         }
@@ -318,8 +320,7 @@ pub fn playlist(base: &Url, lines: &[&str], captions: bool) -> Result<Playlist> 
     ensure!(
         ends && pending.is_none()
             && !output.parts.is_empty()
-            && output.seconds <= 86400.0
-            && discontinuities == 0,
+            && output.seconds <= 86400.0,
         "HLS 清单不是完整且有限时长的点播。"
     );
     output.target = output.target.max(longest.ceil() as u32);
@@ -901,6 +902,23 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_discontinuity_does_not_create_an_extra_break_or_finish_an_incomplete_vod() {
+        let base = Url::parse("https://cdn.example/").unwrap();
+        let body = "#EXTM3U\n#EXTINF:2,\n0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:3,\n1.ts\n#EXT-X-DISCONTINUITY\n";
+        let parse = |end: &str| {
+            let text = format!("{body}{end}");
+            playlist(&base, &lines(&text).unwrap(), false)
+        };
+        let list = parse("#EXT-X-ENDLIST").unwrap();
+        assert_eq!(list.seconds, 5.0);
+        assert_eq!(list.resets, 1);
+        let rendered = String::from_utf8(list.render().to_vec()).unwrap();
+        assert!(rendered.ends_with("#EXT-X-DISCONTINUITY\n#EXTINF:3.000000000,\n1.ts\n#EXT-X-ENDLIST\n"));
+        assert!(parse("").is_err());
+        assert!(parse("#EXTINF:2,\n#EXT-X-ENDLIST").is_err());
+    }
 
     #[test]
     fn render_only_owned_paths_and_preserve_segment_times() {

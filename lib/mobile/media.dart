@@ -294,7 +294,13 @@ Future<MovieSource> probeMobileSource(MovieSource source, int target) async {
   } on WorkerProblem catch (error) {
     throw FormatException(error.message);
   } on PlatformException catch (error) {
-    if (error.code == 'probe') throw FormatException(error.message!);
+    if (error.code == 'probe') {
+      if (error.details == 'unmeasured' && source.hls && relay != null) {
+        final issue = RustRelay.probeIssue(relay.uri);
+        if (issue != null) throw FormatException(issue);
+      }
+      throw FormatException(error.message!);
+    }
     throw const FormatException('线路暂时无法核验。');
   } finally {
     relay?.close();

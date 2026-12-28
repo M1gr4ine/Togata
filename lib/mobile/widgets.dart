@@ -404,11 +404,14 @@ class _MobileDetailState extends State<MobileDetail> {
             custom: custom,
             targetHeight: target,
           );
-    String? failure;
+    final failures = <String, Set<String>>{};
+    var fallbackStatus = '没有找到可播放线路，请更换片源重试。';
     _search = updates.listen(
       (update) {
         if (!mounted || current != revision) return;
-        if (update.issue != null) failure ??= '${update.name}：${update.issue}';
+        if (update.issue case final issue?) {
+          failures.putIfAbsent(issue, () => <String>{}).add(update.name);
+        }
         final items = update.film?.sources ?? const <MovieSource>[];
         if (update.film case final movie?) quality.observe(movie);
         setState(() {
@@ -422,7 +425,7 @@ class _MobileDetailState extends State<MobileDetail> {
         });
       },
       onError: (Object _) {
-        failure ??= '查找失败，请稍后重试。';
+        fallbackStatus = '查找失败，请稍后重试。';
       },
       onDone: () {
         if (!mounted || current != revision) return;
@@ -430,7 +433,9 @@ class _MobileDetailState extends State<MobileDetail> {
         setState(() {
           looking = false;
           if (found.isEmpty) {
-            sourceStatus = failure ?? '没有找到可播放线路，请更换片源重试。';
+            sourceStatus = failures.isEmpty
+                ? fallbackStatus
+                : failures.entries.map((entry) => '${entry.value.join('、')}：${entry.key}').join('\n');
           } else if (resume != null && previousRoute == null) {
             sourceStatus = '上次的线路不可用，请重新选择播放线路。';
           }
@@ -996,7 +1001,6 @@ class _MobileDetailState extends State<MobileDetail> {
                             onTap: () => _startPlayer(routes, index: index),
                           ),
                       ],
-                      if (sourceStatus.isNotEmpty) Text(sourceStatus, style: TextStyle(color: context.muted)),
                       Wrap(
                         children: [
                           TextButton(onPressed: looking ? null : _findSources, child: const Text('查找线路')),
@@ -1006,6 +1010,7 @@ class _MobileDetailState extends State<MobileDetail> {
                           ),
                         ],
                       ),
+                      if (sourceStatus.isNotEmpty) Text(sourceStatus, style: TextStyle(color: context.muted)),
                     ],
                     if (film.isEpisode) ...[
                       const SizedBox(height: 22),

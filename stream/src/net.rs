@@ -116,7 +116,7 @@ pub(crate) fn public_address(address: IpAddr) -> bool {
 }
 
 #[derive(Debug)]
-struct FakeIpError;
+pub(crate) struct FakeIpError;
 
 impl std::fmt::Display for FakeIpError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -241,10 +241,6 @@ async fn lookup(host: &str) -> Result<Vec<SocketAddr>> {
         .collect())
 }
 
-async fn resolve_public(host: &str) -> Result<Vec<SocketAddr>> {
-    public_answers(&lookup(host).await?)
-}
-
 // Exact public HTTPS origins used by the built-in VOD catalogues.
 // Neither an API response nor a redirect can extend this list. The two
 // numbered CDNs have separate hosts for playlists and transport streams.
@@ -352,12 +348,15 @@ fn bundled_media_host(host: &str, usage: Use) -> bool {
     ) || bundled_hls_host(host, usage)
 }
 
-fn loopback_connect(proxy: &Uri) -> bool {
+fn loopback_connect(proxy: &Uri, android_hls: bool) -> bool {
     proxy.host().is_some_and(|host| {
-        host == "127.0.0.1" || host.strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-            .and_then(|value| value.parse::<std::net::Ipv6Addr>().ok())
-            .is_some_and(|ip| ip.is_loopback())
+        // Android's Clash Meta registers a random IPv4 loopback listener.
+        host == "127.0.0.1"
+            || android_hls && host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+            || host.strip_prefix('[')
+                .and_then(|value| value.strip_suffix(']'))
+                .and_then(|value| value.parse::<std::net::Ipv6Addr>().ok())
+                .is_some_and(|ip| ip.is_loopback())
     })
         && matches!(proxy.scheme_str(), Some("http" | "https"))
         && proxy.authority().is_some_and(|a| {
@@ -406,7 +405,7 @@ fn checked_webseed_route(
         return None;
     }
     if let Some(proxy) = proxy {
-        return loopback_connect(proxy).then(|| WebSeedRoute::SystemProxy(proxy.to_string()));
+        return loopback_connect(proxy, false).then(|| WebSeedRoute::SystemProxy(proxy.to_string()));
     }
     if public {
         return Some(WebSeedRoute::Direct);
@@ -429,12 +428,6 @@ pub async fn webseed_route(url: &Url, answers: &[SocketAddr]) -> Option<WebSeedR
     checked_webseed_route(answers, proxy, crate::mobile::vpn_routes)
 }
 
-fn trusted_fake_ip_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> bool {
-    bundled_media_host(host, usage)
-        && loopback_connect(proxy)
-        && only_fake_ips(addresses)
-}
-
 // Tracker addresses are fixed by the application, and a synthetic DNS answer
 // is passed only to a configured loopback HTTP(S) CONNECT proxy.
 fn fixed_tracker_endpoint(url: &Url) -> bool {
@@ -445,7 +438,7 @@ fn fixed_tracker_endpoint(url: &Url) -> bool {
 
 fn tracker_fake_ip_proxy(url: &Url, proxy: &Uri, addresses: &[SocketAddr]) -> bool {
     fixed_tracker_endpoint(url)
-        && loopback_connect(proxy)
+        && loopback_connect(proxy, false)
         && only_fake_ips(addresses)
 }
 
@@ -491,8 +484,11 @@ pub async fn tracker_system_proxy(url: &Url) -> Result<Option<Incoming>> {
     ))
 }
 
-fn approve_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> Result<()> {
-    if trusted_fake_ip_proxy(host, proxy, addresses, usage) {
+fn approve_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use, android: bool) -> Result<()> {
+    if only_fake_ips(addresses)
+        && bundled_media_host(host, usage)
+        && loopback_connect(proxy, android && bundled_hls_host(host, usage))
+    {
         return Ok(());
     }
     // A CONNECT proxy resolves the origin independently. Unlike direct DNS
@@ -520,20 +516,24 @@ impl Resolve for GuardedDns {
         let tunnel = self.tunnel;
         Box::pin(async move {
             let host = name.as_str();
-            let addresses = if trusted {
-                tokio::net::lookup_host((host, 0))
+            if trusted {
+                let addresses = tokio::net::lookup_host((host, 0))
                     .await
                     .map_err(|error| std::io::Error::new(std::io::ErrorKind::NotFound, error))?
-                    .collect::<Vec<_>>()
-            } else if mobile {
-                let answers = lookup(host).await?;
-                mobile_answers(&answers, |ip| tunnel && crate::mobile::vpn_routes(ip))?
+                    .collect::<Vec<_>>();
+                return Ok(Box::new(addresses.into_iter()) as Addrs);
+            }
+            let answers = lookup(host).await?;
+            let addresses = if mobile {
+                mobile_answers(&answers, |ip| tunnel && crate::mobile::vpn_routes(ip))
             } else if tunnel {
-                let answers = lookup(host).await?;
-                desktop_tunnel_answers(&answers, crate::mobile::vpn_routes)?
+                desktop_tunnel_answers(&answers, crate::mobile::vpn_routes)
             } else {
-                resolve_public(host).await?
-            };
+                public_answers(&answers)
+            }
+            // Automatic routing recognizes FakeIpError by type in reqwest's
+            // source chain. The default anyhow-to-Box conversion hides it.
+            .map_err(anyhow::Error::reallocate_into_boxed_dyn_error_without_backtrace)?;
             Ok(Box::new(addresses.into_iter()) as Addrs)
         })
     }
@@ -826,11 +826,12 @@ impl Origin {
     }
 
     async fn validate_proxy(&self, host: &str, proxy: &Uri, usage: Use) -> Result<()> {
+        let android = self.mobile && cfg!(target_os = "android");
         #[cfg(test)]
         if let Some(addresses) = &self.test_answers {
-            return approve_proxy(host, proxy, addresses, usage);
+            return approve_proxy(host, proxy, addresses, usage, android);
         }
-        approve_proxy(host, proxy, &lookup(host).await?, usage)
+        approve_proxy(host, proxy, &lookup(host).await?, usage, android)
     }
 
     fn record_route(
@@ -1401,10 +1402,16 @@ mod tests {
         }
     }
 
-    struct FakeDns;
+    struct FakeDns {
+        mobile: bool,
+    }
     impl Resolve for FakeDns {
         fn resolve(&self, _: Name) -> Resolving {
-            Box::pin(async { Err(FakeIpError.into()) })
+            GuardedDns {
+                mobile: self.mobile,
+                ..GuardedDns::default()
+            }
+            .resolve("198.18.0.7".parse().unwrap())
         }
     }
 
@@ -1614,12 +1621,12 @@ mod tests {
             "video.blender.org",
         ] {
             assert!(
-                approve_proxy(host, &proxy, &fake, Use::Probe).is_ok(),
+                approve_proxy(host, &proxy, &fake, Use::Probe, false).is_ok(),
                 "{host}"
             );
         }
         let ipv6: Uri = "https://[::1]:8080".parse().unwrap();
-        assert!(approve_proxy("archive.org", &ipv6, &fake, Use::Probe).is_ok());
+        assert!(approve_proxy("archive.org", &ipv6, &fake, Use::Probe, false).is_ok());
         for host in [
             "example.org",
             "sub.archive.org",
@@ -1628,7 +1635,7 @@ mod tests {
             "127.0.0.1",
         ] {
             assert!(
-                approve_proxy(host, &proxy, &fake, Use::Probe).is_err(),
+                approve_proxy(host, &proxy, &fake, Use::Probe, false).is_err(),
                 "{host}"
             );
         }
@@ -1640,7 +1647,7 @@ mod tests {
             "http://user@127.0.0.1:8080",
         ] {
             assert!(
-                approve_proxy("archive.org", &proxy.parse().unwrap(), &fake, Use::Probe).is_err(),
+                approve_proxy("archive.org", &proxy.parse().unwrap(), &fake, Use::Probe, false).is_err(),
                 "{proxy}"
             );
         }
@@ -1650,9 +1657,9 @@ mod tests {
             vec!["198.18.0.1", "[2001:2:1::1]"],
             vec!["198.18.0.1", "10.1.2.3", "8.8.8.8"],
         ] {
-            assert!(approve_proxy("archive.org", &proxy, &answers(&mixed), Use::Probe).is_err());
+            assert!(approve_proxy("archive.org", &proxy, &answers(&mixed), Use::Probe, false).is_err());
         }
-        assert!(approve_proxy("archive.org", &proxy, &[], Use::Probe).is_err());
+        assert!(approve_proxy("archive.org", &proxy, &[], Use::Probe, false).is_err());
         // Direct connections never use the exception.
         assert!(
             public_answers(&fake)
@@ -1664,7 +1671,7 @@ mod tests {
         // Every redirect target goes through resolve and its own proxy check.
         let base = resolve("https://archive.org/start", None).unwrap();
         let other = resolve("https://other.example/video", Some(&base)).unwrap();
-        assert!(approve_proxy(other.host_str().unwrap(), &proxy, &fake, Use::Probe).is_err());
+        assert!(approve_proxy(other.host_str().unwrap(), &proxy, &fake, Use::Probe, false).is_err());
         assert!(resolve("https://127.0.0.1/video", Some(&base)).is_err());
     }
 
@@ -1747,20 +1754,20 @@ mod tests {
             "v5.qqqrst.com",
             "v5.rstuuv.com",
         ] {
-            assert!(approve_proxy(host, &proxy, &fake, Use::Text).is_ok());
-            assert!(approve_proxy(host, &proxy, &fake, Use::Segment).is_ok());
-            assert!(approve_proxy(host, &proxy, &fake, Use::File).is_err());
-            assert!(approve_proxy(host, &proxy, &fake, Use::Probe).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Text, false).is_ok());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Segment, false).is_ok());
+            assert!(approve_proxy(host, &proxy, &fake, Use::File, false).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Probe, false).is_err());
             for invalid in [
                 "http://10.0.0.3:8080",
                 "http://localhost:8080",
                 "socks5h://127.0.0.1:7890",
                 "http://user@127.0.0.1:7890",
             ] {
-                assert!(approve_proxy(host, &invalid.parse().unwrap(), &fake, Use::Text).is_err());
+                assert!(approve_proxy(host, &invalid.parse().unwrap(), &fake, Use::Text, false).is_err());
             }
             let mixed = [fake[0], "192.168.0.1:0".parse().unwrap()];
-            assert!(approve_proxy(host, &proxy, &mixed, Use::Text).is_err());
+            assert!(approve_proxy(host, &proxy, &mixed, Use::Text, false).is_err());
         }
         for host in [
             "play.modujx16.com.invalid",
@@ -1771,11 +1778,11 @@ mod tests {
             "evil.snv1.tscjzy.com",
             "snv0.tscjzy.com",
         ] {
-            assert!(approve_proxy(host, &proxy, &fake, Use::Segment).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Segment, false).is_err());
         }
         for host in ["bf.modujx15.com", "snv13.tscjzy.com"] {
-            assert!(approve_proxy(host, &proxy, &fake, Use::Text).is_err());
-            assert!(approve_proxy(host, &proxy, &fake, Use::Segment).is_ok());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Text, false).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Segment, false).is_ok());
         }
         let mut origin = Origin::network_only().unwrap();
         origin.test_choices = Some(vec![Some(proxy)]);
@@ -1818,7 +1825,7 @@ mod tests {
     #[tokio::test]
     async fn direct_fake_ip_error_survives_the_http_client_error_chain() {
         let client = Origin::client()
-            .dns_resolver(Arc::new(FakeDns))
+            .dns_resolver(Arc::new(FakeDns { mobile: false }))
             .build()
             .unwrap();
         let error = client
@@ -1837,7 +1844,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut origin = Origin::network_only().unwrap();
         origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(FakeDns))
+            .dns_resolver(Arc::new(FakeDns { mobile: true }))
             .build()
             .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2113,7 +2120,7 @@ mod tests {
             .parse()
             .unwrap();
         let fake = ["198.18.0.1:0".parse().unwrap()];
-        assert!(approve_proxy("archive.org", &proxy, &fake, Use::Probe).is_ok());
+        assert!(approve_proxy("archive.org", &proxy, &fake, Use::Probe, false).is_ok());
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -2198,13 +2205,46 @@ mod tests {
     }
 
     #[test]
+    fn android_clash_loopback_is_limited_to_bundled_hls() {
+        let proxy: Uri = "http://127.42.17.8:43123".parse().unwrap();
+        let fake = ["198.18.0.7:0".parse().unwrap()];
+        for (host, usage) in [
+            ("play.modujx16.com", Use::Text),
+            ("bf.modujx16.com", Use::Segment),
+            ("cdn.yzzy32-play.com", Use::Text),
+        ] {
+            assert!(approve_proxy(host, &proxy, &fake, usage, true).is_ok());
+            assert!(approve_proxy(host, &proxy, &fake, usage, false).is_err());
+            for other in ["10.0.0.1:0", "8.8.8.8:0"] {
+                let mixed = [fake[0], other.parse().unwrap()];
+                assert!(approve_proxy(host, &proxy, &mixed, usage, true).is_err());
+            }
+        }
+        for (host, usage) in [
+            ("bf.modujx16.com", Use::Text),
+            ("play.modujx16.com", Use::File),
+            ("play.modujx16.com.example", Use::Text),
+            ("archive.org", Use::Probe),
+        ] {
+            assert!(approve_proxy(host, &proxy, &fake, usage, true).is_err());
+        }
+        for invalid in [
+            "http://127.42.17.8.example:8080", "http://127.42.8:8080", "http://10.0.0.1:8080",
+            "http://user@127.42.17.8:8080", "socks5://127.42.17.8:8080",
+        ] {
+            let bad = invalid.parse().unwrap();
+            assert!(approve_proxy("play.modujx16.com", &bad, &fake, Use::Text, true).is_err());
+        }
+    }
+
+    #[test]
     fn fake_ip_proxy_rejects_untrusted_loopback_forms() {
         for invalid in [
             "http://127.0.0.1:0", "http://127.0.0.1:70000", "http://127.0.0.1:8080/path",
             "http://127.0.0.1:8080/?query", "http://proxy@127.0.0.1:8080",
             "http://127.0.0.2:8080", "http://[::ffff:127.0.0.1]:8080",
         ] {
-            assert!(!invalid.parse::<Uri>().is_ok_and(|value| loopback_connect(&value)));
+            assert!(!invalid.parse::<Uri>().is_ok_and(|value| loopback_connect(&value, false)));
         }
     }
 

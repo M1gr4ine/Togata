@@ -29,6 +29,11 @@ final class CatalogHttpException extends HttpException {
   final int statusCode;
 }
 
+// Only these messages are safe to show without exposing a URL or an address.
+final class CatalogConnectionException extends SocketException {
+  const CatalogConnectionException(super.message, {super.osError});
+}
+
 // A direct attempt cannot use a synthetic answer. The system may still have
 // a VPN route even when its HTTP proxy selector returns DIRECT.
 final class _DirectFakeIp extends HttpException {
@@ -91,6 +96,7 @@ final class CatalogWeb {
     Future<List<InternetAddress>> Function(String)? lookupIPv4,
     Future<bool> Function(InternetAddress)? vpnRoutes,
     Future<String> Function(String origin)? systemProxy,
+    bool? android,
     DateTime Function()? clock,
     int memoryBytes = 88 * 1024 * 1024,
     int diskBytes = 96 * 1024 * 1024,
@@ -101,6 +107,7 @@ final class CatalogWeb {
            lookupIPv4 ?? lookup ?? ((host) => InternetAddress.lookup(host, type: InternetAddressType.IPv4)),
        _vpnRoutes = vpnRoutes,
        _systemProxy = systemProxy ?? _nativeProxy(),
+       _android = android ?? Platform.isAndroid,
        _override = transport,
        _memoryLimit = memoryBytes,
        _diskLimit = diskBytes;
@@ -111,6 +118,7 @@ final class CatalogWeb {
   final Future<List<InternetAddress>> Function(String) _lookup, _lookupIPv4;
   final Future<bool> Function(InternetAddress)? _vpnRoutes;
   final Future<String> Function(String origin)? _systemProxy;
+  final bool _android;
   final _proxyQueries = <String, Future<String>>{};
   int _networkVersion = 0;
   final WebTransport? _override;
@@ -197,8 +205,23 @@ final class CatalogWeb {
   }
 
   // A local CONNECT proxy resolves the name itself, unlike a VPN's virtual interface.
-  static bool canTunnelFakeIp(Uri uri, String? proxyHost, List<InternetAddress> answers) =>
-      (proxyHost == '127.0.0.1' || proxyHost == '::1') && _bundledFakeIp(uri, answers);
+  static bool canTunnelFakeIp(
+    Uri uri,
+    String? proxyHost,
+    List<InternetAddress> answers, {
+    bool android = false,
+  }) {
+    if (proxyHost == null || !_bundledFakeIp(uri, answers)) return false;
+    if (proxyHost == '127.0.0.1' || proxyHost == '::1') return true;
+    // Clash Meta for Android registers a random 127.x.y.z listener. Keep the
+    // exact endpoint chosen by the OS, without resolving names or aliases.
+    if (!android) return false;
+    final ip = InternetAddress.tryParse(proxyHost);
+    return ip != null &&
+        ip.type == InternetAddressType.IPv4 &&
+        ip.isLoopback &&
+        ip.rawAddress.join('.') == proxyHost;
+  }
 
   static Future<String> Function(String)? _nativeProxy() {
     if (Platform.isAndroid || Platform.isIOS) return RustRelay.systemProxy;
@@ -500,7 +523,13 @@ final class CatalogWeb {
     return _dns.putIfAbsent(host, () {
       late final Future<List<InternetAddress>> pending;
       pending = Future.sync(() => _lookup(host))
-          .timeout(const Duration(seconds: 4))
+          .onError<SocketException>((error, stack) {
+            Error.throwWithStackTrace(CatalogConnectionException('域名解析失败', osError: error.osError), stack);
+          })
+          .timeout(
+            const Duration(seconds: 4),
+            onTimeout: () => throw const CatalogConnectionException('域名解析超时'),
+          )
           .then((resolved) {
             final values = resolved.map(_unmap).toList(growable: false);
             if (identical(_dns[host], pending) && _groupFor.containsKey(host)) {
@@ -573,7 +602,9 @@ final class CatalogWeb {
             proxyPort > 65535)) {
       throw const HttpException('代理目标无效。');
     }
-    if (proxyHost != null && usable.isEmpty && canTunnelFakeIp(uri, proxyHost, addresses)) {
+    if (proxyHost != null &&
+        usable.isEmpty &&
+        canTunnelFakeIp(uri, proxyHost, addresses, android: _android)) {
       return Socket.startConnect(proxyHost, proxyPort!);
     }
     if (addresses.any(_fakeIp) &&
@@ -586,7 +617,7 @@ final class CatalogWeb {
       if (proxyHost != null) throw const HttpException('当前系统代理无法安全解析该虚拟地址。');
       throw const HttpException('未能确认 Fake-IP 由当前 VPN 接管，请检查应用是否在 VPN 允许范围内。');
     }
-    if (usable.isEmpty) throw const SocketException('没有可连接的公网地址。');
+    if (usable.isEmpty) throw const CatalogConnectionException('没有可连接的公网地址。');
     if (proxyHost != null) {
       if (!addresses.every(publicAddress)) throw const HttpException('代理目标含非公开地址。');
       return Socket.startConnect(proxyHost, proxyPort!);
@@ -1151,7 +1182,7 @@ ConnectionTask<Socket> _raceSockets(
   var next = 0, active = 0;
   void fail() {
     if (active == 0 && next >= addresses.length && !ready.isCompleted)
-      ready.completeError(const SocketException('无法连接该站点。'));
+      ready.completeError(const CatalogConnectionException('无法建立 TCP 连接'));
   }
 
   Future<void> attempt() async {

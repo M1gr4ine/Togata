@@ -124,9 +124,18 @@ fn write_attributes(
     input: &str,
     local: &mut impl FnMut(&str, Kind) -> Result<String>,
 ) -> Result<()> {
-    let fields = crate::hls::attributes(input)?;
+    let mut fields = crate::hls::attributes(input)?;
     let allowed: &[&str] = match tag {
-        "#EXT-X-STREAM-INF" | "#EXT-X-I-FRAME-STREAM-INF" => VARIANT,
+        "#EXT-X-STREAM-INF" | "#EXT-X-I-FRAME-STREAM-INF" => {
+            // Older masters still carry PROGRAM-ID. It is not needed for rendition selection.
+            if let Some(id) = fields.remove("PROGRAM-ID") {
+                ensure!(
+                    id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok(),
+                    INVALID
+                );
+            }
+            VARIANT
+        }
         "#EXT-X-MEDIA" => &[
             "TYPE",
             "GROUP-ID",
