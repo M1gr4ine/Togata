@@ -384,12 +384,6 @@ pub(crate) async fn play(
         loop {
             tick.tick().await;
             storage::check_space(&storage.folder)?;
-            ensure!(
-                !transfer
-                    .scan_declined
-                    .load(std::sync::atomic::Ordering::Acquire),
-                "系统防护拒绝了 BT 分片"
-            );
             if sample.0.elapsed() >= Duration::from_secs(1) {
                 let mut state = transfer.state.lock().unwrap();
                 let current = state["payload"].as_u64().unwrap_or(0);

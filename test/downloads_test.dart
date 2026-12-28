@@ -152,6 +152,57 @@ void main() {
     expect(saved.single.sources.single.provider, isEmpty);
   });
 
+  for (final (code, detail) in const [
+    ('bt-scan-unavailable', '无法初始化系统防护扫描（HRESULT 0x80070005）'),
+    ('bt-scan-threat', '系统防护发现威胁（AMSI_RESULT 0x00008000）'),
+    ('bt-scan-blocked', '系统防护策略阻止了此内容（AMSI_RESULT 0x00004000）'),
+  ]) {
+    test('BT 下载在打开或接收时保留系统防护错误，清理临时文件 · $code', () async {
+      final calls = <String>[];
+      final opening = code == 'bt-scan-unavailable';
+      final size = await sample.length();
+      var interrupted = false;
+      server.listen((request) async {
+        request.response.contentLength = size;
+        final socket = await request.response.detachSocket();
+        await socket.addStream(sample.openRead(0, 512));
+        interrupted = true;
+        await socket.close();
+      });
+      final job = MovieDownloads(
+        work.path,
+        mobile: false,
+        add: (movie) async => saved.add(movie),
+        createBt: () => RustBt.forTesting((op, body) {
+          calls.add(op);
+          if (op == 'btOpen') return {'stream': token};
+          expect(body['stream'], token);
+          if (op == 'btClose') return {};
+          if (opening || interrupted) return {'failureCode': code, 'failure': detail};
+          return {
+            'stream': token,
+            'url': root.resolve('video.mp4').toString(),
+            'bytes': size,
+            'headerReady': true,
+          };
+        }),
+      );
+      final result = await job.start(
+        film,
+        MovieSource(provider: 'BT'),
+        mode: 'system',
+        torrentRequest: () async => {},
+      );
+      expect(result, contains(detail));
+      expect(result, isNot(contains(token)));
+      expect(calls, ['btOpen', 'btStats', if (!opening) 'btStats', 'btClose']);
+      expect(interrupted, !opening);
+      expect(job.active, isFalse);
+      expect(saved, isEmpty);
+      expect(Directory(p.join(work.path, 'downloads')).listSync(), isEmpty);
+    });
+  }
+
   test('取消正在接收的影片不会登记或留下半截文件，同时点击不重开', () async {
     server.listen((request) async {
       request.response.bufferOutput = false;

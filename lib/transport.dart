@@ -91,9 +91,26 @@ interface class RustRelay {
   void close() => _Core.command('relayClose', {'url': uri.toString()});
 }
 
+enum BtScanFailure {
+  unavailable,
+  threat,
+  blocked;
+
+  static BtScanFailure? from(Object? problem) => switch (problem) {
+    WorkerProblem(code: 'bt-scan-unavailable') => unavailable,
+    WorkerProblem(code: 'bt-scan-threat') => threat,
+    WorkerProblem(code: 'bt-scan-blocked') => blocked,
+    _ => null,
+  };
+}
+
 final class RustBt implements MediaTransport {
-  RustBt() : _command = _Core.command;
-  RustBt.forTesting(this._command);
+  RustBt() : _command = _Core.command, _native = true;
+  RustBt.forTesting(this._command) : _native = false;
+
+  final bool _native;
+
+  static Message _checkSafety() => _Core.command('btCheckSafety', const {});
 
   static final _endpoint = RegExp(
     r'^http://127\.0\.0\.1:([1-9]\d{3,4})/([a-f0-9]{48})/video\.[A-Za-z0-9]{1,8}$',
@@ -139,12 +156,22 @@ final class RustBt implements MediaTransport {
     return null;
   }
 
+  // The loopback stream can close before the next status poll. Check the
+  // original cause before the decoder retries or reports a generic I/O error.
+  static WorkerProblem? scanProblem(MediaTransport transport, String? stream) {
+    if (transport is! RustBt || stream == null || !transport._streams.contains(stream)) return null;
+    try {
+      final problem = failure(transport._command('btStats', {'stream': stream}));
+      return BtScanFailure.from(problem) == null ? null : problem;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Message> _request(int id, String op, Message body) async {
     if (_progress.isClosed) throw const WorkerProblem('BT 服务已经关闭。');
-    if (op == 'btClose') {
-      _close(body['stream'] as String);
-      return {};
-    }
+    if (op == 'btCheckSafety' && _native) return Isolate.run(_checkSafety);
+    if (op == 'btClose') return _close(body['stream'] as String);
     if (op != 'btOpen') return _command(op, body);
     final stream = _command(op, body)['stream'] as String;
     _streams.add(stream);
@@ -190,9 +217,7 @@ final class RustBt implements MediaTransport {
     }
   }
 
-  void _close(String stream) {
-    if (_streams.remove(stream)) _command('btClose', {'stream': stream});
-  }
+  Message _close(String stream) => _streams.remove(stream) ? _command('btClose', {'stream': stream}) : {};
 
   @override
   Future<void> dispose() async {

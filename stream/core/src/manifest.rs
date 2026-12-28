@@ -237,7 +237,7 @@ pub fn validate_request(
         data.first() == Some(&b'd') && data.len() <= MAX_METADATA,
         "种子清单大小或编码异常"
     );
-    safety.inspect(data, "metadata.torrent")?;
+    safety.inspect_manifest(data)?;
     let (end, raw) = encoding_prefix(data, false)?;
     ensure!(end == data.len(), "种子清单末尾有多余内容");
     let raw = raw.context("种子缺少文件清单")?;

@@ -61,7 +61,7 @@ extension _Menus on PlayerViewState {
           if (audio != null) ActionRow('音轨 ${audio.label}', detail: s.audio),
           if (sub != null) ActionRow('字幕 ${sub.label}', detail: sub.codec),
           if (session.captions?.status.isNotEmpty == true) Hint(session.captions!.status),
-          if (peer.isNotEmpty) ...[
+          if (session.showBtStats) ...[
             const Section('BT 节点'),
             Hint(_stats(peer)),
             if (session.rates case final rates?) ...[
@@ -188,7 +188,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
     if (session.ready && !movie.personal && session.state.duration > 0) {
       movie = movie.copyWith(durationSeconds: session.state.duration.round());
     }
-    btTab = session.bt;
+    btTab = session.bt && (session.ready || movie.personal || session.scanFailure == null);
     _loadTab();
   }
 
@@ -564,7 +564,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
     final grades = <int>{if (grade > 0) grade};
     final List<Widget> rows;
     if (btTab) {
-      final current = session.bt ? session.source : null;
+      final current = session.bt && session.ready ? session.source : null;
       final seen = <String>{};
       if (current != null) {
         if (!movie.isEpisode) grades.add(current.tier);

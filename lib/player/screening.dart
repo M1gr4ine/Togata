@@ -45,6 +45,10 @@ class Screening extends ChangeNotifier {
   BtOption? torrent;
   PlaybackSnapshot state = const PlaybackSnapshot();
   String progress = '', error = '';
+  BtScanFailure? scanFailure;
+  bool checkingSafety = false;
+  String safetyStatus = '';
+  bool get showBtStats => bt && stats.isNotEmpty && stats['stage'] != 'safety' && scanFailure == null;
   bool ready = false, finished = false, seeking = false;
   bool hadFrame = false, _retriedBt = false;
   double? destination;
@@ -146,6 +150,9 @@ class Screening extends ChangeNotifier {
     _savePosition();
     ready = finished = seeking = false;
     error = '';
+    scanFailure = null;
+    checkingSafety = false;
+    safetyStatus = '';
     progress = automaticRetry
         ? '连接中断，正在恢复播放'
         : request.torrent
@@ -359,6 +366,11 @@ class Screening extends ChangeNotifier {
       return;
     }
     if (ready && !finished && bt && !_retriedBt && torrent != null) {
+      final problem = RustBt.scanProblem(desk.media, _peer);
+      if (problem != null) {
+        _fail(problem);
+        return;
+      }
       _retriedBt = true;
       final retry = Ticket(
         film,
@@ -518,7 +530,7 @@ class Screening extends ChangeNotifier {
     torrent = option;
     final request = await desk.torrentRequest(option);
     if (!_current(revision)) return;
-    progress = '查找节点 · ${option.provider}';
+    progress = '准备 BT 播放 · ${option.provider}';
     notifyListeners();
     final transport = desk.media;
     _mediaEvents = transport.events.listen(_mediaEvent);
@@ -594,14 +606,6 @@ class Screening extends ChangeNotifier {
       if (latest['payload'] is int)
         rates!.sample(_clock.elapsedMilliseconds, BtStats.parse(latest).incomingBytes);
       if (RustBt.failure(latest) case final problem?) {
-        final measurement =
-            ticket.edition?.measurement ??
-            prefs.measurements.where((m) => torrent != null && m.matches(torrent!)).firstOrNull;
-        if (measurement != null && problem.message.contains('防护')) {
-          desk.revoke(measurement);
-          await prefs.save();
-          if (!_current(revision) || _peer != peer) return;
-        }
         _fail(problem);
       } else {
         notifyListeners();
@@ -753,7 +757,7 @@ class Screening extends ChangeNotifier {
       _fail(WorkerProblem(event['error']));
     } else if (event['event'] == 'btProgress' && _opening?.id == event['request']) {
       stats = _btStats(event);
-      progress = BtStats.startup(event);
+      progress = event['stage'] == 'safety' ? '正在检查 Windows 系统防护' : BtStats.startup(event);
       notifyListeners();
     }
   }
@@ -864,8 +868,44 @@ class Screening extends ChangeNotifier {
     await sync(prefs);
   }
 
+  Future<void> checkSafety() async {
+    if (_closed || checkingSafety || scanFailure != BtScanFailure.unavailable) return;
+    final revision = _revision;
+    checkingSafety = true;
+    safetyStatus = '';
+    notifyListeners();
+    try {
+      final result = await desk.media.call('btCheckSafety');
+      if (!_current(revision)) return;
+      final problem = RustBt.failure(result);
+      safetyStatus = problem?.message == error
+          ? '自检仍未通过，错误与上方相同。'
+          : problem?.message ?? (result['ready'] == true ? '系统防护自检通过，可重试 BT 播放。' : '系统防护自检未通过。');
+    } catch (e) {
+      if (_current(revision)) safetyStatus = '无法完成系统防护自检。$e';
+    } finally {
+      if (_current(revision)) {
+        checkingSafety = false;
+        notifyListeners();
+      }
+    }
+  }
+
   void _fail(Object reason) {
     if (_closed || error.isNotEmpty) return;
+    if (bt) {
+      if (BtScanFailure.from(reason) == null) reason = RustBt.scanProblem(desk.media, _peer) ?? reason;
+      scanFailure = BtScanFailure.from(reason);
+      if (scanFailure == BtScanFailure.threat || scanFailure == BtScanFailure.blocked) {
+        final measurement =
+            ticket.edition?.measurement ??
+            prefs.measurements.where((m) => torrent != null && m.matches(torrent!)).firstOrNull;
+        if (measurement != null) {
+          desk.revoke(measurement);
+          unawaited(prefs.save().catchError((Object e) => message('未能保存核验状态：$e')));
+        }
+      }
+    }
     _savePosition();
     final failed = source;
     if (failed != null && !bt && !failed.local) desk.forget(failed.url);

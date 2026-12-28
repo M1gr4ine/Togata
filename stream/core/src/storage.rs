@@ -1,4 +1,4 @@
-use crate::safety::MediaSafety;
+use crate::safety::{MediaSafety, ScanBlock};
 use anyhow::{Context, Result, ensure};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
@@ -8,10 +8,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, TryLockError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, TryLockError},
 };
 
 const PAGE_BYTES: usize = 16 << 10;
@@ -26,7 +23,7 @@ pub struct SelectedStorage {
     pub video: usize,
     pub name: String,
     pub safety: Arc<MediaSafety>,
-    pub declined: Arc<AtomicBool>,
+    pub declined: Arc<ScanBlock>,
 }
 
 impl StorageFactory for SelectedStorage {
@@ -301,14 +298,17 @@ impl TorrentStorage for PieceFile {
         if bytes.is_empty() {
             return Ok(());
         }
+        if let Some(error) = self.config.declined.get() {
+            return Err(error.clone().into());
+        }
         // Inspect before writing, without blocking unrelated playback reads or
         // a scheduler trying to recycle a different, unpinned piece.
         if id == self.config.video {
             self.check_range(id, offset, bytes.len() as u64)?;
             for chunk in bytes.chunks(256 << 10) {
                 if let Err(error) = self.config.safety.inspect(chunk, &self.config.name) {
-                    self.config.declined.store(true, Ordering::Release);
-                    return Err(error);
+                    self.config.declined.record(error.clone());
+                    return Err(error.into());
                 }
             }
         }

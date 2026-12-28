@@ -167,6 +167,7 @@ class MovieDownloads extends ChangeNotifier {
     MediaTransport? streams,
   ) async {
     MediaTransport? bt;
+    String? btStream;
     RustRelay? relay;
     String? handle;
     try {
@@ -179,6 +180,7 @@ class MovieDownloads extends ChangeNotifier {
         _opening = bt.begin('btOpen', body);
         final reply = await _opening!.result;
         root = Uri.parse(reply['url']);
+        btStream = reply['stream'];
         expected = reply['bytes'] as int;
       } else if (source.hls && streams != null) {
         _opening = streams.begin('open', {
@@ -252,6 +254,13 @@ class MovieDownloads extends ChangeNotifier {
         await output.close();
       }
       return (extension: extension, bytes: bytes);
+    } catch (_) {
+      // A failed scan closes the loopback response. Read the native reason
+      // before disposing this download's session and losing its error code.
+      if (!_cancelled && bt != null && btStream != null) {
+        if (RustBt.scanProblem(bt, btStream) case final problem?) throw problem;
+      }
+      rethrow;
     } finally {
       _opening = null;
       relay?.close();

@@ -6,7 +6,7 @@ use tokio::io::AsyncWriteExt;
 mod handshake;
 mod v2;
 
-fn ffi(request: Value) -> Value {
+pub(crate) fn ffi(request: Value) -> Value {
     let json = CString::new(request.to_string()).unwrap();
     unsafe {
         let response = togata_core_command(json.as_ptr());
@@ -25,10 +25,18 @@ pub(crate) fn test_transfer() -> Arc<Transfer> {
         read: Mutex::default(),
         keep: AtomicBool::new(false),
         recent: Mutex::default(),
-        scan_declined: Arc::new(AtomicBool::new(false)),
+        scan_declined: Arc::default(),
         webseed: OnceLock::new(),
         served: AtomicU64::new(0),
     })
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_safety_check_uses_a_fresh_scanner_without_a_bt_stream() {
+    for _ in 0..2 {
+        assert_eq!(ffi(json!({"op":"btCheckSafety"})), json!({"ready":true}));
+    }
 }
 
 #[test]

@@ -40,6 +40,12 @@ class ProbeBatch {
         misses = 0;
       } on Exception catch (e) {
         if (stopped) break;
+        if (BtScanFailure.from(e) == BtScanFailure.unavailable) {
+          // A machine-wide failure says nothing about this version. Keep it
+          // in the queue so the next run can check it after recovery.
+          onProgress('系统防护不可用，已暂停核验 · 已通过 $passed 项\n$e');
+          return;
+        }
         misses++;
         last = switch (e) {
           WorkerProblem() => e.message,
@@ -96,6 +102,8 @@ class ProbeBatch {
       }
       final key = {'stream': stream['stream']};
       Engine? player;
+      late final BtMeasurement accepted;
+      late final Message closed;
       try {
         if (stopped) return;
         player = await (createEngine?.call() ?? Engine.create(desk.dll, 0, headlessGpu: true));
@@ -114,8 +122,15 @@ class ProbeBatch {
             budgetMiB: 64,
           ),
         ], eagerError: true);
-        final result = await Future.any([decoded, _stop.future.then((_) => null)])
-            .timeout(const Duration(seconds: 60));
+        final List<Object?>? result;
+        try {
+          result = await Future.any([decoded, _stop.future.then((_) => null)])
+              .timeout(const Duration(seconds: 60));
+        } on Exception {
+          final problem = RustBt.scanProblem(transport, stream['stream']);
+          if (problem != null) throw problem;
+          rethrow;
+        }
         if (result == null || stopped) return;
         final sample = result.first as PlaybackSnapshot;
         final stats = await transport.call('btStats', key);
@@ -138,16 +153,19 @@ class ProbeBatch {
         }
         if (stopped) return;
         await transport.call('btKeep', key);
-        if (stopped) return;
-        desk.note(measurement, option);
-        await desk.profile.save();
+        accepted = measurement;
       } finally {
         try {
           await player?.dispose();
         } finally {
-          await transport.call('btClose', key);
+          closed = await transport.call('btClose', key);
         }
       }
+      // An in-flight piece can fail its scan while the decoder is shutting down.
+      if (stopped) return;
+      if (RustBt.failure(closed) case final problem?) throw problem;
+      desk.note(accepted, option);
+      await desk.profile.save();
       return;
     }
     throw problem ?? const WorkerProblem('没有可用的匹配版本。');

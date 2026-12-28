@@ -14,6 +14,7 @@ import '../player/screening.dart';
 import '../player/ticket.dart';
 import '../player/translation.dart';
 import '../sync/settings.dart' show syncPlayback;
+import '../transport.dart' show BtScanFailure;
 import '../worker.dart';
 import 'api.dart';
 import 'artwork.dart';
@@ -563,6 +564,7 @@ class PlayerViewState extends State<PlayerView> {
   String _stats(Map<String, dynamic> data) => BtStats.desktopSummary(data, readableBytes);
 
   Widget _status() {
+    if (session.scanFailure != null) return BtScanNotice(session, openRoutes: _quality, leave: widget.leave);
     final failed = session.error.isNotEmpty;
     return Center(
       child: ConstrainedBox(
@@ -598,7 +600,7 @@ class PlayerViewState extends State<PlayerView> {
                       textAlign: TextAlign.center,
                     ),
                   ),
-                if (session.bt && session.stats.isNotEmpty)
+                if (session.showBtStats)
                   Padding(
                     padding: const EdgeInsets.only(top: 14),
                     child: Text(
@@ -698,6 +700,80 @@ class PlayerViewState extends State<PlayerView> {
 }
 
 String rateText(double rate) => '${rate.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}×';
+
+class BtScanNotice extends StatelessWidget {
+  const BtScanNotice(this.session, {required this.openRoutes, required this.leave, super.key});
+
+  final Screening session;
+  final VoidCallback openRoutes, leave;
+
+  @override
+  Widget build(BuildContext context) {
+    final problem = session.scanFailure!;
+    final title = switch (problem) {
+      BtScanFailure.unavailable => '系统防护扫描暂不可用',
+      BtScanFailure.threat => '系统防护检测到威胁',
+      BtScanFailure.blocked => '系统防护未放行此内容',
+    };
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 74, 12, playerBarHeight + 8),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: headline(27, color: paper),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 13),
+                SelectableText(
+                  session.error,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: flame, height: 1.6),
+                ),
+                if (session.safetyStatus.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  SelectableText(
+                    session.safetyStatus,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: paper),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 9,
+                  runSpacing: 8,
+                  children: [
+                    if (session.original case final original?)
+                      FilledButton(onPressed: () => session.play(original), child: const Text('返回原直连')),
+                    if (!session.film.personal)
+                      FilledButton(onPressed: openRoutes, child: const Text('选择普通片源')),
+                    if (problem == BtScanFailure.unavailable) ...[
+                      FilledButton(
+                        onPressed: session.checkingSafety ? null : session.checkSafety,
+                        child: Text(session.checkingSafety ? '正在检查…' : '检查系统防护'),
+                      ),
+                      FilledButton(
+                        onPressed: session.checkingSafety ? null : () => session.play(session.retryTicket),
+                        child: const Text('重试 BT'),
+                      ),
+                    ],
+                    FilledButton(onPressed: leave, child: const Text('返回片库')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class PlayerTimeline extends StatefulWidget {
   const PlayerTimeline({
