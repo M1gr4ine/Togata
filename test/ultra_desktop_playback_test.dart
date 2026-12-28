@@ -222,7 +222,7 @@ Future<_Desk> _desk({bool macOS = false}) async {
 
 Future<BtCatalog> _catalog(_Desk desk, CatalogFetch fetch) async {
   final root = await Directory(p.join(desk.paths.profile, 'stations')).create();
-  for (final name in ['russia', 'international', 'qhd', 'upgrades', 'features', 'tags', 'verified']) {
+  for (final name in ['russia', 'international', 'qhd', 'upgrades', 'features', 'tags', 'verified', 'series']) {
     await File(p.join(root.path, 'bt-$name.json')).writeAsString('[]');
   }
   return BtCatalog.load(desk.paths.profile, fetch: fetch);

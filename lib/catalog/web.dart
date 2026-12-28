@@ -148,7 +148,7 @@ final class CatalogWeb {
       'cj.yayazy.net',
       'caiji.mgzyapi.com',
     ],
-    'BT 目录': const ['movies-api.accel.li', 'rutor.info', 'nnmclub.to', 'yts.pw'],
+    'BT 目录': const ['movies-api.accel.li', 'rutor.info', 'nnmclub.to', 'yts.pw', 'torrentio.strem.fun'],
     '海报': List<String>.unmodifiable(['image.tmdb.org', 'images.metahub.space', ...siteCoverHosts.values]),
   });
 

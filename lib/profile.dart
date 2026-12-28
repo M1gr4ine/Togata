@@ -19,17 +19,18 @@ bool sameFilm(Film a, Film b) => a.id == b.id || a.identity == b.identity;
 /// A local lookup key, never a playable address. Only resolve it against the
 /// current catalogue and enabled sources, including normal BT consent checks.
 final class HistorySource {
-  const HistorySource._(this.bt, this.fingerprint, this.tier);
+  const HistorySource._(this.bt, this.fingerprint, this.tier, [this.episodeRef]);
 
   final bool bt;
   final String fingerprint;
   final int tier;
+  final EpisodeRef? episodeRef;
 
   static HistorySource? capture(MovieSource route, {BtOption? option}) {
     if (option != null || route.provider == 'BT') {
       final key = option?.fingerprint ?? btFingerprint(route.url);
       if (key == null) return null;
-      return HistorySource._(true, key, route.tier > 0 ? route.tier : option?.tier ?? 0);
+      return HistorySource._(true, key, route.tier > 0 ? route.tier : option?.tier ?? 0, option?.episodeRef);
     }
     if (route.url.isEmpty) return null;
     return HistorySource._(false, _routeKey(route), route.tier);
@@ -51,13 +52,21 @@ final class HistorySource {
     if (data case {'bt': bool bt, 'fingerprint': String key, 'tier': int tier}) {
       if (tier < 0 || tier > 8640) return null;
       if (bt ? RegExp(r'^[a-f0-9]{64}$').hasMatch(key) : RegExp(r'^[A-F0-9]{24}$').hasMatch(key)) {
+        if (data case {'bt': true, 'episode': [String imdb, int season, int episode]}) {
+          return HistorySource._(true, key, tier, (imdb: imdb, season: season, episode: episode));
+        }
         return HistorySource._(bt, key, tier);
       }
     }
     return null;
   }
 
-  JsonMap toJson() => {'bt': bt, 'fingerprint': fingerprint, 'tier': tier};
+  JsonMap toJson() => {
+    'bt': bt,
+    'fingerprint': fingerprint,
+    'tier': tier,
+    if (episodeRef case final ref?) 'episode': [ref.imdb, ref.season, ref.episode],
+  };
 }
 
 class Viewed {

@@ -47,6 +47,7 @@ Future<BtCatalog> _emptyCatalog() async {
   addTearDown(() => root.delete(recursive: true));
   for (final name in [
     'bt-russia',
+    'bt-series',
     'bt-international',
     'bt-qhd',
     'bt-upgrades',
@@ -117,6 +118,7 @@ void main() {
     addTearDown(() => root.delete(recursive: true));
     for (final name in [
       'bt-russia',
+      'bt-series',
       'bt-international',
       'bt-qhd',
       'bt-upgrades',

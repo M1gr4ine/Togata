@@ -320,7 +320,13 @@ final class Film implements CatalogItem {
        sources = List.unmodifiable(sources),
        subtitles = List.unmodifiable(subtitles),
        identity = identity == null || identity.isEmpty
-           ? (year >= 1880 && year <= 2200 && !personal ? '${displayKey(title)}:$year' : id)
+           ? (year >= 1880 &&
+                     year <= 2200 &&
+                     !personal &&
+                     !id.startsWith('series:') &&
+                     !id.startsWith('episode:')
+                 ? '${displayKey(title)}:$year'
+                 : id)
            : identity;
 
   final String id,
@@ -343,7 +349,9 @@ final class Film implements CatalogItem {
   final List<Caption> subtitles;
   final bool indexed, personal;
 
-  bool get browseable => personal || durationSeconds <= 0 || durationSeconds >= 900;
+  bool get isSeries => id.startsWith('series:');
+  bool get isEpisode => id.startsWith('episode:');
+  bool get browseable => personal || isEpisode || durationSeconds <= 0 || durationSeconds >= 900;
   bool get hasAudio => sources.any((s) => s.audioCodec.isNotEmpty);
 
   late final String titleKey = displayKey(title);

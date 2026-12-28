@@ -36,6 +36,8 @@ EOF
 flutter build ios --no-pub --target lib/main_ios.dart "${flags[@]}"
 app="build/ios/$platform/Runner.app"
 test -s "$app/content/discover.json"
+test -s "$app/content/series.json"
+test -s "$app/content/stations/bt-series.json"
 test -s "$app/licenses/Core-NOTICES.txt"
 arch=arm64
 if [[ "$platform" == iphonesimulator ]]; then arch=$(uname -m); fi

@@ -20,6 +20,10 @@ Togata 对影片资料做了筛选、校对和排序，并为部分影片撰写�
 
 ## 可选片源目录
 
+[电视剧 BT 编号对照](stations/bt-series.json)根据站点别名、年份、[IMDb 非商业数据集](https://data.imdb.com/non-commercial-datasets/)与 [Wikidata](https://www.wikidata.org/) 的剧名和编号匹配，保存站内键、IMDb 编号和季号。自动匹配可能有误，可在选集后修正。版本信息按集从 [Torrentio](https://torrentio.strem.fun/configure) 查询，目录不含种子、磁力或视频。IMDb 数据的使用须遵守其非商业使用条款。
+
+[电视剧目录](series.json)按[非凡资源](https://ffzy.tv/help/)和[魔都资源](https://mdzyapi.com/caiji/)的国产剧、欧美剧、日本剧、韩国剧、香港剧、台湾剧六类公开资料整理。保留站内编号、剧名、年份、地区、类型、分集标签和封面网址。同名同年、分类与分集一致的跨站条目合并。封面归相应权利人所有。目录不包含视频或播放地址，选集后从已启用的站点查询并核验线路。
+
 [片源索引](site-index.json)依据[索尼资源](https://suoniapi.com/)、[闪电资源](https://www.shandianzy.com/help/)、[鸭鸭资源](https://yayazy.com/)的公开分类资料整理。记录片名、年份、站内编号及可用的地区、类型和封面网址，省略播放地址、脚本和登录信息。目录包括剧情、动作、喜剧、动画等常规分类以及站内的“4K电影”分类。实际分辨率由播放器核对。海报属于相应权利人，按需从选中的站点或原精选资料来源读取。
 
 [画质记录](stations/quality.json)保存 11 个电影站的实测片名、年份、尺寸和片长。没有存储播放地址。按启用来源和片长筛选，实际播放会重新核对。

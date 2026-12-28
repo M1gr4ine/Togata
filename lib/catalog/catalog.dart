@@ -19,7 +19,13 @@ export 'quality.dart';
 export 'web.dart';
 
 enum CatalogSort {
-  recommended, newest, oldest, title, quality, shortest, longest;
+  recommended,
+  newest,
+  oldest,
+  title,
+  quality,
+  shortest,
+  longest;
 
   List<T> order<T extends CatalogItem>(List<T> items, {required int Function(T) qualityOf}) {
     // Compute each key once. Equal keys keep the catalogue's recommendation order.
@@ -133,6 +139,7 @@ final class Catalog {
   final List<Film> featured;
   List<Film> get films => featured;
   final _sites = <String, SiteRows>{};
+  SeriesDirectory _series = SeriesDirectory([], []);
   final List<JsonMap> _samples;
   final CatalogFetch? _fetch;
   final MediaProbe? _probe;
@@ -171,7 +178,8 @@ final class Catalog {
     return catalog;
   }
 
-  OnlineCatalog _onlineClient() => OnlineCatalog(_fetch, _probe, _sites, () => _hydrateSites(null), arrivals);
+  OnlineCatalog _onlineClient() =>
+      OnlineCatalog(_fetch, _probe, _sites, () => _hydrateSites(null), arrivals, () => _series);
 
   void setRememberOnline(bool enabled) {
     if (enabled == _rememberOnline) return;
@@ -195,6 +203,7 @@ final class Catalog {
     return _siteRead ??= _indexCatalogSites(contentRoot, rules, enabledRules(enabled))
         .then((data) {
           _sites.addAll(data.sites);
+          _series = data.series;
           _directories[data.key] = data.directory;
           _sitesIndexed = true;
         })
@@ -204,6 +213,7 @@ final class Catalog {
   }
 
   Future<BtCatalog> loadBt() async {
+    await _hydrateSites(null);
     return _bt ??= BtCatalog.load(contentRoot, library: featured, fetch: _fetch).onError((
       Object error,
       StackTrace stack,
@@ -227,6 +237,7 @@ final class Catalog {
   int directoryCount(SourceRule rule) => _sites[rule.url]?.rows.length ?? 0;
 
   Iterable<String> get bundledCoverUrls sync* {
+    yield* _series.covers;
     for (final film in featured) {
       yield film.poster;
       yield film.backdrop;
@@ -241,6 +252,31 @@ final class Catalog {
   bool allowsCover(String url, {Set<String>? enabled}) => coversAllowed(url, enabledRules(enabled));
 
   List<Film> directoryCards({Set<String>? enabled}) => _directoryPostings(enabled).entries;
+
+  bool hasSeries(Set<String> enabled) => _series.available(enabled);
+
+  Iterable<Film> seriesCards(Set<String> enabled) => _series.cards('', enabled);
+
+  List<Film> browseBtSeries(
+    BtCatalog bt, {
+    CatalogFilter filter = const CatalogFilter(),
+    bool matchedOnly = true,
+  }) => _select(
+    filter.query,
+    filter,
+    const [],
+    null,
+    search: false,
+    btSeries: (key) => matchedOnly ? _series.btCards(key).where(bt.hasSeriesRef) : _series.btCards(key),
+  );
+
+  List<Film> btEpisodesOf(Film series) => _series.btEpisodes(series);
+
+  List<Film> episodesOf(Film series, {Set<String>? enabled}) =>
+      _series.episodesOf(series, enabled ?? recommended);
+
+  Future<List<Film>> refreshEpisodes(Film series, {Set<String>? enabled}) =>
+      _online.refreshEpisodes(series, enabledRules(enabled));
 
   TitlePostings<Film> _directoryPostings(Set<String>? enabled) {
     final rules = enabledRules(enabled).where((rule) => _sites.containsKey(rule.url)).toList();
@@ -302,6 +338,7 @@ final class Catalog {
   }
 
   List<int> grades(Film film, {Set<String>? enabled}) {
+    if (film.isSeries) return const [];
     final measured = verifiedGrades(film, activeSources(film, enabled: enabled));
     if (!film.indexed) return measured;
     final sampled = _stationGrades(enabled)[film.identity];
@@ -394,6 +431,7 @@ final class Catalog {
     Set<String>? enabled, {
     required bool search,
     List<int> Function(Film)? observedGrades,
+    Iterable<Film> Function(String key)? btSeries,
   }) {
     List<int> availableGrades(Film film) {
       final ordinary = grades(film, enabled: enabled);
@@ -414,7 +452,7 @@ final class Catalog {
         .map((entry) => entry.$1);
     final selection = enabled ?? recommended;
     final hasSearch = selection.any((id) => !_directoryOnly.contains(id));
-    final Iterable<Film> base = switch (filter.scope) {
+    final Iterable<Film> base = btSeries?.call(key) ?? switch (filter.scope) {
       '全部' => [
         ...arrivals.forSelection(enabled),
         if (hasSearch) ..._featuredPostings.candidates(key),
@@ -423,6 +461,7 @@ final class Catalog {
       '最近上新' => arrivals.forSelection(enabled),
       '精选' => _featuredPostings.candidates(key).followedBy(additions),
       '片源目录' => _directoryPostings(enabled).candidates(key),
+      '电视剧' => _series.cards(key, selection),
       '已核实' => [...recent, ...additions.where(liveGrade)],
       '个人' || '个人片库' => additions.where((film) => film.personal),
       '在线' => additions,
@@ -437,12 +476,14 @@ final class Catalog {
                 ...arrivals.forSelection(enabled),
                 if (hasSearch) ..._featuredPostings.candidates(key),
                 ..._directoryPostings(enabled).candidates(key),
+                ..._series.cards(key, selection),
                 ...recent,
                 ...additions,
               ]
             : [...arrivals.forSelection(enabled), ...featured, ...recent, ...additions],
     };
     final currentYear = filter.period == '近两年' ? DateTime.now().year : null;
+    final seriesRegion = seriesCategories.containsValue(filter.region);
     final selected = base.where(
       (film) =>
           (search && query.isNotEmpty || film.browseable) &&
@@ -453,10 +494,12 @@ final class Catalog {
                       '${film.titleKey}${film.year}'.contains(key) ||
                       film.imdb == key)) &&
           genreMatches(film.genres, filter.genre) &&
-          regionMatches(film.region, filter.region) &&
+          (seriesRegion
+              ? film.isSeries && film.genres.first == filter.region
+              : regionMatches(film.region, filter.region)) &&
           (filter.year == 0 || film.year == filter.year) &&
           periodMatches(film.year, filter.period, currentYear: currentYear) &&
-          (filter.tier == 0 || availableGrades(film).contains(filter.tier)),
+          (filter.tier == 0 || film.isSeries || availableGrades(film).contains(filter.tier)),
     );
     final available = selected.map((film) {
       if (film.sources.isEmpty) return film;
@@ -464,7 +507,9 @@ final class Catalog {
       return sources.length == film.sources.length ? film : film.copyWith(sources: sources);
     });
     return filter.sort.order(
-      mergeFilms(available, query: query),
+      (btSeries != null || filter.scope == '电视剧') && query.isEmpty
+          ? available.toList()
+          : mergeFilms(available, query: query),
       qualityOf: (film) => availableGrades(film).firstOrNull ?? 0,
     );
   }
@@ -513,7 +558,12 @@ typedef _Ordinary = ({
   TitlePostings<Film> featuredPostings,
 });
 
-typedef _SiteSnapshot = ({Map<String, SiteRows> sites, String key, TitlePostings<Film> directory});
+typedef _SiteSnapshot = ({
+  Map<String, SiteRows> sites,
+  String key,
+  TitlePostings<Film> directory,
+  SeriesDirectory series,
+});
 
 Future<_Ordinary> _openCatalog(String root) => Isolate.run(() => _readOrdinary(root));
 
@@ -523,7 +573,13 @@ Future<_SiteSnapshot> _indexCatalogSites(String root, List<SourceRule> rules, Li
       final selected = enabled.where((rule) => sites.containsKey(rule.url)).toList();
       final featured = selected.isEmpty ? const <Film>[] : _readFeatured(root);
       final directory = _catalogPostings(_directoryCards(selected, sites, featured));
-      return (sites: sites, key: selected.map((rule) => rule.id).join('|'), directory: directory);
+      final series = SeriesDirectory(_catalogRows(root, 'series.json'), rules);
+      return (
+        sites: sites,
+        key: selected.map((rule) => rule.id).join('|'),
+        directory: directory,
+        series: series,
+      );
     });
 
 TitlePostings<Film> _catalogPostings(List<Film> films) =>

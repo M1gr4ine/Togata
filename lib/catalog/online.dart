@@ -15,6 +15,7 @@ import 'site_covers.dart';
 import 'web.dart' show CatalogHttpException;
 
 part 'arrivals.dart';
+part 'series.dart';
 
 typedef CatalogFetch = Future<Uint8List> Function(Uri uri, int maxBytes);
 typedef MediaProbe = Future<MovieSource> Function(MovieSource source, int targetHeight);
@@ -199,17 +200,17 @@ class _MovieParser {
   final SourceRule rule;
   final Uri endpoint;
 
-  bool _eligible(JsonMap row) {
+  bool _eligible(JsonMap row, {bool series = false}) {
     final name = _str(row, 'vod_name');
     if (name.isEmpty ||
         name.length > 512 ||
         !_numericId.hasMatch(_str(row, 'vod_id')) ||
-        _str(row, 'vod_play_url').length > 131072 ||
+        !series && _str(row, 'vod_play_url').length > 131072 ||
         _str(row, 'vod_play_from').length > 4096 ||
         _str(row, 'vod_pwd').isNotEmpty ||
         _str(row, 'vod_status') == '0' ||
         _str(row, 'vod_lock') == '1' ||
-        (int.tryParse(_str(row, 'vod_total')) ?? 0) > 1)
+        !series && (int.tryParse(_str(row, 'vod_total')) ?? 0) > 1)
       return false;
     if (['vod_points_play', 'vod_points'].any((field) => !const {'', '0'}.contains(_str(row, field))))
       return false;
@@ -243,6 +244,11 @@ class _MovieParser {
       'vod_state',
     ];
     final type = row['type'];
+    if (series) {
+      // Titles, aliases and genre tags describe the show. Use access fields and release status for availability.
+      return seriesCategories.containsKey(_str(row, 'type_name')) &&
+          !const ['vod_remarks', 'vod_version', 'vod_state'].any((field) => _restrictedSeries(_str(row, field)));
+    }
     return (const {'爱的成人式', '预告犯'}.contains(name) || !_excluded(name)) &&
         !checks.any((field) => _excluded(_str(row, field))) &&
         (type is! JsonMap || !_excluded(_str(type, 'type_name')));
@@ -568,8 +574,9 @@ final class _Slots {
 }
 
 final class OnlineCatalog {
-  OnlineCatalog(this._fetch, this._probe, this._sites, this._ensureSites, this._arrivals);
+  OnlineCatalog(this._fetch, this._probe, this._sites, this._ensureSites, this._arrivals, this._series);
 
+  final SeriesDirectory Function() _series;
   final CatalogArrivals _arrivals;
   final CatalogFetch? _fetch;
   final MediaProbe? _probe;
@@ -588,6 +595,8 @@ final class OnlineCatalog {
 
   Stream<OnlineUpdate> search(String query, List<SourceRule> rules, {int targetHeight = 0, Film? exact}) {
     if (!isSearchTerm(query)) return const Stream.empty();
+    if (exact != null && (exact.isSeries || exact.isEpisode))
+      return _resolveEpisode(exact, rules, targetHeight);
     return _combine([
       for (final rule in rules) (emit, live) => _searchOne(query, rule, exact, targetHeight, emit, live),
     ]);
@@ -595,6 +604,7 @@ final class OnlineCatalog {
 
   Stream<OnlineUpdate> resolve(Film film, List<SourceRule> rules, {int targetHeight = 0}) {
     if (!film.indexed) return const Stream.empty();
+    if (film.isSeries || film.isEpisode) return _resolveEpisode(film, rules, targetHeight);
     Future<void> resolveOne(SourceRule rule, void Function(OnlineUpdate) emit, bool Function() live) async {
       final provider = rule.id;
       final name = rule.name;
@@ -740,7 +750,7 @@ final class OnlineCatalog {
       route.hls ? target : 0,
     ), () => _probeSlots.run(() => probe(route, target)));
     final seconds = measurement.durationSeconds > 0 ? measurement.durationSeconds : film.durationSeconds;
-    if (route.hls && seconds < 1200 ||
+    if (route.hls && (film.isEpisode ? measurement.durationSeconds < 1 : seconds < 1200) ||
         seconds > 0 && seconds < minimum ||
         target != 0 && !sourceHasGrade(measurement, target))
       return null;

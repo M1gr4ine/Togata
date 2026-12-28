@@ -11,7 +11,7 @@ const _maxRows = 12000;
 const _maxBytes = 1024 * 1024;
 const _preferences = {'light': '外观', 'subtitles': '自动选择字幕', 'quality': '首选画质'};
 final _id = RegExp(
-  r'^(?:(?:archive|commons|feature|modern|recent|nasa|docs|world|online|bt-film|film|maccms):)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,119}(?::[0-9]{1,16})?$',
+  r'^(?:(?:archive|commons|feature|modern|recent|nasa|docs|world|online|bt-film|film|maccms|episode):)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,119}(?::[0-9]{1,16})?$',
 );
 final _unsafe = RegExp(
   r'[/\\@%=]|[\u202a-\u202e\u2066-\u2069]|(?:magnet|file|https?|data|token|password|authorization|api[_-]?key)\s*[:：]|www\.|(?:^|\s)(?:bearer\s+|sk-[a-z0-9_-]{12,})',

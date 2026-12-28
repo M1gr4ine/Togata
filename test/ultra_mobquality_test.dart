@@ -142,7 +142,7 @@ void main() {
     final folder = await root.createTemp('ordinary-');
     addTearDown(() => folder.delete(recursive: true));
     await Directory(p.join(folder.path, 'stations')).create();
-    for (final name in ['discover', 'sources', 'site-index', 'stations/quality']) {
+    for (final name in ['series', 'discover', 'sources', 'site-index', 'stations/quality']) {
       await File(p.join(folder.path, '$name.json')).writeAsString('[]');
     }
     ordinary = await Catalog.open(folder.path, rememberOnline: false);
@@ -153,7 +153,15 @@ void main() {
     temp = await root.createTemp('checks-');
     profile = Profile(Paths(temp.path, temp.path));
     final stations = await Directory(p.join(temp.path, 'content', 'stations')).create(recursive: true);
-    for (final name in ['bt-russia', 'bt-international', 'bt-qhd', 'bt-upgrades', 'bt-tags', 'bt-verified']) {
+    for (final name in [
+      'bt-russia',
+      'bt-series',
+      'bt-international',
+      'bt-qhd',
+      'bt-upgrades',
+      'bt-tags',
+      'bt-verified',
+    ]) {
       await File(p.join(stations.path, '$name.json')).writeAsString('[]');
     }
     await File(p.join(stations.path, 'bt-features.json')).writeAsString(

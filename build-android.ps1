@@ -127,6 +127,7 @@ try {
             }
             foreach ($path in @('assets/MPV-LICENSES.txt','assets/MPV-SOURCES.txt','assets/mpv.lock.json',
                 'assets/content/discover.json','assets/content/stations/bt-features.json',
+                'assets/content/series.json','assets/content/stations/bt-series.json',
                 'assets/content/fonts/OFL.txt','assets/flutter_assets/AssetManifest.bin',
                 'assets/flutter_assets/assets/SmileySans-Oblique.ttf',
                 'assets/Togata-GPL-3.0.txt','assets/Rust-THIRD-PARTY-NOTICES.txt','assets/NOTICES.txt')) {

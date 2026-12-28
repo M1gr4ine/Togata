@@ -14,6 +14,8 @@ import 'models.dart';
 import 'online.dart' show CatalogFetch, decodeHtml, plainText, readLimited;
 import 'quality.dart';
 
+part 'episode_bt.dart';
+
 const _yts = 'https://movies-api.accel.li/api/v2/list_movies.json';
 const _manifestBase = 'https://yts.pw/torrent/download/';
 const _magnetIdPrefix = 'bt-magnet:';
@@ -282,8 +284,7 @@ extension FilmPoster on Film {
     if (personal || !_imdb.hasMatch(imdb)) return '';
     // A search result can retain the directory ID and inherit the IMDb ID
     // from a BT entry in history. Keep the directory's own artwork first.
-    if (!id.startsWith('bt-film:') &&
-        (origin != 'Community' || poster.isNotEmpty || backdrop.isNotEmpty)) {
+    if (!id.startsWith('bt-film:') && (origin != 'Community' || poster.isNotEmpty || backdrop.isNotEmpty)) {
       return '';
     }
     return 'https://images.metahub.space/poster/medium/$imdb/img';
@@ -415,6 +416,8 @@ final class BtOption {
     this.size,
     this.hasManifest = false,
     this.webSeedUrls = const [],
+    this.episodeFile = '',
+    this.episodeRef,
   }) : _input = magnet;
 
   final String name, provider, quality, _input;
@@ -422,6 +425,8 @@ final class BtOption {
   final String? size;
   final bool hasManifest;
   final List<String> webSeedUrls;
+  final String episodeFile;
+  final EpisodeRef? episodeRef;
 
   // The route, cache key and probe only see the redacted identity. The
   // original magnet belongs to this in-memory choice, never to MovieSource.
@@ -442,6 +447,8 @@ final class BtOption {
           size: size,
           hasManifest: hasManifest,
           webSeedUrls: urls,
+          episodeFile: episodeFile,
+          episodeRef: episodeRef,
         );
 
   static JsonMap playback(String input, BtOption? option, {required bool webSeed}) {
@@ -453,6 +460,8 @@ final class BtOption {
         ? original == null && option?.provider == '本机' && input.toLowerCase().endsWith('.torrent')
         : selected.link == original?.link;
     final useMirrors = webSeed && matches;
+    final file = option?.episodeFile ?? '';
+    if (file.isNotEmpty && !matches) throw const FormatException('BT 版本和分集文件不匹配，请重新选集。');
     final urls = useMirrors
         ? {...?option?.webSeedUrls}.where((url) => _safeMirror(url, file: true)).take(maxBtMirrors).toList()
         : const <String>[];
@@ -460,12 +469,18 @@ final class BtOption {
     return {
       'input': useMirrors && original?.mirrors != null ? original!.playbackLink : safeInput,
       if (urls.isNotEmpty) 'webSeedUrls': urls,
+      if (file.isNotEmpty) 'episodeFile': file,
     };
   }
 
-  bool get fromDirectory => BtVersionSource.values.any((source) => source.includes(provider));
+  bool get fromDirectory =>
+      episodeFile.isNotEmpty || BtVersionSource.values.any((source) => source.includes(provider));
   int get tier => btTier(quality);
-  String? get fingerprint => btFingerprint(_input);
+  String? get fingerprint {
+    final hash = btFingerprint(_input);
+    if (hash == null || episodeFile.isEmpty) return hash;
+    return sha256.convert(utf8.encode(jsonEncode([hash, episodeFile]))).toString();
+  }
 }
 
 int compareBtOptions(BtOption a, BtOption b) =>
@@ -890,6 +905,7 @@ final class BtCatalog {
   BtCatalog._(
     this.titles,
     this.measurements,
+    this._series,
     this._byYear,
     this._byUrl,
     this._postings,
@@ -899,6 +915,7 @@ final class BtCatalog {
 
   final List<BtTitle> titles;
   final List<BtMeasurement> measurements;
+  final Map<String, (String, int)> _series;
   final Map<int, Map<String, List<BtTitle>>> _byYear;
   final Map<String, BtTitle> _byUrl;
   final TitlePostings<BtTitle> _postings;
@@ -915,7 +932,16 @@ final class BtCatalog {
     CatalogFetch? fetch,
   }) async {
     final data = await Isolate.run(() => _loadBt(contentRoot, library));
-    return BtCatalog._(data.titles, data.measurements, data.index, data.urls, data.postings, library, fetch);
+    return BtCatalog._(
+      data.titles,
+      data.measurements,
+      data.series,
+      data.index,
+      data.urls,
+      data.postings,
+      library,
+      fetch,
+    );
   }
 
   List<BtTitle> browse([BtFilter filter = const BtFilter()]) {
@@ -964,6 +990,8 @@ final class BtCatalog {
 
   BtTitle? match(Film film, {bool upgrade = false}) {
     if (film.personal ||
+        film.isEpisode ||
+        film.isSeries ||
         film.year < 1880 ||
         film.year > 2200 ||
         !upgrade && film.durationSeconds > 0 && film.durationSeconds < 3600)
@@ -1202,6 +1230,7 @@ final class BtCatalog {
 typedef _BtData = ({
   List<BtTitle> titles,
   List<BtMeasurement> measurements,
+  Map<String, (String, int)> series,
   Map<int, Map<String, List<BtTitle>>> index,
   Map<String, BtTitle> urls,
   TitlePostings<BtTitle> postings,
@@ -1216,6 +1245,15 @@ _BtData _loadBt(String root, List<Film> library) {
     return raw;
   }
 
+  final series = <String, (String, int)>{};
+  for (final row in rows('bt-series', 2097152)) {
+    if (row case [String key, String imdb, int season]
+        when _imdb.hasMatch(imdb) && season > 0 && season <= 999 && !series.containsKey(key)) {
+      series[key] = (imdb, season);
+    } else {
+      throw const FormatException('电视剧 BT 编号或季号无效。');
+    }
+  }
   final imported = <BtListing>[];
   for (final name in ['bt-russia', 'bt-international', 'bt-qhd', 'bt-upgrades']) {
     imported.addAll(
@@ -1381,6 +1419,7 @@ _BtData _loadBt(String root, List<Film> library) {
   final sorted = List<BtTitle>.unmodifiable(ranked.reversed.expand((bucket) => bucket));
   return (
     titles: sorted,
+    series: series,
     measurements: List.unmodifiable(measurements),
     index: index,
     urls: urls,

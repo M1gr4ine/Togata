@@ -63,6 +63,9 @@ try {
         }
         Copy-Item $mpv $destination
         & "$root/tool/stage-content.ps1" -Destination "$destination/content"
+        foreach ($name in 'series.json','stations/bt-series.json') {
+            if (!(Get-Item -LiteralPath "$destination/content/$name").Length) { throw "Empty catalog file $name" }
+        }
         Copy-Item -LiteralPath "$root/native/win-x64/licenses/libmpv" -Destination $licenses -Recurse -Force
         Copy-Item "$root/LICENSE" "$licenses/Togata-GPL-3.0.txt"
         Copy-Item "$env:FLUTTER_ROOT/LICENSE" "$licenses/Flutter.txt"

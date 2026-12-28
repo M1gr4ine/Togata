@@ -252,6 +252,7 @@ void main() {
       (_package(missing: 'libmpv-2.dll'), _version),
       (_package(missing: 'media/togata_core.dll'), _version),
       (_package(missing: 'togata-stream.exe'), _version),
+      (_package(missing: 'content/series.json'), _version),
       (_package(missing: 'licenses/Togata-GPL-3.0.txt'), _version),
       (_package(missing: 'licenses/Flutter.txt'), _version),
       (_package(missing: 'data/flutter_assets/NOTICES.Z'), _version),

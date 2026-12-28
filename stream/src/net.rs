@@ -300,6 +300,8 @@ fn bundled_hls_host(host: &str, usage: Use) -> bool {
                 | "vip.ffzy-online3.com"
                 | "vip.ffzy-online5.com"
                 | "super.ffzy-online6.com"
+                | "vip.ffzy-play.com"
+                | "vip.ffzy-play1.com"
                 | "vip.ffzy-play5.com"
                 | "vip.ffzy-play6.com"
                 | "vip.ffzy-play7.com"
@@ -310,6 +312,7 @@ fn bundled_hls_host(host: &str, usage: Use) -> bool {
                 | "vod.ffzy-plays50.com"
                 | "setup.ffzy-ting.com"
                 | "vod.feifei-kan.com"
+                | "vod.feifei-online.com"
                 | "svip.feifei-play.com"
                 | "vod.guoluche.com"
                 | "vod1.maowushi.com"
@@ -1735,6 +1738,9 @@ mod tests {
             .unwrap();
         for host in [
             "play.modujx16.com",
+            "vip.ffzy-play.com",
+            "vip.ffzy-play1.com",
+            "vod.feifei-online.com",
             "vip.ffzy-play6.com",
             "svip.mgzywbofang.com",
             "v13.rstu6.com",

@@ -104,7 +104,7 @@ void main() {
     for (final path in ['images', 'stations']) {
       await Directory(p.join(content, path)).create(recursive: true);
     }
-    for (final name in ['discover', 'sources', 'stations/quality']) {
+    for (final name in ['discover', 'sources', 'series', 'stations/quality']) {
       await File(p.join(content, '$name.json')).writeAsString('[]');
     }
     final asset = File(p.absolute('resources', 'Eri.png'));

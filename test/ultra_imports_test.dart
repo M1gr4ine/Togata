@@ -78,7 +78,7 @@ void main() {
     profile = p.join(work.path, 'profile');
     await Directory(p.join(content, 'stations')).create(recursive: true);
     await Directory(p.join(profile, 'imports')).create(recursive: true);
-    for (final name in ['discover', 'sources', 'stations/quality']) {
+    for (final name in ['discover', 'sources', 'series', 'stations/quality']) {
       await File(p.join(content, '$name.json')).writeAsString('[]');
     }
     library = await MobileLibrary.open(content, profile);
