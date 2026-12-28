@@ -1,5 +1,6 @@
 mod cache;
 mod captions;
+#[cfg(feature = "fixture")]
 mod file;
 #[cfg(feature = "fixture")]
 mod fixture;
@@ -18,6 +19,7 @@ mod vpn_windows;
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+#[cfg(feature = "fixture")]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -162,6 +164,8 @@ struct Request {
 
 struct Service {
     hls: Arc<hls::Hls>,
+    file_probe: probe::FileProbe,
+    #[cfg(feature = "fixture")]
     file: Arc<file::Files>,
     relays: tokio::sync::Mutex<HashMap<String, Arc<relay::Relay>>>,
     output: mpsc::UnboundedSender<Value>,
@@ -233,16 +237,25 @@ impl Service {
             }
             Kind::File => {
                 if !warm && !open {
-                    let mut info = self.file.probe(&url, mode).await?;
+                    let mut info = self.file_probe.check(&url, mode).await?;
                     info.latency_ms = started.elapsed().as_millis();
                     return Ok(serde_json::to_value(info)?);
                 }
-                let movie = self.file.check(&url, mode, open).await?;
-                if warm {
-                    movie.warm().await?;
+                #[cfg(feature = "fixture")]
+                {
+                    let movie = self.file.check(&url, mode, open).await?;
+                    if warm {
+                        movie.warm().await?;
+                    }
+                    let info = movie.info();
+                    (relay::Media::File(self.file.clone(), movie), info)
                 }
-                let info = movie.info();
-                (relay::Media::File(self.file.clone(), movie), info)
+                #[cfg(not(feature = "fixture"))]
+                {
+                    // The caller opens the direct URL only on this status.
+                    net::resolve(&url, None)?;
+                    return Err(Failure::new("not-applicable", "单文件使用原媒体地址。").into());
+                }
             }
         };
         info.latency_ms = started.elapsed().as_millis();
@@ -275,7 +288,6 @@ fn respond(output: &mpsc::UnboundedSender<Value>, value: Value) -> bool {
 }
 
 struct Settings {
-    catalog: Option<PathBuf>,
     #[cfg(feature = "fixture")]
     fixture: Option<PathBuf>,
     #[cfg(feature = "fixture")]
@@ -289,31 +301,29 @@ struct Settings {
 }
 
 impl Settings {
+    #[cfg(not(feature = "fixture"))]
+    fn read() -> Result<Self> {
+        if std::env::args_os().nth(1).is_some() {
+            bail!("不支持的媒体进程启动参数。");
+        }
+        Ok(Self {})
+    }
+
+    #[cfg(feature = "fixture")]
     fn read() -> Result<Self> {
         let mut options = Self {
-            catalog: None,
-            #[cfg(feature = "fixture")]
             fixture: None,
-            #[cfg(feature = "fixture")]
             fixture_range: None,
-            #[cfg(feature = "fixture")]
             fixture_delay: 220,
-            #[cfg(feature = "fixture")]
             fixture_stall: false,
-            #[cfg(feature = "fixture")]
             fixture_trace: false,
         };
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
             match arg.to_str() {
-                Some("--catalog") => {
-                    options.catalog = Some(args.next().context("缺少内容目录。")?.into())
-                }
-                #[cfg(feature = "fixture")]
                 Some("--fixture") => {
                     options.fixture = Some(args.next().context("缺少离线样片目录。")?.into())
                 }
-                #[cfg(feature = "fixture")]
                 Some("--fixture-range") => {
                     let address = args
                         .next()
@@ -321,7 +331,6 @@ impl Settings {
                         .context("缺少离线范围源地址。")?;
                     options.fixture_range = Some(fixture::RangeFixture::parse(address)?);
                 }
-                #[cfg(feature = "fixture")]
                 Some("--fixture-delay-ms") => {
                     options.fixture_delay = args
                         .next()
@@ -329,9 +338,7 @@ impl Settings {
                         .context("离线样片延迟必须为毫秒数。")?;
                     ensure!(options.fixture_delay <= 5000, "离线样片延迟超过 5 秒。");
                 }
-                #[cfg(feature = "fixture")]
                 Some("--fixture-stall-old") => options.fixture_stall = true,
-                #[cfg(feature = "fixture")]
                 Some("--fixture-trace") => options.fixture_trace = true,
                 _ => bail!("不支持的媒体进程启动参数。"),
             }
@@ -386,14 +393,12 @@ fn spawn_output() -> (mpsc::UnboundedSender<Value>, oneshot::Receiver<Result<()>
 pub async fn run_cli() -> Result<()> {
     let settings = Settings::read()?;
     let origin = Arc::new(net::Origin::new(&settings)?);
-    let file = Arc::new(file::Files::new(
-        origin.clone(),
-        settings.catalog.as_deref(),
-    )?);
     let (output, mut writer) = spawn_output();
     let service = Arc::new(Service {
+        file_probe: probe::FileProbe::new(origin.clone()),
+        #[cfg(feature = "fixture")]
+        file: Arc::new(file::Files::new(origin.clone())),
         hls: Arc::new(hls::Hls::new(origin)),
-        file,
         relays: Default::default(),
         output: output.clone(),
     });

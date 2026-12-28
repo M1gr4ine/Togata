@@ -177,8 +177,7 @@ class MobileCaptions extends ChangeNotifier {
     }
   }
 
-  /// Call once the native track list is ready, before translating bundled
-  /// captions. Returns the native sid to activate, or null for file/off.
+  /// Returns the native sid to activate, or null for file subtitles or off.
   Future<String?> initializeWithEmbedded(Iterable<Map> textTracks) async {
     if (_disposed) return null;
     _tracks
@@ -251,18 +250,7 @@ class MobileCaptions extends ChangeNotifier {
   Future<List<MobileCue>> _read(Caption track) async {
     final imported = _external[track];
     if (imported != null) return imported;
-    String path;
-    if (webUri(track.url) != null) {
-      path = await captionSource(track, library.paths, library.net.fetch);
-    } else {
-      final root = Directory(library.paths.content).resolveSymbolicLinksSync();
-      final raw = p.isAbsolute(track.url) ? p.normalize(track.url) : library.paths.asset(track.url);
-      path = await File(raw).resolveSymbolicLinks();
-      if (!p.isWithin(root, path)) throw const FormatException('字幕不在随附片库中。');
-      if (!_subtitleTypes.contains(p.extension(path).toLowerCase())) {
-        throw const FormatException('只支持 $_formats 字幕。');
-      }
-    }
+    final path = await captionSource(track, library.paths, library.net.fetch);
     final file = File(path);
     if (await file.length() > _maxBytes) throw const FormatException('字幕文件过大。');
     return parseMobileCaptions(utf8.decode(await file.readAsBytes()));

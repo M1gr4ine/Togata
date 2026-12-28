@@ -170,8 +170,13 @@ void main() {
     expect(mediaCalls, isEmpty);
   });
 
-  testWidgets('随附充能保留内置播放和系统播放器入口', (tester) async {
-    final film = library.catalog.installedFilms.firstWhere((item) => item.id == 'charge');
+  testWidgets('个人直链保留内置播放和系统播放器入口', (tester) async {
+    final film = Film(
+      id: 'test-direct',
+      title: '直链测试',
+      personal: true,
+      sources: [MovieSource(url: 'https://example.org/fixture.mp4')],
+    );
     expect(
       film.sources.any((source) => !source.verified && fixture.internalUrl(film, source) != null),
       isTrue,
@@ -288,9 +293,9 @@ void main() {
 
   testWidgets('普通片源和 BT 目录都连接失败时保留原因，不提示换片源', (tester) async {
     failure = const HttpException('请检查代理的 Fake-IP 设置。');
-    final rule = fixture.catalog.rules.firstWhere((rule) => !rule.isStation && !rule.directoryOnly);
+    final rule = fixture.catalog.rules.firstWhere((rule) => !rule.directoryOnly);
     await fixture.setSources({rule.id});
-    final film = fixture.catalog.installedFilms.firstWhere(
+    final film = fixture.catalog.films.firstWhere(
       (film) => film.title == '星际穿越' && film.year == 2014,
     );
     await tester.runAsync(() => fixture.torrents());

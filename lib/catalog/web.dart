@@ -147,13 +147,6 @@ final class CatalogWeb {
       'caiji.shandianzy.vip',
       'cj.yayazy.net',
       'caiji.mgzyapi.com',
-      'archive.org',
-    ],
-    '媒体直链': const [
-      'assets.science.nasa.gov',
-      'images-assets.nasa.gov',
-      'upload.wikimedia.org',
-      'video.blender.org',
     ],
     'BT 目录': const ['movies-api.accel.li', 'rutor.info', 'nnmclub.to', 'yts.pw'],
     '海报': List<String>.unmodifiable(['image.tmdb.org', 'images.metahub.space', ...siteCoverHosts.values]),
@@ -317,8 +310,7 @@ final class CatalogWeb {
     return mode(uri.host);
   }
 
-  bool canTestDirect(String host) =>
-      _groupFor.containsKey(host) && _groupFor[host] != '媒体直链' && mode(host) != 'system';
+  bool canTestDirect(String host) => _groupFor.containsKey(host) && mode(host) != 'system';
 
   // Explicit, single-host check. Complete the same TLS handshake as a real
   // connection, without requesting a page or creating an HTTP timing sample.
@@ -343,10 +335,6 @@ final class CatalogWeb {
     final routeMode = mode(host);
     final route = _routes[host.toLowerCase()];
     if (routeMode == 'system') return '跟随系统';
-    // Media requests run in the Rust process, outside the catalog timing samples.
-    if (_groups['媒体直链']!.contains(host.toLowerCase())) {
-      return routeMode == 'auto' ? '自动择优 · 播放时由媒体服务测速' : '直连 · 播放时生效';
-    }
     final tcp = route?.connection;
     if (routeMode == 'direct') return tcp ?? '下次建立直连时优选地址';
     if (route?.systemDirect == true) {

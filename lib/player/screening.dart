@@ -440,9 +440,7 @@ class Screening extends ChangeNotifier {
     await desk.cancelWarmup(keep: route, tier: target);
     if (!_current(revision)) return;
     final external = <Caption>[];
-    if (route.local) {
-      if (!isLocalPath(url)) url = desk.paths.asset(url);
-    } else if (!direct && (route.hls || !film.personal)) {
+    if (!route.local && !direct && (route.hls || !film.personal)) {
       try {
         final data = await _wait(desk.request('open', route, target));
         if (!_current(revision)) {
@@ -478,7 +476,6 @@ class Screening extends ChangeNotifier {
       }
       if (!_current(revision)) return;
     }
-    external.addAll(_bundledSubtitles());
     final changed = source!.width != played.width || source!.height != played.height;
     final updated = source!.copyWith(
       width: played.width,
@@ -498,16 +495,6 @@ class Screening extends ChangeNotifier {
       desk.index.remember(film);
     }
     _accept(played, external, url: url, hls: route.hls ? Uri.parse(url) : null);
-  }
-
-  Iterable<Caption> _bundledSubtitles() sync* {
-    if (!desk.loaded || film.personal) return;
-    for (final sub in desk.catalog.suppliedCaptions(film)) {
-      if (sub.url.isEmpty) continue;
-      yield sub.copyWith(
-        url: webUri(sub.url) == null && !isLocalPath(sub.url) ? desk.paths.asset(sub.url) : sub.url,
-      );
-    }
   }
 
   Future<void> _openBt(int revision) async {
@@ -584,8 +571,7 @@ class Screening extends ChangeNotifier {
       bytes: reply['bytes'],
       measured: true,
     );
-    final match = matchingTimeline(film.durationSeconds, played.duration.round());
-    _accept(played, match ? _bundledSubtitles().toList() : [], audioUrl: RustBt.speechReader(reply));
+    _accept(played, [], audioUrl: RustBt.speechReader(reply));
   }
 
   Future<void> _poll(String peer, int revision) async {

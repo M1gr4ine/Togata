@@ -126,13 +126,13 @@ try {
                 if (!$zip.GetEntry("lib/$abi/$name")) { throw "Missing $name in $signed." }
             }
             foreach ($path in @('assets/MPV-LICENSES.txt','assets/MPV-SOURCES.txt','assets/mpv.lock.json',
-                'assets/content/films.json','assets/content/stations/bt-features.json',
+                'assets/content/discover.json','assets/content/stations/bt-features.json',
                 'assets/content/fonts/OFL.txt','assets/flutter_assets/AssetManifest.bin',
                 'assets/flutter_assets/assets/SmileySans-Oblique.ttf',
                 'assets/Togata-GPL-3.0.txt','assets/Rust-THIRD-PARTY-NOTICES.txt','assets/NOTICES.txt')) {
                 if (!$zip.GetEntry($path)) { throw "Missing $path in $signed." }
             }
-            foreach ($path in @('assets/content/fonts/SmileySans-Oblique.ttf','assets/content/videos/dailydweebs.mp4')) {
+            foreach ($path in @('assets/content/fonts/SmileySans-Oblique.ttf')) {
                 if ($zip.GetEntry($path)) { throw "Unexpected $path in $signed." }
             }
         } finally { $zip.Dispose() }

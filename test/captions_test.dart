@@ -623,17 +623,13 @@ void main() {
     });
     tearDown(() async => sandbox.delete(recursive: true));
 
-    test('远端字幕缓存复用；已知 1252 字幕转换为 UTF-8，错误文件不落盘', () async {
-      const source = Caption(
-        url: 'https://archive.org/download/valkaama/Valkaama_Subtitles_en.srt',
-        language: 'en',
-        encoding: 'windows-1252',
-      );
+    test('远端 UTF-8 字幕缓存复用，错误文件不落盘', () async {
+      const source = Caption(url: 'https://media.example.org/captions.srt', language: 'en');
       int requests = 0;
       Future<Uint8List> fetch(Uri url, int limit) async {
         requests++;
         expect(url.toString(), source.url);
-        return Uint8List.fromList([...ascii.encode('1\n00:00:01,000 --> 00:00:02,000\n'), 0x93, 65, 0x94]);
+        return utf8.encode('1\n00:00:01,000 --> 00:00:02,000\n“A”');
       }
 
       final local = await captionSource(source, paths, fetch);

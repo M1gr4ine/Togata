@@ -122,33 +122,22 @@ final class TitlePostings<T> {
 }
 
 final class Caption {
-  const Caption({this.label = '', this.url = '', this.language = '', this.encoding = ''});
+  const Caption({this.label = '', this.url = '', this.language = ''});
 
   final String label;
   final String url;
   final String language;
-  final String encoding;
 
   factory Caption.fromJson(JsonMap json) => Caption(
     label: jsonText(json['label']),
     url: jsonText(json['url']),
     language: jsonText(json['language']),
-    encoding: jsonText(json['encoding']),
   );
 
-  JsonMap toJson() => {
-    'label': label,
-    'url': url,
-    'language': language,
-    if (encoding.isNotEmpty) 'encoding': encoding,
-  };
+  JsonMap toJson() => {'label': label, 'url': url, 'language': language};
 
-  Caption copyWith({String? label, String? url, String? language, String? encoding}) => Caption(
-    label: label ?? this.label,
-    url: url ?? this.url,
-    language: language ?? this.language,
-    encoding: encoding ?? this.encoding,
-  );
+  Caption copyWith({String? label, String? url, String? language}) =>
+      Caption(label: label ?? this.label, url: url ?? this.url, language: language ?? this.language);
 }
 
 final class MovieSource {
@@ -188,7 +177,7 @@ final class MovieSource {
   final bool measured, hls, verified;
   final List<int> measuredTiers, availableTiers;
 
-  bool get local => isLocalPath(url) || url.startsWith('videos/');
+  bool get local => isLocalPath(url);
   bool get knownSize => width > 0 && height > 0 && (measured || local);
   bool get frequentResets =>
       discontinuities >= 20 && durationSeconds > 0 && discontinuities * 60 >= durationSeconds;

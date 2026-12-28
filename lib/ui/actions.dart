@@ -205,12 +205,6 @@ extension StudioActions on StudioState {
     final epoch = desk.index.epoch;
     final saved = await showSites(context, desk, additions: additions);
     if (!mounted || saved != true) return;
-    if (desk.enabled.isEmpty) {
-      normal.scope = '随附片库';
-      normal.page = 1;
-    } else if (normal.scope == '随附片库' && desk.index.epoch != epoch) {
-      normal.scope = _defaultChannel;
-    }
     _refreshSources(epoch);
   }
 
@@ -452,10 +446,6 @@ extension StudioActions on StudioState {
         ...prefs.imports,
         ...prefs.watchlist,
         ...desk.catalog.films,
-        ...desk.catalog.browse(
-          filter: const CatalogFilter(scope: '外网'),
-          enabled: desk.enabled,
-        ),
       ]);
       if (film == null) {
         tell('影片不在当前片库。重新导入或启用原片源后再试。');

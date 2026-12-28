@@ -16,6 +16,7 @@ class MobileDiscovery extends StatefulWidget {
     required this.library,
     required this.onFilm,
     required this.onLibrary,
+    required this.onImport,
     this.onArrivals,
     required this.controller,
     this.masthead,
@@ -26,6 +27,7 @@ class MobileDiscovery extends StatefulWidget {
   final MobileLibrary library;
   final ValueChanged<Film> onFilm;
   final VoidCallback onLibrary;
+  final VoidCallback onImport;
   final VoidCallback? onArrivals;
   final ScrollController controller;
   final Widget? masthead;
@@ -80,23 +82,13 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
       listenable: widget.library,
       builder: (context, _) {
         final library = widget.library;
-        final featured = library.catalog.featured;
-        final online =
-            library.coversEnabled &&
-            library.catalog
-                .enabledRules(library.enabled, custom: library.profile.custom)
-                .any((rule) => !rule.isStation);
-        // Deal five slides and six posters. The first slide stays local even on a slow network.
-        final local = order.deal(library.catalog.spotlight, online ? 1 : 11);
-        final wideFilms = online
-            ? order.deal(featured.where((film) => film.backdrop.isNotEmpty), 10)
-            : const <Film>[];
-        final heroes = local.isEmpty
-            ? order.deal(featured, 5).take(5).toList()
-            : local.take(1).followedBy(wideFilms.take(4)).followedBy(local.skip(1)).take(5).toList();
+        final online = library.catalog
+            .enabledRules(library.enabled, custom: library.profile.custom)
+            .any((rule) => !rule.directoryOnly);
+        final featured = online ? library.catalog.featured : const <Film>[];
+        final firstScreen = order.deal(featured.where((film) => film.backdrop.isNotEmpty), 11);
+        final heroes = firstScreen.take(5).toList();
         final shown = heroes.map((film) => film.identity).toSet();
-        final public = library.catalog.publicFilms(library.enabled).toList(growable: false);
-        final classics = public.where((film) => film.origin == 'Classics');
         final shelves = <_Shelf>[];
         void add(String name, Iterable<Film> items) {
           final films = items.take(16).toList(growable: false);
@@ -106,16 +98,13 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
         add('继续观看', library.profile.history.where((v) => v.resume > 0).map((v) => v.film));
         add('最近打开', library.opened);
         add('想看', library.profile.watchlist);
+        add('个人片库', library.profile.imports);
         final recommendations = <_Shelf>[];
-        final localPicks = local.where((film) => film.poster.startsWith('images/'));
-        final highlights = (online ? wideFilms.skip(4) : localPicks)
-            .where((film) => shown.add(film.identity))
-            .take(6)
-            .toList();
+        final highlights = firstScreen.skip(5).where((film) => shown.add(film.identity)).take(6).toList();
         if (highlights.isNotEmpty) {
           recommendations.add(_Shelf('精选电影', highlights));
         }
-        final picks = (library.coversEnabled ? order.deal(featured, 16) : localPicks)
+        final picks = order.deal(featured, 16)
             .where((film) => shown.add(film.identity))
             .take(16)
             .toList();
@@ -124,11 +113,8 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
           if (films.isNotEmpty) recommendations.add(_Shelf(name, films));
         }
 
-        recommend('华语经典', classics.where((film) => regionMatches(film.region, '华语')));
-        recommend('海外馆藏', classics.where((film) => !regionMatches(film.region, '华语')));
         recommend('华语佳作', featured.where((film) => regionMatches(film.region, '华语')));
         recommend('动画长片', featured.where((film) => film.genres.contains('动画')));
-        if (recommendations.isEmpty) recommend('随附片库', public);
 
         List<Widget> grid(_Shelf shelf, {bool first = false}) => [
           SliverToBoxAdapter(
@@ -194,9 +180,18 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
                   onFilm: widget.onFilm,
                 ),
               ),
-            if (heroes.isEmpty)
-              const SliverToBoxAdapter(
-                child: Padding(padding: EdgeInsets.fromLTRB(20, 12, 20, 24), child: Text('片库暂无影片。')),
+            if (!online)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (shelves.isEmpty) const Text('导入影片即可建立个人片库。'),
+                      TextButton(onPressed: widget.onImport, child: const Text('打开与导入')),
+                    ],
+                  ),
+                ),
               ),
             if (library.catalog.arrivals.films.isNotEmpty)
               SliverToBoxAdapter(

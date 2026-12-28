@@ -100,11 +100,6 @@ List<Film> mergeFilms(Iterable<Film> films, {String query = ''}) {
       ..sort((a, b) {
         final x = a.$2, y = b.$2;
         int weight(Film film) =>
-            (film.origin == 'Studio'
-                ? 16
-                : film.origin == 'Classics'
-                ? 8
-                : 0) +
             (film.poster.startsWith('images/') || film.backdrop.startsWith('images/') ? 4 : 0) +
             (film.id.startsWith('feature:') ? 2 : 0) +
             (film.poster.isNotEmpty ? 1 : 0);
@@ -125,11 +120,7 @@ List<Film> mergeFilms(Iterable<Film> films, {String query = ''}) {
     }
     final runtimes = sources.values.map((s) => s.durationSeconds).where((s) => s > 0).toList();
     final curated = rows
-        .where(
-          (film) =>
-              film.durationSeconds > 0 &&
-              (film.origin == 'Studio' || film.origin == 'Classics' || film.id.startsWith('feature:')),
-        )
+        .where((film) => film.durationSeconds > 0 && film.id.startsWith('feature:'))
         .firstOrNull;
     final duration =
         curated?.durationSeconds ??
@@ -168,9 +159,7 @@ List<Film> mergeFilms(Iterable<Film> films, {String query = ''}) {
 extension _RelevantFilms on List<(int, Film)> {
   List<(int, Film)> sortedByRelevance(String key) => this
     ..sort((a, b) {
-      int weight(Film film) =>
-          (film.titleKey == key || film.originalKey == key ? 4 : 0) +
-          (film.origin == 'Studio' || film.origin == 'Classics' ? 2 : 0);
+      int weight(Film film) => (film.titleKey == key || film.originalKey == key ? 1 : 0);
       final x = a.$2, y = b.$2;
       final order = weight(y) - weight(x);
       if (order != 0) return order;

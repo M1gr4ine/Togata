@@ -249,12 +249,7 @@ class Profile {
   final networkRules = <String, int>{};
   BtNetwork btNetwork = const BtNetwork();
   bool qualityPicked = false, directVerifiedBt = false;
-  bool translateCaptions = true,
-      warmup = true,
-      showChineseSubtitles = true,
-      useArchive = true,
-      online = true,
-      remember = true;
+  bool translateCaptions = true, warmup = true, showChineseSubtitles = true, online = true, remember = true;
   bool light = false, muted = false;
   double volume = 50;
   int tier = 1080;
@@ -262,7 +257,6 @@ class Profile {
   int get filterTier => locked ? tier : 0;
   Set<String>? selectedSites;
   Set<String> get enabled => online ? selectedSites ?? const {} : const {};
-  bool get archive => selectedSites != null && useArchive;
   final custom = <SourceRule>[];
   final imports = <Film>[], _watchlist = <Film>[];
   final _history = <Viewed>[];
@@ -349,10 +343,8 @@ class Profile {
     translateCaptions = flag('translateCaptions', true);
     warmup = flag('warmup', true);
     showChineseSubtitles = flag('showChineseSubtitles', true);
-    useArchive = flag('useArchive', true);
     online = flag('online', true);
-    if (data['selectedSites'] != null)
-      selectedSites = jsonStrings(data['selectedSites']).where((value) => value != archiveProviderId).toSet();
+    if (data['selectedSites'] != null) selectedSites = jsonStrings(data['selectedSites']).toSet();
     for (final entry in (data['networkRules'] as JsonMap? ?? {}).entries) {
       final mode = entry.value as int;
       if (mode < 0 || mode > 2) throw const FormatException('未知线路模式。');
@@ -391,7 +383,13 @@ class Profile {
   }
 
   void bind(Catalog catalog) {
-    _catalog.addEntries(catalog.installedFilms.map((f) => MapEntry(f.id, f)));
+    if (selectedSites case final sites?) {
+      selectedSites = {
+        for (final rule in [...catalog.rules, ...custom])
+          if (sites.contains(rule.id) || sites.contains(rule.url)) rule.id,
+      };
+    }
+    _catalog.addEntries(catalog.featured.map((f) => MapEntry(f.id, f)));
     for (var i = 0; i < watchlist.length; i++) {
       _watchlist[i] = restore(watchlist[i]);
     }
@@ -411,18 +409,7 @@ class Profile {
   }
 
   Film restore(Film saved) {
-    final bundled = _catalog[saved.id];
-    if (bundled == null || saved.personal) return saved;
-    if (bundled.indexed || bundled.id.startsWith('recent:')) return bundled;
-    final retained = saved.sources.where(
-      (s) =>
-          s.verified &&
-          s.provider.isNotEmpty &&
-          s.provider != 'Studio' &&
-          s.provider != 'Classics' &&
-          publicWeb(s.url)?.scheme == 'https',
-    );
-    return mergeDuringPlayback(bundled, saved.copyWith(sources: retained.toList()));
+    return saved.personal ? saved : _catalog[saved.id] ?? saved;
   }
 
   // A session relay, a signed third-party URL or a magnet is not a library entry.
@@ -626,7 +613,6 @@ class Profile {
     volume = old.volume;
     muted = old.muted;
     online = old.online;
-    useArchive = old.useArchive;
     selectedSites = old.selectedSites?.toSet();
     networkRules
       ..clear()
@@ -711,13 +697,11 @@ class Profile {
     'warmup': warmup,
     'showChineseSubtitles': showChineseSubtitles,
     'online': online,
-    'useArchive': useArchive,
     'selectedSites': selectedSites?.toList(),
     'custom': custom,
-    'watchlist': [for (final movie in watchlist) librarySnapshot(movie, bundled: _catalog[movie.id])],
+    'watchlist': [for (final movie in watchlist) librarySnapshot(movie)],
     'history': [
-      for (final entry in history)
-        {...entry.toJson(), 'movie': librarySnapshot(entry.film, bundled: _catalog[entry.film.id])},
+      for (final entry in history) {...entry.toJson(), 'movie': librarySnapshot(entry.film)},
     ],
     'frames': frames,
     'queries': queries,

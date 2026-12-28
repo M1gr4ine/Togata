@@ -2972,7 +2972,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "chrono",
  "futures-util",
  "getrandom 0.4.4",
  "http",

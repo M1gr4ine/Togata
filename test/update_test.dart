@@ -234,7 +234,7 @@ void main() {
       (path: 'Togata/content/other.json', mode: 0xa000),
       (path: 'Togata/content/NUL.json', mode: 0x8000),
       (path: 'Togata/data/app.so:malicious', mode: 0x8000),
-      (path: 'Togata/content/FILMS.json', mode: 0x8000),
+      (path: 'Togata/content/DISCOVER.json', mode: 0x8000),
       (path: 'Togata/UserData/library.json', mode: 0x8000),
       (path: 'Togata/userdata.path', mode: 0x8000),
       (path: 'Togata/content/extra/UserData/private.txt', mode: 0x8000),

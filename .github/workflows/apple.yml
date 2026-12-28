@@ -69,7 +69,7 @@ jobs:
       - name: Mobile layout, media relay and update tests
         if: matrix.platform == 'ios'
         run: flutter test --no-pub test/mobile_*_test.dart
-      - name: Build iOS Simulator and test the bundled movie
+      - name: Build iOS Simulator and test local playback
         if: matrix.platform == 'ios'
         run: |
           bash build-ios.sh simulator

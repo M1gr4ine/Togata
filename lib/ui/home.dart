@@ -1,7 +1,5 @@
 part of 'studio.dart';
 
-const _chinese = {'马路天使', '小城之春', '铁扇公主', '夜半歌声', '十字街头', '白毛女', '大路', '我这一辈子', '渔光曲', '恋爱与义务', '红侠'};
-
 class _Shelf {
   _Shelf(this.name, this.films, this.wide, this.more);
   final String name;
@@ -17,17 +15,6 @@ extension _FrontPage on StudioState {
     final directory = catalog.directoryCards(enabled: desk.enabled);
     final ids = _hasLive ? null : directory.map((m) => m.identity).toSet();
     final featured = catalog.featured.where((f) => f.browseable && (ids == null || ids.contains(f.identity)));
-    final public = catalog.publicFilms(desk.enabled).toList();
-    final classics = public.where((f) => f.origin == 'Classics');
-    final foreign = catalog.browse(
-      filter: const CatalogFilter(scope: '外网'),
-      enabled: desk.enabled,
-    );
-    final releases = catalog.browse(
-      filter: const CatalogFilter(scope: '外网', externalKind: '近年长片'),
-      enabled: desk.enabled,
-    );
-    final releaseIds = releases.map((f) => f.id).toSet();
     final live = featured.isNotEmpty;
     final eligible = prefs.locked ? _ordinary(_Filters()..scope = '典藏') : const <Film>[];
     final imports = prefs.imports.where(_matchesGrade);
@@ -42,18 +29,10 @@ extension _FrontPage on StudioState {
     } else {
       void suggest(Iterable<Film> films) => suggestions.addAll(films.toList()..shuffle(random));
       suggest(featured.where((f) => f.backdrop.isNotEmpty));
-      suggest(public.where((f) => f.backdrop.isNotEmpty));
-      suggest(foreign);
-      suggest(public.where((f) => f.hasAudio && f.subtitles.isNotEmpty));
-      suggest(public);
+      suggest(imports);
     }
     final seen = <String>{};
-    focus = suggestions
-        .where(
-          (f) => !{'recent:world-dominion', 'recent:ia-emesis-blue'}.contains(f.id) && seen.add(f.identity),
-        )
-        .take(5)
-        .toList();
+    focus = suggestions.where((f) => seen.add(f.identity)).take(5).toList();
     heroIndex = math.max(0, focus.indexWhere((f) => f.id == oldId));
     shelves = [];
     void shelf(
@@ -109,15 +88,9 @@ extension _FrontPage on StudioState {
     } else {
       shelf('已核实的在线影片', eligible.where((f) => f.origin == 'Community'), false, () => _channel('已核实'));
     }
-    final gradeName = qualityName(prefs.tier);
-    shelf(
-      '近年长片 · ${prefs.locked ? gradeName : '4K / 2K'}',
-      releases,
-      false,
-      () => _channel('外网', kind: '近年长片'),
-    );
-    shelf('外网 · 电影与纪录片', foreign.where((f) => !releaseIds.contains(f.id)), false, () => _channel('外网'));
+    shelf('本机与片单', imports, true, () => _channel('本机'), personal: true);
     if (prefs.locked) {
+      final gradeName = qualityName(prefs.tier);
       shelf(
         '$gradeName 长片',
         eligible.where((f) => f.durationSeconds >= 2400),
@@ -130,7 +103,6 @@ extension _FrontPage on StudioState {
         true,
         () => _channel('典藏', category: '中篇'),
       );
-      shelf('本机与片单', imports, true, () => _channel('本机'), personal: true);
       return;
     }
     if (live) {
@@ -141,34 +113,6 @@ extension _FrontPage on StudioState {
         () => _channel('精选', genre: '动画'),
       );
     }
-    shelf(
-      '华语经典',
-      classics.where((f) => _chinese.contains(f.title)),
-      true,
-      () => _channel('典藏', category: '华语经典'),
-    );
-    for (final grade in [2160, 1440]) {
-      final matches = classics.where((f) => f.sources.any((s) => s.tier == grade));
-      shelf(
-        grade == 2160 ? '4K 经典电影' : '2K 影厅',
-        matches,
-        true,
-        () => _byGrade(grade),
-        prefer: (f) => f.hasAudio && f.subtitles.isNotEmpty,
-      );
-    }
-    shelf(
-      '海外馆藏',
-      classics.where((f) => !_chinese.contains(f.title)),
-      true,
-      () => _channel('典藏', category: '海外'),
-    );
-    shelf(
-      '带字幕的长片',
-      classics.where((f) => f.durationSeconds >= 2400 && f.subtitles.isNotEmpty),
-      true,
-      () => _channel('典藏', category: '随片字幕'),
-    );
   }
 
   void _prepareHero() {
@@ -194,24 +138,34 @@ extension _FrontPage on StudioState {
   Widget _home() => LayoutBuilder(
     builder: (context, box) {
       final height = (box.maxHeight * .645).clamp(425.0, 690.0);
+      final top = focus.isNotEmpty || shelves.isEmpty ? 1 : 0;
       return ListView.builder(
         controller: scroll,
         scrollCacheExtent: const ScrollCacheExtent.pixels(270),
-        itemCount: shelves.length + 1,
+        itemCount: shelves.length + top,
         itemBuilder: (context, index) {
-          if (index == 0) {
-            if (focus.isEmpty)
+          if (index < top) {
+            if (focus.isEmpty) {
+              final filtered = prefs.locked && (desk.enabled.isNotEmpty || prefs.imports.isNotEmpty);
               return Padding(
                 padding: const EdgeInsets.fromLTRB(34, 118, 34, 58),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('没有符合画质的影片', style: headline(32)),
-                    const Hint('更换画质或开启更多片源后再试。'),
-                    FilledButton(onPressed: _quality, child: const Text('更换画质')),
+                    Text(filtered ? '没有符合画质的影片' : '还没有可浏览的影片', style: headline(32)),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        FilledButton(onPressed: _import, child: const Text('打开影片')),
+                        TextButton(onPressed: _sites, child: const Text('选择片源')),
+                        if (filtered) TextButton(onPressed: _quality, child: const Text('更换画质')),
+                      ],
+                    ),
                   ],
                 ),
               );
+            }
             final film = focus[heroIndex];
             return SizedBox(
               height: height,
@@ -221,7 +175,7 @@ extension _FrontPage on StudioState {
               ),
             );
           }
-          final row = shelves[index - 1];
+          final row = shelves[index - top];
           return _follow(
             Padding(
               padding: const EdgeInsets.fromLTRB(36, 4, 34, 25),

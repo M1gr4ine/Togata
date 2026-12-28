@@ -28,7 +28,7 @@ void main() {
     final desk = FilmDesk(paths, await Profile.open(paths));
     try {
       expect(desk.streams.executable, p.join(contents, 'MacOS', 'togata-stream'));
-      expect(desk.streams.arguments, ['--catalog', paths.content]);
+      expect(desk.streams.arguments, isEmpty);
       expect(desk.media, isA<RustBt>());
       desk.profile.light = true;
       await desk.profile.save();

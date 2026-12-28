@@ -252,8 +252,7 @@ bool allowsWarmup(MobileLibrary library, Film film, MovieSource? source) {
       !library.profile.warmup ||
       publicWeb(source.url)?.scheme != 'https' ||
       (!source.verified && !source.knownSize) ||
-      (!const {'Studio', 'Classics'}.contains(source.provider) &&
-          !library.enabled.contains(source.provider)) ||
+      !library.enabled.contains(source.provider) ||
       library.profile.locked && !sourceHasGrade(source, library.profile.tier))
     return false;
   return library.internalUrl(film, source) == source.url;
@@ -536,7 +535,7 @@ class _VerificationSheetState extends State<_VerificationSheet> with WidgetsBind
       if (!mounted) return;
       final enabled = library.enabled;
       final grades = [
-        for (final film in library.catalog.publicFilms(enabled))
+        for (final film in library.catalog.featured)
           for (final tier in library.catalog.grades(film, enabled: enabled)) (film, tier),
       ];
       final targets = await _plan(quality.checked!, grades);

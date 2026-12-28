@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -5,13 +6,43 @@ use bytes::Bytes;
 use http::StatusCode;
 use url::Url;
 
-use crate::net::{Mode, Origin, Use};
-use crate::{Info, quality};
+use crate::cache::Cache;
+use crate::net::{self, Mode, Origin, Use};
+use crate::{Failure, Info, quality};
 
 const HEAD: usize = 4096;
 const CHUNK: u64 = 16 * 1024;
 
-pub async fn inspect(origin: &Origin, url: &Url, mode: Mode) -> Result<Info> {
+pub struct FileProbe {
+    origin: Arc<Origin>,
+    results: Arc<Cache<(Url, Mode), Info>>,
+}
+
+impl FileProbe {
+    pub fn new(origin: Arc<Origin>) -> Self {
+        Self {
+            origin,
+            results: Cache::new(4, 128, 128, Duration::from_secs(55), |_| 1),
+        }
+    }
+
+    pub async fn check(&self, raw: &str, mode: Mode) -> Result<Info> {
+        let url = net::resolve(raw, None)?;
+        let origin = self.origin.clone();
+        let info = self
+            .results
+            .load((url.clone(), mode), move || async move {
+                tokio::time::timeout(Duration::from_secs(9), inspect(&origin, &url, mode))
+                    .await
+                    .context("文件视频头核验超时。")?
+            })?
+            .get()
+            .await?;
+        Ok((*info).clone())
+    }
+}
+
+async fn inspect(origin: &Origin, url: &Url, mode: Mode) -> Result<Info> {
     let mut response = origin
         .get(
             url,
@@ -59,7 +90,7 @@ pub async fn inspect(origin: &Origin, url: &Url, mode: Mode) -> Result<Info> {
     );
     if !mp4 {
         let mut info = if let (true, Some(total)) = (ebml, total) {
-            crate::file::webm_info(&head, total).unwrap_or_default()
+            webm_info(&head, total).unwrap_or_default()
         } else {
             Info::default()
         };
@@ -89,7 +120,7 @@ pub async fn inspect(origin: &Origin, url: &Url, mode: Mode) -> Result<Info> {
     }
 }
 
-fn assign_tier(info: &mut Info) {
+pub(crate) fn assign_tier(info: &mut Info) {
     if info.width > 0 && info.height > 0 {
         info.measured = true;
         let tier = quality(info.width, info.height);
@@ -303,4 +334,136 @@ async fn read_mp4(reader: &mut Reader<'_>) -> std::result::Result<Info, SampleEr
         });
     }
     Err(SampleError::Invalid)
+}
+
+fn vint(data: &mut &[u8], id: bool) -> Option<u64> {
+    let first = *data.first()?;
+    if first == 0 {
+        return None;
+    }
+    let width = first.leading_zeros() as usize + 1;
+    if width > data.len() || id && width > 4 {
+        return None;
+    }
+    let mut value = u64::from(if id {
+        first
+    } else {
+        first & ((0xff_u16 >> width) as u8)
+    });
+    for byte in &data[1..width] {
+        value = (value << 8) | u64::from(*byte);
+    }
+    *data = &data[width..];
+    (id || value != (1 << (width * 7)) - 1).then_some(value)
+}
+
+fn element<'a>(data: &mut &'a [u8]) -> Option<(u64, &'a [u8])> {
+    let id = vint(data, true)?;
+    let len = usize::try_from(vint(data, false)?).ok()?;
+    let (value, rest) = data.split_at_checked(len)?;
+    *data = rest;
+    Some((id, value))
+}
+
+fn int(data: &[u8]) -> Option<u64> {
+    (1..=8).contains(&data.len()).then(|| {
+        data.iter()
+            .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte))
+    })
+}
+
+pub(crate) fn webm_info(mut data: &[u8], total: u64) -> Result<Info> {
+    let invalid = || Failure::new("not-applicable", "WebM 不是可预读的有限长度视频文件。");
+    let initial = data.len();
+    let (id, mut head) = element(&mut data).ok_or_else(invalid)?;
+    ensure!(id == 0x1a45dfa3 && head.len() <= 4096, invalid());
+    let mut doc = None;
+    while let Some((id, field)) = element(&mut head) {
+        if id == 0x4282 {
+            ensure!(doc.replace(field).is_none(), invalid());
+        }
+    }
+    ensure!(doc == Some(b"webm") && head.is_empty(), invalid());
+    ensure!(vint(&mut data, true) == Some(0x18538067), invalid());
+    let size = vint(&mut data, false).ok_or_else(invalid)?;
+    ensure!(size == total - (initial - data.len()) as u64, invalid());
+    let mut info = Info::default();
+    let mut have_info = false;
+    let mut have_video = false;
+    for _ in 0..64 {
+        let Some((id, mut body)) = element(&mut data) else {
+            break;
+        };
+        match id {
+            0x1549a966 => {
+                let mut scale = 1_000_000;
+                let mut duration = 0.0;
+                while let Some((tag, value)) = element(&mut body) {
+                    match (tag, value.len()) {
+                        (0x2ad7b1, _) => scale = int(value).ok_or_else(invalid)?,
+                        (0x4489, 4) => {
+                            duration = f64::from(f32::from_be_bytes(value.try_into().unwrap()))
+                        }
+                        (0x4489, 8) => duration = f64::from_be_bytes(value.try_into().unwrap()),
+                        _ => {}
+                    }
+                }
+                if duration.is_finite() && duration > 0.0 {
+                    info.seconds = duration * scale as f64 / 1_000_000_000.0;
+                }
+                have_info = true;
+            }
+            0x1654ae6b => {
+                while let Some((tag, mut track)) = element(&mut body) {
+                    if tag != 0xae {
+                        continue;
+                    }
+                    let mut video = false;
+                    let mut format = b"".as_slice();
+                    let mut details = b"".as_slice();
+                    while let Some((field, value)) = element(&mut track) {
+                        match field {
+                            0x83 => video = value == [1],
+                            0x86 => format = value,
+                            0xe0 => details = value,
+                            _ => {}
+                        }
+                    }
+                    if !video || !format.starts_with(b"V_") {
+                        continue;
+                    }
+                    have_video = true;
+                    info.codec = match format {
+                        b"V_VP8" => "VP8",
+                        b"V_VP9" => "VP9",
+                        b"V_AV1" => "AV1",
+                        _ => "",
+                    }
+                    .to_owned();
+                    while let Some((tag, field)) = element(&mut details) {
+                        match tag {
+                            0xb0 => {
+                                info.width = int(field)
+                                    .and_then(|value| value.try_into().ok())
+                                    .unwrap_or_default()
+                            }
+                            0xba => {
+                                info.height = int(field)
+                                    .and_then(|value| value.try_into().ok())
+                                    .unwrap_or_default()
+                            }
+                            _ => {}
+                        }
+                    }
+                    break;
+                }
+            }
+            0x1f43b675 => break,
+            _ => {}
+        }
+        if have_info && have_video {
+            return Ok(info);
+        }
+    }
+    Err(invalid().into())
 }

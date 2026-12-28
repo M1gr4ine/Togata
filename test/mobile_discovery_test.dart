@@ -46,6 +46,7 @@ void main() {
   late ScrollController controller;
   Film? chosen;
   var openedLibrary = 0;
+  var openedImports = 0;
   final banner = find.byKey(const PageStorageKey('mobile.discovery.heroes'));
   Finder indicator(int page) => find.bySemanticsLabel(RegExp('推荐 $page，'));
   Film current(WidgetTester tester) => tester
@@ -55,10 +56,12 @@ void main() {
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('togata-discovery-test-');
     library = await MobileLibrary.open(p.absolute('content'), temp.path);
+    library.profile.selectedSites = library.catalog.recommended;
     subject = _TestLibrary(library);
     controller = ScrollController();
     chosen = null;
     openedLibrary = 0;
+    openedImports = 0;
   });
 
   tearDown(() async {
@@ -76,9 +79,24 @@ void main() {
         controller: controller,
         onFilm: (film) => chosen = film,
         onLibrary: () => openedLibrary++,
+        onImport: () => openedImports++,
       ),
     ),
   );
+
+  testWidgets('未开启片源时发现页可打开导入并显示个人片库', (tester) async {
+    library.profile.selectedSites = {};
+    library.profile.imports.add(
+      Film(id: 'personal:fixture', title: '我的影片', personal: true),
+    );
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    expect(banner, findsNothing);
+    expect(find.text('个人片库'), findsOneWidget);
+    expect(find.text('我的影片'), findsWidgets);
+    await tester.tap(find.text('打开与导入'));
+    expect(openedImports, 1);
+  });
 
   testWidgets('推荐可左右滑动，详情、想看和片库入口可用', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -146,25 +164,23 @@ void main() {
     expect(chosen, isNull);
   });
 
-  testWidgets('开启在线片源和海报后首图仍在本地，连续换批不重复横幅及首屏精选', (tester) async {
+  testWidgets('开启在线片源和海报后连续换批不重复横幅及首屏精选', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     subject.coversEnabled = true;
-    library.profile.selectedSites = library.catalog.recommended;
     await tester.pumpWidget(page());
     await tester.pumpAndSettle();
 
     Future<Set<String>> readBatch() async {
-      expect(current(tester).backdrop, startsWith('images/'));
       final films = <Film>[current(tester)];
       for (var i = 1; i < 5; i++) {
         await tester.drag(banner, const Offset(-290, 0));
         await tester.pumpAndSettle();
         films.add(current(tester));
       }
-      expect(films.skip(1).every((film) => film.backdrop.startsWith('https://')), isTrue);
+      expect(films.every((film) => film.backdrop.startsWith('https://')), isTrue);
       final cards = find.byType(MobilePoster).hitTestable();
       final covers = find.descendant(of: cards, matching: find.byType(MobileCover));
       expect(covers, findsNWidgets(6));
@@ -212,6 +228,7 @@ void main() {
                         controller: controller,
                         onFilm: (film) => chosen = film,
                         onLibrary: () => openedLibrary++,
+                        onImport: () {},
                       )
                     : const SizedBox.shrink(),
               );
@@ -287,6 +304,7 @@ void main() {
               controller: controller,
               onFilm: (film) => chosen = film,
               onLibrary: () => openedLibrary++,
+              onImport: () {},
             ),
           ),
         ),

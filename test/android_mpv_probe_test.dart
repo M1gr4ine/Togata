@@ -18,7 +18,7 @@ void main() {
       Uri.parse('http://127.0.0.1:${server.port}/$token/0.mp4');
 
   test('libmpv 核验从本机中继读取实测视频信息', () async {
-    final sample = await File('content/videos/dailydweebs.mp4').readAsBytes();
+    final sample = await File('test/fixtures/probe.mp4').readAsBytes();
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     final address = url(server);
@@ -52,9 +52,9 @@ void main() {
 
     final probe = AndroidMpvProbe(address, hls: false, library: library);
     expect(await probe.result, (
-      width: 1920,
-      height: 1080,
-      duration: 60,
+      width: 320,
+      height: 180,
+      duration: 3,
       codec: 'h264',
     ));
     await probe.stopped;

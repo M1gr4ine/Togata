@@ -19,8 +19,6 @@ part 'arrivals.dart';
 typedef CatalogFetch = Future<Uint8List> Function(Uri uri, int maxBytes);
 typedef MediaProbe = Future<MovieSource> Function(MovieSource source, int targetHeight);
 
-const archiveProviderId = 'archive';
-
 final class OnlineUpdate {
   const OnlineUpdate(this.name, {this.film, this.done = false, this.issue, this.matched = 0, this.valid = 0});
 
@@ -507,219 +505,6 @@ int _runtime(String text) {
   return (int.tryParse(RegExp(r'^\d{1,3}(?=\s*(?:分钟|分|min|$))').firstMatch(text)?[0] ?? '') ?? 0) * 60;
 }
 
-final _archiveId = RegExp(r'^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$');
-final _part = RegExp(
-  r'(?:\b(?:part|disc|cd)|[_-](?:part|disc|cd))[\s_.-]*\d+|\d+of\d+',
-  caseSensitive: false,
-);
-const _aliases = <(String, int, List<String>)>[
-  ('Street Angel', 1937, ['马路天使', '馬路天使']),
-  ('Princess Iron Fan', 1941, ['铁扇公主', '鐵扇公主']),
-  ('Spring in a Small Town', 1948, ['小城之春']),
-  ('Song at Midnight', 1937, ['夜半歌声', '夜半歌聲']),
-  ('The White-Haired Girl', 1950, ['白毛女']),
-  ('Crossroads', 1937, ['十字街头', '十字街頭']),
-  ('The Big Road', 1934, ['大路']),
-  ('This Life of Mine', 1950, ['我这一辈子', '我這一輩子']),
-  ('Song of the Fishermen', 1934, ['渔光曲', '漁光曲']),
-  ('Love and Duty', 1931, ['恋爱与义务', '戀愛與義務']),
-  ('Red Heroine', 1929, ['红侠', '紅俠']),
-  ('Night of the Living Dead', 1968, ['活死人之夜', '活死人之夜1968']),
-  ('Sherlock Jr', 1924, ['福尔摩斯二世', '福爾摩斯二世', '小福尔摩斯']),
-  ('The General', 1926, ['将军号', '將軍號', '将军号火车']),
-  ('His Girl Friday', 1940, ['女友礼拜五', '女友禮拜五', '女友星期五']),
-  ('Nosferatu', 1922, ['诺斯费拉图', '諾斯費拉圖', '吸血鬼诺斯费拉图']),
-  ('The Cabinet of Dr Caligari', 1920, ['卡里加里博士的小屋', '卡里加里博士', '卡里加里博士的房间']),
-  ('The Last Man on Earth', 1964, ['地球最后一人', '地球上最后一个人']),
-  ('House on Haunted Hill', 1959, ['猛鬼屋', '鬼屋之夜']),
-  ('Carnival of Souls', 1962, ['灵魂狂欢节', '靈魂狂歡節']),
-  ('The Little Shop of Horrors', 1960, ['恐怖小店']),
-  ('The Phantom of the Opera', 1925, ['歌剧魅影', '歌劇魅影', '歌剧院魅影']),
-  ('The Gold Rush', 1925, ['淘金记', '淘金記']),
-  ('The Kid', 1921, ['寻子遇仙记', '尋子遇仙記']),
-  ('The Lodger', 1927, ['房客']),
-  ('The 39 Steps', 1935, ['三十九级台阶', '三十九级梯']),
-  ('The Lady Vanishes', 1938, ['贵妇失踪记', '失踪的女人']),
-  ('Charade', 1963, ['谜中谜', '謎中謎']),
-  ('Detour', 1945, ['绕道', '迂回']),
-  ('D O A', 1950, ['死亡漩涡']),
-  ('The Stranger', 1946, ['陌生人', '纳粹追凶']),
-  ('Steamboat Bill Jr', 1928, ['船长二世', '小比尔号汽船']),
-  ('Safety Last', 1923, ['安全至下', '最后安全']),
-  ('The Lost World', 1925, ['失落的世界']),
-  ('The Most Dangerous Game', 1932, ['最危险的游戏']),
-  ('The Thief of Bagdad', 1924, ['巴格达窃贼', '月宫宝盒']),
-  ('Plan 9 from Outer Space', 1959, ['外太空计划9', '外太空九号计划']),
-  ('The Man Who Knew Too Much', 1934, ['擒凶记', '擒凶記']),
-  ('A Star Is Born', 1937, ['一个明星的诞生', '明星诞生']),
-  ("The Brain That Wouldn't Die", 1962, ['不死之脑']),
-  ('The Birth of a Nation', 1915, ['一个国家的诞生']),
-  ('Battleship Potemkin', 1925, ['战舰波将金号', '战舰波将金']),
-];
-
-String _archiveKey(String value) =>
-    value.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim();
-
-bool _openLicense(Object? value) {
-  if (value is List) return value.isNotEmpty && value.every(_openLicense);
-  final uri = publicWeb(_scalar(value));
-  return uri != null &&
-      !uri.hasPort &&
-      !uri.hasQuery &&
-      const {'creativecommons.org', 'www.creativecommons.org'}.contains(uri.host) &&
-      const {
-        '/publicdomain/mark/1.0',
-        '/publicdomain/zero/1.0',
-        '/licenses/publicdomain',
-      }.contains(uri.path.replaceFirst(RegExp(r'/$'), ''));
-}
-
-bool _restricted(JsonMap row) => const [
-  'private',
-  'access-restricted-item',
-  'is_dark',
-  'is_restricted',
-  'dark',
-  'restricted',
-].any((name) => !const {'', 'false', '0', 'no'}.contains(_str(row, name).toLowerCase()));
-
-Future<List<Film>> _archive(CatalogFetch fetch, String query) async {
-  final term = _archiveKey(query);
-  if (term.isEmpty) return [];
-  final alias = _aliases
-      .where((entry) => _archiveKey(entry.$1) == term || entry.$3.contains(term))
-      .firstOrNull;
-  final title = _archiveKey(alias?.$1 ?? term);
-  final search =
-      'collection:feature_films AND mediatype:movies AND title:("$title") AND licenseurl:(*publicdomain*) AND NOT access-restricted-item:true';
-  final root = _document(
-    await readLimited(
-      fetch,
-      Uri.https('archive.org', '/advancedsearch.php', {
-        'q': search,
-        'fl[]': ['identifier', 'title', 'year', 'licenseurl'],
-        'sort[]': 'downloads desc',
-        'rows': '24',
-        'output': 'json',
-      }),
-    ),
-  );
-  final response = root['response'];
-  final docs = response is JsonMap ? response['docs'] : null;
-  if (docs is! List) throw const FormatException('开放电影搜索响应无效。');
-  final choices =
-      docs.whereType<JsonMap>().where((item) {
-        final name = _str(item, 'title');
-        final year = _yearOf(_str(item, 'year'));
-        return _archiveId.hasMatch(_str(item, 'identifier')) &&
-            _openLicense(item['licenseurl']) &&
-            !_restricted(item) &&
-            !_preview.hasMatch(name) &&
-            (alias == null ||
-                _archiveKey(name).contains(title) && (year == 0 || (year - alias.$2).abs() <= 1));
-      }).toList()..sort(
-        (a, b) =>
-            (_archiveKey(_str(b, 'title')) == title ? 1 : 0) -
-            (_archiveKey(_str(a, 'title')) == title ? 1 : 0),
-      );
-  final seen = <String>{};
-  final results = await Future.wait(
-    choices.where((item) => seen.add(_str(item, 'identifier'))).take(5).map((item) async {
-      final id = _str(item, 'identifier');
-      try {
-        final body = _document(await readLimited(fetch, Uri.https('archive.org', '/metadata/$id')));
-        return (_archiveFilm(body, id, _yearOf(_str(item, 'year')), alias), null as Exception?);
-      } on Exception catch (error) {
-        return (null as Film?, error);
-      }
-    }),
-  );
-  if (results.isNotEmpty && results.every((result) => result.$2 != null)) throw results.first.$2!;
-  return results.map((result) => result.$1).whereType<Film>().toList();
-}
-
-Film? _archiveFilm(JsonMap body, String id, int year, (String, int, List<String>)? alias) {
-  final metadata = body['metadata'];
-  final files = body['files'];
-  if (metadata is! JsonMap ||
-      files is! List ||
-      _restricted(body) ||
-      _restricted(metadata) ||
-      !_openLicense(metadata['licenseurl']) ||
-      _str(metadata, 'identifier') != id ||
-      _str(metadata, 'mediatype') != 'movies')
-    return null;
-  final collection = metadata['collection'];
-  if (collection != 'feature_films' && (collection is! List || !collection.contains('feature_films')))
-    return null;
-  final title = plainText(_str(metadata, 'title'));
-  if (title.isEmpty || _preview.hasMatch(title) || _preview.hasMatch(id)) return null;
-  if (year == 0) year = _yearOf('${_str(metadata, 'year')} ${_str(metadata, 'date')} $title');
-  if (alias != null &&
-      (year > 0 && (year - alias.$2).abs() > 1 || !_archiveKey(title).contains(_archiveKey(alias.$1))))
-    return null;
-  final routes = <MovieSource>[];
-  for (final row in files.whereType<JsonMap>()) {
-    final name = _str(row, 'name');
-    final bytes = int.tryParse(_str(row, 'size')) ?? 0;
-    final seconds = double.tryParse(_str(row, 'length')) ?? 0;
-    if (name.isEmpty ||
-        name.length > 512 ||
-        name.contains('/') ||
-        name.contains('\\') ||
-        _restricted(row) ||
-        _preview.hasMatch(name) ||
-        _part.hasMatch(name) ||
-        bytes <= 0 ||
-        !seconds.isFinite ||
-        seconds < 2400 ||
-        seconds > 28800)
-      continue;
-    final url = 'https://archive.org/download/$id/${Uri.encodeComponent(name)}';
-    if (!isProviderMedia(url) || url.endsWith('.m3u8') || url.endsWith('.mpd')) continue;
-    final height = int.tryParse(_str(row, 'height')) ?? 0;
-    final codec = switch (_str(row, 'format').toLowerCase()) {
-      'h.264' || 'h.264 mpeg4' => 'H.264',
-      'h.265' || 'hevc' => 'HEVC',
-      _ => '',
-    };
-    final extension = name.split('.').last.toUpperCase();
-    routes.add(
-      MovieSource(
-        url: url,
-        label: 'Internet Archive · $extension',
-        provider: archiveProviderId,
-        height: height.clamp(0, 16384),
-        bytes: bytes,
-        codec: codec,
-        durationSeconds: seconds.round(),
-      ),
-    );
-  }
-  if (routes.isEmpty) return null;
-  routes.sort(
-    (a, b) => a.height != b.height
-        ? b.height - a.height
-        : a.url.endsWith('.mp4') != b.url.endsWith('.mp4')
-        ? (a.url.endsWith('.mp4') ? -1 : 1)
-        : a.bytes.compareTo(b.bytes),
-  );
-  final seen = <int>{};
-  return Film(
-    id: 'archive:$id',
-    title: alias?.$3.first ?? title,
-    originalTitle: title,
-    year: year == 0 ? alias?.$2 ?? 0 : year,
-    website: 'https://archive.org/details/$id',
-    poster: 'https://archive.org/services/img/$id',
-    durationSeconds: routes.first.durationSeconds,
-    director: plainText(_str(metadata, 'director')),
-    description: plainText(_str(metadata, 'description'), limit: 1000),
-    origin: 'Classics',
-    sources: routes.where((route) => seen.add(route.height)).take(6).toList(),
-  );
-}
-
 final class _Shared<K, V> {
   _Shared(this.age, this.capacity);
   final Duration age;
@@ -801,37 +586,24 @@ final class OnlineCatalog {
     _searches.removeWhere((_, films) => films.any((film) => film.sources.any((source) => source.url == url)));
   }
 
-  Stream<OnlineUpdate> search(
-    String query,
-    List<SourceRule> rules, {
-    bool useArchive = true,
-    int targetHeight = 0,
-    Film? exact,
-  }) {
+  Stream<OnlineUpdate> search(String query, List<SourceRule> rules, {int targetHeight = 0, Film? exact}) {
     if (!isSearchTerm(query)) return const Stream.empty();
     return _combine([
-      for (final rule in rules.where((r) => !r.isStation))
-        (emit, live) => _searchOne(query, rule, exact, targetHeight, emit, live),
-      if (useArchive) (emit, live) => _searchOne(query, null, exact, targetHeight, emit, live),
+      for (final rule in rules) (emit, live) => _searchOne(query, rule, exact, targetHeight, emit, live),
     ]);
   }
 
-  Stream<OnlineUpdate> resolve(
-    Film film,
-    List<SourceRule> rules, {
-    bool useArchive = true,
-    int targetHeight = 0,
-  }) {
+  Stream<OnlineUpdate> resolve(Film film, List<SourceRule> rules, {int targetHeight = 0}) {
     if (!film.indexed) return const Stream.empty();
-    Future<void> resolveOne(SourceRule? rule, void Function(OnlineUpdate) emit, bool Function() live) async {
-      final provider = rule?.id ?? archiveProviderId;
-      final name = rule?.name ?? '互联网档案馆';
+    Future<void> resolveOne(SourceRule rule, void Function(OnlineUpdate) emit, bool Function() live) async {
+      final provider = rule.id;
+      final name = rule.name;
       var matched = 0, valid = 0;
       for (final route in film.sources.where((route) => route.provider == provider).take(5)) {
         if (!live()) return;
         matched++;
         try {
-          final measured = await _measure(film, route, targetHeight, rule?.minimumSeconds ?? 0);
+          final measured = await _measure(film, route, targetHeight, rule.minimumSeconds);
           if (measured == null || !live() || !sameCut(film.durationSeconds, measured.durationSeconds))
             continue;
           valid++;
@@ -847,57 +619,54 @@ final class OnlineCatalog {
         emit(OnlineUpdate(name, done: true, matched: matched, valid: valid));
     }
 
-    return _combine<OnlineUpdate>([
-      for (final rule in rules.where((rule) => !rule.isStation)) (emit, live) => resolveOne(rule, emit, live),
-      if (useArchive) (emit, live) => resolveOne(null, emit, live),
-    ]).map((event) {
-      final found = event.film;
-      if (found == null) return event;
-      return OnlineUpdate(
-        event.name,
-        film: film.copyWith(
-          indexed: false,
-          sources: found.sources,
-          originalTitle: film.originalTitle.isNotEmpty ? film.originalTitle : found.originalTitle,
-          director: film.director.isNotEmpty ? film.director : found.director,
-          durationSeconds: film.durationSeconds > 0 ? film.durationSeconds : found.durationSeconds,
-          description: film.description.isNotEmpty ? film.description : found.description,
-          poster: film.poster.isNotEmpty ? film.poster : found.poster,
-        ),
-        matched: event.matched,
-        valid: event.valid,
-      );
-    });
+    return _combine<OnlineUpdate>([for (final rule in rules) (emit, live) => resolveOne(rule, emit, live)])
+        .map((event) {
+          final found = event.film;
+          if (found == null) return event;
+          return OnlineUpdate(
+            event.name,
+            film: film.copyWith(
+              indexed: false,
+              sources: found.sources,
+              originalTitle: film.originalTitle.isNotEmpty ? film.originalTitle : found.originalTitle,
+              director: film.director.isNotEmpty ? film.director : found.director,
+              durationSeconds: film.durationSeconds > 0 ? film.durationSeconds : found.durationSeconds,
+              description: film.description.isNotEmpty ? film.description : found.description,
+              poster: film.poster.isNotEmpty ? film.poster : found.poster,
+            ),
+            matched: event.matched,
+            valid: event.valid,
+          );
+        });
   }
 
   Future<void> _searchOne(
     String query,
-    SourceRule? rule,
+    SourceRule rule,
     Film? exact,
     int targetHeight,
     void Function(OnlineUpdate) emit,
     bool Function() live,
   ) async {
-    final name = rule?.name ?? '互联网档案馆';
+    final name = rule.name;
     int matched = 0, checked = 0;
     String? issue;
     try {
       final fetch = _fetch;
       if (fetch == null) throw const HttpException('未配置在线连接');
-      if (rule?.directoryOnly == true) {
+      if (rule.directoryOnly) {
         await _ensureSites();
         if (!live()) return;
       }
       final term = splitTitle(query);
       final year = exact?.year ?? term.year;
-      final index = rule == null ? null : _sites[rule.url];
-      final mac = rule == null ? null : _MacCms(fetch, rule);
+      final index = _sites[rule.url];
+      final mac = _MacCms(fetch, rule);
       Future<List<Film>> lookup(String title) => _searches.get(
-        (rule?.id ?? archiveProviderId, title, year, exact != null, _arrivals._revision),
+        (rule.id, title, year, exact != null, _arrivals._revision),
         () => _lookupSlots.run(() async {
-          if (rule == null) return _archive(fetch, title);
           final byNumber = index != null || rule.directoryOnly;
-          if (!byNumber && exact == null) return mac!.search(title);
+          if (!byNumber && exact == null) return mac.search(title);
           final wanted = <String, SiteRow>{};
           for (final row in [
             ...?_arrivals._indices[rule.id]?.matching(title, year, exact: exact != null),
@@ -908,10 +677,10 @@ final class OnlineCatalog {
             }
           }
           if (byNumber || wanted.isNotEmpty) {
-            final results = await mac!.search(title, wanted: wanted);
+            final results = await mac.search(title, wanted: wanted);
             if (byNumber || results.isNotEmpty) return results;
           }
-          return mac!.search(title);
+          return mac.search(title);
         }),
         keep: (films) => films.isNotEmpty || exact != null,
       );
@@ -922,7 +691,7 @@ final class OnlineCatalog {
           (year == 0 || film.year == year) &&
           (exact != null
               ? sameTitle(film, exact)
-              : rule == null || film.titleKey.contains(key) || film.originalKey.contains(key));
+              : film.titleKey.contains(key) || film.originalKey.contains(key));
       var candidates = found.where(matches).toList();
       final original = exact?.originalTitle ?? '';
       if (candidates.isEmpty && exact != null && isSearchTerm(original) && displayKey(original) != key) {
@@ -938,7 +707,7 @@ final class OnlineCatalog {
               (film) => film.sources.take(4).map((route) async {
                 if (!live()) return;
                 try {
-                  final verified = await _measure(film, route, targetHeight, rule?.minimumSeconds ?? 0);
+                  final verified = await _measure(film, route, targetHeight, rule.minimumSeconds);
                   if (verified == null ||
                       !live() ||
                       exact != null &&
@@ -990,8 +759,7 @@ final class OnlineCatalog {
     if (page < 1 || page > 100000) throw RangeError.range(page, 1, 100000, 'page');
     const mix = ['科幻', '剧情', '动作', '动画', '喜剧', '爱情', '悬疑', '犯罪', '纪录', '惊悚', '战争', '恐怖', '历史', '灾难'];
     return _combine([
-      for (final (index, rule)
-          in rules.where((rule) => !rule.isStation && !rule.directoryOnly).take(12).indexed)
+      for (final (index, rule) in rules.where((rule) => !rule.directoryOnly).take(12).indexed)
         (emit, live) async {
           try {
             final fetch = _fetch;

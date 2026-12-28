@@ -107,7 +107,7 @@ void main() {
     expect(library.net.mode('api.ffzyapi.com'), 'direct');
     draft.select('group:海报', 1);
     expect(draft.values.containsKey('image.tmdb.org'), isFalse);
-    draft.select('video.blender.org', 2);
+    draft.select('suoniapi.com', 2);
     draft.select(CatalogWeb.hlsRule, 2);
     expect(draft.changed, isTrue);
     await draft.save(library);
@@ -115,12 +115,12 @@ void main() {
     expect(draft.changed, isFalse);
     expect(Profile.read(paths).networkRules, draft.values);
     final route = library.net.mediaRoute;
-    expect(route('https://video.blender.org/file', false), 'direct');
+    expect(route('https://suoniapi.com/file', false), 'direct');
     expect(route('https://cdn.example/list', true), 'direct');
-    expect(route('https://archive.org/list', true), 'auto');
+    expect(route('https://api.ffzyapi.com/list', true), 'auto');
     expect(route('https://cdn.example/file', false), 'system');
     expect(route('http://cdn.example/list', true), 'system');
-    expect(library.net.canTestDirect('video.blender.org'), isFalse);
+    expect(library.net.canTestDirect('suoniapi.com'), isTrue);
     expect(library.net.reading('image.tmdb.org'), contains('待测'));
     draft.restore();
     await draft.save(library);
@@ -426,7 +426,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('尚未保存'), findsOneWidget);
     expect(profile.networkRules, isEmpty);
-    final expand = find.text('逐个域名设置 · 12');
+    final expand = find.text('逐个域名设置 · 11');
     await tester.ensureVisible(expand);
     await tester.tap(expand);
     await tester.pumpAndSettle();

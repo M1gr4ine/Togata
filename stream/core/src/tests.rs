@@ -116,14 +116,55 @@ async fn range(url: &str, request: &str) -> Result<(String, Vec<u8>)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     let seed = tempfile::tempdir()?;
-    let sample = std::env::var_os("TOGATA_TEST_BT_SAMPLE")
+    let ffmpeg = std::env::var_os("TOGATA_TEST_FFMPEG")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/videos/dailydweebs.mp4")
+            let cached = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.tools/engine/ffmpeg/ffmpeg.exe");
+            if cached.is_file() {
+                cached
+            } else {
+                PathBuf::from("ffmpeg")
+            }
         });
-    let data = std::fs::read(sample)?;
     let film = seed.path().join("movie.mp4");
-    std::fs::write(&film, &data)?;
+    if let Some(sample) = std::env::var_os("TOGATA_TEST_BT_SAMPLE") {
+        std::fs::copy(sample, &film)?;
+    } else {
+        let generated = std::process::Command::new(&ffmpeg)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=854x480:rate=24",
+                "-t",
+                "4",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "17",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&film)
+            .output()
+            .context("FFmpeg is required to generate the BT playback fixture")?;
+        ensure!(
+            generated.status.success(),
+            "FFmpeg could not generate the BT playback fixture: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+    }
+    let data = std::fs::read(&film)?;
+    ensure!(
+        data.len() > 300_000,
+        "BT sample is too small for the cross-piece read"
+    );
     std::fs::write(seed.path().join("attachment.txt"), b"not a movie")?;
     let torrent = create_torrent(
         seed.path(),
@@ -202,37 +243,36 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     assert!(head.starts_with("HTTP/1.1 404"));
     let (head, _) = range(&format!("{uri}?ignored=1"), "0-10").await?;
     assert!(head.starts_with("HTTP/1.1 404"));
-    if let Some(ffmpeg) = std::env::var_os("TOGATA_TEST_FFMPEG") {
-        let decoded = std::process::Command::new(ffmpeg)
-            .args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-rw_timeout",
-                "15000000",
-                "-ss",
-                "2",
-                "-i",
-                &uri,
-                "-map",
-                "0:v:0",
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=32:32",
-                "-pix_fmt",
-                "rgb24",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ])
-            .output()?;
-        assert!(
-            decoded.status.success(),
-            "FFmpeg failed to decode the local swarm"
-        );
-        assert_eq!(decoded.stdout.len(), 32 * 32 * 3);
-    }
+    let decoded = std::process::Command::new(ffmpeg)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-rw_timeout",
+            "15000000",
+            "-ss",
+            "2",
+            "-i",
+            &uri,
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=32:32",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()?;
+    assert!(
+        decoded.status.success(),
+        "FFmpeg failed to decode the local swarm: {}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    assert_eq!(decoded.stdout.len(), 32 * 32 * 3);
     command(json!({"op":"btKeep","stream":id}).to_string().as_bytes())?;
     command(json!({"op":"btClose","stream":id}).to_string().as_bytes())?;
     assert!(command(status.as_bytes()).is_err());

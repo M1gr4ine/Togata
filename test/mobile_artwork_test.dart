@@ -68,7 +68,7 @@ void main() {
   late MobileLibrary library;
   final calls = <MethodCall>[];
 
-  Film film(String id, {String poster = 'images/charge-poster.jpg', String backdrop = 'images/charge.jpg'}) =>
+  Film film(String id, {String poster = 'images/poster.png', String backdrop = 'images/backdrop.png'}) =>
       Film(
         id: id,
         title: '很长的电影名称用于检查手机海报和详情',
@@ -77,13 +77,13 @@ void main() {
         durationSeconds: 263,
         genres: const ['科幻'],
         description: '这是影片的简介。' * 20,
-        origin: 'Studio',
+        personal: true,
         poster: poster,
         backdrop: backdrop,
         sources: [
           MovieSource(
-            url: 'videos/dailydweebs.mp4',
-            label: '随附影片',
+            url: 'https://example.org/fixture.mp4',
+            label: '直接播放',
             width: 1920,
             height: 1080,
             measured: true,
@@ -100,7 +100,17 @@ void main() {
       calls.add(call);
       return call.method == 'openVideo';
     });
-    library = await MobileLibrary.open(p.absolute('content'), directory.path, channel: channel);
+    final content = p.join(directory.path, 'content');
+    for (final path in ['images', 'stations']) {
+      await Directory(p.join(content, path)).create(recursive: true);
+    }
+    for (final name in ['discover', 'sources', 'stations/quality']) {
+      await File(p.join(content, '$name.json')).writeAsString('[]');
+    }
+    final asset = File(p.absolute('resources', 'Eri.png'));
+    await asset.copy(p.join(content, 'images', 'poster.png'));
+    await asset.copy(p.join(content, 'images', 'backdrop.png'));
+    library = await MobileLibrary.open(content, p.join(directory.path, 'profile'), channel: channel);
   });
 
   tearDown(() async {
@@ -135,14 +145,14 @@ void main() {
     expect(library.coversEnabled, isFalse);
     final first = source(tester) as ResizeImage;
     expect(first.width, 192);
-    expect((first.imageProvider as FileImage).file.path, endsWith(p.join('images', 'charge.jpg')));
-    update(() => current = film('two', poster: 'images/big-buck-bunny-poster.jpg', backdrop: ''));
+    expect((first.imageProvider as FileImage).file.path, endsWith(p.join('images', 'backdrop.png')));
+    update(() => current = film('two', backdrop: ''));
     await tester.pump();
     await tester.pump();
     final second = source(tester) as ResizeImage;
     expect(
       (second.imageProvider as FileImage).file.path,
-      endsWith(p.join('images', 'big-buck-bunny-poster.jpg')),
+      endsWith(p.join('images', 'poster.png')),
     );
     expect(tester.takeException(), isNull);
     expect(calls, isEmpty);
@@ -197,7 +207,7 @@ void main() {
     const url = 'https://images.metahub.space/poster/medium/tt1234567/img';
     var requests = 0;
     final net = (await tester.runAsync(() async {
-      final bytes = await File(library.paths.asset('images/charge-poster.jpg')).readAsBytes();
+      final bytes = await File(library.paths.asset('images/poster.png')).readAsBytes();
       final client = CatalogWeb(
         library.profile.networkRules,
         p.join(directory.path, 'artwork-cache'),
@@ -248,7 +258,7 @@ void main() {
     final requests = <(Uri, bool)>[];
     late Completer<void> requested;
     final net = (await tester.runAsync(() async {
-      final bytes = await File(library.paths.asset('images/charge-poster.jpg')).readAsBytes();
+      final bytes = await File(library.paths.asset('images/poster.png')).readAsBytes();
       return CatalogWeb(
         library.profile.networkRules,
         library.paths.cache,
@@ -305,7 +315,7 @@ void main() {
 
   testWidgets('iOS 详情提供外部播放器快捷打开和系统分享', (tester) async {
     final movie = film('external').copyWith(sources: [
-      MovieSource(url: 'https://example.org/sample.mp4', label: '高清', provider: 'Studio'),
+      MovieSource(url: 'https://example.org/sample.mp4', label: '高清'),
     ]);
     final detail = _DetailLibrary(library);
     addTearDown(detail.dispose);

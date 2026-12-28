@@ -9,8 +9,7 @@ import 'library.dart';
 
 List<SourceRule> mobileSourceRules(String data) {
   if (data.length > 4000000) throw const FormatException('片源配置过大。');
-  // Imported stations must be ordinary public MacCMS APIs. A bundled
-  // directory or an executable plugin cannot be installed from a config.
+  // Imported sources must be ordinary public MacCMS APIs.
   final raw = jsonDecode(data);
   final rows = raw is JsonMap ? raw['sources'] ?? raw['sites'] : raw;
   if (rows is! List) throw const FormatException('请选择 JSON 片源配置。');
@@ -57,13 +56,7 @@ class _SourceChoicesState extends State<_SourceChoices> {
   late final List<SourceRule> rules = widget.library.catalog.rules;
   late final List<SourceRule> custom = widget.library.profile.custom.toList();
   final pending = <String>{};
-  late Set<String> selected = {
-    ...widget.library.enabled,
-    if (widget.library.profile.online &&
-        widget.library.profile.selectedSites != null &&
-        widget.library.profile.useArchive)
-      archiveProviderId,
-  };
+  late Set<String> selected = widget.library.enabled.toSet();
   bool saving = false;
   bool edited = false;
   String error = '';
@@ -231,16 +224,9 @@ class _SourceChoicesState extends State<_SourceChoices> {
                   CheckboxListTile(
                     value: selected.contains(rule.id),
                     title: Text(rule.name),
-                    subtitle: Text(
-                      rule.isStation ? '外网片库 · ${Uri.parse(rule.url).host}' : Uri.parse(rule.url).host,
-                    ),
+                    subtitle: Text(Uri.parse(rule.url).host),
                     onChanged: saving ? null : (value) => check(rule.id, value),
                   ),
-                CheckboxListTile(
-                  value: selected.contains(archiveProviderId),
-                  title: const Text('互联网档案馆'),
-                  onChanged: saving ? null : (value) => check(archiveProviderId, value),
-                ),
               ],
             ),
           ),

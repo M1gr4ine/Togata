@@ -40,7 +40,7 @@ void main() {
       p.join(temp.path, 'posters'),
       transport: (uri, _, _) async {
         requests.add(uri.toString());
-        final bytes = await File('content/images/charge-poster.jpg').readAsBytes();
+        final bytes = await File('resources/Eri.png').readAsBytes();
         return (status: 200, headers: {'cache-control': 'max-age=60'}, bytes: bytes);
       },
     );

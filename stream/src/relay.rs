@@ -1,11 +1,17 @@
+#[cfg(feature = "fixture")]
 use std::future::Future;
 use std::net::SocketAddr;
+#[cfg(feature = "fixture")]
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(feature = "fixture")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, ensure};
+#[cfg(feature = "fixture")]
+use anyhow::ensure;
+use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,10 +20,13 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::cache::Ticket;
-use crate::{Failure, Info, file, hls, net};
+use crate::{Failure, Info, hls};
+#[cfg(feature = "fixture")]
+use crate::{file, net};
 
 pub enum Media {
     Hls(Arc<hls::Hls>, Arc<hls::Asset>),
+    #[cfg(feature = "fixture")]
     File(Arc<file::Files>, file::Selection),
 }
 
@@ -55,6 +64,7 @@ pub struct Relay {
     slots: Semaphore,
     caption: Semaphore,
     faulted: AtomicBool,
+    #[cfg(feature = "fixture")]
     file_serial: AtomicU64,
     flow: Mutex<Flow>,
 }
@@ -75,10 +85,10 @@ pub fn bind() -> Result<(TcpListener, SocketAddr, String)> {
 impl Relay {
     pub async fn open(media: Media, output: mpsc::UnboundedSender<Value>) -> Result<Arc<Self>> {
         let (listener, address, token) = bind()?;
-        let limit = if matches!(media, Media::File(..)) {
-            4
-        } else {
-            5
+        let limit = match &media {
+            Media::Hls(..) => 5,
+            #[cfg(feature = "fixture")]
+            Media::File(..) => 4,
         };
         Ok(Arc::new(Self {
             media,
@@ -90,6 +100,7 @@ impl Relay {
             slots: Semaphore::new(limit),
             caption: Semaphore::new(1),
             faulted: AtomicBool::new(false),
+            #[cfg(feature = "fixture")]
             file_serial: AtomicU64::new(0),
             flow: Mutex::new(Flow::default()),
         }))
@@ -102,7 +113,9 @@ impl Relay {
     pub fn url(&self) -> String {
         let last = match &self.media {
             Media::Hls(..) => "index.m3u8",
+            #[cfg(feature = "fixture")]
             Media::File(_, file) if file.head.mime == "video/webm" => "movie.webm",
+            #[cfg(feature = "fixture")]
             Media::File(..) => "movie.mp4",
         };
         format!("http://{}/{}/{last}", self.address, self.token)
@@ -134,6 +147,7 @@ impl Relay {
                     });
                 }
             }
+            #[cfg(feature = "fixture")]
             Media::File(..) => {
                 let relay = self.clone();
                 tokio::spawn(async move {
@@ -155,9 +169,13 @@ impl Relay {
     }
 
     pub fn seek(self: &Arc<Self>, seconds: f64, cached: bool) {
-        let Media::Hls(engine, asset) = &self.media else {
-            self.file_serial.fetch_add(1, Ordering::Relaxed);
-            return;
+        let (engine, asset) = match &self.media {
+            Media::Hls(engine, asset) => (engine, asset),
+            #[cfg(feature = "fixture")]
+            Media::File(..) => {
+                self.file_serial.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
         };
         if cached || seconds >= asset.list.seconds {
             let mut flow = self.flow.lock().unwrap();
@@ -281,6 +299,7 @@ impl Relay {
         }
         match &self.media {
             Media::Hls(engine, asset) => engine.invalidate(asset),
+            #[cfg(feature = "fixture")]
             Media::File(engine, selected) => engine.invalidate(selected, error.clone()),
         }
         let _ = self.output.send(json!({"event": "fault", "stream": self.token, "code": error.code, "error": error.message.as_ref()}));
@@ -401,6 +420,7 @@ impl Relay {
                 }
                 reply::full(write, "video/mp2t", &segment, &request).await
             }
+            #[cfg(feature = "fixture")]
             Media::File(engine, selected) => {
                 let name = if selected.head.mime == "video/webm" {
                     "movie.webm"
@@ -445,6 +465,7 @@ impl Relay {
         }
     }
 
+    #[cfg(feature = "fixture")]
     async fn file_body(
         &self,
         engine: &file::Files,
@@ -528,20 +549,24 @@ impl Relay {
     }
 }
 
+#[cfg(feature = "fixture")]
 fn remote_end(from: u64, end: u64, next_cached: Option<u64>) -> u64 {
     from.saturating_add(file::WINDOW - 1)
         .min(end)
         .min(next_cached.map_or(end, |next| next - 1))
 }
 
+#[cfg(feature = "fixture")]
 type Fetch<'a> = Pin<Box<dyn Future<Output = Result<net::Incoming>> + Send + 'a>>;
 
+#[cfg(feature = "fixture")]
 struct Ahead<'a> {
     from: u64,
     to: u64,
     state: Result<Fetch<'a>, Result<net::Incoming>>,
 }
 
+#[cfg(feature = "fixture")]
 impl<'a> Ahead<'a> {
     fn new(engine: &'a file::Files, file: &'a file::Selection, from: u64, to: u64) -> Self {
         Self {
@@ -561,6 +586,7 @@ impl<'a> Ahead<'a> {
 
 // A continuation is owned by this socket. FIN/RST drops the pending future
 // or buffered response without detaching speculative upstream reads.
+#[cfg(feature = "fixture")]
 async fn alongside<T>(ahead: &mut Option<Ahead<'_>>, work: impl Future<Output = T>) -> T {
     if let Some(ahead) = ahead
         && let Ok(pending) = &mut ahead.state

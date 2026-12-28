@@ -35,32 +35,28 @@ void main() {
   });
 
   test('真实片库筛选、BT 目录与资料保存', () async {
-    final bundled = library.browse(scope: '随附片库');
-    expect(bundled, isNotEmpty);
-    expect(library.browse(scope: '精选', query: 'Interstellar 2014'), isNotEmpty);
+    expect(library.enabled, isEmpty);
+    expect(library.browse(), isEmpty);
+    final film = library.browse(scope: '精选', query: 'Interstellar 2014').single;
     final bt = await library.torrents();
     expect(bt.browse(const BtFilter(query: 'Dune Part Two 2024')), isNotEmpty);
-    final film = bundled.first;
     await library.toggle(film);
     expect(library.profile.saved(film), isTrue);
     expect(File(p.join(directory.path, 'library.json')).existsSync(), isTrue);
   });
 
   test('系统播放只接收允许的地址，成功后记录打开而不伪造进度', () async {
-    final film = Film(id: 'test', title: '测试', origin: 'Studio');
-    final local = MovieSource(url: 'videos/dailydweebs.mp4');
-    expect(
-      library.playableUrl(film, local),
-      File(p.join(library.paths.content, local.url)).resolveSymbolicLinksSync(),
-    );
-    expect(library.playableUrl(film, MovieSource(url: p.join(library.paths.content, 'films.json'))), isNull);
-    expect(library.playableUrl(film, MovieSource(url: 'videos/../films.json')), isNull);
+    final film = Film(id: 'test', title: '测试', personal: true);
+    final direct = MovieSource(url: 'https://example.org/movie.mp4');
+    expect(library.playableUrl(film, direct), direct.url);
+    expect(library.playableUrl(film, MovieSource(url: library.paths.library)), isNull);
+    expect(library.playableUrl(film, MovieSource(url: 'imports/movie.mp4')), isNull);
     expect(library.playableUrl(film, MovieSource(url: library.paths.content)), isNull);
     expect(library.playableUrl(film, MovieSource(url: 'https://example.org/movie.m3u8')), isNull);
     expect(library.playableUrl(film, MovieSource(url: 'http://example.org/movie.mp4')), isNull);
     expect(library.playableUrl(film, MovieSource(url: 'https://example.org/movie.mp4', hls: true)), isNull);
     expect(library.playableUrl(film, MovieSource(url: 'https://127.0.0.1/movie.mp4')), isNull);
-    expect(await library.openVideo(film, local), isTrue);
+    expect(await library.openVideo(film, direct), isTrue);
     expect(calls.single.method, 'openVideo');
     expect((calls.single.arguments as Map)['title'], '测试');
     expect(library.opened.single.title, '测试');
@@ -69,11 +65,9 @@ void main() {
   });
 
   test('升级后想看、进度和最近打开使用当前片库线路', () async {
-    final current = library.catalog.installedFilms.firstWhere(
-      (film) => film.origin == 'Studio' && film.sources.isNotEmpty && film.sources.every((s) => !s.local),
-    );
+    final current = library.catalog.featured.first;
     final old = current.copyWith(
-      sources: [MovieSource(url: 'videos/old.mp4', provider: 'Studio')],
+      sources: [MovieSource(url: 'https://example.org/old.mp4', provider: 'old-fixture')],
     );
     final personal = Film(
       id: current.id,
@@ -139,7 +133,7 @@ void main() {
     expect(library.coverCandidates(movie), isEmpty);
     await library.setCovers(true);
     expect(library.coverCandidates(movie), ['https://images.metahub.space/poster/medium/tt1234567/img']);
-    const image = 'images/charge.jpg';
+    const image = 'images/discover/tmdb.png';
     expect(library.coverCandidates(movie.copyWith(poster: image)), [image]);
     expect(library.coverCandidates(movie.copyWith(backdrop: image)), [image]);
     expect(library.coverCandidates(movie.copyWith(imdb: 'tt12/bad')), isEmpty);
@@ -179,6 +173,9 @@ void main() {
   });
 
   testWidgets('手机页面可进入片库并显示真实目录', (tester) async {
+    library.profile.selectedSites = {library.catalog.rules.first.id};
+    await tester.runAsync(() => library.catalog.prepareDirectory(library.enabled));
+    addTearDown(library.catalog.arrivals.dispose);
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);

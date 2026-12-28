@@ -78,21 +78,7 @@ void main() {
     profile = p.join(work.path, 'profile');
     await Directory(p.join(content, 'stations')).create(recursive: true);
     await Directory(p.join(profile, 'imports')).create(recursive: true);
-    for (final name in [
-      'films',
-      'classics',
-      'commons',
-      'modern',
-      'discover',
-      'sources',
-      'stations/recent-archive',
-      'stations/recent-world',
-      'stations/recent-docs',
-      'stations/nasa',
-      'stations/documentaries',
-      'stations/world',
-      'stations/quality',
-    ]) {
+    for (final name in ['discover', 'sources', 'stations/quality']) {
       await File(p.join(content, '$name.json')).writeAsString('[]');
     }
     library = await MobileLibrary.open(content, profile);
@@ -136,7 +122,6 @@ void main() {
     expect(library.browse().single.id, film.id);
     expect(library.browse(scope: '个人片库', query: '筛选').single.id, film.id);
     expect(library.browse(query: '测试').single.id, film.id);
-    expect(library.browse(scope: '随附片库'), isEmpty);
     expect(library.browse(genre: '科幻'), isEmpty);
     expect(library.browse(scope: '个人片库', tier: 1080), isEmpty);
     expect(library.importRevision, 1);
@@ -243,7 +228,7 @@ void main() {
     expect(library.internalUrl(film.copyWith(personal: false), route(magnet)), cleanMagnet(magnet));
   });
 
-  test('片源配置只解析公开接口，保留勾选与存档选项，新站点可供查询', () async {
+  test('片源配置只解析公开接口，保存后能重新启用所选自定义片源', () async {
     final rules = mobileSourceRules(
       jsonEncode({
         'sites': [
@@ -259,10 +244,10 @@ void main() {
       }),
     );
     expect(rules.single.id, custom.id);
-    await library.saveMobileSources({custom.id, archiveProviderId}, rules);
+    await library.saveMobileSources({custom.id}, rules);
     await library.shutdown();
     library = await MobileLibrary.open(content, profile);
-    expect(library.enabled, {custom.id, archiveProviderId});
+    expect(library.enabled, {custom.id});
     expect(
       library.catalog.enabledRules(library.enabled, custom: library.profile.custom).single.name,
       custom.name,

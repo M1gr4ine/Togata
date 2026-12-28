@@ -166,7 +166,7 @@ class MobileLibrary extends ChangeNotifier {
         .where((path) {
           if (path.isEmpty) return false;
           final web = publicWeb(path);
-          if (web != null) return coversEnabled;
+          if (web != null) return coversEnabled && catalog.allowsCover(path, enabled: enabled);
           if (path.contains('://')) return false;
           try {
             final local = p.isAbsolute(path) ? p.normalize(path) : paths.asset(path);
@@ -180,7 +180,7 @@ class MobileLibrary extends ChangeNotifier {
         .toList();
   }
 
-  Set<String> get enabled => {...profile.enabled, if (profile.online && profile.archive) archiveProviderId};
+  Set<String> get enabled => profile.enabled;
   bool _arrivalsStarted = false;
 
   void startArrivals() {
@@ -206,14 +206,12 @@ class MobileLibrary extends ChangeNotifier {
   Future<void> setSources(Set<String> values) => saveMobileSources(values, profile.custom.toList());
 
   Future<void> saveMobileSources(Set<String> values, List<SourceRule> custom) async {
-    final sites = values.difference({archiveProviderId});
-    if (sites.length > siteLimit || custom.length > siteLimit) {
+    if (values.length > siteLimit || custom.length > siteLimit) {
       throw const FormatException('最多启用 40 个站点，最多保存 40 个自定义片源。');
     }
-    final previous = (profile.online, profile.selectedSites, profile.useArchive, profile.custom.toList());
+    final previous = (profile.online, profile.selectedSites, profile.custom.toList());
     profile.online = true;
-    profile.selectedSites = sites;
-    profile.useArchive = values.contains(archiveProviderId);
+    profile.selectedSites = values.toSet();
     profile.custom
       ..clear()
       ..addAll(custom);
@@ -222,10 +220,9 @@ class MobileLibrary extends ChangeNotifier {
     } catch (_) {
       profile.online = previous.$1;
       profile.selectedSites = previous.$2;
-      profile.useArchive = previous.$3;
       profile.custom
         ..clear()
-        ..addAll(previous.$4);
+        ..addAll(previous.$3);
       rethrow;
     }
     catalog.clearOnlineObservations();
@@ -267,10 +264,7 @@ class MobileLibrary extends ChangeNotifier {
     }
     if (source.verified && publicWeb(source.url)?.scheme == 'https' && isProviderMedia(source.url))
       return source.url;
-    if (!source.local &&
-        !const {'Classics', 'Studio'}.contains(source.provider) &&
-        !enabled.contains(source.provider))
-      return null;
+    if (!enabled.contains(source.provider)) return null;
     return playableUrl(film, source);
   }
 
@@ -373,19 +367,11 @@ class MobileLibrary extends ChangeNotifier {
     String genre = '',
     String region = '',
     String period = '',
-    int maxMinutes = 0,
     int tier = 0,
     CatalogSort sort = CatalogSort.recommended,
   }) {
-    CatalogFilter filter(String scope) => CatalogFilter(
-      scope: scope,
-      genre: genre,
-      region: region,
-      period: period,
-      maxMinutes: maxMinutes,
-      tier: tier,
-      sort: sort,
-    );
+    CatalogFilter filter(String scope) =>
+        CatalogFilter(scope: scope, genre: genre, region: region, period: period, tier: tier, sort: sort);
     final term = query.trim();
     List<Film> select(String scope) {
       final personal = scope == '个人片库' || scope == '个人';
@@ -436,23 +422,6 @@ class MobileLibrary extends ChangeNotifier {
   String? playableUrl(Film film, MovieSource source) {
     if (film.origin == 'Community' || source.hls || source.url.isEmpty) return null;
     final url = source.url;
-    if (url.startsWith('videos/') || p.isAbsolute(url)) {
-      try {
-        final folder = p.join(paths.content, 'videos');
-        final local = p.isAbsolute(url) ? p.normalize(url) : paths.asset(url);
-        if (!p.isWithin(folder, local)) return null;
-        final videos = Directory(folder).resolveSymbolicLinksSync();
-        if (!RegExp(r'\.(mp4|m4v|mkv|webm|mov)$', caseSensitive: false).hasMatch(local)) return null;
-        final file = File(local);
-        if (!file.existsSync()) return null;
-        final resolved = file.resolveSymbolicLinksSync();
-        return p.isWithin(videos, resolved) ? resolved : null;
-      } on FileSystemException {
-        return null;
-      } on FormatException {
-        return null;
-      }
-    }
     final uri = publicWeb(url);
     if (uri == null || uri.scheme != 'https') return null;
     if (!RegExp(r'\.(mp4|m4v|mkv|webm|mov)$', caseSensitive: false).hasMatch(uri.path)) return null;

@@ -63,7 +63,7 @@ binary="$app/Contents/MacOS/Togata"
 otool -L "$binary" | grep 'libmpv'
 test -x "$app/Contents/MacOS/togata-stream"
 lipo "$app/Contents/MacOS/togata-stream" -verify_arch "$(uname -m)"
-test -s "$app/Contents/Resources/content/films.json"
+test -s "$app/Contents/Resources/content/discover.json"
 test -s "$app/Contents/Resources/licenses/Core-NOTICES.txt"
 test -s "$app/Contents/Resources/licenses/Rust-THIRD-PARTY-NOTICES.txt"
 exports=$(nm -gUj "$binary")

@@ -51,15 +51,13 @@ final class SourceRule {
     this.recommended = false,
     this.directoryOnly = false,
     this.featureOnly = false,
-    this.kind = 'vod',
   });
 
-  final String name, url, kind;
+  final String name, url;
   final bool recommended, directoryOnly, featureOnly;
 
   String get id => stableId(url);
   int get minimumSeconds => featureOnly ? 3600 : 1200;
-  bool get isStation => kind == 'station';
 
   factory SourceRule.fromJson(JsonMap row) {
     final url = jsonText(row['url']).trim();
@@ -69,7 +67,6 @@ final class SourceRule {
       recommended: row['recommended'] == true,
       directoryOnly: row['directoryOnly'] == true || jsonText(row['indexCategory']).isNotEmpty,
       featureOnly: row['featureOnly'] == true,
-      kind: row['kind'] as String? ?? 'vod',
     );
   }
 
@@ -79,7 +76,6 @@ final class SourceRule {
     'recommended': recommended,
     'directoryOnly': directoryOnly,
     'featureOnly': featureOnly,
-    'kind': kind,
   };
 }
 

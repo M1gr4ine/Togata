@@ -22,7 +22,7 @@ void main() {
   final token = 'd' * 48;
   final film = Film(id: 'remote', title: '测试:影片/试映', year: 2024);
   final direct = MovieSource(url: 'https://media.example.org/film.mp4');
-  final sample = File(p.absolute('content', 'videos', 'dailydweebs.mp4'));
+  final sample = File(p.absolute('test', 'fixtures', 'probe.mp4'));
   late HttpServer server;
   late Uri root;
   late Directory work;
@@ -156,7 +156,7 @@ void main() {
     server.listen((request) async {
       request.response.bufferOutput = false;
       request.response.contentLength = 1024 * 1024;
-      await request.response.addStream(sample.openRead(0, 128 * 1024));
+      await request.response.addStream(sample.openRead());
       await request.response.flush();
     });
     final started = Completer<void>();

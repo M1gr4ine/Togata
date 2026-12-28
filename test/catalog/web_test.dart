@@ -240,21 +240,8 @@ void main() {
     expect(ascii.decode(first, allowInvalid: true), contains('image.tmdb.org'));
   });
 
-  test('media rules reach the relay without claiming a catalog sample', () {
-    final client = build(
-      (_, _, _) async => throw StateError('no network'),
-      rules: {'group:媒体直链': 1, 'video.blender.org': 2},
-    );
-    expect(client.mode('assets.science.nasa.gov'), 'auto');
-    expect(client.reading('assets.science.nasa.gov'), contains('媒体服务'));
-    expect(client.mode('video.blender.org'), 'direct');
-    expect(client.mode('archive.org'), 'system');
-    expect(client.mode('assets.science.nasa.gov.example'), 'system');
-    expect(client.mode('image.tmdb.org'), 'system');
-  });
-
   test('unlisted HLS is opt-in, separate from catalog traffic and exact host overrides', () {
-    final rules = {'group:普通片源': 1, 'group:媒体直链': 2, 'archive.org': 0};
+    final rules = {'group:普通片源': 1, 'api.ffzyapi.com': 2, 'suoniapi.com': 0};
     final client = build((_, _, _) async => throw StateError('offline'), rules: rules);
     final manifest = MovieSource(url: 'https://cdn.example.org/list.m3u8');
     expect(client.mediaMode(manifest), 'system');
@@ -262,8 +249,8 @@ void main() {
     expect(client.mediaMode(manifest), 'auto');
     expect(client.mode('cdn.example.org'), 'system');
     expect(client.mediaMode(MovieSource(url: 'https://cdn.example.org/video.mp4')), 'system');
-    expect(client.mediaMode(MovieSource(url: 'https://archive.org/list.m3u8')), 'system');
-    expect(client.mediaMode(MovieSource(url: 'https://video.blender.org/list.m3u8')), 'direct');
+    expect(client.mediaMode(MovieSource(url: 'https://suoniapi.com/list.m3u8')), 'system');
+    expect(client.mediaMode(MovieSource(url: 'https://api.ffzyapi.com/list.m3u8')), 'direct');
     expect(client.mediaMode(MovieSource(url: 'http://cdn.example.org/list.m3u8')), 'system');
     rules[CatalogWeb.hlsRule] = 2;
     expect(client.mediaMode(manifest), 'direct');
@@ -298,7 +285,7 @@ void main() {
   test('direct test needs an opted-in exact catalog host and rejects synthetic answers', () async {
     var lookups = 0;
     final client = CatalogWeb(
-      {'image.tmdb.org': 2, 'video.blender.org': 2},
+      {'image.tmdb.org': 2, 'cdn.example.org': 2},
       cache,
       lookup: (host) async {
         lookups++;
@@ -306,7 +293,7 @@ void main() {
       },
     );
     clients.add(client);
-    for (final host in ['archive.org', 'image.tmdb.org.example', 'video.blender.org', '127.0.0.1']) {
+    for (final host in ['suoniapi.com', 'image.tmdb.org.example', 'cdn.example.org', '127.0.0.1']) {
       await expectLater(client.testDirect(host), throwsStateError);
     }
     expect(lookups, 0);
@@ -366,8 +353,8 @@ void main() {
       if (!direct) await Future<void>.delayed(const Duration(milliseconds: 40));
       return _image();
     }, rules: rules);
-    final uri = Uri.parse('https://archive.org/test');
-    expect(client.groups['普通片源'], contains('archive.org'));
+    final uri = Uri.parse('https://suoniapi.com/test');
+    expect(client.groups['普通片源'], contains('suoniapi.com'));
     expect(client.mode(uri.host), 'auto');
     await client.fetch(uri, 256);
     await client.fetch(uri, 256);
@@ -391,8 +378,8 @@ void main() {
       routes.add(direct);
       if (direct) throw const UnsentConnectionException(SocketException('no public connection'));
       return _image();
-    }, rules: {'archive.org': 1});
-    final uri = Uri.parse('https://archive.org/test');
+    }, rules: {'suoniapi.com': 1});
+    final uri = Uri.parse('https://suoniapi.com/test');
     await client.fetch(uri, 256); // Initial system sample.
     await client.fetch(uri, 256); // Direct connection fails before a request, then uses system.
     await client.fetch(uri, 256);
@@ -407,7 +394,7 @@ void main() {
 
   test('explicit direct and ambiguous failures never retry on system', () async {
     final routes = <bool>[];
-    final rules = {'archive.org': 2};
+    final rules = {'suoniapi.com': 2};
     var definite = true;
     final client = build((uri, direct, _) async {
       routes.add(direct);
@@ -415,10 +402,10 @@ void main() {
       if (definite) throw const UnsentConnectionException(SocketException('preflight'));
       throw const SocketException('the request may already have been sent');
     }, rules: rules);
-    final uri = Uri.parse('https://archive.org/test');
+    final uri = Uri.parse('https://suoniapi.com/test');
     await expectLater(client.fetch(uri, 256), throwsA(isA<SocketException>()));
     expect(routes, [true]);
-    rules['archive.org'] = 1;
+    rules['suoniapi.com'] = 1;
     await client.fetch(uri, 256); // system sample
     definite = false;
     await expectLater(client.fetch(uri, 256), throwsA(isA<SocketException>()));
@@ -431,8 +418,8 @@ void main() {
       routes.add(direct);
       if (direct) throw HandshakeException('certificate rejected');
       return _image();
-    }, rules: {'archive.org': 1});
-    final uri = Uri.parse('https://archive.org/test');
+    }, rules: {'suoniapi.com': 1});
+    final uri = Uri.parse('https://suoniapi.com/test');
     await client.fetch(uri, 256);
     await expectLater(client.fetch(uri, 256), throwsA(isA<HandshakeException>()));
     expect(routes, [false, true]);
@@ -443,8 +430,8 @@ void main() {
       routes.add(direct);
       if (direct) return (status: 503, headers: <String, String>{}, bytes: Uint8List(0));
       return _image();
-    }, rules: {'archive.org': 1});
-    final uri = Uri.parse('https://archive.org/test');
+    }, rules: {'suoniapi.com': 1});
+    final uri = Uri.parse('https://suoniapi.com/test');
     await client.fetch(uri, 256);
     await expectLater(client.fetch(uri, 256), throwsA(isA<CatalogHttpException>()));
     expect(routes, [false, true]);

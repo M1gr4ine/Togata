@@ -424,11 +424,7 @@ class _VerificationState extends State<_Verification> {
     try {
       await desk.torrents();
       if (!mounted) return;
-      final grades = [
-        for (final movie in desk.catalog.publicFilms(desk.enabled))
-          for (final tier in desk.catalog.grades(movie, enabled: desk.enabled)) (movie, tier),
-      ];
-      final pending = await _plan(desk.checked!, grades);
+      final pending = await Isolate.run(desk.checked!.plan);
       if (!mounted) return;
       setState(() {
         queue = pending.where((entry) => !tried.contains(entry.key)).toList();
@@ -498,6 +494,3 @@ class _VerificationState extends State<_Verification> {
           ),
   );
 }
-
-Future<List<BtTarget>> _plan(BtVerifiedIndex index, List<(Film, int)> grades) =>
-    Isolate.run(() => index.plan(grades: grades));

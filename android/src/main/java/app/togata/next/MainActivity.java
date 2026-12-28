@@ -1,5 +1,6 @@
 package app.togata.next;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetManager;
@@ -8,7 +9,6 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.NonNull;
-import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -188,7 +188,8 @@ public final class MainActivity extends FlutterActivity {
         Files.createDirectories(profile.toPath());
         long version = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
         android.content.SharedPreferences preferences = context.getSharedPreferences("catalog", MODE_PRIVATE);
-        if (version != preferences.getLong("installed", -1) || !new File(content, "films.json").isFile()) {
+        if (version != preferences.getLong("installed", -1) || !new File(content, "discover.json").isFile()) {
+            if (content.exists()) clearCatalog(content);
             copyAsset(context.getAssets(), "content", content);
             preferences.edit().putLong("installed", version).apply();
         }
@@ -197,6 +198,15 @@ public final class MainActivity extends FlutterActivity {
         paths.put("profile", profile.getAbsolutePath());
         paths.put("btCache", new File(context.getCacheDir(), "bt-playback").getAbsolutePath());
         return paths;
+    }
+
+    private static void clearCatalog(File entry) throws IOException {
+        if (Files.isDirectory(entry.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try (var children = Files.newDirectoryStream(entry.toPath())) {
+                for (var child : children) clearCatalog(child.toFile());
+            }
+        }
+        Files.delete(entry.toPath());
     }
 
     private static void copyAsset(AssetManager manager, String path, File target) throws IOException {
@@ -215,25 +225,15 @@ public final class MainActivity extends FlutterActivity {
         if (url == null || url.trim().isEmpty()) return false;
         try {
             Intent view = new Intent(Intent.ACTION_VIEW);
-            Uri uri;
-            if (url.startsWith("/")) {
-                File folder = new File(getFilesDir(), "catalog/content/videos").getCanonicalFile();
-                File file = new File(url).getCanonicalFile();
-                if (!file.isFile() || !file.toPath().startsWith(folder.toPath())) return false;
-                uri = FileProvider.getUriForFile(this, getPackageName() + ".videos", file);
-                view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } else {
-                URI source = URI.create(url);
-                if (!"https".equalsIgnoreCase(source.getScheme()) || source.getHost() == null
-                    || source.getUserInfo() != null || source.getFragment() != null
-                    || !source.getPath().matches("(?i).+\\.(mp4|m4v|mkv|webm|mov)")) return false;
-                uri = Uri.parse(source.toASCIIString());
-            }
-            view.setDataAndType(uri, "video/*");
+            URI source = URI.create(url);
+            if (!"https".equalsIgnoreCase(source.getScheme()) || source.getHost() == null
+                || source.getUserInfo() != null || source.getFragment() != null
+                || !source.getPath().matches("(?i).+\\.(mp4|m4v|mkv|webm|mov)")) return false;
+            view.setDataAndType(Uri.parse(source.toASCIIString()), "video/*");
             view.putExtra(Intent.EXTRA_TITLE, title);
             startActivity(view);
             return true;
-        } catch (IOException | RuntimeException ex) {
+        } catch (IllegalArgumentException | ActivityNotFoundException | SecurityException ex) {
             return false;
         }
     }

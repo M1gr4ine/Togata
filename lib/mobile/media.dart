@@ -328,7 +328,7 @@ Future<void> importPrevious(Profile profile, Catalog catalog) async {
     for (final row in (data[key] as List? ?? const []).whereType<Map<String, dynamic>>()) {
       final stub = Film.fromJson(row).copyWith(indexed: true);
       if (stub.id.isEmpty || stub.title.isEmpty) continue;
-      final known = catalog.installedFilms.where((f) => f.id == stub.id).firstOrNull;
+      final known = catalog.films.where((f) => f.id == stub.id).firstOrNull;
       final movie = known ?? stub;
       if (key == 'saved') {
         if (!profile.saved(movie)) profile.toggle(movie);

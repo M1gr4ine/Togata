@@ -84,21 +84,11 @@ struct IOSMediaInput {
     guard !(bt && hls), value.rangeOfCharacter(from: .controlCharacters) == nil else {
       throw IOSPlaybackError("视频地址或播放类型无效。")
     }
-    if value.hasPrefix("/"), !hls, !bt, !value.hasPrefix("//"), let resources = Bundle.main.resourceURL {
-      let bundled = resources.appendingPathComponent("content/videos", isDirectory: true)
-      if let root = IOSPlayerFiles.canonical(bundled),
-         value.hasPrefix(bundled.path + "/") || value.hasPrefix(root + "/") {
-        guard let file = IOSPlayerFiles.canonical(URL(fileURLWithPath: value)),
-              file.hasPrefix(root + "/"),
-              try URL(fileURLWithPath: file).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-          throw IOSPlaybackError("随附视频无效。")
-        }
-        self.address = file
-      } else if allowImported, let imported = try? IOSPlayerFiles.imported(value) {
-        self.address = imported.path
-      } else {
+    if value.hasPrefix("/") {
+      guard allowImported, !hls, !bt, !value.hasPrefix("//") else {
         throw IOSPlaybackError("本地视频不在允许的目录。")
       }
+      self.address = try IOSPlayerFiles.imported(value).path
       self.hls = false
       self.remote = false
       return

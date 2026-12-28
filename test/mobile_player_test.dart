@@ -58,16 +58,28 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory temp;
   late MobileLibrary library;
-  late Film short;
+  final short = Film(
+    id: 'movie-fixture',
+    title: '测试影片',
+    durationSeconds: 60,
+    sources: [
+      MovieSource(
+        url: 'https://example.org/fixture.mp4',
+        label: '测试线路',
+        verified: true,
+        measured: true,
+        width: 1920,
+        height: 1080,
+        durationSeconds: 60,
+      ),
+    ],
+  );
   const bridge = MethodChannel('app.togata/player');
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('togata-player-test-');
     library = await MobileLibrary.open(p.absolute('content'), temp.path);
     messenger.setMockMethodCallHandler(library.channel, (call) async => null);
-    short = library.catalog.spotlight.firstWhere(
-      (f) => f.sources.any((s) => s.url == 'videos/dailydweebs.mp4'),
-    );
   });
   tearDown(() async {
     messenger.setMockMethodCallHandler(bridge, null);
@@ -77,10 +89,8 @@ void main() {
     await temp.delete(recursive: true);
   });
 
-  test('内置播放器限制未核验线路，允许随附电影和合法 BT 版本', () {
-    expect(library.internalUrl(short, short.sources.first), endsWith('dailydweebs.mp4'));
-    final studio = library.catalog.spotlight.first;
-    expect(library.internalUrl(studio, studio.sources.first), startsWith('https://'));
+  test('内置播放器限制未核验线路，允许已核验直链和合法 BT 版本', () {
+    expect(library.internalUrl(short, short.sources.first), short.sources.first.url);
     final source = MovieSource(url: 'https://example.org/film.m3u8', hls: true);
     expect(library.internalUrl(short, source), isNull);
     expect(library.internalUrl(short, source.copyWith(verified: true)), source.url);
@@ -127,7 +137,7 @@ void main() {
   });
 
   test('重开资料保留已选片源、想看和真实进度，结束后下次从头播放', () async {
-    final selected = {archiveProviderId, library.catalog.rules.first.id};
+    final selected = {library.catalog.rules.first.id};
     await library.setSources(selected);
     await library.toggle(short);
     await library.remember(short, 20540, 60000);

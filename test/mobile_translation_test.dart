@@ -393,15 +393,17 @@ void main() {
     captions.dispose();
   });
 
-  test('bundled caption file is selected and read from content', () async {
-    final film = library.catalog.spotlight.firstWhere((film) => film.id == 'sprite-fright');
+  test('Chinese online captions use the offline cache and keep their timing', () async {
+    final track = Caption(label: '简体中文', language: 'zh-Hans', url: 'https://example.org/fixture.srt');
+    final folder = await Directory(p.join(profile.path, 'subtitles')).create();
+    final path = p.join(folder.path, '${stableId(track.url)}.srt');
+    await File(path).writeAsString(sample);
+    final film = Film(id: 'fixture', subtitles: [track]);
     final captions = MobileCaptions(library, film, store: store);
     await captions.initializeWithEmbedded(const []);
-    expect(captions.selectedTrack?.label, contains('简体中文'));
-    final source = await File(library.paths.asset(captions.selectedTrack!.url)).readAsString();
-    final cue = parseMobileCaptions(source).first;
-    captions.update(cue.start);
-    expect(captions.text, contains(cue.text));
+    expect(captions.selectedTrack, track);
+    captions.update(1500);
+    expect(captions.text, 'Hello there.');
     captions.dispose();
   });
 

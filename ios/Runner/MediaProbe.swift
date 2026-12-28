@@ -57,14 +57,7 @@ final class MediaProbe {
           }
         }
         let input = try IOSMediaInput(address, hls: hls, bt: stream != nil)
-        queue.async {
-          guard self.jobs.count < 8 else {
-            DispatchQueue.main.async { result(Self.failure("视频核验队列已满。")) }
-            return
-          }
-          self.jobs.append(IOSProbeJob(input, btStream: stream, result: result))
-          self.startAvailable()
-        }
+        probe(input, btStream: stream, result: result)
       } catch {
         result(Self.failure(error.localizedDescription))
       }
@@ -79,6 +72,17 @@ final class MediaProbe {
       }
     default:
       result(FlutterMethodNotImplemented)
+    }
+  }
+
+  func probe(_ input: IOSMediaInput, btStream: String?, result: @escaping FlutterResult) {
+    queue.async {
+      guard self.jobs.count < 8 else {
+        DispatchQueue.main.async { result(Self.failure("视频核验队列已满。")) }
+        return
+      }
+      self.jobs.append(IOSProbeJob(input, btStream: btStream, result: result))
+      self.startAvailable()
     }
   }
 

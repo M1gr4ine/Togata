@@ -129,7 +129,9 @@ void main() {
       ..measure(earlier)
       ..measure(later);
     final snapshot = stored.toJson();
-    ((snapshot['history'] as List).single as Map<String, dynamic>)['updated'] = watched.toUtc().toIso8601String();
+    ((snapshot['history'] as List).single as Map<String, dynamic>)['updated'] = watched
+        .toUtc()
+        .toIso8601String();
     await File(data.library).writeAsString(jsonEncode(snapshot));
     final restored = Profile.read(data);
     expect(restored.resumeSource(film)?.fingerprint, earlier.fingerprint);
@@ -250,6 +252,24 @@ void main() {
     }
   });
 
+  test('旧资料重开后只启用仍可用的普通站和自定义站，保留想看', () async {
+    final catalog = await Catalog.open(p.absolute('content'));
+    final station = catalog.rules.first;
+    const custom = SourceRule(name: '本机自选站', url: 'https://vod.example.org/api/');
+    final profile = Profile(data)
+      ..selectedSites = {station.url, custom.id, 'archive', '032A5ADBCC9AEB4756AA5C7C'}
+      ..custom.add(custom)
+      ..toggle(movie(1));
+    await profile.save();
+    final loaded = Profile.read(data)..bind(catalog);
+    expect(loaded.enabled, {station.id, custom.id});
+    expect(loaded.saved(movie(1)), isTrue);
+    expect(
+      catalog.enabledRules(loaded.enabled, custom: loaded.custom).map((rule) => rule.id),
+      unorderedEquals([station.id, custom.id]),
+    );
+  });
+
   test('添加片源失败不改选择，成功后重开生效，移除时停用并刷新索引', () async {
     final paths = Paths(p.normalize(p.absolute('.')), sandbox.path, offlineCovers: true);
     final profile = await Profile.open(paths);
@@ -259,19 +279,19 @@ void main() {
       final source = importRules('[{"name":"测试片源","api":"https://vod.example.org/api/"}]').single;
       final unavailable = await Directory(paths.library).create();
       final before = desk.index.epoch;
-      await expectLater(desk.saveSources({source.id}, false, [source]), throwsA(isA<FileSystemException>()));
+      await expectLater(desk.saveSources({source.id}, [source]), throwsA(isA<FileSystemException>()));
       expect(profile.custom, isEmpty);
       expect(profile.selectedSites, isNull);
       expect(desk.index.epoch, before);
       await unavailable.delete();
 
-      await desk.saveSources({source.id}, false, [source]);
+      await desk.saveSources({source.id}, [source]);
       final restored = Profile.read(paths);
       expect(restored.custom.single.url, source.url);
       expect(restored.enabled, {source.id});
       final enabled = desk.index.epoch;
       expect(enabled, greaterThan(before));
-      await desk.saveSources({}, false, []);
+      await desk.saveSources({}, []);
       expect(desk.index.epoch, greaterThan(enabled));
       expect(desk.enabled, isEmpty);
       expect(Profile.read(paths).custom, isEmpty);

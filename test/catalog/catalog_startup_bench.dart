@@ -10,7 +10,7 @@ Future<void> main(List<String> arguments) async {
     final stopwatch = Stopwatch()..start();
     final first = await Catalog.open(root);
     open.add(stopwatch.elapsedMicroseconds);
-    if (first.sitesIndexed || first.featured.length < 1500 || first.spotlight.isEmpty) {
+    if (first.sitesIndexed || first.featured.length < 1500) {
       throw StateError('Built-in catalogue was not ready before directory indexing.');
     }
     stopwatch.reset();

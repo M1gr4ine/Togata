@@ -214,8 +214,8 @@ void main() {
   test('首条源失效后等待后续结果，3 秒内补到同版的首选画质可升级', () async {
     final movie = Film(id: 'check:1', title: '换线回归', year: 2026, indexed: true, durationSeconds: 9);
     session = Screening(desk, _Headless(), Ticket(movie), notices.add);
-    desk.profile.selectedSites = {'fixture'};
     await desk.load();
+    desk.profile.selectedSites = desk.catalog.recommended;
     void publish(String name, int width, int height) {
       desk.routesFound.add(
         MovieSource(

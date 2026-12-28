@@ -262,6 +262,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
       library: library,
       onFilm: _detail,
       onLibrary: () => _select(1),
+      onImport: () => _action(() => showMobileImports(context, library)),
       onArrivals: _showArrivals,
       controller: discovery,
       masthead: _masthead(),

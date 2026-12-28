@@ -18,10 +18,7 @@ class FilmDesk {
   FilmDesk(this.paths, this.profile, {MediaTransport? media})
     : media = media ?? RustBt(),
       net = CatalogWeb(profile.networkRules, paths.cache, vpnRoutes: RustRelay.vpnRoutes),
-      streams = Worker(paths.exe(paths.macOS ? 'togata-stream' : 'togata-stream.exe'), [
-        '--catalog',
-        paths.content,
-      ]) {
+      streams = Worker(paths.exe(paths.macOS ? 'togata-stream' : 'togata-stream.exe')) {
     profile.remember = true;
   }
 
@@ -84,17 +81,7 @@ class FilmDesk {
   (String, String, int)? _warmKey;
   int _intent = 0;
   StreamSubscription<OnlineUpdate>? _preparing;
-  Set<String>? _sites;
-  Set<String> _withArchive = const {};
-  Set<String> get enabled {
-    final active = profile.enabled;
-    if (!profile.archive) return active;
-    if (_sites != active) {
-      _sites = active;
-      _withArchive = {...active, archiveProviderId};
-    }
-    return _withArchive;
-  }
+  Set<String> get enabled => profile.enabled;
 
   // The macOS runner links libmpv for its Flutter texture renderer.
   String? get dll => paths.macOS ? null : paths.exe('libmpv-2.dll');
@@ -104,12 +91,12 @@ class FilmDesk {
   Future<void> _load() async {
     if (loaded) return;
     catalog = await Catalog.open(paths.content, fetch: net.fetch, probe: probe, rememberOnline: false);
-    index.reset(catalog.publicFilms(enabled));
+    index.reset();
     net.approveCovers(catalog.bundledCoverUrls);
     profile.bind(catalog);
     loaded = true;
     _configureArrivals();
-    paths.log('catalog ready ${catalog.films.length} featured ${catalog.featured.length}');
+    paths.log('catalog ready featured ${catalog.featured.length}');
   }
 
   Future<void> indexSites() async {
@@ -135,10 +122,7 @@ class FilmDesk {
   BtVerifiedIndex? get checked => _checked ??= bt?.verifiedIndex(
     additional: profile.measurements,
     blocked: profile.blocked,
-    library: catalog
-        .publicFilms(enabled)
-        .followedBy(catalog.featured)
-        .followedBy(catalog.directoryCards(enabled: enabled)),
+    library: catalog.featured.followedBy(catalog.directoryCards(enabled: enabled)),
   );
 
   List<BtEdition> editions(Film film) => checked?.forFilm(film) ?? const [];
@@ -309,7 +293,7 @@ class FilmDesk {
       mergeFilms([...index.recent(), ...index.sampledCards(), ...?checked?.activeFilms(withRoutes: true)]);
 
   Map<int, List<Film>> gradeShelves() {
-    final candidates = mergeFilms([...catalog.publicFilms(enabled), ...catalog.featured, ...verified]);
+    final candidates = mergeFilms([...catalog.featured, ...verified]);
     final shelves = <int, List<Film>>{};
     for (final film in candidates) {
       for (final tier in grades(film)) {
@@ -319,27 +303,18 @@ class FilmDesk {
     return shelves;
   }
 
-  Future<void> saveSources(Set<String> selected, bool archive, List<SourceRule> custom) async {
+  Future<void> saveSources(Set<String> selected, List<SourceRule> custom) async {
     if (custom.length > siteLimit) throw const FormatException('最多保留 $siteLimit 个自定义片源，请先移除不使用的片源。');
     if (selected.length > siteLimit) throw const FormatException('同时最多选择 $siteLimit 个片源。');
-    final changed =
-        archive != profile.archive ||
-        selected.length != profile.enabled.length ||
-        !profile.enabled.containsAll(selected);
+    final changed = selected.length != profile.enabled.length || !profile.enabled.containsAll(selected);
     if (changed) {
       await cancelWarmup();
       net.cancelCovers();
       await catalog.prepareDirectory(selected);
     }
-    final previous = (
-      sites: profile.selectedSites,
-      online: profile.online,
-      archive: profile.useArchive,
-      custom: profile.custom.toList(),
-    );
+    final previous = (sites: profile.selectedSites, online: profile.online, custom: profile.custom.toList());
     profile.selectedSites = selected;
     profile.online = selected.isNotEmpty;
-    profile.useArchive = archive;
     profile.custom
       ..clear()
       ..addAll(custom);
@@ -348,7 +323,6 @@ class FilmDesk {
     } catch (_) {
       profile.selectedSites = previous.sites;
       profile.online = previous.online;
-      profile.useArchive = previous.archive;
       profile.custom
         ..clear()
         ..addAll(previous.custom);
@@ -390,7 +364,7 @@ class FilmDesk {
 
   void refreshSources() {
     _configureArrivals();
-    index.reset(catalog.publicFilms(enabled));
+    index.reset();
     catalog.clearOnlineObservations();
     _warm.clear();
     invalidateBt();
@@ -422,13 +396,7 @@ class FilmDesk {
   Stream<OnlineUpdate> resolve(Film film, int tier) {
     final epoch = index.epoch;
     return catalog
-        .resolve(
-          film.copyWith(indexed: true),
-          enabled: enabled,
-          useArchive: profile.archive,
-          custom: profile.custom,
-          targetHeight: tier,
-        )
+        .resolve(film.copyWith(indexed: true), enabled: enabled, custom: profile.custom, targetHeight: tier)
         .map((update) {
           if (update.film != null) index.remember(update.film!, epoch: epoch);
           return update;

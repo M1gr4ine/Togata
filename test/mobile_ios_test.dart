@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:togata/catalog/catalog.dart';
 import 'package:togata/main_ios.dart' as ios;
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/update.dart';
@@ -71,10 +72,17 @@ class _ReleaseHeaders extends Fake implements HttpHeaders {
   String? value(String name) => null;
 }
 
-Future<void> _launchIOS(WidgetTester tester, Object? Function(MethodCall) handleNativeCall) async {
+Future<void> _launchIOS(
+  WidgetTester tester,
+  Object? Function(MethodCall) handleNativeCall, {
+  List<Film> imports = const [],
+}) async {
   const channel = MethodChannel('app.togata/mobile');
   final profile = Directory.systemTemp.createTempSync('togata-ios-test-');
   addTearDown(() => profile.delete(recursive: true));
+  if (imports.isNotEmpty) {
+    File(p.join(profile.path, 'library.json')).writeAsStringSync(jsonEncode({'imports': imports}));
+  }
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (call) async {
     if (call.method == 'paths') {
@@ -110,7 +118,13 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetPadding);
 
-    await _launchIOS(tester, (call) => throw MissingPluginException(call.method));
+    final imported = Film(
+      id: 'personal:ios-fixture',
+      title: '个人片库样片',
+      personal: true,
+      sources: [MovieSource(url: 'https://example.org/fixture.mp4')],
+    );
+    await _launchIOS(tester, (call) => throw MissingPluginException(call.method), imports: [imported]);
 
     const labels = ['发现', '片库', '想看', '看过', '我的'];
     Finder destination(String label) => find.widgetWithText(InkWell, label).hitTestable();
@@ -131,6 +145,7 @@ void main() {
     final ordinary = find.byKey(const PageStorageKey('mobile-library-false')).hitTestable();
     final posters = find.descendant(of: ordinary, matching: find.byType(MobilePoster)).hitTestable();
     final selected = tester.widget<MobilePoster>(posters.first).film;
+    expect(selected.id, imported.id);
     await tester.tap(posters.first);
     await tester.pumpAndSettle();
     expect(find.text(selected.title).hitTestable(), findsOneWidget);

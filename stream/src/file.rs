@@ -1,5 +1,4 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -7,13 +6,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, ensure};
 use bytes::{Buf, Bytes, BytesMut};
 use http::{StatusCode, header};
-use serde::Deserialize;
 use tokio::sync::watch;
 use url::Url;
 
 use crate::cache::{Cache, Ticket};
 use crate::net::{self, Incoming, Mode, Origin, Use};
-use crate::{Failure, Info, quality};
+use crate::probe::{assign_tier, webm_info};
+use crate::{Failure, Info};
 
 const BLOCK: usize = 256 * 1024;
 pub const WINDOW: u64 = 4 * 1024 * 1024;
@@ -34,63 +33,6 @@ impl Container {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogFilm {
-    duration_seconds: Option<f64>,
-    sources: Vec<CatalogSource>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogSource {
-    url: String,
-    width: Option<u32>,
-    height: Option<u32>,
-    codec: Option<String>,
-    duration_seconds: Option<f64>,
-}
-
-fn eligible(raw: &str, url: &Url) -> Option<Container> {
-    let lower = raw.to_ascii_lowercase();
-    if raw.len() > 2048
-        || raw.contains(['@', '?', '#'])
-        || raw.contains("/./")
-        || raw.contains("/../")
-        || ["%2f", "%5c", "%2e"]
-            .iter()
-            .any(|encoded| lower.contains(encoded))
-    {
-        return None;
-    }
-    let path = url.path();
-    if path.contains("//") {
-        return None;
-    }
-    let name = path.rsplit('/').next()?;
-    let (name, extension) = name.rsplit_once('.')?;
-    if name.is_empty() {
-        return None;
-    }
-    let extension = extension.to_ascii_lowercase();
-    let prefix = match url.host_str()? {
-        "video.blender.org" if extension == "mp4" => "/object-storage/web_videos/",
-        "assets.science.nasa.gov" if matches!(extension.as_str(), "mp4" | "webm") => {
-            "/content/dam/science/cds/svs/"
-        }
-        "svs.gsfc.nasa.gov" if extension == "mp4" => "/vis/",
-        "images-assets.nasa.gov" if extension == "mp4" => "/video/",
-        // Wikimedia WebM makes frequent small jumps to its end cue table.
-        // The Windows catalogue plays it directly instead of speculating.
-        _ => return None,
-    };
-    path.starts_with(prefix).then_some(if extension == "mp4" {
-        Container::Mp4
-    } else {
-        Container::Webm
-    })
-}
-
 fn not_applicable(message: &'static str) -> Failure {
     Failure::new("not-applicable", message)
 }
@@ -103,10 +45,8 @@ struct Key {
 
 pub struct Files {
     origin: Arc<Origin>,
-    allowed: HashMap<String, (Container, Info)>,
     current: Mutex<HashMap<Key, Weak<Source>>>,
     ready: Arc<Cache<u64, Arc<Source>>>,
-    probes: Arc<Cache<Key, Info>>,
     ids: AtomicU64,
 }
 
@@ -131,7 +71,6 @@ pub struct Source {
     id: u64,
     key: Key,
     container: Container,
-    info: Info,
     progress: watch::Sender<Progress>,
 }
 
@@ -155,7 +94,7 @@ impl Selection {
             .borrow()
             .info
             .clone()
-            .unwrap_or_else(|| self.source.info.clone())
+            .unwrap_or_default()
     }
 
     pub async fn warm(&self) -> Result<()> {
@@ -216,60 +155,11 @@ impl Selection {
 }
 
 impl Files {
-    pub fn new(origin: Arc<Origin>, catalog: Option<&Path>) -> Result<Self> {
-        let mut allowed = HashMap::new();
-        if let Some(root) = catalog {
-            for relative in [
-                "films.json",
-                "classics.json",
-                "commons.json",
-                "modern.json",
-                "stations/nasa.json",
-                "stations/documentaries.json",
-                "stations/recent-world.json",
-                "stations/recent-docs.json",
-                "stations/recent-archive.json",
-            ] {
-                let bytes = match std::fs::read(root.join(relative)) {
-                    Ok(data) => data,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(_) => return Err(anyhow!("无法读取内置片库 {relative}。")),
-                };
-                let titles: Vec<CatalogFilm> = serde_json::from_slice(&bytes)
-                    .with_context(|| format!("内置片库 {relative} 格式无效。"))?;
-                for title in titles {
-                    for source in title.sources {
-                        let Ok(url) = net::resolve(&source.url, None) else {
-                            continue;
-                        };
-                        let Some(container) = eligible(&source.url, &url) else {
-                            continue;
-                        };
-                        let width = source.width.unwrap_or(0);
-                        let height = source.height.unwrap_or(0);
-                        let tier = quality(width, height);
-                        let info = Info {
-                            width,
-                            height,
-                            codec: source.codec.unwrap_or_default(),
-                            seconds: source
-                                .duration_seconds
-                                .or(title.duration_seconds)
-                                .unwrap_or(0.0),
-                            tiers: if tier != 0 { vec![tier] } else { Vec::new() },
-                            ..Info::default()
-                        };
-                        allowed.insert(source.url, (container, info));
-                    }
-                }
-            }
-        }
-        Ok(Self {
+    pub fn new(origin: Arc<Origin>) -> Self {
+        Self {
             origin,
-            allowed,
             current: Mutex::new(HashMap::new()),
             ids: AtomicU64::new(1),
-            probes: Cache::new(4, 128, 128, Duration::from_secs(55), |_| 1),
             ready: Cache::new(
                 1,
                 3,
@@ -284,70 +174,35 @@ impl Files {
                         .map_or(0, |head| head.prefix as usize)
                 },
             ),
-        })
-    }
-
-    pub async fn probe(&self, raw: &str, mode: Mode) -> Result<Info> {
-        let key = Key {
-            url: net::resolve(raw, None)?,
-            mode,
-        };
-        let origin = self.origin.clone();
-        let info = self
-            .probes
-            .load(key.clone(), move || async move {
-                tokio::time::timeout(
-                    Duration::from_secs(9),
-                    crate::probe::inspect(&origin, &key.url, key.mode),
-                )
-                .await
-                .context("文件视频头核验超时。")?
-            })?
-            .get()
-            .await?;
-        Ok((*info).clone())
+        }
     }
 
     pub async fn check(&self, raw: &str, mode: Mode, open: bool) -> Result<Selection> {
-        #[cfg(feature = "fixture")]
         let loopback = self
             .origin
             .fixture_range
             .as_ref()
             .filter(|range| range.address == raw)
             .map(|range| range.url.clone());
-        #[cfg(not(feature = "fixture"))]
-        let loopback: Option<Url> = None;
         let real_fixture = loopback.is_some();
         let url = loopback.map_or_else(|| net::resolve(raw, None), Ok)?;
-        #[cfg(feature = "fixture")]
         let fixture = self.origin.fixture.is_some()
             && url.host_str() == Some(crate::fixture::HOST)
             && !url.path().starts_with("/public/");
-        #[cfg(not(feature = "fixture"))]
-        let fixture = false;
-        let (container, info) = if real_fixture {
-            (Container::Mp4, Info::default())
+        let container = if real_fixture {
+            Container::Mp4
         } else if fixture {
-            let kind = if url.path().ends_with(".mp4") {
+            if url.path().ends_with(".mp4") {
                 Container::Mp4
             } else if url.path().ends_with(".webm") {
                 Container::Webm
             } else {
                 return Err(not_applicable("离线样片不是 MP4 或 WebM。").into());
-            };
-            (kind, Info::default())
+            }
         } else {
-            self.allowed
-                .get(raw)
-                .cloned()
-                .ok_or_else(|| not_applicable("不是内置 Range 缓存名单中的媒体。"))?
+            return Err(not_applicable("该地址不属于离线范围样片。").into());
         };
-        let cold = (fixture && url.path() != "/handoff.mp4")
-            || matches!(
-                url.host_str(),
-                Some("assets.science.nasa.gov" | "images-assets.nasa.gov")
-            );
+        let cold = fixture && url.path() != "/handoff.mp4";
         let key = Key {
             url,
             mode: if real_fixture { Mode::Direct } else { mode },
@@ -395,7 +250,6 @@ impl Files {
                     id: self.ids.fetch_add(1, Ordering::Relaxed),
                     key: key.clone(),
                     container,
-                    info,
                     progress: watch::channel(Progress::default()).0,
                 });
                 let origin = self.origin.clone();
@@ -471,19 +325,6 @@ impl Files {
     }
 }
 
-fn validator(response: &Incoming, source: &Source) -> Option<String> {
-    if response.headers.contains_key(header::ETAG) {
-        return response.etag();
-    }
-    if source.key.url.host_str() != Some("assets.science.nasa.gov") {
-        return None;
-    }
-    let modified_header = response.header(header::LAST_MODIFIED)?;
-    let modified = chrono::DateTime::parse_from_rfc2822(modified_header).ok()?;
-    let date = chrono::DateTime::parse_from_rfc2822(response.header(header::DATE)?).ok()?;
-    ((date - modified).num_hours() >= 24).then(|| modified_header.to_owned())
-}
-
 fn validate(
     response: &Incoming,
     source: &Source,
@@ -514,7 +355,7 @@ fn validate(
             && (mime == "application/octet-stream" || mime == source.container.mime()),
         invalid()
     );
-    let version = validator(response, source).ok_or_else(invalid)?;
+    let version = response.etag().ok_or_else(invalid)?;
     if let Some(previous) = prior {
         ensure!(
             previous.total == range.total && previous.version == version,
@@ -530,21 +371,16 @@ fn validate(
 }
 
 async fn fill(origin: &Origin, source: &Source) -> Result<()> {
-    let window = if source.key.url.host_str() == Some("images-assets.nasa.gov") {
-        6 * 1024 * 1024
-    } else {
-        WINDOW
-    };
     let mut response = origin
         .get(
             &source.key.url,
             source.key.mode,
-            Some((0, Some(window - 1))),
+            Some((0, Some(WINDOW - 1))),
             None,
             Use::File,
         )
         .await?;
-    let head = validate(&response, source, 0, window - 1, None)?;
+    let head = validate(&response, source, 0, WINDOW - 1, None)?;
     source
         .progress
         .send_modify(|state| state.head = Some(head.clone()));
@@ -561,11 +397,10 @@ async fn fill(origin: &Origin, source: &Source) -> Result<()> {
                 Container::Mp4 => mp4_info(&index, head.prefix as usize)?,
                 Container::Webm => Some(webm_info(&index, head.total)?),
             };
-            if let Some(info) = info {
+            if let Some(mut info) = info {
                 compatible = true;
-                source
-                    .progress
-                    .send_modify(|state| state.info = Some(merge(&source.info, info)));
+                assign_tier(&mut info);
+                source.progress.send_modify(|state| state.info = Some(info));
             }
         }
         if compatible {
@@ -593,24 +428,6 @@ async fn fill(origin: &Origin, source: &Source) -> Result<()> {
         .progress
         .send_modify(|state| state.expires = Some(Instant::now() + Duration::from_secs(180)));
     Ok(())
-}
-
-fn merge(catalog: &Info, actual: Info) -> Info {
-    let mut result = catalog.clone();
-    if actual.width > 0 && actual.height > 0 {
-        result.width = actual.width;
-        result.height = actual.height;
-        result.measured = true;
-        result.tiers = vec![quality(actual.width, actual.height)];
-        result.measured_tiers = result.tiers.clone();
-    }
-    if actual.seconds > 0.0 {
-        result.seconds = actual.seconds;
-    }
-    if !actual.codec.is_empty() {
-        result.codec = actual.codec;
-    }
-    result
 }
 
 fn atom(data: &[u8]) -> Option<(&[u8], usize, usize)> {
@@ -720,138 +537,6 @@ fn mp4_info(mut data: &[u8], mut limit: usize) -> Result<Option<Info>> {
         }
         data = &data[size..];
         limit -= size;
-    }
-    Err(invalid().into())
-}
-
-fn vint(data: &mut &[u8], id: bool) -> Option<u64> {
-    let first = *data.first()?;
-    if first == 0 {
-        return None;
-    }
-    let width = first.leading_zeros() as usize + 1;
-    if width > data.len() || id && width > 4 {
-        return None;
-    }
-    let mut value = u64::from(if id {
-        first
-    } else {
-        first & ((0xff_u16 >> width) as u8)
-    });
-    for byte in &data[1..width] {
-        value = (value << 8) | u64::from(*byte);
-    }
-    *data = &data[width..];
-    (id || value != (1 << (width * 7)) - 1).then_some(value)
-}
-
-fn element<'a>(data: &mut &'a [u8]) -> Option<(u64, &'a [u8])> {
-    let id = vint(data, true)?;
-    let len = usize::try_from(vint(data, false)?).ok()?;
-    let (value, rest) = data.split_at_checked(len)?;
-    *data = rest;
-    Some((id, value))
-}
-
-fn int(data: &[u8]) -> Option<u64> {
-    (1..=8).contains(&data.len()).then(|| {
-        data.iter()
-            .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte))
-    })
-}
-
-pub(crate) fn webm_info(mut data: &[u8], total: u64) -> Result<Info> {
-    let invalid = || not_applicable("WebM 不是可预读的有限长度视频文件。");
-    let initial = data.len();
-    let (id, mut head) = element(&mut data).ok_or_else(invalid)?;
-    ensure!(id == 0x1a45dfa3 && head.len() <= 4096, invalid());
-    let mut doc = None;
-    while let Some((id, field)) = element(&mut head) {
-        if id == 0x4282 {
-            ensure!(doc.replace(field).is_none(), invalid());
-        }
-    }
-    ensure!(doc == Some(b"webm") && head.is_empty(), invalid());
-    ensure!(vint(&mut data, true) == Some(0x18538067), invalid());
-    let size = vint(&mut data, false).ok_or_else(invalid)?;
-    ensure!(size == total - (initial - data.len()) as u64, invalid());
-    let mut info = Info::default();
-    let mut have_info = false;
-    let mut have_video = false;
-    for _ in 0..64 {
-        let Some((id, mut body)) = element(&mut data) else {
-            break;
-        };
-        match id {
-            0x1549a966 => {
-                let mut scale = 1_000_000;
-                let mut duration = 0.0;
-                while let Some((tag, value)) = element(&mut body) {
-                    match (tag, value.len()) {
-                        (0x2ad7b1, _) => scale = int(value).ok_or_else(invalid)?,
-                        (0x4489, 4) => {
-                            duration = f64::from(f32::from_be_bytes(value.try_into().unwrap()))
-                        }
-                        (0x4489, 8) => duration = f64::from_be_bytes(value.try_into().unwrap()),
-                        _ => {}
-                    }
-                }
-                if duration.is_finite() && duration > 0.0 {
-                    info.seconds = duration * scale as f64 / 1_000_000_000.0;
-                }
-                have_info = true;
-            }
-            0x1654ae6b => {
-                while let Some((tag, mut track)) = element(&mut body) {
-                    if tag != 0xae {
-                        continue;
-                    }
-                    let mut video = false;
-                    let mut format = b"".as_slice();
-                    let mut details = b"".as_slice();
-                    while let Some((field, value)) = element(&mut track) {
-                        match field {
-                            0x83 => video = value == [1],
-                            0x86 => format = value,
-                            0xe0 => details = value,
-                            _ => {}
-                        }
-                    }
-                    if !video || !format.starts_with(b"V_") {
-                        continue;
-                    }
-                    have_video = true;
-                    info.codec = match format {
-                        b"V_VP8" => "VP8",
-                        b"V_VP9" => "VP9",
-                        b"V_AV1" => "AV1",
-                        _ => "",
-                    }
-                    .to_owned();
-                    while let Some((tag, field)) = element(&mut details) {
-                        match tag {
-                            0xb0 => {
-                                info.width = int(field)
-                                    .and_then(|value| value.try_into().ok())
-                                    .unwrap_or_default()
-                            }
-                            0xba => {
-                                info.height = int(field)
-                                    .and_then(|value| value.try_into().ok())
-                                    .unwrap_or_default()
-                            }
-                            _ => {}
-                        }
-                    }
-                    break;
-                }
-            }
-            0x1f43b675 => break,
-            _ => {}
-        }
-        if have_info && have_video {
-            return Ok(info);
-        }
     }
     Err(invalid().into())
 }

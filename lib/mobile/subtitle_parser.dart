@@ -3,7 +3,6 @@ part of 'translation.dart';
 typedef MobileCue = ({int start, int end, String text});
 
 const _maxBytes = 2 * 1024 * 1024;
-const _subtitleTypes = {'.srt', '.vtt', '.ass', '.ssa'};
 const _formats = 'SRT、WebVTT、ASS 或 SSA';
 
 final _cueTime = RegExp(r'^(?:(\d{1,3}):)?(\d{2}):(\d{2})[,.](\d{3})$');

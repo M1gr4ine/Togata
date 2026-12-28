@@ -50,11 +50,9 @@ class _StudioProfile extends Profile {
   }
 }
 
-class _DelayedDirectoryDesk extends FilmDesk {
-  _DelayedDirectoryDesk(super.paths, super.profile);
+class _OfflineStudioDesk extends FilmDesk {
+  _OfflineStudioDesk(super.paths, super.profile);
 
-  // Enable the normal site selection for the bundled directory, but keep
-  // automatic catalogue requests offline and independent of the wall clock.
   @override
   final CatalogWeb net = CatalogWeb(
     {},
@@ -62,6 +60,10 @@ class _DelayedDirectoryDesk extends FilmDesk {
     diskBytes: 0,
     transport: (_, _, _) async => throw const SocketException('Offline fixture'),
   );
+}
+
+class _DelayedDirectoryDesk extends _OfflineStudioDesk {
+  _DelayedDirectoryDesk(super.paths, super.profile);
 
   final _directoryReady = Completer<void>();
   final _btReady = Completer<BtCatalog>();
@@ -208,7 +210,8 @@ Future<void> _checkPages(WidgetTester tester, StudioState studio) async {
 
   studio.scroll.jumpTo(studio.scroll.position.maxScrollExtent);
   await settle();
-  expect(tester.getCenter(next.hitTestable().first).dx, closeTo(400 + 35 + 60, 36));
+  final gridCenter = tester.getCenter(find.byType(CustomScrollView)).dx - 8;
+  expect(tester.getCenter(jump.hitTestable().first).dx, closeTo(gridCenter, 1));
   await tap(next);
   expect(studio.normal.page, 3);
   expect(studio.scroll.offset, 0);
@@ -301,7 +304,7 @@ void main() {
       await tester.pumpAndSettle();
       final studio = key.currentState!;
       Future<void> openDetails(Film film) async {
-        studio.change(() => studio.focus[studio.heroIndex] = film);
+        studio.change(() => studio.focus = [film]);
         await tester.pumpAndSettle();
         final hero = find.byWidgetPredicate(
           (widget) => widget is Artwork && widget.film == film && widget.wide,
@@ -315,7 +318,6 @@ void main() {
         id: 'personal:download-test',
         title: '下载线路测试',
         personal: true,
-        backdrop: studio.focus[studio.heroIndex].backdrop,
         sources: [MovieSource(label: '第一条线路', url: 'https://example.org/first.mp4'), other],
       );
       await openDetails(film);
@@ -390,8 +392,8 @@ void main() {
         final art = find.byWidgetPredicate((w) => w is Artwork && w.dissolve);
         final rect = tester.getRect(art);
         final width = (rect.width * scale).round();
-        const path = 'images/big-buck-bunny.jpg';
-        await precacheTestImage(ResizeImage(FileImage(File(data.asset(path))), width: width));
+        final path = p.absolute('docs', 'images', 'player-editorial.png');
+        await precacheTestImage(ResizeImage(FileImage(File(path)), width: width));
         studio.change(() => studio.focus[0] = studio.focus.first.copyWith(backdrop: path));
         await tester.pumpAndSettle();
         expect(find.descendant(of: art, matching: find.byType(RawImage)), findsOneWidget);
@@ -481,7 +483,6 @@ void main() {
       expect(ids(next.focus), isNot(heroes));
       final other = shelves(next);
       expect(other['本期片单'], isNot(rows['本期片单']));
-      expect(other['海外馆藏'], isNot(rows['海外馆藏']));
       expect(other['继续观看'], rows['继续观看']);
 
       profile.qualityPicked = true;
@@ -532,14 +533,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tap(find.text('只用随附片库'));
+      await tap(find.text('不启用在线片源'));
+      expect(find.text('还没有可浏览的影片'), findsOneWidget);
       await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
-      expectMatches(mobile.browse(scope: '随附片库'));
-      await tap(find.byTooltip('范围'));
-      await tap(find.text('全部'));
       expect(key.currentState!.normal.scope, '全部');
       expectMatches(mobile.browse());
       final before = key.currentState!.movies.length;
+      expect(before, 0);
       await tester.runAsync(() async {
         profile.selectedSites = desk.catalog.recommended;
         profile.online = true;
@@ -585,15 +585,15 @@ void main() {
     final profile = _StudioProfile(data)
       ..selectedSites = {}
       ..online = false
-      ..useArchive = false
       ..warmup = false;
-    final desk = FilmDesk(data, profile);
+    final desk = _OfflineStudioDesk(data, profile);
     final key = GlobalKey<StudioState>();
     final theme = ValueNotifier(false);
     Future<void> step() => tester.pump(const Duration(milliseconds: 320));
     try {
       await tester.runAsync(() async {
         await desk.load();
+        await desk.indexSites();
         await desk.torrents();
       });
       await tester.pumpWidget(
@@ -610,7 +610,8 @@ void main() {
       await step();
       final studio = key.currentState!;
       expect(studio.mode, PageMode.home);
-      expect(studio.focus, isNotEmpty);
+      expect(studio.focus, isEmpty);
+      expect(find.text('还没有可浏览的影片'), findsOneWidget);
       final appearance = find.byTooltip('切换外观 · Ctrl+1 / Ctrl+2');
       expect(theme.value, isFalse);
       expect(profile.light, isFalse);
@@ -657,8 +658,13 @@ void main() {
       await tester.tap(find.byTooltip('关闭 · Esc'));
       await tester.pump();
       await step();
-      expect(studio.focus.every((f) => f.durationSeconds >= 900 || f.durationSeconds <= 0), isTrue);
-      expect(studio.shelves.first.name, '外网 · 电影与纪录片');
+      profile.online = true;
+      profile.selectedSites = desk.catalog.recommended;
+      await tester.runAsync(() => desk.catalog.prepareDirectory(profile.selectedSites));
+      await tester.tap(find.byTooltip('发现'));
+      await step();
+      expect(studio.focus, isNotEmpty);
+      expect(studio.shelves.first.name, '本期片单');
       final first = studio.focus[studio.heroIndex];
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await step();
@@ -670,7 +676,10 @@ void main() {
       await click.removePointer();
       await tester.pumpAndSettle();
       expect(find.text('影片详情'), findsOneWidget);
-      expect(find.descendant(of: find.byType(Panel), matching: find.text(selected.title)), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(Panel), matching: find.widgetWithText(Section, selected.title)),
+        findsOneWidget,
+      );
       expect(studio.watching, isNull);
       await tester.tap(find.byTooltip('关闭 · Esc'));
       await tester.pumpAndSettle();
@@ -678,12 +687,8 @@ void main() {
       await _switchTabs(tester);
       expect(studio.normal.scope, '全部');
       await _hoverPoster(tester);
-      final offlineCount = studio.movies.length;
-      expect(offlineCount, greaterThan(desk.catalog.featured.length));
       await _checkPages(tester, studio);
       final field = find.byType(TextField);
-      profile.online = true;
-      profile.selectedSites = desk.catalog.recommended;
       await tester.enterText(field, '福尔摩斯');
       await step();
       await tester.pump(const Duration(seconds: 2));
@@ -713,7 +718,6 @@ void main() {
       expect(find.text('影片详情'), findsOneWidget);
       expect(find.byTooltip('加入想看'), findsOneWidget);
       expect(find.text('查找 BT 版本'), findsOneWidget);
-      expect(find.textContaining('确认后才会连接 BT 节点'), findsOneWidget);
       expect(studio.watching, isNull);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
@@ -736,7 +740,7 @@ void main() {
       await tester.tap(find.byTooltip('清空搜索'));
       await step();
       expect(studio.mode, PageMode.library);
-      expect(studio.movies.length, offlineCount);
+      expect(studio.movies, isEmpty);
       tester.view.physicalSize = const Size(800, 530);
       await step();
       await tester.tap(find.text('BT 片库'));
@@ -784,8 +788,14 @@ void main() {
       for (final film in desk.catalog.featured.take(12)) {
         profile.record(film, 35, 5400);
       }
-      profile.record(first, 35, 5400);
-      profile.mark(Frame.capture(first, 35, 5400));
+      final bookmarked = Film(
+        id: 'personal:frame',
+        title: '本机留影样片',
+        personal: true,
+        sources: [MovieSource(url: p.join(testRoot.path, 'frame.mp4'))],
+      );
+      profile.record(bookmarked, 35, 5400);
+      profile.mark(Frame.capture(bookmarked, 35, 5400));
       await tester.tap(find.byTooltip('历史与留影'));
       await step();
       studio.scroll.jumpTo(350);
@@ -805,11 +815,11 @@ void main() {
       await step();
       await step();
       expect(profile.frames, hasLength(1));
-      expect(profile.last(first)?.position, 35);
-      await tester.enterText(field, first.title);
+      expect(profile.last(bookmarked)?.position, 35);
+      await tester.enterText(field, bookmarked.title);
       await step();
       expect(studio.mode, PageMode.search);
-      expect(tester.widgetList<Poster>(find.byType(Poster)).map((p) => p.movie.id), contains(first.id));
+      expect(tester.widgetList<Poster>(find.byType(Poster)).map((p) => p.movie.id), contains(bookmarked.id));
       await tester.tap(find.byTooltip('清空搜索'));
       await step();
       expect(find.byTooltip('清空留影标记'), findsOneWidget);

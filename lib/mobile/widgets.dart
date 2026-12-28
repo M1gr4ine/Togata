@@ -376,8 +376,8 @@ class _MobileDetailState extends State<MobileDetail> {
     final active = library.enabled;
     final custom = library.profile.custom;
     final target = library.profile.filterTier;
-    final rules = library.catalog.enabledRules(active, custom: custom).where((rule) => !rule.isStation);
-    if (rules.isEmpty && !active.contains(archiveProviderId)) {
+    final rules = library.catalog.enabledRules(active, custom: custom);
+    if (rules.isEmpty) {
       setState(() => sourceStatus = '请先勾选片源，再查找线路。');
       return;
     }

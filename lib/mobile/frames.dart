@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../catalog/catalog.dart';
 import '../profile.dart' show Frame;
 import 'library.dart';
 import 'widgets.dart';
@@ -82,10 +81,6 @@ class MobileFrames extends StatelessWidget {
       ...library.opened,
       ...profile.watchlist,
       ...library.catalog.films,
-      ...library.catalog.browse(
-        filter: const CatalogFilter(scope: '外网'),
-        enabled: library.enabled,
-      ),
     ]);
     if (film == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('片库中没有找到同一剪辑，请重新导入或启用原片源。')));

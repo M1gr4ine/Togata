@@ -17,14 +17,13 @@ void main() {
     bt = await catalog.loadBt();
   });
 
-  test('随附片库、精选卡片和默认站点的目录数据完整', () async {
-    expect(catalog.spotlight, hasLength(18));
+  test('精选和目录随普通站点选择展示', () async {
     expect(catalog.featured, hasLength(1562));
     expect(
       catalog.featured.every((film) => film.indexed && film.sources.isEmpty && film.poster.isNotEmpty),
       isTrue,
     );
-    final vod = catalog.rules.where((rule) => !rule.isStation).toList();
+    final vod = catalog.rules;
     expect(vod, hasLength(11));
     expect(vod.where((rule) => rule.recommended).map((rule) => rule.name), [
       '非凡资源',
@@ -43,22 +42,20 @@ void main() {
     final sony = vod.singleWhere((rule) => rule.name == '索尼资源');
     await catalog.prepareDirectory({sony.id});
     expect(catalog.directoryCards(enabled: {sony.id}), hasLength(4752));
-    expect(catalog.browse(filter: const CatalogFilter(scope: '随附片库')), hasLength(264));
-    final stations = catalog.rules.where((source) => source.isStation).map((rule) => rule.id).toSet();
+    const all = CatalogFilter(scope: '全部');
+    expect(catalog.browse(filter: all, enabled: {}), isEmpty);
+    final directory = catalog.browse(filter: all, enabled: {sony.id});
+    final shown = directory.map((film) => film.identity).toSet();
     expect(
-      catalog.browse(
-        filter: const CatalogFilter(scope: '外网'),
-        enabled: stations,
+      shown.containsAll(
+        catalog
+            .directoryCards(enabled: {sony.id})
+            .where((film) => film.browseable)
+            .map((film) => film.identity),
       ),
-      hasLength(295),
+      isTrue,
     );
-    expect(
-      catalog.browse(
-        filter: const CatalogFilter(scope: '外网', externalKind: '近年长片'),
-        enabled: stations,
-      ),
-      hasLength(10),
-    );
+    expect(catalog.browse(filter: all).any((film) => film.title == '星际穿越'), isTrue);
   });
 
   test('同档保留推荐顺序，未知片长排在已知片长之后', () {
@@ -94,13 +91,6 @@ void main() {
     expect(offered.first.title, '星际穿越');
     expect(catalog.search('Interstellar 2015'), isEmpty);
     expect(catalog.search('诺兰').any((film) => film.title == '星际穿越'), isTrue);
-    expect(catalog.search('小城之春 1948').first.year, 1948);
-    final short = catalog.search('充能 2022').first;
-    expect(catalog.browse().contains(short), isFalse);
-    expect(catalog.routes(short, preferredTier: 2160, locked: true).first.tier, 2160);
-    expect(catalog.routes(short, preferredTier: 1440, locked: true), isEmpty);
-    final nanook = catalog.search('北方的纳努克').firstWhere((film) => film.sources.isNotEmpty);
-    expect(catalog.grades(nanook), [2160, 1440, 1080]);
     expect(
       catalog.browse(
         filter: const CatalogFilter(scope: '精选', tier: 1080),
@@ -319,16 +309,14 @@ void main() {
     );
     final opts = {rule.id};
     final events = await online
-        .searchOnline('小城之春 1948', enabled: opts, custom: [rule], useArchive: false, targetHeight: 1080)
+        .searchOnline('小城之春 1948', enabled: opts, custom: [rule], targetHeight: 1080)
         .toList();
     expect(events.where((event) => event.film != null).single.film!.sources.single.verified, isTrue);
     expect(events.last.valid, 1);
     expect(probes.single, 'https://example.org/right.m3u8?auth=2\$3');
     expect(requests.single.queryParameters['wd'], '小城之春');
     expect(
-      await online
-          .searchOnline(r'C:\Private\test.mkv', enabled: opts, custom: [rule], useArchive: false)
-          .toList(),
+      await online.searchOnline(r'C:\Private\test.mkv', enabled: opts, custom: [rule]).toList(),
       isEmpty,
     );
     expect(requests, hasLength(1));

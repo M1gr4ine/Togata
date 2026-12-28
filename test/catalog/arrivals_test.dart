@@ -255,7 +255,7 @@ void main() {
 
   test('无普通站点时不请求，重复配置和并发刷新不会重复发请求', () async {
     final catalog = await open();
-    await configure(catalog, {archiveProviderId, catalog.rules.firstWhere((r) => r.isStation).id});
+    await configure(catalog, {});
     expect(sites.requests, isEmpty);
     sites.pages['one.example.org'] = [_movie(810, '远山之约')];
     await configure(catalog, {one.id});
@@ -282,7 +282,7 @@ void main() {
     final film = catalog.arrivals.films.singleWhere((film) => film.title == '一只蓝鲸逃离海面');
     expect(film.indexed, isTrue);
     sites.requests.clear();
-    final results = await catalog.resolve(film, enabled: {sony.id}, useArchive: false).toList();
+    final results = await catalog.resolve(film, enabled: {sony.id}).toList();
     final found = results.where((event) => event.film != null).toList();
     expect(found, hasLength(1));
     expect(found.single.film!.sources.single.verified, isTrue);

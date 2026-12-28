@@ -54,7 +54,6 @@ class Wordmark extends CustomPainter {
 String meta(Film film, {bool short = false}) => sentence([
   if (film.year > 0) film.year.toString(),
   if (film.durationSeconds > 0) '${(film.durationSeconds / 60).round()} 分钟',
-  if (!short && film.id.startsWith('commons:') && !film.sources.any((s) => s.audioCodec.isNotEmpty)) '无声轨',
   if (!short) film.region,
   film.genres.take(short ? 1 : 3).join(' / '),
 ]);

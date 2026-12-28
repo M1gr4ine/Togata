@@ -49,7 +49,7 @@ void main() {
   setUp(() {
     time = now;
     remembering = true;
-    enabled = {'one', 'two', archiveProviderId, 'Classics', 'Studio', 'BT', ''};
+    enabled = {'one', 'two', 'third', 'BT', ''};
     index = GradeIndex(
       activeSources: (film) => film.sources.where((route) => enabled.contains(route.provider)),
       rememberEnabled: () => remembering,
@@ -111,12 +111,7 @@ void main() {
   test('disabled sources, unobserved routes, cuts and remakes do not lend badges', () {
     final hd = index.observe(route());
     final uhd = index.observe(
-      route(
-        provider: archiveProviderId,
-        url: 'https://archive.org/download/film/full.mp4',
-        width: 3840,
-        height: 2160,
-      ),
+      route(provider: 'third', url: 'https://media.example.org/full.mp4', width: 3840, height: 2160),
     );
     final unobserved = route(
       provider: 'two',
@@ -127,7 +122,7 @@ void main() {
     index.remember(live([hd, uhd, unobserved]));
     expect(verifiedGrades(index.resolve(seed)), [2160, 1080]);
     expect(index.sampledGrades(seed), [2160, 1080]);
-    enabled.remove(archiveProviderId);
+    enabled.remove('third');
     expect(verifiedGrades(index.resolve(seed)), [1080]);
     expect(index.sampledGrades(seed), [1080]);
     expect(index.recent().single.sources.single.url, hd.url);
@@ -186,17 +181,6 @@ void main() {
     for (final secret in ['signature', 'do-not-save', 'private', '127.0.0.1', 'masterRevision']) {
       expect(encoded.contains(secret), isFalse);
     }
-    final canonical = Film(
-      id: 'bundle:public',
-      title: '可移植随带片目',
-      year: 2000,
-      origin: 'Classics',
-      sources: [
-        MovieSource(url: 'videos/dixie.mp4', provider: 'Classics', width: 1280, height: 720, measured: true),
-      ],
-    );
-    final mixed = canonical.copyWith(sources: [...canonical.sources, route()]);
-    expect(librarySnapshot(mixed, bundled: canonical).sources.single.url, 'videos/dixie.mp4');
     final own = Film(
       id: 'personal:fixture',
       title: '本地视频',
@@ -255,26 +239,8 @@ void main() {
     );
   });
 
-  test('bundled matching survives disabling history and personal metadata never crosses addresses', () {
-    final bundled = seed.copyWith(
-      id: 'studio:fixture',
-      origin: 'Studio',
-      indexed: false,
-      sources: [
-        MovieSource(
-          url: 'videos/dixie.mp4',
-          provider: 'Studio',
-          width: 1280,
-          height: 720,
-          measured: true,
-          durationSeconds: 6000,
-        ),
-      ],
-    );
-    index.reset([bundled]);
+  test('personal metadata never crosses addresses with history disabled', () {
     remembering = false;
-    expect(index.resolve(seed).id, bundled.id);
-    expect(index.resolve(seed.copyWith(year: 2022)).indexed, isTrue);
     final personal = Film(
       id: 'personal:fixture',
       title: '个人电影',

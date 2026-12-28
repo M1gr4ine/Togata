@@ -28,7 +28,7 @@
 
 [使用说明](使用说明.md)　·　[版本与校验值](https://github.com/M1gr4ine/Togata/releases/latest)
 
-> **Windows 3.0.0 和 3.1.0 用户：** 首次升级到 3.2 系列请[手动解压到新目录并关联原资料](使用说明.md#首次迁移)，不要覆盖旧程序。
+> **Windows 旧版用户**　从带随附片库的版本升级，请[手动解压到新目录并关联原资料](使用说明.md#首次迁移)，不要覆盖旧程序。
 
 [![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
 
@@ -43,11 +43,11 @@
 | [iOS 15 及以上](使用说明.md#ios) | [Togata-iOS.ipa](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa) 未签名，需要自行签名后安装。 |
 | [macOS · Apple 芯片](使用说明.md#macos) | 先用 Homebrew 安装 `mpv`，再解压 [Togata-macOS.zip](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip) 打开应用。 |
 
-第一次打开 Windows 版，可以选「只用随附片库」。把你自己的《搏击俱乐部》视频文件拖进窗口，电影就开始了。
+第一次打开 Windows 版，可以选「不启用在线片源」。把你自己的《搏击俱乐部》视频文件拖进窗口，电影就开始了。
 
 看到上图里泰勒穿着红皮衣站在车厢里的那一幕，按 `S` 留一帧。下次去「历史 → 我的留影」点这张图，就能回到这个镜头。
 
-一次拖进多部电影，或按 `Ctrl+O` 选「添加到片库」，Togata 只记下文件位置，不移动原片。`Ctrl+O` 也能打开链接、种子和 M3U、JSON、TXT 片单。随附片库里的远程影片仍需联网。
+一次拖进多部电影，或按 `Ctrl+O` 选「添加到片库」，Togata 只记下文件位置，不移动原片。`Ctrl+O` 也能打开链接、种子和 M3U、JSON、TXT 片单。
 
 macOS 用 `⌘O` 打开影片。Android 和 iOS 从「我的 → 打开与导入」选择视频、种子、片单或粘贴网址和磁力链接。手机会把本机视频复制到应用内，移除时保留原文件。播放时点「留影」，可在「我的 → 我的留影」查看原画。详见[手机操作](使用说明.md#手机端操作)。
 
@@ -56,7 +56,7 @@ macOS 用 `⌘O` 打开影片。Android 和 iOS 从「我的 → 打开与导入
 
 片库、设置、截图和缓存默认放在 `Togata.exe` 旁的 `userdata` 目录。用过 `userdata.path` 或内置更新时，先到「片源与设置 → 存储与隐私」看一眼实际位置，清理旧程序时别把资料一起删了。
 
-3.0.0 和 3.1.0 的更新器要求旧版组件。首次安装新结构时，退出旧程序，把完整 ZIP 解压到新目录，用新版旁的 `userdata.path` 引用旧资料目录。2.0 请用「存储与隐私 → 从 Togata 2.0 导入」，片库与历史、放映设置、翻译 API 可以分开选。[迁移与更新说明](使用说明.md#首次迁移)
+旧版更新器会检查随附片单或旧组件。从这些版本升级时，退出旧程序，把完整 ZIP 解压到新目录，用新版旁的 `userdata.path` 引用旧资料目录。[迁移与更新说明](使用说明.md#首次迁移)
 
 </details>
 
@@ -98,10 +98,8 @@ Togata 这个名字来自藤本树《炎拳》里爱拍电影的导演トガタ�
 - **片源检索**　[LibreTV](https://github.com/LibreSpark/LibreTV)、[MacCMS V10](https://github.com/magicblack/maccms10)、[LunaTV 配置](https://github.com/hafrey1/LunaTV-config)、[vod-source](https://github.com/cms-player/vod-source) 提供接口与目录参考。
 - **桌面放映**　[Flutter](https://flutter.dev/)、[Dart](https://dart.dev/)、[Rust](https://www.rust-lang.org/)、[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass) 与 [zhongfly 的 Windows 构建](https://github.com/zhongfly/mpv-winbuild)。[本项目采用的版本与许可](native/win-x64/licenses/libmpv/NOTICE.txt)。
 - **BT 传输**　[librqbit](https://github.com/ikatson/rqbit) 和[本地修改说明](stream/vendor/librqbit-8.1.1/TOGATA.md)。Rust 依赖许可由[构建脚本](tool/rust_notices.py)按目标平台收集。
-- **字幕**　感谢 [Morevna 字幕协作团队](https://github.com/morevnaproject-org/subtitles-translation)。
 - **移动放映**　[mpv-android 的原生库](https://github.com/mpv-android/mpv-android)、[AndroidX](https://github.com/androidx/androidx)、[Kotlin](https://github.com/JetBrains/kotlin)。[依赖与版本](android/mpv.lock.json) · [许可](android/src/main/assets/MPV-LICENSES.txt) · [对应源码](android/src/main/assets/MPV-SOURCES.txt) · [组件声明](android/src/main/assets/NOTICES.txt)。
 - **字形与工具**　[得意黑 Smiley Sans](https://github.com/atelier-anchor/smiley-sans) 让片名有了倾斜的笔画。[Pillow](https://github.com/python-pillow/Pillow)、[Requests](https://github.com/psf/requests)、[Robolectric](https://github.com/robolectric/robolectric) 与 [Cua](https://github.com/trycua/cua) 用于素材准备、构建或测试。
-- **银幕上的作品**　[Blender Studio](https://studio.blender.org/films/)、[Netflix Open Content](https://opencontent.netflix.com/)、[Internet Archive](https://archive.org/)、[Wikimedia Commons](https://commons.wikimedia.org/)、[NASA SVS](https://science.nasa.gov/svs/)、[Morevna Project](https://morevnaproject.org/)、[Pepper & Carrot](https://www.peppercarrot.com/)、[Valkaama](https://www.valkaama.com/) 和 [Xiph](https://media.xiph.org/)。感谢创作者、译者、字幕贡献者和档案维护者。各片出处、许可与修改记录见[作品署名](content/CREDITS.md)。
 - **影片资料**　感谢 [Wikidata](https://www.wikidata.org/)、[TMDB](https://www.themoviedb.org/)、[Deng Fuping](https://www.kaggle.com/datasets/dengfuping/douban-movies-dataset)、[asaniczka](https://www.kaggle.com/datasets/asaniczka/tmdb-movies-dataset-2023-930k-movies)、[mechatronixs](https://www.kaggle.com/datasets/mechatronixs/tmdb-movies-dataset-20212025) 和 [alanvourch](https://www.kaggle.com/datasets/alanvourch/tmdb-movies-daily-updates)。完整来源见[数据与图片署名](content/CATALOG-CREDITS.md)。
 
 </details>

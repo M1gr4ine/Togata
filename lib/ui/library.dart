@@ -14,11 +14,8 @@ class _Filters {
       area = _regions.first,
       period = _years.first,
       category = '全部',
-      host = '全部外网站点',
-      kind = '全部片目',
-      subtitle = '不限字幕',
       query = '';
-  int tier = 0, minutes = 0, page = 1, pages = 1;
+  int tier = 0, page = 1, pages = 1;
   CatalogSort sort = CatalogSort.recommended;
   BtFilter get bt => BtFilter(
     query: query,
@@ -38,10 +35,7 @@ class _Filters {
     area = _regions.first;
     period = _years.first;
     category = '全部';
-    host = '全部外网站点';
-    kind = '全部片目';
-    subtitle = '不限字幕';
-    tier = minutes = 0;
+    tier = 0;
     page = pages = 1;
     sort = CatalogSort.recommended;
   }
@@ -50,9 +44,8 @@ class _Filters {
 extension _Library on StudioState {
   bool _matchesGrade(Film film) => !prefs.locked || desk.grades(film).contains(prefs.tier);
 
-  bool get _hasLive => desk.catalog
-      .enabledRules(desk.enabled, custom: prefs.custom)
-      .any((rule) => !rule.isStation && !rule.directoryOnly);
+  bool get _hasLive =>
+      desk.catalog.enabledRules(desk.enabled, custom: prefs.custom).any((rule) => !rule.directoryOnly);
   bool get _hasDirectory => desk.catalog.directoryCards(enabled: desk.enabled).isNotEmpty;
 
   List<String> get _channels => [
@@ -61,9 +54,7 @@ extension _Library on StudioState {
     if (_hasLive || _hasDirectory) '精选',
     if (_hasLive && !prefs.locked) '在线',
     if (_hasDirectory) '片源目录',
-    '外网',
     '典藏',
-    '随附片库',
     if (desk.verified.isNotEmpty || prefs.locked && prefs.remember && desk.enabled.isNotEmpty) '已核实',
     '本机',
   ];
@@ -71,17 +62,13 @@ extension _Library on StudioState {
   List<Film> _ordinary(_Filters f) {
     final active = desk.enabled;
     final scope = f.scope;
-    final shared = scope == _defaultChannel || scope == '随附片库';
+    final shared = scope == _defaultChannel;
     final filter = CatalogFilter(
       scope: scope == '本机' ? '个人' : scope,
       genre: f.genre,
       region: f.area,
       period: f.period,
       sort: f.sort,
-      maxMinutes: f.minutes,
-      externalHost: f.host,
-      externalKind: f.kind,
-      subtitle: f.subtitle,
       tier: shared || scope == '典藏' ? prefs.filterTier : 0,
     );
     if (shared) return desk.catalog.browse(filter: filter, enabled: active);
@@ -103,15 +90,11 @@ extension _Library on StudioState {
     return pool.where((movie) {
       if (indexedOnly != null && movie.indexed && !indexedOnly.contains(movie.identity)) return false;
       if (!_matchesGrade(movie)) return false;
-      if (scope == '外网' && f.subtitle == '英文字幕' && !movie.subtitles.any((s) => s.language.startsWith('en')))
-        return false;
       if (scope != '典藏') return true;
       return switch (f.category) {
         '有声轨' => movie.hasAudio,
         '长片' => movie.durationSeconds >= 2400,
         '中篇' => movie.durationSeconds >= 900 && movie.durationSeconds < 2400,
-        '海外' => movie.origin == 'Classics' && !_chinese.contains(movie.title),
-        '华语经典' => movie.origin == 'Classics' && _chinese.contains(movie.title),
         '随片字幕' => movie.subtitles.isNotEmpty,
         _ => true,
       };
@@ -179,14 +162,13 @@ extension _Library on StudioState {
     }
   }
 
-  void _channel(String scope, {String? area, String? genre, String? category, String? period, String? kind}) {
+  void _channel(String scope, {String? area, String? genre, String? category, String? period}) {
     normal.reset(false);
     normal.scope = scope;
     if (area != null) normal.area = area;
     if (genre != null) normal.genre = genre;
     if (category != null) normal.category = category;
     if (period != null) normal.period = period;
-    if (kind != null) normal.kind = kind;
     _move(PageMode.library, reset: true);
   }
 
@@ -275,13 +257,7 @@ extension _Library on StudioState {
     final failures = <String>[];
     change(() => thinking = true);
     _searching = desk.catalog
-        .searchOnline(
-          term,
-          enabled: desk.enabled,
-          custom: prefs.custom,
-          useArchive: prefs.archive,
-          targetHeight: prefs.filterTier,
-        )
+        .searchOnline(term, enabled: desk.enabled, custom: prefs.custom, targetHeight: prefs.filterTier)
         .listen(
           (result) {
             if (stamp != _revision) return;
@@ -448,16 +424,8 @@ extension _Library on StudioState {
           f.area = pick;
         case '年份':
           f.period = pick;
-        case '分类':
+        case '典藏分类':
           f.category = pick;
-        case '字幕':
-          f.subtitle = pick;
-        case '站点':
-          f.host = pick;
-        case '片目':
-          f.kind = pick;
-        case '时长':
-          f.minutes = pick == '不限时长' ? 0 : int.parse(pick.split(' ').first);
         case '画质':
           if (inBt) {
             f.tier = btTier(pick);
@@ -493,20 +461,10 @@ extension _Library on StudioState {
     final grade = inBt ? f.tier : prefs.filterTier;
     final entries = <String, (String, List<String>)>{
       '范围': (f.scope, inBt ? options.btScopes : _channels),
-      if (f.scope == '典藏') '分类': (f.category, ['全部', '海外', '有声轨', '长片', '华语经典', '中篇', '随片字幕']),
-      if (f.scope == '外网') ...{
-        '片目': (f.kind, ['全部片目', '近年长片', '近年纪录片', '重制版', '舞台实录']),
-        '站点': (f.host, ['全部外网站点', '互联网档案馆', '维基共享资源', 'NASA', 'Dropbox', 'Vimeo']),
-        '字幕': (f.subtitle, ['不限字幕', '有字幕', '英文字幕', '中文字幕']),
-      },
+      if (f.scope == '典藏') '典藏分类': (f.category, ['全部', '有声轨', '长片', '中篇', '随片字幕']),
       '类型': (f.genre, _genres),
       '地区': (f.area, _regions),
       '年份': (f.period, [..._years, if (inBt) '2021 年起']),
-      if (!inBt)
-        '时长': (
-          f.minutes == 0 ? '不限时长' : '${f.minutes} 分钟内',
-          ['不限时长', '60 分钟内', '90 分钟内', '120 分钟内', '150 分钟内'],
-        ),
       '画质': (grade == 0 ? _tiers.first : qualityName(grade), _tiers),
       '排序': (_order[f.sort]!, _order.values.toList()),
     };
@@ -788,15 +746,14 @@ extension _Library on StudioState {
   }
 
   Widget _empty() {
-    final unavailable =
-        searching ||
-        mode == PageMode.library && {'精选', '在线', '片源目录'}.contains(normal.scope) && desk.enabled.isEmpty;
+    final unavailable = searching || mode == PageMode.library && normal.scope != '本机' && desk.enabled.isEmpty;
     final message = switch (mode) {
       PageMode.saved => prefs.watchlist.isEmpty ? '还没有想看的电影' : '想看中没有符合当前画质的影片',
       PageMode.history => prefs.history.isEmpty ? '还没有观看记录' : '没有符合当前画质的观看记录',
       PageMode.frames => '播放中按 S，留下第一张画面',
       PageMode.library when normal.scope == '本机' => '打开视频或导入片单',
       PageMode.library when normal.scope == '已核实' => '在搜索和播放时核实的在线版本会出现在这里',
+      PageMode.library when unavailable => '打开影片或启用在线片源',
       _ => thinking ? '正在查找影片…' : '没有匹配的影片',
     };
     return Center(
@@ -856,8 +813,6 @@ extension _Library on StudioState {
         ? online.length == count
               ? '本页 $count 部'
               : '本页 ${online.length} 部中有 $count 部符合筛选'
-        : normal.scope == '典藏'
-        ? '随附及已核验电影    $count 部'
         : '$count 部电影';
     return Padding(
       padding: const EdgeInsets.fromLTRB(1, 3, 16, 16),
@@ -933,14 +888,7 @@ extension _Library on StudioState {
     final start = paged ? (normal.page - 1) * _sheetSize : 0;
     final shown = paged ? math.min(_sheetSize, count - start) : count;
     final wide =
-        inHistory ||
-        library &&
-            (normal.scope == '本机' ||
-                normal.scope == '典藏' && const {'华语经典', '长片'}.contains(normal.category)) ||
-        !inBt &&
-            !frames &&
-            shown > 0 &&
-            movies.skip(start).take(shown).every((movie) => movie.origin == 'Classics');
+        inHistory || library && (normal.scope == '本机' || normal.scope == '典藏' && normal.category == '长片');
     return Padding(
       padding: const EdgeInsets.fromLTRB(31, 9, 24, 12),
       child: LayoutBuilder(

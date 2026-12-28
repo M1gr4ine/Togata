@@ -35,7 +35,6 @@ final class GradeIndex {
   final Iterable<MovieSource> Function(Film) _activeSources;
   final bool Function() _rememberEnabled;
   final DateTime Function() _clock;
-  final _catalog = <String, Film>{};
   final _checks = <_CheckKey, _Check>{};
   final _invalid = <String, DateTime>{};
   final _session = <String, Film>{};
@@ -57,14 +56,8 @@ final class GradeIndex {
     return next;
   }
 
-  void reset(Iterable<Film> bundled) {
+  void reset() {
     _offset = 0;
-    _catalog.clear();
-    for (final film in bundled) {
-      if (!film.indexed && !film.personal && film.year >= 1880) {
-        _catalog.putIfAbsent(film.identity, () => film);
-      }
-    }
     clear();
   }
 
@@ -127,7 +120,7 @@ final class GradeIndex {
   }) async* {
     final epoch = _epoch;
     final customIds = custom.map((rule) => rule.id).toSet();
-    final sites = catalog.enabledRules(enabled, custom: custom).where((r) => !r.isStation);
+    final sites = catalog.enabledRules(enabled, custom: custom);
     final selected = [
       ...sites.where((site) => customIds.contains(site.id)),
       if (!automatic) ...sites.where((site) => !customIds.contains(site.id)),
@@ -167,7 +160,6 @@ final class GradeIndex {
           card.copyWith(indexed: true),
           enabled: only,
           custom: custom,
-          useArchive: false,
           targetHeight: 2160,
         )) {
           if (epoch != _epoch) return;
@@ -244,8 +236,7 @@ final class GradeIndex {
     return card;
   }
 
-  static bool _online(Film film) =>
-      film.origin == 'Community' || film.sources.any((route) => route.provider == archiveProviderId);
+  static bool _online(Film film) => film.origin == 'Community';
 
   List<int> sampledGrades(Film film) {
     if (!_rememberEnabled() || film.personal) return [];
@@ -281,8 +272,6 @@ final class GradeIndex {
 
   Film _live(Film film) {
     final now = _clock();
-    final bundled = _catalog[film.identity];
-    final known = bundled != null && _matches(film, bundled) ? bundled.sources : const <MovieSource>[];
     final related = _session[film.identity];
     final siblings = related != null && _matches(film, related) ? related.sources : const <MovieSource>[];
     final sources = <MovieSource>[];
@@ -290,8 +279,7 @@ final class GradeIndex {
     for (final route in _activeSources(film)) {
       if (_invalid[route.url]?.isAfter(now) == true) continue;
       final checked = _fresh(route, now);
-      final stable =
-          film.personal || route.provider == 'BT' || known.any((source) => source.url == route.url);
+      final stable = film.personal || route.provider == 'BT';
       if (route.verified && !stable && checked == null) continue;
       if (!seen.add((route.provider, route.url))) continue;
       if (checked != null && route.hls && route.masterRevision.isNotEmpty && route.durationSeconds > 0) {
@@ -334,18 +322,11 @@ final class GradeIndex {
       final exact = {for (final route in matched.sources) route.url: route};
       return row.copyWith(sources: row.sources.map((route) => exact[route.url] ?? route).toList());
     }
-    final builtin = _catalog[row.identity];
-    final known = builtin != null && _matches(row, builtin) ? _live(builtin) : null;
-    final playable = [
-      if (known != null && known.sources.isNotEmpty) known,
-      if (matched != null && matched.sources.isNotEmpty && !matched.personal) matched,
-    ];
-    if (playable.isEmpty) return row;
-    final merged = mergeFilms(playable).single;
-    return merged.copyWith(
-      poster: row.poster.isNotEmpty ? row.poster : merged.poster,
-      backdrop: row.backdrop.isNotEmpty ? row.backdrop : merged.backdrop,
-      durationSeconds: row.durationSeconds > 0 ? row.durationSeconds : merged.durationSeconds,
+    if (matched == null || matched.sources.isEmpty || matched.personal) return row;
+    return matched.copyWith(
+      poster: row.poster.isNotEmpty ? row.poster : matched.poster,
+      backdrop: row.backdrop.isNotEmpty ? row.backdrop : matched.backdrop,
+      durationSeconds: row.durationSeconds > 0 ? row.durationSeconds : matched.durationSeconds,
     );
   }
 
@@ -364,21 +345,11 @@ bool _portableAsset(String value, String subfolder) {
 }
 
 /// Saved rows are metadata, not a copy of the receiving player's transient routes.
-Film librarySnapshot(Film film, {Film? bundled}) {
-  final known = bundled != null && bundled.id == film.id && !film.personal ? bundled : null;
+Film librarySnapshot(Film film) {
   final btBookmark = const ['bt:', 'bt-film:', 'bt-magnet:', 'bt-file:'].any(film.id.startsWith);
-  final source = btBookmark
-      ? null
-      : film.personal
-      ? film
-      : known;
+  final source = film.personal && !btBookmark ? film : null;
   final routes = (source?.sources ?? const <MovieSource>[])
-      .where(
-        (route) =>
-            route.provider != 'BT' &&
-            (_portableAsset(route.url, 'videos') ||
-                film.personal && (isLocalPath(route.url) || webUri(route.url) != null)),
-      )
+      .where((route) => route.provider != 'BT' && (isLocalPath(route.url) || webUri(route.url) != null))
       .map(
         (route) => route.copyWith(
           verified: false,
@@ -392,7 +363,7 @@ Film librarySnapshot(Film film, {Film? bundled}) {
       )
       .toList();
   final subtitles = (source?.subtitles ?? const <Caption>[])
-      .where((track) => _portableAsset(track.url, 'subtitles') || film.personal && isLocalPath(track.url))
+      .where((track) => _portableAsset(track.url, 'subtitles') || isLocalPath(track.url))
       .toList();
   return film.copyWith(
     indexed: film.indexed || routes.isEmpty,

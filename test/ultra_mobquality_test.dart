@@ -95,7 +95,6 @@ class _Library extends ChangeNotifier implements MobileLibrary {
     String genre = '',
     String region = '',
     String period = '',
-    int maxMinutes = 0,
     int tier = 0,
     CatalogSort sort = CatalogSort.recommended,
   }) => const [];
@@ -143,25 +142,7 @@ void main() {
     final folder = await root.createTemp('ordinary-');
     addTearDown(() => folder.delete(recursive: true));
     await Directory(p.join(folder.path, 'stations')).create();
-    for (final name in [
-      'films',
-      'classics',
-      'commons',
-      'modern',
-      'discover',
-      'sources',
-      'site-index',
-      for (final station in [
-        'recent-archive',
-        'recent-world',
-        'recent-docs',
-        'nasa',
-        'documentaries',
-        'world',
-        'quality',
-      ])
-        'stations/$station',
-    ]) {
+    for (final name in ['discover', 'sources', 'site-index', 'stations/quality']) {
       await File(p.join(folder.path, '$name.json')).writeAsString('[]');
     }
     ordinary = await Catalog.open(folder.path, rememberOnline: false);
@@ -464,6 +445,7 @@ void main() {
 
   testWidgets('已固定画质的普通片库会显示刚实测的同剪辑线路，未核实的标称不能加入', (tester) async {
     profile.qualityPicked = true;
+    profile.selectedSites = {'fixture-site'};
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
@@ -475,7 +457,7 @@ void main() {
     await tester.pumpAndSettle();
     final route = MovieSource(
       url: 'https://example.org/fixture.mp4',
-      provider: 'Studio',
+      provider: 'fixture-site',
       width: 1920,
       height: 1080,
       durationSeconds: 6100,

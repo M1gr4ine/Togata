@@ -30,7 +30,7 @@ function Assert-RejectedComponent([string]$Name) {
 }
 
 try {
-    $components = $windowsComponents + @('content/films.json','data/flutter_assets/assets/Eri.png','使用说明.md')
+    $components = $windowsComponents + @('content/discover.json','data/flutter_assets/assets/Eri.png','使用说明.md')
     foreach ($name in $components) { Write-TestComponent $name }
     Write-TestComponent 'userdata/library.json'
     Write-TestComponent 'userdata/media/other.dll'

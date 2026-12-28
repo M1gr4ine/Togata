@@ -136,7 +136,7 @@ class _LibraryPage extends StatefulWidget {
   State<_LibraryPage> createState() => _LibraryPageState();
 }
 
-const _regular = ['全部', '最近上新', '精选', '片源目录', '典藏', '随附片库', '外网', '个人片库', '已核验 BT'];
+const _regular = ['全部', '最近上新', '精选', '片源目录', '典藏', '个人片库', '已核验 BT'];
 const _btGrades = [
   '不限画质',
   '只看实测',
@@ -149,7 +149,6 @@ const _btGrades = [
   '标称 1080p',
   '标称 720p',
 ];
-const _minutes = ['不限时长', '60 分钟内', '90 分钟内', '120 分钟内', '150 分钟内'];
 
 class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClientMixin {
   DragStartDetails? swipeStart;
@@ -182,7 +181,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     '类型': options.genres,
     '地区': options.regions,
     '年份': bt ? const [...options.years, '2021 年起'] : options.years,
-    if (!bt) '时长': _minutes,
     '画质': bt ? _btGrades : options.tiers,
     '排序': options.order.values.toList(),
   };
@@ -334,7 +332,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         titles = sort.order(matches, qualityOf: (title) => grades[title]!);
       }
     } else {
-      final maxMinutes = int.tryParse(filters['时长']?.split(' ').first ?? '') ?? 0;
       films = scope == '已核验 BT'
           ? const []
           : widget.library.browse(
@@ -345,7 +342,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
               period: period,
               tier: tier,
               sort: sort,
-              maxMinutes: maxMinutes,
             );
       if (scope == '已核验 BT' || tier > 0 && (scope == '全部' || scope == '典藏')) {
         final extra = [
@@ -360,7 +356,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             period: period,
             tier: tier,
             sort: sort,
-            maxMinutes: maxMinutes,
           );
           final catalog = widget.library.catalog;
           final enabled = widget.library.enabled;
@@ -665,7 +660,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   Widget build(BuildContext context) {
     super.build(context);
     final visible = bt ? const <Film>[] : films.skip(start).take(options.sheetSize).toList();
-    final wide = visible.isNotEmpty && visible.every((film) => film.origin == 'Classics');
     final compact =
         MediaQuery.sizeOf(context).width >= 700 && MediaQuery.textScalerOf(context).scale(1) < 1.4;
     return GestureDetector(
@@ -700,7 +694,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
               library: widget.library,
               films: visible,
               titles: titles,
-              layout: wide ? FilmGridLayout.wide : FilmGridLayout.standard,
               onFilm: widget.onFilm,
             ),
             if (pages > 1)
@@ -720,7 +713,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   }
 }
 
-enum FilmGridLayout { standard, wide, posterWall }
+enum FilmGridLayout { standard, posterWall }
 
 class MobileFilmGrid extends StatelessWidget {
   const MobileFilmGrid({
@@ -750,7 +743,6 @@ class MobileFilmGrid extends StatelessWidget {
           library,
           film,
           () => onFilm(film, torrent: title),
-          wide: layout == FilmGridLayout.wide,
           compact: layout == FilmGridLayout.posterWall,
           bt: title,
         );
@@ -771,7 +763,6 @@ class _PosterLayout extends SliverGridDelegate {
     const gap = 12.0;
     final (columns, coverRatio) = switch (layout) {
       FilmGridLayout.standard => (math.max(2, ((width + gap) / 128).floor()), 1.4),
-      FilmGridLayout.wide => (math.max(2, ((width + gap) / 219).floor()), 9 / 16),
       FilmGridLayout.posterWall => (
         switch (width) {
           < 316 => 2,

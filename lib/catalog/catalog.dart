@@ -14,8 +14,7 @@ import 'quality.dart';
 export 'bt.dart';
 export 'imports.dart';
 export 'models.dart';
-export 'online.dart'
-    show archiveProviderId, CatalogArrivals, CatalogFetch, MediaProbe, OnlineUpdate, FeedPage;
+export 'online.dart' show CatalogArrivals, CatalogFetch, MediaProbe, OnlineUpdate, FeedPage;
 export 'quality.dart';
 export 'web.dart';
 
@@ -55,18 +54,14 @@ final class CatalogFilter {
     this.tier = 0,
     this.sort = CatalogSort.recommended,
     this.period = '',
-    this.maxMinutes = 0,
-    this.externalHost = '',
-    this.externalKind = '',
-    this.subtitle = '',
   });
 
-  final String query, scope, genre, region, period, externalHost, externalKind, subtitle;
-  final int year, tier, maxMinutes;
+  final String query, scope, genre, region, period;
+  final int year, tier;
   final CatalogSort sort;
 }
 
-const _allLabels = {'', '全部', '全部类型', '不限地区', '不限年代', '不限字幕', '全部片目', '全部外网站点'};
+const _allLabels = {'', '全部', '全部类型', '不限地区', '不限年代'};
 
 bool regionMatches(String value, String filter) {
   if (_allLabels.contains(filter)) return true;
@@ -122,25 +117,21 @@ final class Catalog {
   Catalog._(this.contentRoot, _Ordinary data, CatalogFetch? fetch, MediaProbe? probe, bool rememberOnline)
     : rules = data.rules,
       featured = data.featured,
-      spotlight = data.spotlight,
-      _bundled = data.bundled,
-      _stationFilms = data.stationFilms,
-      _classicUrls = data.classicUrls,
       _samples = data.samples,
-      _filmPostings = data.filmPostings,
       _featuredPostings = data.featuredPostings,
       _fetch = fetch,
       _probe = probe,
       _rememberOnline = rememberOnline {
-    films = data.films;
     _online = _onlineClient();
   }
 
   final String contentRoot;
   final List<SourceRule> rules;
-  final List<Film> featured, spotlight;
-  final List<Film> _bundled, _stationFilms;
-  final Set<String> _classicUrls;
+  late final _directoryOnly = {
+    for (final rule in rules.where((rule) => rule.directoryOnly)) ...[rule.id, rule.url],
+  };
+  final List<Film> featured;
+  List<Film> get films => featured;
   final _sites = <String, SiteRows>{};
   final List<JsonMap> _samples;
   final CatalogFetch? _fetch;
@@ -149,8 +140,7 @@ final class Catalog {
   late OnlineCatalog _online;
   bool _rememberOnline;
   int _rememberEpoch = 0;
-  final TitlePostings<Film> _filmPostings, _featuredPostings;
-  late final List<Film> films;
+  final TitlePostings<Film> _featuredPostings;
   final _recent = <String, (Film, DateTime)>{};
   final _directories = <String, TitlePostings<Film>>{};
   final _sampled = <String, Map<String, Set<int>>>{};
@@ -214,8 +204,7 @@ final class Catalog {
   }
 
   Future<BtCatalog> loadBt() async {
-    final library = [...films, ..._stationFilms];
-    return _bt ??= BtCatalog.load(contentRoot, library: library, fetch: _fetch).onError((
+    return _bt ??= BtCatalog.load(contentRoot, library: featured, fetch: _fetch).onError((
       Object error,
       StackTrace stack,
     ) {
@@ -225,27 +214,6 @@ final class Catalog {
   }
 
   Set<String> get recommended => rules.where((rule) => rule.recommended).map((rule) => rule.id).toSet();
-
-  Iterable<Film> get installedFilms => films.followedBy(_stationFilms);
-
-  Iterable<Film> publicFilms(Set<String> enabled) => _bundled
-      .followedBy(_stationFilms.where((film) => enabled.contains(film.sources.first.provider)))
-      .where((film) => film.browseable);
-
-  Iterable<Caption> suppliedCaptions(Film movie) sync* {
-    if (movie.personal || movie.subtitles.isEmpty) return;
-    final sources = movie.sources.map((s) => s.url).toSet();
-    for (final original in _bundled.followedBy(_stationFilms)) {
-      if (original.subtitles.isEmpty ||
-          original.identity != movie.identity ||
-          !original.sources.any((source) => sources.contains(source.url)) ||
-          !sameCut(original.durationSeconds, movie.durationSeconds))
-        continue;
-      for (final caption in original.subtitles) {
-        if (movie.subtitles.any((s) => s.url == caption.url)) yield caption;
-      }
-    }
-  }
 
   List<SourceRule> enabledRules(Set<String>? enabled, {List<SourceRule> custom = const []}) {
     final wanted = enabled ?? recommended;
@@ -294,18 +262,13 @@ final class Catalog {
 
   Iterable<MovieSource> activeSources(Film film, {Set<String>? enabled}) {
     final wanted = enabled ?? recommended;
-    final archive = _allowsArchive(enabled);
     return film.sources.where(
       (route) => switch (route.provider) {
-        '' || 'Studio' || 'BT' => true,
-        archiveProviderId => archive,
-        'Classics' => _classicUrls.contains(route.url) || archive,
+        '' || 'BT' => true,
         _ => wanted.contains(route.provider),
       },
     );
   }
-
-  bool _allowsArchive(Set<String>? enabled) => enabled == null || enabled.contains(archiveProviderId);
 
   List<MovieSource> routes(
     Film film, {
@@ -389,12 +352,8 @@ final class Catalog {
   void remember(Film film) {
     if (!_rememberOnline ||
         film.indexed ||
-        !film.sources.any(
-          (route) =>
-              route.verified &&
-              route.knownSize &&
-              (film.origin == 'Community' || route.provider == archiveProviderId),
-        ))
+        film.origin != 'Community' ||
+        !film.sources.any((route) => route.verified && route.knownSize))
       return;
     final now = DateTime.now();
     _recent.removeWhere((_, entry) => !entry.$2.isAfter(now));
@@ -414,14 +373,7 @@ final class Catalog {
     Set<String>? enabled,
     List<int> Function(Film)? observedGrades,
   }) {
-    return _select(
-      filter.query,
-      filter,
-      additions,
-      enabled,
-      search: false,
-      observedGrades: observedGrades,
-    );
+    return _select(filter.query, filter, additions, enabled, search: false, observedGrades: observedGrades);
   }
 
   List<Film> search(
@@ -455,31 +407,26 @@ final class Catalog {
         activeSources(film, enabled: enabled).any((route) => route.verified && gradeEligible(film, route));
     final term = splitTitle(query);
     final key = displayKey(term.title);
-    final stationIds = enabledRules(enabled).where((rule) => rule.isStation).map((rule) => rule.id).toSet();
-    final stations = _stationFilms.where((film) => stationIds.contains(film.sources.first.provider));
     final recent = _recent.values
         .where(
           (entry) => entry.$2.isAfter(DateTime.now()) && activeSources(entry.$1, enabled: enabled).isNotEmpty,
         )
         .map((entry) => entry.$1);
+    final selection = enabled ?? recommended;
+    final hasSearch = selection.any((id) => !_directoryOnly.contains(id));
     final Iterable<Film> base = switch (filter.scope) {
       '全部' => [
         ...arrivals.forSelection(enabled),
-        ..._filmPostings.candidates(key),
-        ...stations,
+        if (hasSearch) ..._featuredPostings.candidates(key),
         ..._directoryPostings(enabled).candidates(key),
       ],
       '最近上新' => arrivals.forSelection(enabled),
-      '随附' || '随附片库' => _bundled,
       '精选' => _featuredPostings.candidates(key).followedBy(additions),
       '片源目录' => _directoryPostings(enabled).candidates(key),
       '已核实' => [...recent, ...additions.where(liveGrade)],
       '个人' || '个人片库' => additions.where((film) => film.personal),
-      '外网' => _external(stations, filter),
       '在线' => additions,
       '典藏' => [
-        ..._bundled,
-        ...stations,
         ...recent,
         ...additions.where((film) => !film.personal && availableGrades(film).isNotEmpty),
         if (filter.tier != 0) ...featured,
@@ -488,18 +435,17 @@ final class Catalog {
         search
             ? [
                 ...arrivals.forSelection(enabled),
-                ..._filmPostings.candidates(key),
-                ...stations,
+                if (hasSearch) ..._featuredPostings.candidates(key),
                 ..._directoryPostings(enabled).candidates(key),
                 ...recent,
                 ...additions,
               ]
-            : [...arrivals.forSelection(enabled), ...films, ...stations, ...recent, ...additions],
+            : [...arrivals.forSelection(enabled), ...featured, ...recent, ...additions],
     };
     final currentYear = filter.period == '近两年' ? DateTime.now().year : null;
     final selected = base.where(
       (film) =>
-          (search && query.isNotEmpty || film.browseable || filter.scope == '随附') &&
+          (search && query.isNotEmpty || film.browseable) &&
           (query.isEmpty ||
               key.isNotEmpty &&
                   (term.year == 0 || film.year == term.year) &&
@@ -510,8 +456,6 @@ final class Catalog {
           regionMatches(film.region, filter.region) &&
           (filter.year == 0 || film.year == filter.year) &&
           periodMatches(film.year, filter.period, currentYear: currentYear) &&
-          (filter.maxMinutes == 0 ||
-              film.durationSeconds > 0 && film.durationSeconds <= filter.maxMinutes * 60) &&
           (filter.tier == 0 || availableGrades(film).contains(filter.tier)),
     );
     final available = selected.map((film) {
@@ -525,51 +469,16 @@ final class Catalog {
     );
   }
 
-  List<Film> _external(Iterable<Film> stations, CatalogFilter filter) {
-    final items =
-        [...stations, ..._bundled.where((film) => film.origin == 'Classics')].where((film) {
-          final hosts = film.sources
-              .where((s) => sameCut(film.durationSeconds, s.durationSeconds))
-              .map(externalSite)
-              .where((host) => host.isNotEmpty);
-          if (hosts.isEmpty ||
-              !_allLabels.contains(filter.externalHost) && !hosts.contains(filter.externalHost))
-            return false;
-          if (filter.subtitle == '有字幕' && film.subtitles.isEmpty ||
-              filter.subtitle == '中文字幕' &&
-                  !film.subtitles.any((caption) => caption.language.toLowerCase().startsWith('zh')))
-            return false;
-          return switch (filter.externalKind) {
-            '近年长片' => _recentFeature(film),
-            '近年纪录片' => film.id.startsWith('recent:') && film.genres.any((tag) => tag.contains('纪录')),
-            '舞台实录' => film.genres.any((tag) => tag.contains('舞台')),
-            '重制版' => film.genres.any((tag) => tag.contains('重制')),
-            _ => true,
-          };
-        }).toList()..sort((a, b) {
-          int relevance(Film film) =>
-              (_recentFeature(film) ? 8 : 0) +
-              (film.id.startsWith('recent:') ? 4 : 0) +
-              (film.subtitles.any((caption) => caption.language.startsWith('en')) ? 2 : 0) +
-              (film.sources.any((s) => s.audioCodec.isNotEmpty) ? 1 : 0);
-          final difference = relevance(b) - relevance(a);
-          return difference == 0 ? b.year - a.year : difference;
-        });
-    return items;
-  }
-
   Stream<OnlineUpdate> searchOnline(
     String query, {
     Set<String>? enabled,
     List<SourceRule> custom = const [],
-    bool useArchive = true,
     int targetHeight = 0,
     Film? exact,
   }) => _trackOnline(
     _online.search(
       query,
       enabledRules(enabled, custom: custom),
-      useArchive: useArchive && _allowsArchive(enabled),
       targetHeight: targetHeight,
       exact: exact,
     ),
@@ -579,16 +488,9 @@ final class Catalog {
     Film film, {
     Set<String>? enabled,
     List<SourceRule> custom = const [],
-    bool useArchive = true,
     int targetHeight = 0,
-  }) => _trackOnline(
-    _online.resolve(
-      film,
-      enabledRules(enabled, custom: custom),
-      useArchive: useArchive && _allowsArchive(enabled),
-      targetHeight: targetHeight,
-    ),
-  );
+  }) =>
+      _trackOnline(_online.resolve(film, enabledRules(enabled, custom: custom), targetHeight: targetHeight));
 
   Stream<OnlineUpdate> _trackOnline(Stream<OnlineUpdate> updates) {
     if (!_rememberOnline) return updates;
@@ -604,61 +506,10 @@ final class Catalog {
       _online.feed(genre, page, enabledRules(enabled, custom: custom));
 }
 
-bool _recentFeature(Film film) =>
-    film.id.startsWith('recent:') &&
-    film.durationSeconds >= 3600 &&
-    film.id != 'recent:ia-sky-in-2165' &&
-    !film.genres.any({'纪录', '纪录片', '舞台', '舞台实录', '重制'}.contains);
-
-String externalSite(MovieSource route) {
-  final uri = webUri(route.url);
-  if (!route.knownSize ||
-      route.tier < 720 ||
-      uri == null ||
-      uri.scheme != 'https' ||
-      uri.port != 443 ||
-      uri.hasFragment)
-    return '';
-  return switch (uri.host) {
-    'archive.org' => '互联网档案馆',
-    'upload.wikimedia.org' => '维基共享资源',
-    'assets.science.nasa.gov' || 'svs.gsfc.nasa.gov' || 'images-assets.nasa.gov' => 'NASA',
-    'www.dropbox.com' when _officialDropbox.hasMatch(route.url) => 'Dropbox',
-    'player.vimeo.com' when _officialVimeo.hasMatch(route.url) => 'Vimeo',
-    _ => '',
-  };
-}
-
-final _officialDropbox = RegExp(
-  r'^https://www\.dropbox\.com/scl/fi/arwfs8qf1z4gw3m1e51k2/DOMINION-20mbps-25fps-4K-original\.mp4\?rlkey=[\w-]{10,60}&raw=1$',
-);
-final _officialVimeo = RegExp(
-  r'^https://player\.vimeo\.com/progressive_redirect/download/770644720/rendition/(2160|1440)p/umbilical_cord_%282022%29_-_independent_documentary_film_-_english_subtitles%20%28\1p%29\.mp4\?loc=external&signature=[0-9a-f]{32,128}$',
-);
-
-const _recentRule = SourceRule(
-  name: '近年高清长片',
-  url: 'https://archive.org/details/opensource_movies',
-  kind: 'station',
-);
-const _nasaRule = SourceRule(name: 'NASA 影像馆', url: 'https://science.nasa.gov/svs/', kind: 'station');
-const _docsRule = SourceRule(name: 'NASA 科学纪录片', url: 'https://images.nasa.gov/', kind: 'station');
-const _worldRule = SourceRule(
-  name: '互联网档案馆 · 字幕电影',
-  url: 'https://archive.org/details/feature_films',
-  kind: 'station',
-);
-
 typedef _Ordinary = ({
   List<SourceRule> rules,
-  List<Film> bundled,
   List<Film> featured,
-  List<Film> spotlight,
-  List<Film> stationFilms,
-  Set<String> classicUrls,
   List<JsonMap> samples,
-  List<Film> films,
-  TitlePostings<Film> filmPostings,
   TitlePostings<Film> featuredPostings,
 });
 
@@ -772,115 +623,14 @@ List<Film> _readFeatured(String root) {
 }
 
 _Ordinary _readOrdinary(String root) {
-  String asset(String value, String folder) => _assetAt(root, value, folder);
-  List<Film> loadFilms(String name, String origin, {SourceRule? station}) {
-    final seen = <String>{};
-    final result = <Film>[];
-    for (final row in _catalogRows(root, name)) {
-      final film = Film.fromJson(row);
-      if (film.id.isEmpty || film.title.trim().isEmpty || !seen.add(film.id)) continue;
-      final urls = <String>{};
-      final sources = film.sources
-          .map(
-            (route) => route.copyWith(
-              url: asset(route.url, 'videos'),
-              provider: station?.id ?? origin,
-              measured: route.width > 0 && route.height > 0,
-              durationSeconds: route.durationSeconds > 0 ? route.durationSeconds : film.durationSeconds,
-            ),
-          )
-          .where((route) => route.url.isNotEmpty && urls.add(route.url))
-          .toList();
-      if (sources.isEmpty) continue;
-      final subtitles = film.subtitles
-          .map((caption) => caption.copyWith(url: asset(caption.url, 'subtitles')))
-          .where((caption) => caption.url.isNotEmpty)
-          .toList();
-      if (station == _recentRule &&
-          (film.year < 2018 ||
-              film.durationSeconds < 3600 ||
-              !sources.any((s) => s.tier >= 1440) ||
-              sources.any(
-                (route) =>
-                    externalSite(route).isEmpty ||
-                    route.audioCodec.isEmpty ||
-                    route.bytes <= 0 ||
-                    route.durationSeconds < 3600 ||
-                    !sameCut(film.durationSeconds, route.durationSeconds),
-              )))
-        continue;
-      if (station == _nasaRule &&
-          (film.durationSeconds < 900 ||
-              sources.any(
-                (route) =>
-                    publicWeb(route.url)?.host != 'assets.science.nasa.gov' ||
-                    !Uri.parse(route.url).path.startsWith('/content/dam/science/cds/svs/'),
-              )))
-        continue;
-      if ((station == _docsRule || station == _worldRule) &&
-          (film.durationSeconds < 900 ||
-              subtitles.isEmpty ||
-              sources.any(
-                (route) =>
-                    !route.knownSize ||
-                    route.durationSeconds < 900 ||
-                    Uri.tryParse(route.url)?.host !=
-                        (station == _docsRule ? 'images-assets.nasa.gov' : 'archive.org'),
-              )))
-        continue;
-      result.add(
-        film.copyWith(
-          origin: origin,
-          poster: asset(film.poster, 'images'),
-          backdrop: asset(film.backdrop, 'images'),
-          website: publicWeb(film.website) == null ? '' : film.website,
-          sources: sources,
-          subtitles: subtitles,
-        ),
-      );
-    }
-    return result;
-  }
-
-  final spotlight = loadFilms('films.json', 'Studio');
-  final bundled = [
-    ...spotlight,
-    ...loadFilms('classics.json', 'Classics'),
-    ...loadFilms('commons.json', 'Classics'),
-    ...loadFilms('modern.json', 'Classics'),
-  ];
-  final stationFilms = [
-    for (final name in ['recent-archive', 'recent-world', 'recent-docs'])
-      ...loadFilms('stations/$name.json', 'Classics', station: _recentRule),
-    ...loadFilms('stations/nasa.json', 'Classics', station: _nasaRule),
-    ...loadFilms('stations/documentaries.json', 'Classics', station: _docsRule),
-    ...loadFilms('stations/world.json', 'Classics', station: _worldRule),
-  ];
   final featured = _readFeatured(root);
-  final rules = [
-    ...importRules(_readCatalogFile(root, 'sources.json')),
-    _recentRule,
-    _nasaRule,
-    _docsRule,
-    _worldRule,
-  ];
+  final rules = importRules(_readCatalogFile(root, 'sources.json'));
   final samples = _catalogRows(root, 'stations/quality.json', max: 1048576);
-  final films = mergeFilms([...bundled, ...featured]);
-  _primeKeys([...bundled, ...stationFilms, ...featured, ...films]);
+  _primeKeys(featured);
   return (
     rules: List.unmodifiable(rules),
-    bundled: List.unmodifiable(bundled),
     featured: List.unmodifiable(featured),
-    spotlight: List.unmodifiable(spotlight),
-    stationFilms: List.unmodifiable(stationFilms),
-    classicUrls: bundled
-        .expand((film) => film.sources)
-        .where((route) => route.provider == 'Classics')
-        .map((route) => route.url)
-        .toSet(),
     samples: samples,
-    films: List.unmodifiable(films),
-    filmPostings: _catalogPostings(films),
     featuredPostings: _catalogPostings(featured),
   );
 }

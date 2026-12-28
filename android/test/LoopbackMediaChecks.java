@@ -56,29 +56,11 @@ public class LoopbackMediaChecks {
         }
     }
 
-    @Test public void catalogOnlyAcceptsBundledVideoFiles() throws Exception {
-        File bundle = temporary.newFolder("catalog", "content", "videos");
-        File sample = new File(bundle, "sample.mp4");
+    @Test public void otherPrivateFilesAreNotImportedMovies() throws Exception {
+        File sample = temporary.newFile("sample.mp4");
         Files.write(sample.toPath(), new byte[]{1});
-        File desktop = temporary.newFolder("catalog", "content", "videos-backup");
-        File outside = new File(desktop, "sample.mp4");
-        Files.write(outside.toPath(), new byte[]{1});
-        File playlist = new File(bundle, "sample.m3u8");
-        Files.write(playlist.toPath(), new byte[]{1});
-        File missing = new File(bundle, "missing.mp4");
-
-        assertEquals(sample.getCanonicalPath(), LoopbackMedia.validate(temporary.getRoot(),
+        assertThrows(IOException.class, () -> LoopbackMedia.validate(temporary.getRoot(),
             sample.getAbsolutePath(), false, false));
-        assertThrows(IOException.class, () -> LoopbackMedia.validate(temporary.getRoot(),
-            sample.getAbsolutePath(), true, false));
-        assertThrows(IOException.class, () -> LoopbackMedia.validate(temporary.getRoot(),
-            sample.getAbsolutePath(), false, true));
-
-        for (File rejected : new File[]{outside, playlist, missing,
-                new File(bundle, "../videos-backup/sample.mp4")}) {
-            assertThrows(rejected.getName(), IOException.class, () -> LoopbackMedia.validate(
-                temporary.getRoot(), rejected.getAbsolutePath(), false, false));
-        }
     }
 
     @Test public void onlyCanonicalTokenizedIpv4LoopbackAddressesAreAccepted() throws Exception {

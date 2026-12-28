@@ -80,7 +80,7 @@ import UniformTypeIdentifiers
   static func paths() throws -> [String: String] {
     let files = FileManager.default
     let content = Bundle.main.resourceURL!.appendingPathComponent("content", isDirectory: true)
-    guard files.fileExists(atPath: content.appendingPathComponent("films.json").path) else {
+    guard files.fileExists(atPath: content.appendingPathComponent("discover.json").path) else {
       throw CocoaError(.fileNoSuchFile)
     }
     let support = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -104,17 +104,9 @@ import UniformTypeIdentifiers
   private static func openVideo(_ call: FlutterMethodCall, from controller: UIViewController?,
                                 result: @escaping FlutterResult) {
     guard let args = call.arguments as? [String: Any], let raw = args["url"] as? String,
-          let player = args["player"] as? String, let controller else {
-      result(false)
-      return
-    }
-    let url: URL
-    if raw.hasPrefix("/"), let file = try? IOSMediaInput(raw, hls: false, allowImported: false) {
-      url = URL(fileURLWithPath: file.address)
-    } else if let source = URL(string: raw), source.scheme == "https", source.host != nil,
-              source.user == nil, source.password == nil, source.fragment == nil {
-      url = source
-    } else {
+          let player = args["player"] as? String, let controller,
+          let url = URL(string: raw), url.scheme == "https", url.host != nil,
+          url.user == nil, url.password == nil, url.fragment == nil else {
       result(false)
       return
     }

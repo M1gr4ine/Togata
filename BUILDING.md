@@ -44,10 +44,10 @@
 ```
 
 - `-ClientOnly` 只重建 Dart/Flutter 与窗口，`-SkipClient` 只刷新 Rust 中继、核心及对应许可。两者都要求已有完整的新结构目录，首次迁移请完整构建。[共用预检](windows/bundle.ps1)会拒绝旧组件、异常链接或混入的个人资料，不会清理旧目录。程序旁的 `userdata` 与 `userdata.path` 不进入 ZIP。
-- Windows 和 Android 构建通过 [stage-content.ps1](tool/stage-content.ps1) 压缩随包 JPEG，保留离线图片和原相对路径；《迪克西的日常》使用在线片源，仓库测试素材与 Apple 构建不变。脚本需要 `.tools/engine/ffmpeg/ffmpeg.exe` 或 PATH 中的 FFmpeg；Windows 在线构建会自动准备，Android 构建或离线构建前可运行 `./tool/engine-prepare.ps1 -WithFfmpeg` 准备。
+- Windows 和 Android 通过 [stage-content.ps1](tool/stage-content.ps1) 复制片库索引、标识与许可。正式包不带演示视频。播放测试使用独立的 [3 秒彩条样片](test/fixtures/probe.mp4) 或由 FFmpeg 临时生成的视频。
 - `media/` 只放供 FFI 加载的 `togata_core.dll`。随包保留 GPL、Flutter、libmpv 和 FFmpeg 许可及 Flutter 的 `NOTICES.Z`。[许可脚本](tool/rust_notices.py)按锁定依赖、本地 Cargo 缓存及 `stream/vendor/` 中的源码分别生成 `licenses/Rust-THIRD-PARTY-NOTICES.txt` 和 `licenses/Core-NOTICES.txt`。
 - ZIP 和摘要写入 `outputs/Togata-Windows-x64`。[整包检查](tool/package_check.dart)调用[正式更新器](lib/update.dart)解压到新目录，检查路径、文件清单、许可、产品版本和 PE x64 架构，再与构建目录逐个文件核对名称及 SHA-256。打包不发布。
-- 3.0.0 和 3.1.0 的旧更新器会拒绝缺少旧组件的 ZIP。首次切换按[手动迁移](使用说明.md#首次迁移)操作，不得用占位文件拼出旧格式。以后发布时，确保 `windows/app.rc` 的产品版本与 `lib/update.dart` 的 `desktopVersion` 及正式标签一致。
+- 旧版 Windows 更新器会拒绝缺少旧组件或随附片单的 ZIP。首次切换按[手动迁移](使用说明.md#首次迁移)操作，不得用占位文件拼出旧格式。以后发布时，确保 `windows/app.rc` 的产品版本与 `lib/update.dart` 的 `desktopVersion` 及正式标签一致。
 
 ## Android 构建
 
@@ -79,7 +79,7 @@ pwsh -File tool/prepare-android-mpv.ps1
 
 | 目标 | 从仓库根目录执行 | 结果 |
 |---|---|---|
-| iOS 15+ 模拟器 | `bash build-ios.sh simulator` | `build/ios/iphonesimulator/Runner.app`。打开 `ios/Runner.xcworkspace`，选 iPhone 模拟器跑 RunnerTests，检查片库、快捷打开、随包视频核验和播放。 |
+| iOS 15+ 模拟器 | `bash build-ios.sh simulator` | `build/ios/iphonesimulator/Runner.app`。打开 `ios/Runner.xcworkspace`，选 iPhone 模拟器跑 RunnerTests，检查片库、快捷打开、测试专用样片的核验和播放。 |
 | iOS 真机包 | `bash build-ios.sh device` | `outputs/Togata-iOS.ipa`，未签名，不能直接装到 iPhone。 |
 | macOS | 先 `brew install mpv ffmpeg`，再 `bash build-macos.sh`，用 `bash macos/smoke.sh` 检查出画 | `outputs/Togata.app`，本机架构、本地签名，运行时也需要匹配的 Homebrew libmpv。FFmpeg 命令只用于复测。 |
 

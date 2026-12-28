@@ -159,7 +159,7 @@ final class CatalogArrivals {
   }) async {
     if (_disposed) return;
     _onChanged = onChanged;
-    final rules = _select(enabled, custom: custom).where((rule) => !rule.isStation).toList();
+    final rules = _select(enabled, custom: custom);
     if (_directory == cacheDirectory &&
         _rules.length == rules.length &&
         rules.indexed.every(

@@ -49,14 +49,14 @@ void main() {
     expect(find.textContaining('直连出口 IP'), findsOneWidget);
     expect(find.textContaining('单站设置'), findsOneWidget);
     await tap('内置分组自动择优');
-    expect(desk.net.mode('archive.org'), 'system');
+    expect(desk.net.mode('suoniapi.com'), 'system');
     await tester.tap(find.byTooltip('关闭 · Esc').last);
     await tester.pumpAndSettle();
-    expect(desk.net.mode('archive.org'), 'system');
+    expect(desk.net.mode('suoniapi.com'), 'system');
     await tap('网络加速');
     await tap('内置分组自动择优');
     await tap('保存线路规则');
-    expect(desk.net.mode('archive.org'), 'auto');
+    expect(desk.net.mode('suoniapi.com'), 'auto');
     expect(desk.net.mode('image.tmdb.org'), 'system');
     expect(desk.net.mode('images.metahub.space'), 'auto');
     expect(profile.networkRules[CatalogWeb.hlsRule], 2);

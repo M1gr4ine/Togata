@@ -25,7 +25,17 @@ void main() {
     await folder.delete(recursive: true);
   });
 
-  Future<void> launch(WidgetTester tester, {Size size = const Size(390, 844)}) async {
+  Future<void> launch(WidgetTester tester, {Size size = const Size(390, 844), Set<String>? sources}) async {
+    library.profile.selectedSites = sources ?? {library.catalog.rules.first.id};
+    await tester.runAsync(() => library.catalog.prepareDirectory(library.enabled));
+    addTearDown(
+      () => library.catalog.arrivals.configure(
+        enabled: const {},
+        custom: const [],
+        cacheDirectory: library.paths.cache,
+        onChanged: () {},
+      ),
+    );
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
     addTearDown(tester.view.resetPhysicalSize);
@@ -48,9 +58,8 @@ void main() {
   final movies = find.byType(MobilePoster);
   final discovery = find.byKey(const PageStorageKey('mobile.discovery'));
   final hero = find.byKey(const PageStorageKey('mobile.discovery.heroes'));
-  Film currentHero(WidgetTester tester) => tester
-      .widget<MobileCover>(find.descendant(of: hero, matching: find.byType(MobileCover)))
-      .film;
+  Film currentHero(WidgetTester tester) =>
+      tester.widget<MobileCover>(find.descendant(of: hero, matching: find.byType(MobileCover))).film;
 
   testWidgets('横滑主栏目跟手翻页，片库海报先切子页，边界滑回相邻栏目', (tester) async {
     await launch(tester);
@@ -200,7 +209,7 @@ void main() {
   });
 
   testWidgets('发现页竖刷收放顶栏，回顶后再点或下拉才换批', (tester) async {
-    final saved = library.catalog.spotlight.last;
+    final saved = library.catalog.featured.last;
     library.profile.toggle(saved);
     library.profile.record(saved, 30, 120);
     addTearDown(() {
@@ -275,7 +284,7 @@ void main() {
     expect(first.hitTestable(), findsOneWidget);
   });
 
-  testWidgets('普通片库默认覆盖精选，勾选后加入片源目录，取消后不再展示该目录', (tester) async {
+  testWidgets('普通站显示精选，加入已编目站后增加目录，清除片源后清空目录', (tester) async {
     await launch(tester);
     await tap(tester, find.text('片库'));
     final base = library.browse();

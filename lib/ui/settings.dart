@@ -33,7 +33,6 @@ class _SitesState extends State<_Sites> {
   Profile get prefs => desk.profile;
   late final List<SourceRule> rules;
   late Set<String> active;
-  late bool archive;
   bool saving = false;
   String problem = '';
   bool get first => prefs.selectedSites == null;
@@ -43,19 +42,14 @@ class _SitesState extends State<_Sites> {
     super.initState();
     rules = [...widget.additions, ...desk.catalog.rules, ...prefs.custom];
     active = {...prefs.selectedSites ?? desk.catalog.recommended, ...widget.additions.map((r) => r.id)};
-    archive = prefs.selectedSites != null && prefs.useArchive;
   }
 
   Future<void> _apply() async {
     setState(() => saving = true);
     try {
-      final selected = {
-        for (final rule in rules)
-          if (active.contains(rule.id)) rule.id,
-      };
-      await desk.saveSources(selected, archive, [
+      await desk.saveSources(active, [
         ...prefs.custom,
-        ...widget.additions.where((rule) => selected.contains(rule.id)),
+        ...widget.additions.where((rule) => active.contains(rule.id)),
       ]);
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -69,7 +63,7 @@ class _SitesState extends State<_Sites> {
 
   @override
   Widget build(BuildContext context) {
-    final count = active.length + (archive ? 1 : 0);
+    final count = active.length;
     final panel = Panel.list(
       widget.additions.isNotEmpty
           ? '确认导入片源'
@@ -80,38 +74,19 @@ class _SitesState extends State<_Sites> {
         Row(
           children: [
             TextButton(
-              onPressed: () => setState(() {
-                active = desk.catalog.recommended;
-                archive = false;
-              }),
+              onPressed: () => setState(() => active = desk.catalog.recommended),
               child: const Text('推荐'),
             ),
             TextButton(
-              onPressed: () =>
-                  setState(() => active.addAll(rules.where((r) => r.isStation).map((r) => r.id))),
-              child: const Text('加上外网'),
-            ),
-            TextButton(
-              onPressed: () => setState(() {
-                active = rules.map((item) => item.id).toSet();
-                archive = true;
-              }),
+              onPressed: () => setState(() => active = rules.map((item) => item.id).toSet()),
               child: const Text('全选'),
             ),
-            TextButton(
-              onPressed: () => setState(() {
-                active.clear();
-                archive = false;
-              }),
-              child: const Text('清空'),
-            ),
+            TextButton(onPressed: () => setState(active.clear), child: const Text('清空')),
           ],
         ),
         for (final rule in rules) ...[
           if (widget.additions.isNotEmpty && rule == rules.first) const Section('待导入'),
           if (widget.additions.isNotEmpty && rule == desk.catalog.rules.first) const Section('已有片源'),
-          if (rule.isStation && rule == rules.where((entry) => entry.isStation).first)
-            const Section('外网高清与字幕'),
           ActionRow(
             rule.name,
             chosen: active.contains(rule.id),
@@ -128,13 +103,6 @@ class _SitesState extends State<_Sites> {
             }),
           ),
         ],
-        ActionRow(
-          '互联网档案馆 · 搜索',
-          detail: 'archive.org',
-          chosen: archive,
-          onTap: () => setState(() => archive = !archive),
-        ),
-        const Hint('启用片源后会自动检查上新。在线搜索、封面和预读也会产生网络请求。清空后只查随附片库，远程影片仍需联网。'),
       ],
       header: problem.isEmpty
           ? null
@@ -147,10 +115,9 @@ class _SitesState extends State<_Sites> {
                   ? null
                   : () {
                       active.clear();
-                      archive = false;
                       _apply();
                     },
-              child: const Text('只用随附片库'),
+              child: const Text('不启用在线片源'),
             ),
             const SizedBox(width: 12),
           ],
@@ -161,7 +128,7 @@ class _SitesState extends State<_Sites> {
                 saving
                     ? '保存中…'
                     : count == 0
-                    ? '只用随附片库'
+                    ? '不启用在线片源'
                     : '${first ? '开始使用' : '保存选择'}    ·    $count 个来源',
               ),
             ),
@@ -350,11 +317,8 @@ class _SettingsState extends State<Settings> {
           onPressed: busy
               ? null
               : () => _act(
-                  () => desk.saveSources(
-                    {...prefs.enabled}..remove(rule.id),
-                    prefs.archive,
-                    [...prefs.custom]..remove(rule),
-                  ),
+                  () =>
+                      desk.saveSources({...prefs.enabled}..remove(rule.id), [...prefs.custom]..remove(rule)),
                 ),
           child: const Text('移除'),
         ),
@@ -732,7 +696,7 @@ class _QualityPanelState extends State<QualityPanel> {
           onTap: () => widget.browse(tier),
         ),
       if (status.isNotEmpty) Hint(status),
-      if (desk.catalog.enabledRules(desk.enabled, custom: profile.custom).any((r) => !r.isStation))
+      if (desk.catalog.enabledRules(desk.enabled, custom: profile.custom).isNotEmpty)
         TextButton(
           onPressed: running
               ? () {
