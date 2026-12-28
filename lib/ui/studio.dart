@@ -67,9 +67,12 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   final _frontScroll = ScrollController();
   final _listScroll = ScrollController();
   ScrollController get scroll => mode == PageMode.home ? _frontScroll : _listScroll;
-  final positions = <PageMode, double>{};
+  Object get _positionKey => mode == PageMode.library ? normal : mode;
+  final positions = <Object, double>{};
   final previous = <PageMode>[];
-  final normal = _Filters();
+  _Filters _ordinaryFilters = _Filters();
+  _Filters? _homeFilters;
+  _Filters get normal => _homeFilters ?? _ordinaryFilters;
   final draw = WatchlistDraw();
   _Filters? torrents;
   final scrollKey = PageStorageBucket();
@@ -277,23 +280,23 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     FocusManager.instance.primaryFocus?.unfocus();
   }
 
-  void _move(PageMode to, {bool back = false, bool reset = false}) {
+  void _move(PageMode to, {bool back = false, bool reset = false, _Filters? homeFilters}) {
     final hadTabs = _showLibraryTabs;
-    if (debounce?.isActive == true) {
-      if (_localLibrarySearch) {
-        (inBt ? torrents! : normal).query = search.text.trim();
-      } else if (to == PageMode.bt) {
-        term = search.text.trim();
-        online = [];
-      }
+    final pendingSearch = debounce?.isActive == true;
+    final switchToBt = to == PageMode.bt && !inBt && (browsing || searching || pendingSearch);
+    final switchToOrdinary = to == PageMode.library && inBt && !reset;
+    final input = search.text.trim();
+    final query = isSearchTerm(input) ? input : '';
+    if (pendingSearch && _localLibrarySearch && !switchToBt && !switchToOrdinary) {
+      (inBt ? torrents! : normal).query = query;
     }
-    if (inBt && to == PageMode.library && term.isNotEmpty && !reset) {
+    if (switchToOrdinary && !normal.series && query.isNotEmpty) {
       to = PageMode.search;
       back = true;
     }
     _cancelBrowsing();
     _popSheets();
-    if (scroll.hasClients) positions[mode] = scroll.offset;
+    if (scroll.hasClients) positions[_positionKey] = scroll.offset;
     if (!back && mode != to && !searching) {
       if (to == PageMode.home) {
         previous.clear();
@@ -303,21 +306,42 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       }
     }
     change(() {
+      if (reset || (to != PageMode.library && to != PageMode.bt && to != PageMode.search)) {
+        positions.remove(_homeFilters);
+        _homeFilters = homeFilters;
+      }
       if (to == PageMode.bt && torrents == null) {
+        final filters = _ordinaryFilters;
         torrents = _Filters()
-          ..scope = normal.series ? options.btSeriesScopes.first : _defaultChannel
-          ..genre = normal.genre
-          ..area = normal.area
-          ..period = normal.period
-          ..tier = normal.series ? 0 : prefs.filterTier
-          ..sort = normal.sort;
+          ..scope = filters.series ? options.btSeriesScopes.first : _defaultChannel
+          ..genre = filters.genre
+          ..area = filters.area
+          ..period = filters.period
+          ..tier = filters.series ? 0 : prefs.filterTier
+          ..sort = filters.sort;
       }
       mode = to;
+      if (switchToBt && torrents!.query != query) {
+        torrents!.query = query;
+        positions.remove(PageMode.bt);
+      }
+      if (switchToOrdinary) {
+        if (searching && term != query) {
+          term = query;
+          online = [];
+          submittedEpoch = null;
+          positions.remove(PageMode.search);
+        } else if (_browsingSeries && normal.query != query) {
+          normal.query = query;
+          normal.page = 1;
+          positions.remove(normal);
+        }
+      }
       _pageClock.value = 1;
       _animateSwitch(hadTabs);
       expanded = notice = problem = '';
       searchIndex = -1;
-      if (reset) positions.remove(to);
+      if (reset) positions.remove(_positionKey);
       if (!searching && !inBt) {
         term = '';
         submittedEpoch = null;
@@ -325,17 +349,19 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       search.text = inBt ? torrents!.query : _browsingSeries ? normal.query : term;
       _refresh();
     });
-    _position(positions[to] ?? 0);
+    _position(positions[_positionKey] ?? 0);
     if (to == PageMode.bt && desk.bt == null) _loadBt();
-    if (searching && submittedEpoch != null && submittedEpoch != desk.index.epoch) _requestSearch();
+    if (!switchToOrdinary && searching && submittedEpoch != null && submittedEpoch != desk.index.epoch) {
+      _requestSearch();
+    }
     if (to == PageMode.library && normal.scope == '在线') _feed();
     if (to == PageMode.home) _prepareHero();
   }
 
   void _position(double at) {
-    final target = mode;
+    final target = _positionKey;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || target != mode || !scroll.hasClients) return;
+      if (!mounted || target != _positionKey || !scroll.hasClients) return;
       final offset = math.min(at, scroll.position.maxScrollExtent);
       if (offset != scroll.offset) scroll.jumpTo(offset);
     });
@@ -357,7 +383,9 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     }
     if (expanded.isNotEmpty) {
       change(() => expanded = '');
-    } else if (search.text.isNotEmpty || searching) {
+    } else if (searching) {
+      _move(previous.isEmpty ? PageMode.library : previous.removeLast(), back: true);
+    } else if (search.text.isNotEmpty) {
       search.clear();
       _submit('');
       searchFocus.unfocus();
@@ -430,7 +458,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   void _start(Ticket ticket) {
     _popSheets();
     _cancelBrowsing();
-    if (scroll.hasClients) positions[mode] = scroll.offset;
+    if (scroll.hasClients) positions[_positionKey] = scroll.offset;
     change(() {
       toast = '';
       watching = ticket;
@@ -448,7 +476,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       watching = null;
       _refresh();
     });
-    _position(positions[mode] ?? 0);
+    _position(positions[_positionKey] ?? 0);
     if (desk.bt == null) unawaited(_index());
     if (prefs.selectedSites == null) await _sites();
   }

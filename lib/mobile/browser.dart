@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -19,6 +18,56 @@ import 'widgets.dart';
 
 typedef OpenMovie = void Function(Film movie, {BtTitle? torrent});
 
+// The top bar can search before the library tab is built. Use the same movie
+// pool here and in the grid, including locally verified versions.
+List<Film> browseMobileMovies(
+  MobileLibrary library, {
+  required String query,
+  required int tier,
+  String scope = '全部',
+  String genre = '',
+  String region = '',
+  String period = '',
+  CatalogSort sort = CatalogSort.recommended,
+}) {
+  final films = scope == '已核验 BT'
+      ? const <Film>[]
+      : library.browse(
+          scope: scope,
+          query: query,
+          genre: genre,
+          region: region,
+          period: period,
+          tier: tier,
+          sort: sort,
+        );
+  if (scope != '已核验 BT' && (tier == 0 || scope != '全部' && scope != '典藏')) return films;
+  final quality = mobileQuality(library);
+  final extra = [
+    if (scope != '已核验 BT') ...quality.recent,
+    ...?quality.checked?.activeFilms(withRoutes: true),
+  ];
+  if (extra.isEmpty) return films;
+  final filter = CatalogFilter(
+    scope: '在线',
+    genre: genre,
+    region: region,
+    period: period,
+    tier: tier,
+    sort: sort,
+  );
+  final combined = [...films, ...extra];
+  return query.isEmpty
+      ? library.catalog.browse(filter: filter, enabled: library.enabled, additions: combined)
+      : library.catalog.search(
+          query,
+          filter: filter,
+          enabled: library.enabled,
+          additions: combined,
+          limit: 1000,
+        );
+}
+
 Future<void> scrollToStart(ScrollController scroll) async {
   if (!scroll.hasClients || scroll.offset == 0) return;
   // Avoid flying through thousands of covers on a long return trip.
@@ -32,9 +81,10 @@ Future<void> scrollToStart(ScrollController scroll) async {
 }
 
 class MobileBrowser extends StatefulWidget {
-  const MobileBrowser({super.key, required this.library, required this.onFilm});
+  const MobileBrowser({super.key, required this.library, required this.onFilm, this.searchController});
   final MobileLibrary library;
   final OpenMovie onFilm;
+  final TextEditingController? searchController;
 
   @override
   State<MobileBrowser> createState() => MobileBrowserState();
@@ -45,16 +95,40 @@ class MobileBrowserState extends State<MobileBrowser> with SingleTickerProviderS
     length: 2,
     vsync: this,
     animationDuration: const Duration(milliseconds: 250),
-  );
+  )..addListener(_libraryChanged);
   final pages = [GlobalKey<_LibraryPageState>(), GlobalKey<_LibraryPageState>()];
+  final clearAction = ValueNotifier<VoidCallback?>(null);
+  int active = 0;
+
+  void _libraryChanged() {
+    if (tabs.index == active) return;
+    active = tabs.index;
+    FocusManager.instance.primaryFocus?.unfocus();
+    pages[active].currentState?.applyQuery();
+    _filtersChanged();
+  }
+
+  void _filtersChanged() {
+    final page = pages[active].currentState;
+    clearAction.value = page != null && page.filters.isNotEmpty ? page.clearFilters : null;
+  }
 
   @override
   void dispose() {
+    clearAction.dispose();
     tabs.dispose();
     super.dispose();
   }
 
-  void toTop({bool focus = false}) => pages[tabs.index].currentState?.toTop(focus);
+  void toTop() => scrollToStart(pages[active].currentState!.scroll);
+
+  bool search() {
+    // A drag reveals the neighbouring grid before TabController changes its index.
+    for (final page in pages) {
+      page.currentState?.applyQuery();
+    }
+    return (pages[active].currentState?.count ?? 0) > 0;
+  }
 
   void showArrivals() {
     tabs.index = 0;
@@ -69,70 +143,90 @@ class MobileBrowserState extends State<MobileBrowser> with SingleTickerProviderS
     WidgetsBinding.instance.scheduleFrame();
   }
 
+  void leaveLibrary() {
+    pages[0].currentState!.leaveDiscovery();
+  }
+
   bool handleBack() {
-    if (pages[tabs.index].currentState?.closeSearch() ?? false) return true;
     if (tabs.index == 0) return false;
     tabs.animateTo(0);
     return true;
   }
 
+  Widget _libraryBar() => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 235),
+            child: TabBar(
+              controller: tabs,
+              dividerColor: Colors.transparent,
+              indicatorSize: TabBarIndicatorSize.tab,
+              indicatorPadding: const EdgeInsets.symmetric(vertical: 5),
+              indicator: BoxDecoration(color: context.ink, borderRadius: BorderRadius.circular(6)),
+              labelColor: context.ground,
+              unselectedLabelColor: context.muted,
+              labelStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              labelPadding: const EdgeInsets.symmetric(horizontal: 6),
+              tabs: const [
+                Tab(child: FittedBox(child: Text('普通片库'))),
+                Tab(child: FittedBox(child: Text('BT 片库'))),
+              ],
+            ),
+          ),
+        ),
+        ValueListenableBuilder(
+          valueListenable: clearAction,
+          builder: (context, clear, _) => TextButton(onPressed: clear, child: const Text('清空筛选')),
+        ),
+      ],
+    ),
+  );
+
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 235),
-                child: TabBar(
-                  controller: tabs,
-                  dividerColor: Colors.transparent,
-                  indicatorSize: TabBarIndicatorSize.tab,
-                  indicatorPadding: const EdgeInsets.symmetric(vertical: 5),
-                  indicator: BoxDecoration(color: context.ink, borderRadius: BorderRadius.circular(6)),
-                  labelColor: context.ground,
-                  unselectedLabelColor: context.muted,
-                  labelStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                  labelPadding: const EdgeInsets.symmetric(horizontal: 6),
-                  onTap: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-                  tabs: const [
-                    Tab(child: FittedBox(child: Text('普通片库'))),
-                    Tab(child: FittedBox(child: Text('BT 片库'))),
-                  ],
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, space) => Column(
+      children: [
+        // Leave room for the filter row when a landscape keyboard covers the grid.
+        if (space.maxHeight >= 56 + 48) _libraryBar(),
+        Expanded(
+          child: TabBarView(
+            controller: tabs,
+            children: [
+              for (var i = 0; i < pages.length; i++)
+                _LibraryPage(
+                  key: pages[i],
+                  library: widget.library,
+                  onFilm: widget.onFilm,
+                  bt: i == 1,
+                  searchController: widget.searchController,
+                  onFiltersChanged: _filtersChanged,
                 ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            IconButton(
-              tooltip: '搜索片库',
-              onPressed: () => toTop(focus: true),
-              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-              icon: const Icon(Icons.search_rounded, size: 24),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
-      Expanded(
-        child: TabBarView(
-          controller: tabs,
-          children: [
-            for (var i = 0; i < pages.length; i++)
-              _LibraryPage(key: pages[i], library: widget.library, onFilm: widget.onFilm, bt: i == 1),
-          ],
-        ),
-      ),
-    ],
+      ],
+    ),
   );
 }
 
 class _LibraryPage extends StatefulWidget {
-  const _LibraryPage({super.key, required this.library, required this.bt, required this.onFilm});
+  const _LibraryPage({
+    super.key,
+    required this.library,
+    required this.bt,
+    required this.onFilm,
+    required this.searchController,
+    required this.onFiltersChanged,
+  });
   final MobileLibrary library;
   final bool bt;
   final OpenMovie onFilm;
+  final TextEditingController? searchController;
+  final VoidCallback onFiltersChanged;
   @override
   State<_LibraryPage> createState() => _LibraryPageState();
 }
@@ -156,11 +250,9 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   Drag? swipe;
   final scroll = ScrollController();
   final filterScroll = ScrollController();
-  final input = TextEditingController();
-  final focus = FocusNode();
   final filters = <String, String>{};
-  Timer? debounce;
-  String query = '';
+  String get _input => widget.searchController?.text.trim() ?? '';
+  late String query = _input;
   int page = 1;
   List<Film> films = const [];
   Set<String> sources = const {};
@@ -172,6 +264,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   BtCatalog? btCatalog;
   bool failed = false;
   bool directoryCoversApproved = false;
+  ({Map<String, String> filters, bool series})? beforeDiscovery;
   bool series = false;
   bool get bt => widget.bt;
   bool get btFilms => bt && !series;
@@ -209,9 +302,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     quality.removeListener(_qualityChanged);
     if (!bt) widget.library.removeListener(_syncDirectory);
     swipe?.cancel();
-    debounce?.cancel();
-    input.dispose();
-    focus.dispose();
     filterScroll.dispose();
     scroll.dispose();
     super.dispose();
@@ -230,18 +320,34 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     swipe?.update(details);
   }
 
+  void applyQuery() {
+    final text = _input;
+    if (text != query) {
+      query = text;
+      _update();
+    }
+  }
+
   void showArrivals() {
-    debounce?.cancel();
-    input.clear();
-    if (scroll.hasClients) scroll.jumpTo(0);
-    setState(() {
-      query = '';
-      series = false;
-      filters.clear();
-      filters['范围'] = '最近上新';
-      page = 1;
-      _refresh();
-    });
+    query = '';
+    widget.searchController?.clear();
+    beforeDiscovery = (filters: Map.of(filters), series: series);
+    series = false;
+    filters.clear();
+    filters['范围'] = '最近上新';
+    if (filterScroll.hasClients) filterScroll.jumpTo(0);
+    _update();
+  }
+
+  void leaveDiscovery() {
+    if (beforeDiscovery case final previous?) {
+      beforeDiscovery = null;
+      series = previous.series;
+      filters
+        ..clear()
+        ..addAll(previous.filters);
+      _update();
+    }
   }
 
   Future<void> _syncDirectory() async {
@@ -296,6 +402,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
       _refresh();
       page = changed ? 1 : page.clamp(1, math.max(1, pages));
     });
+    if (changed) widget.onFiltersChanged();
     if (changed && tier > 0 && quality.catalog == null) _loadBt();
   }
 
@@ -359,75 +466,34 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         titles = sort.order(matches, qualityOf: (title) => grades[title]!);
       }
     } else {
-      films = scope == '已核验 BT'
-          ? const []
-          : widget.library.browse(
-              scope: scope,
-              query: query,
-              genre: genre,
-              region: region,
-              period: period,
-              tier: tier,
-              sort: sort,
-            );
-      if (scope == '已核验 BT' || tier > 0 && (scope == '全部' || scope == '典藏')) {
-        final extra = [
-          if (scope != '已核验 BT') ...quality.recent,
-          ...?quality.checked?.activeFilms(withRoutes: true),
-        ];
-        if (extra.isNotEmpty) {
-          final filter = CatalogFilter(
-            scope: '在线',
-            genre: genre,
-            region: region,
-            period: period,
-            tier: tier,
-            sort: sort,
-          );
-          final catalog = widget.library.catalog;
-          final enabled = widget.library.enabled;
-          final combined = [...films, ...extra];
-          films = query.isEmpty
-              ? catalog.browse(filter: filter, enabled: enabled, additions: combined)
-              : catalog.search(query, filter: filter, enabled: enabled, additions: combined, limit: 1000);
-        }
-      }
+      films = browseMobileMovies(
+        widget.library,
+        scope: scope,
+        query: query,
+        genre: genre,
+        region: region,
+        period: period,
+        tier: tier,
+        sort: sort,
+      );
     }
   }
 
   void _update() {
-    debounce?.cancel();
+    widget.onFiltersChanged();
     if (scroll.hasClients) scroll.jumpTo(0);
     setState(() {
-      query = input.text.trim();
       page = 1;
       _refresh();
     });
   }
 
-  void _search() {
-    debounce?.cancel();
-    if (query != input.text.trim()) _update();
-  }
-
-  void _clear() {
-    input.clear();
-    _search();
-  }
-
-  bool closeSearch() {
-    if (focus.hasFocus) {
-      focus.unfocus();
-      return true;
-    }
-    if (input.text.isEmpty) return false;
-    _clear();
-    return true;
-  }
-
-  Future<void> toTop(bool activate) async {
-    await scrollToStart(scroll);
-    if (mounted && activate && TickerMode.valuesOf(context).enabled) focus.requestFocus();
+  void clearFilters() {
+    beforeDiscovery = null;
+    filters.clear();
+    if (!bt) failed = false;
+    if (filterScroll.hasClients) filterScroll.jumpTo(0);
+    _update();
   }
 
   void _selectKind(bool value) {
@@ -442,14 +508,14 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   }
 
   Future<void> _openBtSeries(Film show, {BtTitle? torrent}) async {
-    focus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     final library = widget.library;
     final episode = await chooseEpisode(context, show, library.catalog.btEpisodesOf(show), library.profile);
     if (mounted && episode != null) widget.onFilm(episode);
   }
 
   Future<void> _pick(String label, List<String> values) async {
-    focus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     final grades = !bt && label == '画质';
     if (grades && pinned > 0) {
       await showMobileQuality(context, widget.library);
@@ -555,14 +621,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             ],
           ),
         ),
-        if (filters.isNotEmpty)
-          TextButton(
-            onPressed: () {
-              filters.clear();
-              _update();
-            },
-            child: const Text('重置'),
-          ),
         if (btFilms)
           IconButton(
             tooltip: '核验 BT 片源',
@@ -581,13 +639,13 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
 
   void _goTo(int value) {
     if (value == page || value < 1 || value > pages) return;
-    focus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     if (scroll.hasClients) scroll.jumpTo(0);
     setState(() => page = value);
   }
 
   Future<void> _jump() async {
-    focus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     final result = await showDialog<int>(
       context: context,
       builder: (_) => _PageJump(page: page, pages: pages),
@@ -626,34 +684,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
       ),
       if (pages > 1) _pagination(),
     ],
-  );
-
-  Widget _searchField() => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-    child: TextField(
-      controller: input,
-      focusNode: focus,
-      textInputAction: TextInputAction.search,
-      decoration: InputDecoration(
-        hintText: series
-            ? '搜索剧名、原名或年份'
-            : bt
-            ? '搜索 BT 片名、原名、年份或 IMDb'
-            : '搜索片名、原名、导演或年份',
-        prefixIcon: const Icon(Icons.search, size: 20),
-        suffixIcon: ValueListenableBuilder(
-          valueListenable: input,
-          builder: (context, value, _) => value.text.isEmpty
-              ? const SizedBox.shrink()
-              : IconButton(tooltip: '清除搜索', icon: const Icon(Icons.close, size: 18), onPressed: _clear),
-        ),
-      ),
-      onChanged: (_) {
-        debounce?.cancel();
-        debounce = Timer(const Duration(milliseconds: 220), _search);
-      },
-      onSubmitted: (_) => _search(),
-    ),
   );
 
   Widget _message() {
@@ -698,9 +728,9 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         if (filters.isNotEmpty || query.isNotEmpty)
           TextButton(
             onPressed: () {
-              filters.clear();
-              input.clear();
-              _update();
+              query = '';
+              widget.searchController?.clear();
+              clearFilters();
             },
             child: const Text('清除搜索和筛选'),
           ),
@@ -716,8 +746,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         : bt
         ? films
         : films.skip(start).take(options.sheetSize).toList();
-    final compact =
-        MediaQuery.sizeOf(context).width >= 700 && MediaQuery.textScalerOf(context).scale(1) < 1.4;
     return GestureDetector(
       excludeFromSemantics: true,
       onHorizontalDragStart: (details) {
@@ -732,20 +760,11 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         controller: scroll,
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         slivers: [
-          SliverToBoxAdapter(
-            child: Row(
-              children: [
-                Expanded(child: _searchField()),
-                if (compact && count > 0) SizedBox(width: bt ? 284 : 260, child: _counter()),
-              ],
-            ),
-          ),
           SliverToBoxAdapter(child: _filters()),
           if (count > 0) ...[
-            if (!compact)
-              SliverToBoxAdapter(
-                child: Padding(padding: const EdgeInsets.fromLTRB(18, 0, 6, 8), child: _counter()),
-              ),
+            SliverToBoxAdapter(
+              child: Padding(padding: const EdgeInsets.fromLTRB(18, 0, 6, 8), child: _counter()),
+            ),
             MobileFilmGrid(
               library: widget.library,
               films: visible,

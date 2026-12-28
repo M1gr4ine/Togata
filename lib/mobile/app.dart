@@ -61,8 +61,12 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
   final watched = ScrollController();
   final settingsScroll = ScrollController();
   final browser = GlobalKey<MobileBrowserState>();
+  final search = TextEditingController();
+  final searchFocus = FocusNode();
+  Timer? debounce;
+  String lastInput = '';
   int tab = 0;
-  int returnTab = 0;
+  int? searchOrigin;
   static const destinations = [
     ('发现', Icons.explore_outlined, Icons.explore),
     ('片库', Icons.video_library_outlined, Icons.video_library),
@@ -75,6 +79,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    search.addListener(_edited);
     library.startArrivals();
     profileSyncChanges(library.profile).addListener(_syncChanged);
     unawaited(startProfileSync(
@@ -101,6 +106,9 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     profileSyncChanges(library.profile).removeListener(_syncChanged);
     stopProfileSync(library.profile);
+    debounce?.cancel();
+    search.dispose();
+    searchFocus.dispose();
     discovery.dispose();
     saved.dispose();
     watched.dispose();
@@ -109,11 +117,61 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Future<void> _select(int next, {bool search = false}) async {
-    FocusManager.instance.primaryFocus?.unfocus();
+  void _edited() {
+    if (!search.value.composing.isCollapsed) {
+      debounce?.cancel();
+      return;
+    }
+    if (lastInput == search.text) return;
+    lastInput = search.text;
+    debounce?.cancel();
+    if (lastInput.trim().isEmpty) {
+      browser.currentState?.search();
+    } else {
+      debounce = Timer(const Duration(milliseconds: 220), _search);
+    }
+  }
+
+  Future<void> _search({bool submit = false}) async {
+    debounce?.cancel();
+    final text = search.text.trim();
+    if (text.isEmpty) {
+      searchFocus.requestFocus();
+      return;
+    }
+    if (submit) searchFocus.unfocus();
+    if (browser.currentState == null) {
+      final origin = tab;
+      try {
+        await library.catalog.prepareDirectory(library.enabled);
+      } on Exception {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机片源目录加载失败。')));
+        }
+        return;
+      }
+      if (!mounted || tab != origin || search.text.trim() != text || !search.value.composing.isCollapsed)
+        return;
+    }
+    final found =
+        browser.currentState?.search() ??
+        browseMobileMovies(library, query: text, tier: library.profile.filterTier).isNotEmpty;
+    if (tab == 1 || !submit && !searchFocus.hasFocus) return;
+    if (!found) {
+      if (submit) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('当前片库没有找到匹配的影片')));
+      }
+      return;
+    }
+    searchOrigin = tab;
+    await _select(1, fromSearch: true);
+  }
+
+  Future<void> _select(int next, {bool fromSearch = false}) async {
+    if (!fromSearch) FocusManager.instance.primaryFocus?.unfocus();
     if (pages.page == next) {
       if (tab == 1) {
-        browser.currentState?.toTop(focus: search);
+        browser.currentState?.toTop();
       } else if (tab == 0 && discovery.offset == 0) {
         refresh.currentState?.show();
       } else {
@@ -126,8 +184,9 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
       }
       return;
     }
-    final previous = tab;
-    if ((pages.page! - next).abs() <= 1 && !MediaQuery.disableAnimationsOf(context)) {
+    if ((pages.page! - next).abs() <= 1 &&
+        !MediaQuery.disableAnimationsOf(context) &&
+        !MediaQuery.reduceMotionOf(context)) {
       await pages.animateToPage(
         next,
         duration: const Duration(milliseconds: 250),
@@ -136,18 +195,14 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     } else {
       pages.jumpToPage(next);
     }
-    if (search && mounted) {
-      await WidgetsBinding.instance.endOfFrame;
-      if (mounted && tab == 1) {
-        returnTab = previous;
-        browser.currentState?.toTop(focus: true);
-      }
-    }
   }
 
   void _pageChanged(int next) {
-    FocusManager.instance.primaryFocus?.unfocus();
-    returnTab = 0;
+    if (next != 1 || searchOrigin == null) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      searchOrigin = null;
+    }
+    if (tab == 1) browser.currentState?.leaveLibrary();
     setState(() => tab = next);
   }
 
@@ -190,13 +245,62 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
           label: 'Togata',
           child: CustomPaint(painter: Wordmark(context.ink), size: const Size(84, 28)),
         ),
-        const Spacer(),
-        IconButton(
-          tooltip: '搜索片库',
-          onPressed: () => _select(1, search: true),
-          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-          icon: const Icon(Icons.search_rounded, size: 25),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                top: 6,
+                bottom: 6,
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: context.ink.withValues(alpha: .065),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+              ),
+              TextField(
+                controller: search,
+                focusNode: searchFocus,
+                textInputAction: TextInputAction.search,
+                textAlignVertical: TextAlignVertical.center,
+                style: const TextStyle(fontSize: 14),
+                onSubmitted: (_) => _search(submit: true),
+                decoration: InputDecoration(
+                  hintText: '搜索片库',
+                  filled: false,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                  prefixIconColor: WidgetStateColor.resolveWith(
+                    (states) => states.contains(WidgetState.focused) ? context.accent : context.muted,
+                  ),
+                  prefixIcon: IconButton(
+                    tooltip: '搜索片库',
+                    onPressed: () => _search(submit: true),
+                    icon: const Icon(Icons.search_rounded, size: 19),
+                  ),
+                  suffixIconConstraints: const BoxConstraints(),
+                  suffixIcon: ValueListenableBuilder(
+                    valueListenable: search,
+                    builder: (context, value, _) => value.text.isEmpty
+                        ? const SizedBox.shrink()
+                        : IconButton(
+                            tooltip: '清除搜索',
+                            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+                            onPressed: () {
+                              search.clear();
+                              searchFocus.requestFocus();
+                            },
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
+        const SizedBox(width: 4),
         IconButton(
           tooltip: '个人设置',
           onPressed: () => _select(4),
@@ -279,22 +383,12 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
       onImport: () => _action(() => showMobileImports(context, library)),
       onArrivals: _showArrivals,
       controller: discovery,
-      masthead: _masthead(),
       refreshKey: refresh,
     ),
-    1 => MobileBrowser(key: browser, library: library, onFilm: _detail),
-    _ => Column(
-      children: [
-        _masthead(),
-        Expanded(
-          child: index == 2
-              ? _saved()
-              : index == 3
-              ? _watched()
-              : _settings(),
-        ),
-      ],
-    ),
+    1 => MobileBrowser(key: browser, library: library, onFilm: _detail, searchController: search),
+    2 => _saved(),
+    3 => _watched(),
+    _ => _settings(),
   };
 
   @override
@@ -306,8 +400,18 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
       canPop: tab == 0,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop || tab == 0) return;
-        if (tab == 1 && (browser.currentState?.handleBack() ?? false)) return;
-        _select(returnTab);
+        if (searchFocus.hasFocus) {
+          searchFocus.unfocus();
+          return;
+        }
+        if (tab == 1) {
+          if (search.text.isNotEmpty) {
+            search.clear();
+            return;
+          }
+          if (browser.currentState!.handleBack()) return;
+        }
+        _select(searchOrigin ?? 0);
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: (context.night ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
@@ -316,6 +420,18 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
           systemNavigationBarIconBrightness: context.night ? Brightness.light : Brightness.dark,
         ),
         child: Scaffold(
+          bottomNavigationBar: rail || typing
+              ? null
+              : SafeArea(
+                  top: false,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Divider(height: 1),
+                      SizedBox(height: 62, child: _navigation(false)),
+                    ],
+                  ),
+                ),
           body: SafeArea(
             child: Row(
               children: [
@@ -327,6 +443,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                   key: const ValueKey('mobile-content'),
                   child: Column(
                     children: [
+                      _masthead(),
                       Expanded(
                         child: PageView.custom(
                           controller: pages,
@@ -348,10 +465,6 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-                      if (!rail && !typing) ...[
-                        const Divider(height: 1),
-                        SizedBox(height: 62, child: _navigation(false)),
-                      ],
                     ],
                   ),
                 ),

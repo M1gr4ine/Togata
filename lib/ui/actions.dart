@@ -18,7 +18,7 @@ extension StudioActions on StudioState {
     await prefs.save();
     if (watching != null) await _leave();
     if (!mounted || quitting) return;
-    _channel('本机');
+    _channel('本机', fromHome: false);
     tell('已导入 ${list.length} 部影片');
   }
 

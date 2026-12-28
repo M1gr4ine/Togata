@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/browser.dart';
+import 'package:togata/mobile/discovery.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/widgets.dart';
 import 'package:togata/sync/pairing.dart';
@@ -54,6 +55,7 @@ void main() {
   Finder list(bool bt) => find.byKey(PageStorageKey('mobile-library-$bt'));
   double offset(WidgetTester tester, bool bt) => tester.widget<CustomScrollView>(list(bt)).controller!.offset;
   final field = find.byType(TextField);
+  final clearFilters = find.widgetWithText(TextButton, '清空筛选');
   Finder historyRow(String title) => find.byWidgetPredicate(
     (widget) => widget is ListTile && widget.title is Text && (widget.title! as Text).data == title,
   );
@@ -95,7 +97,8 @@ void main() {
     await tap(tester, find.text('跨设备同步'));
     await tap(tester, find.text('WebDAV'));
     expect(find.text('HTTPS WebDAV 文件地址'), findsOneWidget);
-    await tester.enterText(field.at(2), '仅供测试');
+    final fields = find.descendant(of: find.byType(Dialog), matching: field);
+    await tester.enterText(fields.at(2), '仅供测试');
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(count, 0);
@@ -110,7 +113,6 @@ void main() {
       expect(count, before + 1);
     }
 
-    final fields = find.descendant(of: find.byType(Dialog), matching: field);
     await openScanner();
     expect(find.text('WebDAV'), findsOneWidget);
     await openScanner();
@@ -147,9 +149,14 @@ void main() {
 
   testWidgets('横滑主栏目跟手翻页，片库海报先切子页，边界滑回相邻栏目', (tester) async {
     await launch(tester);
+    final search = tester.getRect(field);
+    final avatar = find.byTooltip('个人设置');
+    final settings = tester.getRect(avatar);
     Future<void> swipe(double dx) async {
       await tester.dragFrom(const Offset(195, 400), Offset(dx, 4));
       await tester.pumpAndSettle();
+      expect(tester.getRect(field), search);
+      expect(tester.getRect(avatar), settings);
     }
 
     final drag = await tester.startGesture(const Offset(300, 400));
@@ -157,6 +164,8 @@ void main() {
     await drag.moveBy(const Offset(-100, 0));
     await tester.pump();
     expect(tester.getTopLeft(discovery).dx, inInclusiveRange(-125, -95));
+    expect(tester.getRect(field), search);
+    expect(tester.getRect(avatar), settings);
     await drag.moveBy(const Offset(-175, 0));
     await drag.up();
     await tester.pumpAndSettle();
@@ -292,7 +301,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('发现页竖刷收放顶栏，回顶后再点或下拉才换批', (tester) async {
+  testWidgets('发现页竖刷保留顶栏，回顶后再点或下拉才换批', (tester) async {
     final saved = library.catalog.featured.last;
     library.profile.toggle(saved);
     library.profile.record(saved, 30, 120);
@@ -313,7 +322,7 @@ void main() {
     await tester.drag(hero, const Offset(4, -335));
     await tester.pumpAndSettle();
     expect(scroll.offset, greaterThan(250));
-    expect(search, findsNothing);
+    expect(search, findsOneWidget);
     expect(find.text('继续观看').hitTestable(), findsOneWidget);
     await tester.drag(discovery, const Offset(0, 85));
     await tester.pumpAndSettle();
@@ -432,9 +441,37 @@ void main() {
     await tap(tester, find.text('喜剧'));
     await tap(tester, find.widgetWithText(ChoiceChip, '喜剧'));
     expect(find.text(page), findsWidgets);
-    await tap(tester, find.text('重置'));
+    await tester.drag(list(false), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tap(tester, clearFilters);
+    expect(offset(tester, false), 0);
+    expect(tester.widget<TextButton>(clearFilters).onPressed, isNull);
+    expect(find.text('${library.browse().length} 部电影'), findsOneWidget);
     expect(find.textContaining('1 / '), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('从发现进入的最近上新只在本次片库生效，手选范围保留到清空', (tester) async {
+    await launch(tester);
+    tester.widget<MobileDiscovery>(find.byType(MobileDiscovery)).onArrivals!();
+    await tester.pumpAndSettle();
+    expect(find.text('最近上新'), findsOneWidget);
+    await tap(tester, find.text('想看'));
+    await tap(tester, find.text('片库'));
+    expect(find.text('全部'), findsOneWidget);
+    expect(tester.widget<TextButton>(clearFilters).onPressed, isNull);
+
+    await tap(tester, find.text('全部'));
+    await tap(tester, find.widgetWithText(ChoiceChip, '最近上新'));
+    await tap(tester, find.text('发现'));
+    await tap(tester, find.text('片库'));
+    expect(find.text('最近上新'), findsOneWidget);
+    await tester.enterText(field, 'Interstellar 2014');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    await tap(tester, clearFilters);
+    expect(tester.widget<TextField>(field).controller!.text, 'Interstellar 2014');
+    expect(tester.widget<MobilePoster>(movies).film.title, '星际穿越');
   });
 
   testWidgets('长目录转屏后保留画面中原先的电影，滑动时不重建仍可见的海报', (tester) async {
@@ -472,6 +509,11 @@ void main() {
     final all = library.catalog.browseBtSeries(bt, matchedOnly: false);
     expect(all.length, greaterThan(matched.length));
     expect(find.text('${all.length} 部电视剧'), findsOneWidget);
+    await tap(tester, clearFilters);
+    expect(find.text('${matched.length} 部电视剧'), findsOneWidget);
+    expect(tester.widget<TextButton>(clearFilters).onPressed, isNull);
+    await tap(tester, find.byKey(const ValueKey('filter-范围')));
+    await tap(tester, find.widgetWithText(ChoiceChip, '全部剧集'));
 
     final poster = movies.hitTestable().first;
     final show = tester.widget<MobilePoster>(poster).film;
@@ -488,10 +530,70 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('首页搜索聚焦，输入防抖、清除、系统返回和横滑切库互不覆盖', (tester) async {
+  testWidgets('顶栏原地输入，选词后命中才切片库，清空后留在片库', (tester) async {
+    await launch(tester);
+    await tap(tester, find.widgetWithText(InkWell, '想看'));
+    await tap(tester, field);
+    expect(find.text('把想看的电影收在这里'), findsOneWidget);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(text: '星际', composing: TextRange(start: 0, end: 2)),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('把想看的电影收在这里'), findsOneWidget);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(text: '星际'));
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pumpAndSettle();
+    expect(list(false), findsOneWidget);
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    expect(tester.widget<TextField>(field).controller!.text, '星际');
+    await tester.enterText(field, 'Interstellar 2014');
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+    expect(tester.widget<MobilePoster>(movies).film.title, '星际穿越');
+    await tap(tester, find.byTooltip('清除搜索'));
+    expect(list(false), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(find.textContaining('1 / '), findsWidgets);
+  });
+
+  testWidgets('首页首次搜索后切到 BT 沿用片名，改词横滑回普通片库并清空', (tester) async {
+    await launch(tester);
+    await tester.enterText(field, 'Interstellar 2014');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(tester.widget<MobilePoster>(movies).film.title, '星际穿越');
+
+    await tap(tester, find.text('BT 片库'));
+    expect(tester.widget<TextField>(field).controller!.text, 'Interstellar 2014');
+    final matches = bt.browse(const BtFilter(query: 'Interstellar 2014'));
+    expect(find.text('${matches.length} 部电影'), findsOneWidget);
+    expect(tester.widget<MobilePoster>(movies.first).film.id, matches.first.film.id);
+
+    await tester.enterText(field, 'Dune Part Two 2024');
+    await tester.pump(const Duration(milliseconds: 250));
+    final ordinary = library.browse(query: 'Dune Part Two 2024').first;
+    final drag = await tester.startGesture(tester.getCenter(list(true)));
+    await drag.moveBy(const Offset(32, 0));
+    await drag.moveBy(const Offset(280, 0));
+    await tester.pump();
+    final incoming = find.descendant(of: list(false), matching: movies);
+    expect(tester.widget<MobilePoster>(incoming.first).film.id, ordinary.id);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'Dune Part Two 2024');
+    expect(tester.widget<MobilePoster>(movies.first).film.id, ordinary.id);
+
+    await tap(tester, find.byTooltip('清除搜索'));
+    await tap(tester, find.text('BT 片库'));
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(find.text('${bt.titles.length} 部电影'), findsOneWidget);
+  });
+
+  testWidgets('首页搜索聚焦、输入防抖和无结果切库，系统返回清除两库共用的搜索词', (tester) async {
     await launch(tester);
     await tap(tester, find.byTooltip('搜索片库'));
     expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    expect(hero.hitTestable(), findsOneWidget);
     await tester.enterText(field, '找不到的电影XYZ');
     await tester.pump(const Duration(milliseconds: 70));
     await tap(tester, find.byTooltip('清除搜索'));
@@ -499,9 +601,16 @@ void main() {
     expect(find.text('没有找到符合条件的电影'), findsNothing);
     await tester.enterText(field, '无结果ABCDEFG');
     await tester.pump(const Duration(milliseconds: 250));
+    expect(hero.hitTestable(), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(hero.hitTestable(), findsOneWidget);
+    expect(find.text('当前片库没有找到匹配的影片'), findsOneWidget);
+    await tap(tester, find.text('片库'));
     expect(find.text('没有找到符合条件的电影'), findsOneWidget);
     await tap(tester, find.text('BT 片库'));
-    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(field).controller!.text, '无结果ABCDEFG');
+    expect(find.text('没有找到符合条件的电影'), findsOneWidget);
     await tester.enterText(field, 'Dune Part Two 2024');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
@@ -514,9 +623,8 @@ void main() {
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(field).controller!.text, '无结果ABCDEFG');
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    expect(list(false), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     expect(find.text('没有找到符合条件的电影'), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -574,16 +682,16 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, find.text('类型'));
     await tap(tester, find.text('剧情'));
-    expect(find.text('重置'), findsOneWidget);
+    expect(tester.widget<TextButton>(clearFilters).onPressed, isNotNull);
     await tap(tester, find.text('BT 片库'));
-    expect(find.text('重置'), findsNothing);
+    expect(tester.widget<TextButton>(clearFilters).onPressed, isNull);
     await tap(tester, find.text('普通片库'));
     await tap(tester, find.byTooltip('搜索片库'));
     tester.view.physicalSize = const Size(720, 320);
     tester.view.padding = const FakeViewPadding(left: 30, top: 24);
     tester.view.viewInsets = const FakeViewPadding(bottom: 186);
     await tester.pumpAndSettle();
-    final normalInput = find.descendant(of: list(false), matching: field).hitTestable();
+    final normalInput = field.hitTestable();
     expect(tester.widget<TextField>(normalInput).focusNode!.hasFocus, isTrue);
     await tester.enterText(normalInput, '喜剧');
     await tester.testTextInput.receiveAction(TextInputAction.search);

@@ -30,8 +30,10 @@ class _Filters {
     recent: period == '2021 年起',
   );
 
-  void reset(bool bt) {
-    if (bt) scope = series ? options.btSeriesScopes.first : _defaultChannel;
+  void reset({bool resetScope = false}) {
+    if (resetScope && scope != '电视剧') {
+      scope = series ? options.btSeriesScopes.first : _defaultChannel;
+    }
     genre = _genres.first;
     area = _regions.first;
     period = _years.first;
@@ -117,7 +119,7 @@ extension _Library on StudioState {
         _front();
       case PageMode.library:
         if (!normal.series && !_channels.contains(normal.scope)) {
-          normal.reset(false);
+          normal.reset();
           normal.scope = _defaultChannel;
         }
         movies = _ordinary(normal);
@@ -181,15 +183,24 @@ extension _Library on StudioState {
     }
   }
 
-  void _channel(String scope, {String? area, String? genre, String? category, String? period}) {
-    normal.reset(false);
-    normal.query = '';
-    normal.scope = scope;
-    if (area != null) normal.area = area;
-    if (genre != null) normal.genre = genre;
-    if (category != null) normal.category = category;
-    if (period != null) normal.period = period;
-    _move(PageMode.library, reset: true);
+  void _channel(
+    String scope, {
+    String? area,
+    String? genre,
+    String? category,
+    String? period,
+    bool fromHome = true,
+  }) {
+    final filters = fromHome ? _Filters() : _ordinaryFilters;
+    filters
+      ..reset()
+      ..query = ''
+      ..scope = scope;
+    if (area != null) filters.area = area;
+    if (genre != null) filters.genre = genre;
+    if (category != null) filters.category = category;
+    if (period != null) filters.period = period;
+    _move(PageMode.library, reset: true, homeFilters: fromHome ? filters : null);
   }
 
   void _submit(String value, {bool immediate = false, bool activate = false}) {
@@ -203,13 +214,20 @@ extension _Library on StudioState {
     }
     if (text.isEmpty) {
       if (searching) {
-        _move(previous.isEmpty ? PageMode.home : previous.removeLast(), back: true);
+        if (previous.lastOrNull == PageMode.library) previous.removeLast();
+        normal.query = '';
+        torrents?.query = '';
+        _move(PageMode.library, back: true);
         searchFocus.requestFocus();
         return;
       }
       if (local) {
         change(() {
-          filters.query = '';
+          normal.query = '';
+          torrents?.query = '';
+          term = '';
+          online = [];
+          submittedEpoch = null;
           filters.page = 1;
           searchIndex = -1;
           _refresh();
@@ -250,11 +268,13 @@ extension _Library on StudioState {
       }
       _cancelBrowsing();
       if (!searching) {
-        if (scroll.hasClients) positions[mode] = scroll.offset;
+        if (scroll.hasClients) positions[_positionKey] = scroll.offset;
         previous.add(mode);
       }
+      final hadTabs = _showLibraryTabs;
       change(() {
         mode = PageMode.search;
+        _animateSwitch(hadTabs);
         term = text;
         expanded = notice = problem = '';
         searchIndex = -1;
@@ -455,7 +475,7 @@ extension _Library on StudioState {
       final genres = series ? options.seriesGenres : _genres;
       final regions = series ? options.seriesRegions : _regions;
       final order = series ? options.seriesOrder : _order;
-      f.reset(inBt);
+      f.reset();
       f.scope = series
           ? inBt ? options.btSeriesScopes.first : '电视剧'
           : _defaultChannel;
@@ -479,12 +499,12 @@ extension _Library on StudioState {
   void _filter(String label, String pick) {
     final f = inBt ? torrents! : normal;
     final wasLive = !inBt && normal.scope == '在线';
-    final reloadPage = f.page != 1 || label == '类型' || label == '清除';
+    final reloadPage = f.page != 1 || label == '类型';
     change(() {
       expanded = '';
       switch (label) {
         case '范围':
-          if (!inBt) f.reset(false);
+          if (!inBt) f.reset();
           f.scope = pick;
         case '类型':
           f.genre = pick;
@@ -505,12 +525,12 @@ extension _Library on StudioState {
         case '排序':
           final order = f.series ? options.seriesOrder : _order;
           f.sort = order.keys.firstWhere((sort) => order[sort] == pick);
-        case '清除':
-          f.reset(inBt);
-          if (!inBt && !f.series && prefs.locked) {
-            prefs.qualityPicked = false;
-            prefs.tier = 1080;
-            save();
+        case '清空':
+          f.reset(resetScope: true);
+          if (!inBt && _homeFilters != null) {
+            positions.remove(_ordinaryFilters);
+            _ordinaryFilters = f;
+            _homeFilters = null;
           }
       }
       f.page = 1;
@@ -542,7 +562,7 @@ extension _Library on StudioState {
     };
     final showing = entries[expanded];
     final active = entries.entries.any(
-      (entry) => (inBt || entry.key != '范围') && entry.value.$1 != entry.value.$2.first,
+      (entry) => (inBt || entry.key != '画质') && entry.value.$1 != entry.value.$2.first,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -591,13 +611,13 @@ extension _Library on StudioState {
                 ),
               ),
             TextButton(
-              onPressed: active ? () => _filter('清除', '') : null,
+              onPressed: active ? () => _filter('清空', '') : null,
               style: TextButton.styleFrom(
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 minimumSize: const Size(62, 32),
-                foregroundColor: context.muted,
+                foregroundColor: context.ink,
               ),
-              child: const Text('清除筛选'),
+              child: const Text('清空筛选'),
             ),
           ],
         ),
@@ -781,11 +801,7 @@ extension _Library on StudioState {
               ),
               TextButton(onPressed: _sites, child: const Text('选择片源')),
               TextButton(
-                onPressed: () {
-                  _move(PageMode.bt);
-                  search.text = term;
-                  _submit(term);
-                },
+                onPressed: () => _move(PageMode.bt),
                 child: const Text('BT 大片'),
               ),
             ],

@@ -127,14 +127,13 @@ extension _BrowseMotion on StudioState {
   double get _tabWidth => 34 + 4 * MediaQuery.textScalerOf(context).scale(17);
 
   void _animateSwitch(bool hadTabs) {
-    final section = searching ? previous.lastOrNull : mode;
-    final slot = switch (section) {
-      PageMode.library || PageMode.bt => 1,
+    final slot = switch (mode) {
+      PageMode.home => 0,
+      PageMode.library || PageMode.bt || PageMode.search => 1,
       PageMode.saved => 2,
       PageMode.history || PageMode.frames => 3,
-      _ => 0,
     };
-    final animate = !MediaQuery.disableAnimationsOf(context);
+    final animate = !MediaQuery.disableAnimationsOf(context) && !MediaQuery.reduceMotionOf(context);
     _railMotion.select(slot, step: _railStep, animate: animate);
     _libraryMotion.select(
       inBt ? 1 : 0,

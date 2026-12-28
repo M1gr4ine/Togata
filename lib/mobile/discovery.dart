@@ -19,7 +19,6 @@ class MobileDiscovery extends StatefulWidget {
     required this.onImport,
     this.onArrivals,
     required this.controller,
-    this.masthead,
     this.refreshKey,
     super.key,
   });
@@ -30,7 +29,6 @@ class MobileDiscovery extends StatefulWidget {
   final VoidCallback onImport;
   final VoidCallback? onArrivals;
   final ScrollController controller;
-  final Widget? masthead;
   final GlobalKey<RefreshIndicatorState>? refreshKey;
 
   @override
@@ -157,18 +155,6 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
           physics: const AlwaysScrollableScrollPhysics(),
           key: const PageStorageKey('mobile.discovery'),
           slivers: [
-            if (widget.masthead case final masthead?)
-              SliverAppBar(
-                floating: true,
-                snap: !MediaQuery.disableAnimationsOf(context),
-                primary: false,
-                automaticallyImplyLeading: false,
-                toolbarHeight: 52,
-                titleSpacing: 0,
-                scrolledUnderElevation: 0,
-                backgroundColor: context.ground,
-                title: masthead,
-              ),
             if (heroes.isNotEmpty)
               SliverToBoxAdapter(
                 child: _HeroDeck(
@@ -471,13 +457,15 @@ class _HeroDeckState extends State<_HeroDeck> {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  base.withValues(alpha: .65),
+                  base,
+                  base.withValues(alpha: .88),
+                  base.withValues(alpha: .18),
                   base.withValues(alpha: 0),
                   base.withValues(alpha: .05),
                   base.withValues(alpha: .78),
                   base,
                 ],
-                stops: const [0, .2, .42, .82, 1],
+                stops: const [.01, .06, .19, .26, .42, .82, 1],
               ),
             ),
             child: MobileCover(
