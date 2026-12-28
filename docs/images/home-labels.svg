@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="26" role="img" aria-labelledby="title">
+  <title id="title">电脑端与手机端</title>
+  <style>
+    text { fill: #424a53; font: 600 14px system-ui, sans-serif; text-anchor: middle; }
+    @media (prefers-color-scheme: dark) { text { fill: #d1d7e0; } }
+  </style>
+  <!-- 两图宽度为 68.5% 和 21%，各自中心向外偏移半个间距。 -->
+  <text x="39.5%" dx="-12" y="18">电脑端</text>
+  <text x="84.25%" dx="12" y="18">手机端</text>
+</svg>

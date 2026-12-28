@@ -31,14 +31,12 @@
 > **Windows 旧版用户**　从带随附片库的版本升级，请[手动解压到新目录并关联原资料](使用说明.md#首次迁移)，不要覆盖旧程序。
 
 <p align="center">
-  <a href="docs/images/home-desktop.webp"><img src="docs/images/home-desktop.webp" width="74%" alt="Togata 桌面首页，《星际穿越》推荐和本期片单"></a>&nbsp;<a href="docs/images/home-mobile.webp"><img src="docs/images/home-mobile.webp" width="22.7%" alt="Togata 手机发现页，《星际穿越》推荐和三列精选电影海报"></a>
+  <a href="docs/images/home-desktop.webp"><img src="docs/images/home-desktop.webp" width="68.5%" alt="Togata 桌面首页，《星际穿越》推荐和本期片单"></a>&emsp;&ensp;<a href="docs/images/home-mobile.webp"><img src="docs/images/home-mobile.webp" width="21%" alt="Togata 手机发现页，《星际穿越》推荐和三列精选电影海报"></a>
   <br>
-  <sub><a href="docs/images/home-desktop.webp">桌面首页</a> · <a href="docs/images/home-mobile.webp">手机发现页</a>　《星际穿越》（2014） · <a href="content/CATALOG-CREDITS.md">图源 TMDB</a></sub>
+  <img src="docs/images/home-labels.svg" width="100%" height="26" alt="左图为电脑端，右图为手机端">
+  <br>
+  <sub>《星际穿越》（2014） · <a href="content/CATALOG-CREDITS.md">图源 TMDB</a></sub>
 </p>
-
-[![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
-
-<sub>《搏击俱乐部》（1999） · 导演 大卫·芬奇 · <a href="https://stillslab.com/gallery/fight-club">片帧来源 StillsLab</a>。播放器界面与进度仅作演示，影片未随软件分发。</sub>
 
 ## 开第一场
 
@@ -50,6 +48,10 @@
 | [macOS · Apple 芯片](使用说明.md#macos) | 先用 Homebrew 安装 `mpv`，再解压 [Togata-macOS.zip](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip) 打开应用。 |
 
 第一次打开 Windows 版，可以选「不启用在线片源」。把你自己的《搏击俱乐部》视频文件拖进窗口，电影就开始了。
+
+[![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
+
+<sub>《搏击俱乐部》（1999） · 导演 大卫·芬奇 · <a href="https://stillslab.com/gallery/fight-club">片帧来源 StillsLab</a>。播放器界面与进度仅作演示，影片未随软件分发。</sub>
 
 看到上图里泰勒穿着红皮衣站在车厢里的那一幕，按 `S` 留一帧。下次去「历史 → 我的留影」点这张图，就能回到这个镜头。
 
