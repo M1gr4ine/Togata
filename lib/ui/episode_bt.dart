@@ -3,16 +3,27 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
+import 'bt_versions_panel.dart';
 import 'theme.dart';
 
-Future<BtOption?> chooseEpisodeBt(BuildContext context, Film episode, Future<BtCatalog> Function() load) =>
-    showDialog<BtOption>(context: context, builder: (_) => _EpisodeVersions(episode, load));
+Future<BtOption?> chooseEpisodeBt(
+  BuildContext context,
+  Film episode,
+  Future<BtCatalog> Function() load, {
+  bool desktop = false,
+}) {
+  final picker = _EpisodeVersions(episode, load, desktop);
+  return desktop
+      ? sideSheet<BtOption>(context, (_) => picker)
+      : showDialog<BtOption>(context: context, builder: (_) => picker);
+}
 
 class _EpisodeVersions extends StatefulWidget {
-  const _EpisodeVersions(this.film, this.load);
+  const _EpisodeVersions(this.film, this.load, this.desktop);
 
   final Film film;
   final Future<BtCatalog> Function() load;
+  final bool desktop;
 
   @override
   State<_EpisodeVersions> createState() => _EpisodeVersionsState();
@@ -96,6 +107,35 @@ class _EpisodeVersionsState extends State<_EpisodeVersions> {
         onSubmitted: (_) => _search(),
       ),
     );
+    final query = Row(
+      children: [
+        field('IMDb 编号', imdb, 5),
+        const SizedBox(width: 6),
+        field('季', season, 2),
+        const SizedBox(width: 6),
+        field('集', episode, 2),
+        if (!widget.desktop)
+          IconButton(
+            tooltip: '查找本集',
+            onPressed: busy ? null : _search,
+            icon: const Icon(Icons.search_rounded),
+          ),
+      ],
+    );
+    if (widget.desktop) {
+      return btVersionsPanel(
+        film: widget.film,
+        query: query,
+        controls: Semantics(
+          liveRegion: true,
+          child: Hint(versions.isEmpty ? hint : '共 ${versions.length} 个候选版本'),
+        ),
+        busy: busy,
+        onSearch: _search,
+        options: versions,
+        onSelect: (version) => Navigator.pop(context, version),
+      );
+    }
     return Dialog(
       backgroundColor: context.panel,
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
@@ -127,20 +167,7 @@ class _EpisodeVersionsState extends State<_EpisodeVersions> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    field('IMDb 编号', imdb, 5),
-                    const SizedBox(width: 6),
-                    field('季', season, 2),
-                    const SizedBox(width: 6),
-                    field('集', episode, 2),
-                    IconButton(
-                      tooltip: '查找本集',
-                      onPressed: busy ? null : () => _search(),
-                      icon: const Icon(Icons.search_rounded),
-                    ),
-                  ],
-                ),
+                query,
                 const SizedBox(height: 12),
                 Semantics(liveRegion: true, child: Hint(hint)),
                 const SizedBox(height: 6),

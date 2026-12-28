@@ -16,7 +16,7 @@ class _Filters {
       category = '全部',
       query = '';
   int tier = 0, page = 1, pages = 1;
-  bool get series => scope == '电视剧' || options.btSeriesScopes.contains(scope);
+  bool get series => scope == '电视剧';
   CatalogSort sort = CatalogSort.recommended;
   BtFilter get bt => BtFilter(
     query: query,
@@ -31,9 +31,7 @@ class _Filters {
   );
 
   void reset({bool resetScope = false}) {
-    if (resetScope && scope != '电视剧') {
-      scope = series ? options.btSeriesScopes.first : _defaultChannel;
-    }
+    if (resetScope && !series) scope = _defaultChannel;
     genre = _genres.first;
     area = _regions.first;
     period = _years.first;
@@ -137,7 +135,7 @@ extension _Library on StudioState {
               : desk.catalog.browseBtSeries(
                   bt,
                   filter: CatalogFilter(query: f.query, genre: f.genre, region: f.area, period: f.period, sort: f.sort),
-                  matchedOnly: f.scope == options.btSeriesScopes.first,
+                  matchedOnly: false,
                 );
         } else {
           titles = bt?.browse(f.bt) ?? [];
@@ -476,12 +474,10 @@ extension _Library on StudioState {
       final regions = series ? options.seriesRegions : _regions;
       final order = series ? options.seriesOrder : _order;
       f.reset();
-      f.scope = series
-          ? inBt ? options.btSeriesScopes.first : '电视剧'
-          : _defaultChannel;
+      f.scope = series ? '电视剧' : _defaultChannel;
       if (genres.contains(genre)) f.genre = genre;
       if (regions.contains(area)) f.area = area;
-      f.period = period;
+      if (!series || _years.contains(period)) f.period = period;
       if (order.containsKey(sort)) f.sort = sort;
       if (inBt || series) {
         f.query = query;
@@ -552,11 +548,11 @@ extension _Library on StudioState {
     final grade = inBt ? f.tier : prefs.filterTier;
     final order = series ? options.seriesOrder : _order;
     final entries = <String, (String, List<String>)>{
-      if (inBt || !series) '范围': (f.scope, inBt ? (series ? options.btSeriesScopes : options.btScopes) : _channels),
+      if (!series) '范围': (f.scope, inBt ? options.btScopes : _channels),
       if (f.scope == '典藏') '典藏分类': (f.category, ['全部', '有声轨', '长片', '中篇', '随片字幕']),
       '类型': (f.genre, series ? const ['全部类型', ...options.seriesGenres] : _genres),
       '地区': (f.area, series ? options.seriesRegions : _regions),
-      '年份': (f.period, [..._years, if (inBt) '2021 年起']),
+      '年份': (f.period, [..._years, if (inBt && !series) '2021 年起']),
       if (!series) '画质': (grade == 0 ? _tiers.first : qualityName(grade), _tiers),
       '排序': (order[f.sort]!, order.values.toList()),
     };

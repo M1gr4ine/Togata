@@ -13,6 +13,7 @@ import 'package:togata/transport.dart';
 import 'package:togata/ui/episode_bt.dart';
 import 'package:togata/ui/episodes.dart';
 import 'package:togata/ui/theme.dart';
+import 'package:togata/ui/versions.dart';
 import 'package:togata/worker.dart';
 
 void main() {
@@ -179,6 +180,40 @@ void main() {
     addTearDown(media.dispose);
     await expectLater(media.call('btOpen', {'episodeFile': firstFile}), throwsA(isA<WorkerProblem>()));
     expect(ops, ['btOpen', 'btStats', 'btClose']);
+  });
+
+  testWidgets('桌面单集从右侧 BT 片源改集重查，确认后返回所选文件', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1320, 848));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final paths = Paths('_work/series-bt', '_work/series-bt');
+    final desk = FilmDesk(paths, Profile(paths))..bt = bt;
+    addTearDown(desk.shutdown);
+    final show = catalog.browseBtSeries(bt, filter: const CatalogFilter(query: '老友记第二季')).first;
+    final film = catalog.btEpisodesOf(show).first;
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: const Scaffold()));
+    final selection = chooseEpisodeTorrent(tester.element(find.byType(Scaffold)), desk, film);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(Panel)), Rect.fromLTWH(1320 - sheetWidth, 0, sheetWidth, 848));
+    expect(find.text('BT 片源'), findsOneWidget);
+    expect(find.text(film.title), findsOneWidget);
+    expect(find.text('tt0108778'), findsOneWidget);
+    expect(find.text(firstFile), findsOneWidget);
+    expect(find.textContaining('标称 1080p'), findsOneWidget);
+    expect(find.textContaining('站报做种 18'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, '集'), '2');
+    await tester.pump();
+    expect(find.text(firstFile), findsNothing);
+    expect(requests, hasLength(1));
+    await tester.tap(find.text('查找版本'));
+    await tester.pumpAndSettle();
+    expect(requests.last.path, endsWith('/tt0108778:2:2.json'));
+    await tester.tap(find.text('Fixture.S02E02.mkv'));
+    await tester.pumpAndSettle();
+    expect(find.text('确认 BT 播放'), findsOneWidget);
+    await tester.tap(find.text('开始 BT 播放'));
+    await tester.pumpAndSettle();
+    expect((await selection)!.bt!.episodeFile, 'Fixture.S02E02.mkv');
   });
 
   testWidgets('窄屏 BT 片库从中文剧名选到指定季集再查版本，确认前仅查目录', (tester) async {

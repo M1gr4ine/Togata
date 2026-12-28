@@ -1060,16 +1060,20 @@ void main() {
       await step();
       await step();
       expect(studio.scroll.offset, closeTo(576 * studio.grid.stride * 5, 1));
+      await tester.tap(find.byTooltip('年份'));
+      await step();
+      await tester.tap(find.text('2021 年起'));
+      await step();
+      expect(studio.torrents!.period, '2021 年起');
       await tester.tap(find.byKey(const ValueKey('kind-电视剧')));
       await step();
-      expect(studio.torrents!.scope, '已匹配编号');
+      expect(studio.torrents!.series, isTrue);
+      expect(find.text('不限年代'), findsOneWidget);
       expect(studio.movies.every((film) => film.isSeries), isTrue);
+      expect(studio.movies.any((film) => !desk.bt!.hasSeriesRef(film)), isTrue);
+      expect(find.byTooltip('范围'), findsNothing);
       expect(find.byTooltip('画质'), findsNothing);
       expect(studio.scroll.offset, 0);
-      await tester.tap(find.byTooltip('范围'));
-      await step();
-      await tester.tap(find.text('全部剧集'));
-      await step();
       await tester.enterText(field, '琅琊榜');
       await step();
       expect(studio.movies.map((film) => film.title), contains('琅琊榜'));
@@ -1083,6 +1087,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('kind-电影')));
       await step();
       expect(studio.torrents!.scope, '全部');
+      expect(find.byTooltip('范围'), findsOneWidget);
       expect(find.byTooltip('画质'), findsOneWidget);
       expect(find.text('查找版本'), findsOneWidget);
       for (final film in desk.catalog.featured.take(12)) {

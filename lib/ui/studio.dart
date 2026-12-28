@@ -315,7 +315,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       if (to == PageMode.bt && torrents == null) {
         final filters = _ordinaryFilters;
         torrents = _Filters()
-          ..scope = filters.series ? options.btSeriesScopes.first : _defaultChannel
+          ..scope = filters.series ? '电视剧' : _defaultChannel
           ..genre = filters.genre
           ..area = filters.area
           ..period = filters.period

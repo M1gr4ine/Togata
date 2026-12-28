@@ -8,8 +8,8 @@ import '../catalog/catalog.dart';
 import '../desk.dart';
 import '../player/bt_probe.dart';
 import '../player/ticket.dart';
-import 'artwork.dart';
 import 'bt_network.dart';
+import 'bt_versions_panel.dart';
 import 'download.dart';
 import 'episode_bt.dart';
 import 'theme.dart';
@@ -62,7 +62,7 @@ Future<Ticket?> chooseEpisodeTorrent(
   bool switching = false,
   double? position,
 }) async {
-  final option = await chooseEpisodeBt(context, episode, desk.torrents);
+  final option = await chooseEpisodeBt(context, episode, desk.torrents, desktop: true);
   if (option == null || !context.mounted) return null;
   if (!await confirmEpisodeBt(context, option, switching: switching)) return null;
   final previous = desk.profile.resumeSource(episode);
@@ -299,13 +299,6 @@ class _VersionsState extends State<_Versions> {
     }
   }
 
-  String _option(BtOption option) => sentence([
-    option.provider,
-    if (option.quality.isNotEmpty) '标称 ${option.quality}',
-    option.size ?? '',
-    if (option.seeds != null) '站报做种 ${option.seeds}',
-  ]);
-
   BtEdition? _verified(BtOption option) {
     final film = movie;
     return film == null ? null : desk.editions(film).where((e) => e.matches(option)).firstOrNull;
@@ -326,7 +319,7 @@ class _VersionsState extends State<_Versions> {
           widget.downloading ? '确认 BT 下载' : confirmTitle,
           [
             Section(option.name),
-            Hint(_option(option)),
+            Hint(btOptionDetail(option)),
             if (widget.switching) const Hint('站点标称的版本可能是不同剪辑，切换后从头播放。', warning: true),
             Hint(widget.downloading ? btDownloadNotice : _peerNote),
             if (measured == null && desk.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
@@ -379,9 +372,10 @@ class _VersionsState extends State<_Versions> {
       for (final s in sources)
         if (errors[s] case final problem?) '${s.label} · $problem',
     ];
-    return Panel.list(widget.downloading ? '选择 BT 下载版本' : 'BT 片源', [
-      if (widget.movie != null) ...[Section(widget.movie!.title), Hint(meta(widget.movie!))],
-      TextField(
+    return btVersionsPanel(
+      film: widget.movie,
+      downloading: widget.downloading,
+      query: TextField(
         controller: search,
         autocorrect: false,
         enableSuggestions: false,
@@ -390,45 +384,36 @@ class _VersionsState extends State<_Versions> {
         onChanged: (_) => setState(_reset),
         onSubmitted: (_) => _load(),
       ),
-      const SizedBox(height: 8),
-      Row(
-        children: [
-          Expanded(
-            child: isDirect
-                ? const Hint('使用输入的链接或文件')
-                : Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      Pill('全部', selected == null, () => _select(null)),
-                      for (final source in BtVersionSource.values)
-                        Pill(source.label, selected == source, () => _select(source)),
-                    ],
-                  ),
+      controls: isDirect
+          ? const Hint('使用输入的链接或文件')
+          : Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                Pill('全部', selected == null, () => _select(null)),
+                for (final source in BtVersionSource.values)
+                  Pill(source.label, selected == source, () => _select(source)),
+              ],
+            ),
+      busy: busy,
+      onSearch: _load,
+      messages: [
+        if (message.isNotEmpty) Hint(message, warning: true),
+        for (final failure in failures) Hint(failure, warning: true),
+        if (submitted != null && !busy && choices.isEmpty && failures.isEmpty && message.isEmpty)
+          Hint(
+            !isDirect && selected != null
+                ? '${selected!.label} 没有符合条件的版本。'
+                : '未找到其他版本，试试英文原名和年份。',
           ),
-          const SizedBox(width: 8),
-          FilledButton(onPressed: busy ? null : () => _load(), child: const Text('查找版本')),
-        ],
-      ),
-      const SizedBox(height: 14),
-      if (busy) const LinearProgressIndicator(minHeight: 2),
-      if (message.isNotEmpty) Hint(message, warning: true),
-      for (final failure in failures) Hint(failure, warning: true),
-      if (submitted != null && !busy && choices.isEmpty && failures.isEmpty && message.isEmpty)
-        Hint(
-          !isDirect && selected != null
-              ? '${selected!.label} 没有符合条件的版本。'
-              : '未找到其他版本，试试英文原名和年份。',
-        ),
-      for (final option in choices)
-        ActionRow(
-          option.name,
-          maxLines: 3,
-          detail: sentence([_option(option), if (_verified(option) case final e?) sourceDetail(e.route)]),
-          chosen: _verified(option) != null,
-          onTap: () => _confirm(option),
-        ),
-    ]);
+      ],
+      options: choices,
+      verifiedDetail: (option) {
+        final edition = _verified(option);
+        return edition == null ? null : sourceDetail(edition.route);
+      },
+      onSelect: _confirm,
+    );
   }
 }
 
