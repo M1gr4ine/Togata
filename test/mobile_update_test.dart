@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/update.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/ui/startup_update.dart';
 import 'package:togata/update.dart';
 
 const _arm = 'Togata-Android-arm64-v8a.apk';
@@ -26,7 +28,7 @@ UpdateRequest _release(
 }) {
   final url = 'https://github.com/M1gr4ine/Togata/releases/download/$tag';
   final prerelease = tag.contains('-beta.');
-  final packages = {_arm: armBytes ?? _bytes, _x64: _x64Bytes};
+  final packages = {_arm: armBytes ?? _bytes, _x64: _x64Bytes, if (!prerelease) 'Togata-iOS.ipa': _bytes};
   final sums = utf8.encode(
     packages.entries
         .map((e) => '${sha256.convert(e.value)}  ${e.key}\r\n')
@@ -81,6 +83,69 @@ void main() {
   });
   tearDown(() => folder.delete(recursive: true));
 
+  for (final (platform, cached) in const [
+    (TargetPlatform.android, false),
+    (TargetPlatform.android, true),
+    (TargetPlatform.iOS, false),
+  ]) {
+    final ios = platform == TargetPlatform.iOS;
+    final action = ios ? '打开 iOS 发布页' : cached ? '复用已核验安装包' : '下载后等待确认安装';
+    testWidgets('启动只检查一次，点击更新后$action', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final library = (await tester.runAsync(() async {
+        if (cached) {
+          await apk.parent.create(recursive: true);
+          await apk.writeAsBytes(_bytes);
+        }
+        return MobileLibrary.open(p.absolute('content'), folder.path);
+      }))!;
+      library.profile.selectedSites = {};
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(library.channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'updateInfo') return {'version': '3.0.1', if (!ios) 'apk': apk.path};
+        if (call.method == 'openRelease') {
+          expect(call.arguments, 'https://github.com/M1gr4ine/Togata/releases/tag/v3.1.0');
+          return null;
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(library.channel, null);
+        await library.shutdown();
+      });
+      final request = _release(() => Stream.value(_bytes));
+      final requests = <String>[];
+      final startup = StartupUpdate(request: (uri) {
+        requests.add(uri.pathSegments.last);
+        return request(uri);
+      });
+      await tester.pumpWidget(MobileApp(library: library, startupUpdate: startup));
+      await _waitFor(tester, '跳过此版本');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('3.0.1 → 3.1.0'), findsOneWidget);
+      expect(calls, ['updateInfo']);
+      expect(requests, ['latest', 'SHA256SUMS.txt']);
+
+      await tester.tap(find.text('更新'));
+      if (!ios) await _waitFor(tester, '安装更新');
+      await tester.pumpAndSettle();
+      expect(calls, ['updateInfo', if (ios) 'openRelease']);
+      expect(requests, ['latest', 'SHA256SUMS.txt', if (!ios && !cached) _arm]);
+      if (ios) {
+        expect(find.byType(MobileUpdateDialog), findsNothing);
+      } else {
+        expect(apk.readAsBytesSync(), _bytes);
+        expect(find.text('安装更新'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
   test('Android 只取对应的正式版，损坏和取消都不留下可安装的半包，可重试并复核缓存', () async {
     final stalled = StreamController<List<int>>();
     final responses = [
@@ -104,6 +169,10 @@ void main() {
       request: request,
     );
     expect(await update.check(), '3.1.0');
+    final checking = update.verifiedCache();
+    update.cancel();
+    await expectLater(checking, throwsA(isA<UpdateCancelled>()));
+    expect(await update.verifiedCache(), isFalse);
     await expectLater(update.download((_, _) {}), throwsFormatException);
     expect(await apk.parent.list().toList(), isEmpty);
 

@@ -6,8 +6,11 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show AlertDialog, AppLifecycleState, MaterialApp, Scaffold;
 import 'package:path/path.dart' as p;
 import 'package:togata/environment.dart';
+import 'package:togata/profile.dart';
+import 'package:togata/ui/startup_update.dart';
 import 'package:togata/update.dart';
 
 import '../tool/package_check.dart' show verifyWindowsBundleFiles;
@@ -37,6 +40,133 @@ void main() {
 
   tearDown(() async {
     await sandbox.delete(recursive: true);
+  });
+
+  testWidgets('跳过仅作用于启动提醒，重开不下载清单，手动仍能检查，同版本转正再提醒', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final bytes = _package(), requests = <Uri>[];
+    const beta = '$_version-beta.2';
+    WindowsUpdate release(String version) => WindowsUpdate(
+      paths,
+      currentVersion: '3.5.1',
+      request: _fixture(
+        bytes,
+        seen: requests,
+        listing: [_releaseInfo(bytes, version: version, prerelease: version == beta)],
+      ),
+    );
+    final prefs = Profile(paths)..betaUpdates = true;
+    Future<void> launch(Profile local, WindowsUpdate update, {required bool shouldPrompt, bool skip = false}) async {
+      final check = StartupUpdate();
+      Future<void> start() => check.run(
+        context,
+        local,
+        create: () => update,
+        onUpdate: (_) async => fail('不应开始下载'),
+      );
+      var finished = false;
+      final pending = start().whenComplete(() => finished = true);
+      await start();
+      final dialog = find.byType(AlertDialog);
+      for (var i = 0; i < 100 && !finished && dialog.evaluate().isEmpty; i++) {
+        await tester.runAsync(() => Future<void>(() {}));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pumpAndSettle();
+      expect(dialog, shouldPrompt ? findsOneWidget : findsNothing);
+      if (shouldPrompt) {
+        expect(find.textContaining(update.version), findsOneWidget);
+        if (skip) {
+          await tester.tap(find.text('跳过此版本'));
+        } else {
+          await tester.binding.handlePopRoute();
+        }
+        await tester.pumpAndSettle();
+        for (var i = 0; i < 100 && !finished; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump();
+        }
+      }
+      expect(finished, isTrue);
+      await pending;
+      expect(dialog, findsNothing);
+    }
+
+    await launch(prefs, release(beta), shouldPrompt: true, skip: true);
+    expect(requests.map((u) => u.toString()), [_list, '$_repo/v$beta/SHA256SUMS.txt']);
+    final reopened = Profile.read(paths);
+    expect(reopened.isUpdateSkipped(beta), isTrue);
+    requests.clear();
+    final manual = release(beta);
+    await launch(reopened, manual, shouldPrompt: false);
+    expect(requests.map((u) => u.toString()), [_list]);
+    expect(await tester.runAsync(() => manual.check(includeBeta: reopened.betaUpdates)), beta);
+    requests.clear();
+    await launch(reopened, release(_version), shouldPrompt: true);
+    expect(requests.map((u) => u.toString()), [_list, '$_repo/v$_version/SHA256SUMS.txt']);
+    expect(reopened.isUpdateSkipped(_version), isFalse);
+  });
+
+  testWidgets('启动检查返回时若已切换渠道、进入放映或切到后台，不再打断用户', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    for (final reason in ['channel', 'playing', 'inactive']) {
+      final prefs = Profile(paths);
+      var playing = false;
+      final fixture = _fixture(_package());
+      final update = WindowsUpdate(
+        paths,
+        currentVersion: '3.5.1',
+        request: (uri) {
+          if (reason == 'channel') prefs.betaUpdates = true;
+          if (reason == 'playing') playing = true;
+          return fixture(uri);
+        },
+      );
+      tester.binding.handleAppLifecycleStateChanged(
+        reason == 'inactive' ? AppLifecycleState.inactive : AppLifecycleState.resumed,
+      );
+      await tester.runAsync(
+        () => StartupUpdate().run(
+          context,
+          prefs,
+          create: () => update,
+          canShow: () => !playing,
+          onUpdate: (_) async => fail('不应开始下载'),
+        ),
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(update.version, _version);
+      expect(find.byType(AlertDialog), findsNothing, reason: reason);
+      expect(prefs.isUpdateSkipped(_version), isFalse);
+    }
+  });
+
+  testWidgets('启动时断网、没有更高版本或校验不通过均不弹窗', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final bytes = _package();
+    for (final request in <UpdateRequest>[
+      (_) async => throw const SocketException('offline'),
+      _fixture(bytes, version: '3.0.0'),
+      _fixture(bytes, advertisedDigest: 'sha256:${'0' * 64}'),
+    ]) {
+      await tester.runAsync(
+        () => StartupUpdate().run(
+          context,
+          Profile(paths),
+          create: () => WindowsUpdate(paths, currentVersion: '3.5.1', request: request),
+          onUpdate: (_) async => fail('不应开始下载'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   test('official Windows x64 release installs into a fresh sibling, launching only on request', () async {

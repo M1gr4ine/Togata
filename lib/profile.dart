@@ -261,6 +261,8 @@ class Profile {
   bool translateCaptions = true, warmup = true, showChineseSubtitles = true, online = true, remember = true;
   bool light = false, muted = false;
   bool betaUpdates = false;
+  // Beta 渠道也会收到正式版，按实际版本分别记住本机跳过的两个版本。
+  final _skippedUpdates = <bool, String>{};
   double volume = 50;
   int tier = 1080;
   bool get locked => qualityPicked && tier != 0;
@@ -348,6 +350,9 @@ class Profile {
     muted = flag('muted', false);
     light = data['appearance'] == 'editorial-light';
     betaUpdates = flag('betaUpdates', false);
+    for (final version in jsonStrings(data['skippedUpdates'])) {
+      _skippedUpdates[version.contains('-beta.')] = version;
+    }
     remember = flag('remember', true);
     directVerifiedBt = flag('directVerifiedBt', false);
     btNetwork = BtNetwork.fromJson(data['btNetwork']);
@@ -612,7 +617,7 @@ class Profile {
   }
 
   Future<void> importSettings(Profile old) {
-    // BT network capabilities and Beta updates require consent on this device.
+    // BT network capabilities and update preferences are local to this device.
     tier = old.tier;
     qualityPicked = old.qualityPicked;
     directVerifiedBt = old.directVerifiedBt;
@@ -701,6 +706,7 @@ class Profile {
     'muted': muted,
     'appearance': light ? 'editorial-light' : 'editorial',
     'betaUpdates': betaUpdates,
+    if (_skippedUpdates.isNotEmpty) 'skippedUpdates': _skippedUpdates.values.toList(),
     'directVerifiedBt': directVerifiedBt,
     'remember': remember,
     'networkRules': networkRules,
@@ -732,6 +738,25 @@ class Profile {
       await save();
     } catch (_) {
       betaUpdates = previous;
+      rethrow;
+    }
+  }
+
+  bool isUpdateSkipped(String version) => _skippedUpdates.containsValue(version);
+
+  Future<void> skipUpdate(String version) async {
+    final beta = version.contains('-beta.');
+    final previous = _skippedUpdates[beta];
+    if (previous == version) return;
+    _skippedUpdates[beta] = version;
+    try {
+      await save();
+    } catch (_) {
+      if (previous == null) {
+        _skippedUpdates.remove(beta);
+      } else {
+        _skippedUpdates[beta] = previous;
+      }
       rethrow;
     }
   }

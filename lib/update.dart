@@ -28,8 +28,8 @@ final class UpdateCancelled implements Exception {
 
 const desktopVersion = '3.2.4-beta.1';
 
-sealed class _PackageUpdate {
-  _PackageUpdate(this._assetName, this._maxSize, this.currentVersion, this._requestOverride);
+sealed class PackageUpdate {
+  PackageUpdate(this._assetName, this._maxSize, this.currentVersion, this._requestOverride);
 
   final String _assetName;
   final int _maxSize;
@@ -39,10 +39,11 @@ sealed class _PackageUpdate {
   _Operation? _active;
 
   String get notes => _release?.notes ?? '';
+  String get version => _checked.version;
   int get downloadSize => _release?.size ?? 0;
   _Release get _checked => _release ?? (throw StateError('请先检查更新。'));
 
-  Future<String?> check({bool includeBeta = false}) async {
+  Future<String?> check({bool includeBeta = false, bool Function(String)? isSkipped}) async {
     final job = _begin(const Duration(seconds: 30));
     _release = null;
     try {
@@ -50,6 +51,7 @@ sealed class _PackageUpdate {
       if (candidate == null) return null;
       final (tag, assets, notes) = candidate;
       final version = tag.substring(1);
+      if (isSkipped?.call(version) == true) return null;
       Map<String, dynamic> asset(String name) {
         final matches = assets
             .whereType<Map<String, dynamic>>()
@@ -243,14 +245,14 @@ sealed class _PackageUpdate {
 
 /// Apple builds use the same release metadata and checksum manifest. Installation
 /// is handled outside the application, never by the Android or Windows installer.
-final class AppleUpdate extends _PackageUpdate {
+final class AppleUpdate extends PackageUpdate {
   AppleUpdate(String asset, {required String currentVersion, UpdateRequest? request})
     : super(asset, _maxTotal, currentVersion, request);
 
   Uri get releasePage => Uri.https('github.com', '/$_repository/releases/tag/${_checked.tag}');
 }
 
-final class AndroidUpdate extends _PackageUpdate {
+final class AndroidUpdate extends PackageUpdate {
   AndroidUpdate(this.apk, {required String currentVersion, UpdateRequest? request})
     : super(p.basename(apk.path), _maxFile, currentVersion, request);
 
@@ -261,8 +263,11 @@ final class AndroidUpdate extends _PackageUpdate {
     final release = _checked;
     final job = _begin(const Duration(minutes: 2));
     try {
-      if ((await apk.stat()).size != release.size) return false;
+      final stat = await apk.stat();
+      job.guard();
+      if (stat.size != release.size) return false;
       final digest = await sha256.bind(job.stream(apk.openRead())).single;
+      job.guard();
       return digest.toString() == release.checksum;
     } finally {
       _end(job);
@@ -286,7 +291,7 @@ final class AndroidUpdate extends _PackageUpdate {
   }
 }
 
-final class WindowsUpdate extends _PackageUpdate {
+final class WindowsUpdate extends PackageUpdate {
   WindowsUpdate(
     this.paths, {
     String currentVersion = desktopVersion,

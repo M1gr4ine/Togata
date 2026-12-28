@@ -48,6 +48,62 @@ void main() {
     expect(Profile.read(data).betaUpdates, isFalse);
   });
 
+  test('重开后只跳过本机选中的版本，Beta 转正和后续版本仍可提醒', () async {
+    await File(data.library).writeAsString('{}');
+    final profile = Profile.read(data);
+    expect(profile.isUpdateSkipped('3.2.4-beta.1'), isFalse);
+    await profile.setBetaUpdates(true);
+    await profile.skipUpdate('3.2.4-beta.1');
+    final reopened = Profile.read(data);
+    expect(reopened.isUpdateSkipped('3.2.4-beta.1'), isTrue);
+    expect(reopened.isUpdateSkipped('3.2.4-beta.2'), isFalse);
+    expect(reopened.isUpdateSkipped('3.2.4'), isFalse);
+
+    await reopened.skipUpdate('3.2.4');
+    await reopened.setBetaUpdates(false);
+    final stable = Profile.read(data);
+    expect(stable.isUpdateSkipped('3.2.4-beta.1'), isTrue);
+    expect(stable.isUpdateSkipped('3.2.4'), isTrue);
+    expect(stable.isUpdateSkipped('3.2.5'), isFalse);
+    await stable.skipUpdate('3.2.5');
+    final updated = Profile.read(data);
+    expect(updated.isUpdateSkipped('3.2.5'), isTrue);
+    expect(updated.isUpdateSkipped('3.2.6'), isFalse);
+    expect(updated.isUpdateSkipped('3.2.4-beta.1'), isTrue);
+  });
+
+  test('导入设置和合并片库都保留本机跳过记录', () async {
+    final source = Profile(data);
+    await source.skipUpdate('3.2.5');
+    await source.skipUpdate('3.2.6-beta.1');
+    final other = await Directory(p.join(sandbox.path, 'other')).create();
+    final receiver = Profile(Paths(data.installation, other.path));
+    await receiver.skipUpdate('3.2.4');
+    await receiver.importSettings(source);
+    await receiver.mergeLibrary(source);
+    final reopened = Profile.read(receiver.paths);
+    expect(reopened.isUpdateSkipped('3.2.4'), isTrue);
+    expect(reopened.isUpdateSkipped('3.2.5'), isFalse);
+    expect(reopened.isUpdateSkipped('3.2.6-beta.1'), isFalse);
+  });
+
+  test('跳过版本保存失败时还原原有记录，恢复可写后可重试', () async {
+    final profile = Profile(data);
+    await profile.skipUpdate('3.2.4');
+    await File(data.library).rename('${data.library}.bak');
+    final blocked = await Directory(data.library).create();
+    for (final version in ['3.2.5', '3.2.6-beta.1']) {
+      await expectLater(profile.skipUpdate(version), throwsA(isA<FileSystemException>()));
+      expect(profile.isUpdateSkipped(version), isFalse);
+      expect(profile.isUpdateSkipped('3.2.4'), isTrue);
+    }
+    await blocked.delete();
+    await profile.skipUpdate('3.2.6-beta.1');
+    final reopened = Profile.read(data);
+    expect(reopened.isUpdateSkipped('3.2.4'), isTrue);
+    expect(reopened.isUpdateSkipped('3.2.6-beta.1'), isTrue);
+  });
+
   test('历史来源在重启后仍可识别同一 BT 版本，不记录磁力、镜像或临时直链', () async {
     final profile = Profile(data);
     final film = movie(1);

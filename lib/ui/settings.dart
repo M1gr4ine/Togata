@@ -143,10 +143,15 @@ class _SitesState extends State<_Sites> {
   }
 }
 
+PackageUpdate desktopUpdater(FilmDesk desk, {UpdateRequest? request}) => desk.paths.macOS
+    ? AppleUpdate('Togata-macOS.zip', currentVersion: desktopVersion, request: request)
+    : WindowsUpdate(desk.paths, request: request);
+
 class Settings extends StatefulWidget {
-  const Settings(this.desk, this.desktop, {required this.quit, super.key});
+  const Settings(this.desk, this.desktop, {required this.quit, this.readyUpdate, super.key});
   final FilmDesk desk;
   final Desktop desktop;
+  final PackageUpdate? readyUpdate;
   final Future<void> Function() quit;
   @override
   State<Settings> createState() => _SettingsState();
@@ -155,15 +160,22 @@ class Settings extends StatefulWidget {
 class _SettingsState extends State<Settings> {
   FilmDesk get desk => widget.desk;
   Profile get prefs => desk.profile;
-  late final _newUpdater = () => desk.paths.macOS
-      ? AppleUpdate('Togata-macOS.zip', currentVersion: desktopVersion)
-      : WindowsUpdate(desk.paths);
-  late var update = _newUpdater();
+  late PackageUpdate update = widget.readyUpdate ?? desktopUpdater(desk);
   int tab = 0;
   bool busy = false, ok = false, savingChannel = false;
   double? download;
   String result = '';
   String? version;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.readyUpdate != null) {
+      tab = 3;
+      version = update.version;
+      unawaited(_act(_update));
+    }
+  }
 
   @override
   void dispose() {
@@ -254,6 +266,7 @@ class _SettingsState extends State<Settings> {
       Desktop.openWebsite(updater.releasePage.toString());
     } else if (updater is WindowsUpdate) {
       try {
+        download = 0;
         final folder = await updater.download((received, total) {
           if (mounted) setState(() => download = received / total);
         });
@@ -269,7 +282,7 @@ class _SettingsState extends State<Settings> {
     try {
       await prefs.setBetaUpdates(beta);
       version = null;
-      update = _newUpdater();
+      update = desktopUpdater(desk);
     } finally {
       savingChannel = false;
     }
@@ -434,11 +447,11 @@ class _SettingsState extends State<Settings> {
     ),
     const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
     if (download != null) LinearProgressIndicator(value: download),
-    if (update.notes.isNotEmpty) Hint(update.notes),
     FilledButton(
       onPressed: savingChannel ? null : (busy ? update.cancel : () => _act(_update)),
       child: Text(_updateLabel),
     ),
+    if (update.notes.isNotEmpty) Hint(update.notes),
     const Section('电影按键'),
     Hint(
       '${desktopModifier}K 或 / 搜索 · ${desktopModifier}B BT 片库 · ${desktopModifier}O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',

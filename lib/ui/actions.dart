@@ -245,9 +245,13 @@ extension StudioActions on StudioState {
     if (searching && submittedEpoch != null && search.text.trim() == term) _requestSearch();
   }
 
-  Future<void> _settings() async {
+  Future<void> _settings({PackageUpdate? readyUpdate}) async {
+    widget.startupUpdate?.cancel();
     final epoch = desk.index.epoch;
-    final selection = await sideSheet<String>(context, (ctx) => Settings(desk, desktop, quit: quit));
+    final selection = await sideSheet<String>(
+      context,
+      (ctx) => Settings(desk, desktop, quit: quit, readyUpdate: readyUpdate),
+    );
     if (!mounted) return;
     _refreshSources(epoch);
     switch (selection) {

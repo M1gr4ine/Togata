@@ -6,11 +6,12 @@ import 'package:flutter/services.dart';
 
 import '../catalog/catalog.dart';
 import '../portable/settings.dart' show showPortableSettings;
-import '../sync/settings.dart'
-    show showSyncSettings, startProfileSync, profileSyncChanges, stopProfileSync;
+import '../sync/settings.dart' show showSyncSettings, startProfileSync, profileSyncChanges, stopProfileSync;
 import '../ui/artwork.dart' show Wordmark;
 import '../ui/episodes.dart';
+import '../ui/startup_update.dart';
 import '../ui/theme.dart';
+import '../update.dart' show PackageUpdate;
 import 'browser.dart';
 import 'discovery.dart';
 import 'downloads.dart';
@@ -26,13 +27,14 @@ import 'update.dart';
 import 'widgets.dart';
 
 class MobileApp extends StatelessWidget {
-  const MobileApp({required this.library, super.key});
+  const MobileApp({required this.library, this.startupUpdate, super.key});
   final MobileLibrary library;
+  final StartupUpdate? startupUpdate;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: library,
-    child: _MobileHome(library),
+    child: _MobileHome(library, startupUpdate),
     builder: (context, child) => MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Togata',
@@ -46,8 +48,9 @@ class MobileApp extends StatelessWidget {
 }
 
 class _MobileHome extends StatefulWidget {
-  const _MobileHome(this.library);
+  const _MobileHome(this.library, this.startupUpdate);
   final MobileLibrary library;
+  final StartupUpdate? startupUpdate;
   @override
   State<_MobileHome> createState() => _MobileHomeState();
 }
@@ -82,11 +85,27 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     search.addListener(_edited);
     library.startArrivals();
     profileSyncChanges(library.profile).addListener(_syncChanged);
-    unawaited(startProfileSync(
-      library.profile,
-      alive: () => mounted,
-      report: (message) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message))),
-    ));
+    if (widget.startupUpdate case final startup?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(
+          startup.run(
+            context,
+            library.profile,
+            create: () => createMobileUpdate(library, request: startup.request),
+            onUpdate: _showUpdate,
+            canShow: () => !searchFocus.hasFocus,
+          ),
+        );
+      });
+    }
+    unawaited(
+      startProfileSync(
+        library.profile,
+        alive: () => mounted,
+        report: (message) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message))),
+      ),
+    );
   }
 
   @override
@@ -103,6 +122,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    widget.startupUpdate?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     profileSyncChanges(library.profile).removeListener(_syncChanged);
     stopProfileSync(library.profile);
@@ -616,6 +636,15 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     },
   );
 
+  Future<void> _showUpdate([PackageUpdate? checked]) {
+    if (checked == null) widget.startupUpdate?.cancel();
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => MobileUpdateDialog(library, request: widget.startupUpdate?.request, checked: checked),
+    );
+  }
+
   Widget _settings() => ListenableBuilder(
     listenable: library,
     builder: (context, _) => ListView(
@@ -643,11 +672,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
           '检查更新',
           detail: defaultTargetPlatform == TargetPlatform.iOS ? 'Togata · iOS' : 'Togata · Android',
           icon: Icons.system_update_rounded,
-          onTap: () => showDialog<void>(
-            context: context,
-            barrierDismissible: false,
-            builder: (_) => MobileUpdateDialog(library),
-          ),
+          onTap: _showUpdate,
         ),
         const SizedBox(height: 16),
         Text('片库与播放', style: headline(20)),

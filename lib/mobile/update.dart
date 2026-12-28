@@ -9,10 +9,25 @@ import '../ui/theme.dart';
 import '../update.dart';
 import 'library.dart';
 
+Future<PackageUpdate> createMobileUpdate(MobileLibrary library, {UpdateRequest? request}) async {
+  final info = await library.channel.invokeMapMethod<String, String>('updateInfo');
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
+    if (info case {'version': final String current}) {
+      return AppleUpdate('Togata-iOS.ipa', currentVersion: current, request: request);
+    }
+    throw const FormatException('无法读取当前版本。');
+  }
+  if (info case {'version': final String current, 'apk': final String path}) {
+    return AndroidUpdate(File(path), currentVersion: current, request: request);
+  }
+  throw const FormatException('无法读取当前版本和更新目录。');
+}
+
 class MobileUpdateDialog extends StatefulWidget {
-  const MobileUpdateDialog(this.library, {this.request, super.key});
+  const MobileUpdateDialog(this.library, {this.request, this.checked, super.key});
   final MobileLibrary library;
   final UpdateRequest? request;
+  final PackageUpdate? checked;
 
   @override
   State<MobileUpdateDialog> createState() => _MobileUpdateDialogState();
@@ -22,9 +37,8 @@ enum _Step { check, latest, releasePage, download, install, permission, blocked 
 
 class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
   MethodChannel get channel => widget.library.channel;
-  AndroidUpdate? update;
-  AppleUpdate? ios;
-  String? currentVersion, version;
+  PackageUpdate? update;
+  String? version;
   String? failure;
   _Step step = _Step.check;
   bool busy = false, savingChannel = false;
@@ -33,46 +47,32 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
   @override
   void initState() {
     super.initState();
+    if (widget.checked case final checked?) {
+      update = checked;
+      version = checked.version;
+      step = checked is AppleUpdate ? _Step.releasePage : _Step.download;
+    }
     _run();
   }
 
   @override
   void dispose() {
     update?.cancel();
-    ios?.cancel();
     super.dispose();
   }
 
   Future<void> _check() async {
-    final info = await channel.invokeMapMethod<String, String>('updateInfo');
+    final updater = await createMobileUpdate(widget.library, request: widget.request);
     if (!mounted) return;
-    final includeBeta = widget.library.profile.betaUpdates;
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      if (info case {'version': final String current}) {
-        final release = AppleUpdate('Togata-iOS.ipa', currentVersion: current, request: widget.request);
-        setState(() {
-          currentVersion = current;
-          ios = release;
-        });
-        version = await release.check(includeBeta: includeBeta);
-        step = version == null ? _Step.latest : _Step.releasePage;
-        return;
-      }
-      throw const FormatException('无法读取当前版本。');
-    }
-    if (info case {'version': final String current, 'apk': final String path}) {
-      setState(() {
-        currentVersion = current;
-        update = AndroidUpdate(File(path), currentVersion: current, request: widget.request);
-      });
-    } else {
-      throw const FormatException('无法读取当前版本和更新目录。');
-    }
-    version = await update!.check(includeBeta: includeBeta);
+    setState(() => update = updater);
+    version = await updater.check(includeBeta: widget.library.profile.betaUpdates);
+    if (!mounted) return;
     if (version == null) {
       step = _Step.latest;
+    } else if (updater is AppleUpdate) {
+      step = _Step.releasePage;
     } else {
-      step = await update!.verifiedCache() ? _Step.install : _Step.download;
+      step = await (updater as AndroidUpdate).verifiedCache() ? _Step.install : _Step.download;
     }
   }
 
@@ -103,7 +103,6 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
         step = _Step.check;
         version = null;
         update = null;
-        ios = null;
       }
     });
     try {
@@ -116,12 +115,18 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
         case _Step.check:
           await _check();
         case _Step.releasePage:
-          await channel.invokeMethod<void>('openRelease', ios!.releasePage.toString());
+          final page = (update! as AppleUpdate).releasePage;
+          await channel.invokeMethod<void>('openRelease', page.toString());
           if (mounted) Navigator.pop(context);
         case _Step.download:
-          await update!.download((bytes, _) {
-            if (mounted) setState(() => received = bytes);
-          });
+          final android = update! as AndroidUpdate;
+          // A startup check only fetched release metadata. Reuse a verified APK if present.
+          if (android != widget.checked || !await android.verifiedCache()) {
+            if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
+            await android.download((bytes, _) {
+              if (mounted) setState(() => received = bytes);
+            });
+          }
           step = _Step.install;
         case _Step.permission || _Step.install:
           await _install();
@@ -186,11 +191,11 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
         content: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (currentVersion case final current?)
+            if (update?.currentVersion case final current?)
               Text(
                 version == null
                     ? '当前版本 $current'
-                    : '$current → $version${update == null ? '' : '  ·  ${readableBytes(size)}'}',
+                    : '$current → $version${update is AndroidUpdate ? '  ·  ${readableBytes(size)}' : ''}',
               ),
             const SizedBox(height: 10),
             const Text('更新渠道'),
@@ -215,9 +220,8 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
             if (failure != null) Hint(failure!, warning: true),
             if (step == _Step.permission)
               const Hint('在系统设置里打开「允许来自此来源的应用」，返回后继续安装。')
-            else if (ios case final release? when step == _Step.releasePage && release.notes.trim().isNotEmpty)
-              Hint(release.notes.trim())
-            else if (step == _Step.download && !busy && update!.notes.trim().isNotEmpty)
+            else if ((step == _Step.releasePage || step == _Step.download && !busy) &&
+                update!.notes.trim().isNotEmpty)
               Hint(update!.notes.trim()),
           ],
         ),

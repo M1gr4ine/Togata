@@ -21,6 +21,7 @@ import 'download.dart';
 import 'episodes.dart';
 import 'player.dart';
 import 'settings.dart';
+import 'startup_update.dart';
 import 'theme.dart';
 import 'versions.dart';
 
@@ -39,6 +40,7 @@ class Studio extends StatefulWidget {
     this.initial = const [],
     this.direct,
     this.previousName,
+    this.startupUpdate,
     this.homeSeed,
     super.key,
   });
@@ -48,6 +50,7 @@ class Studio extends StatefulWidget {
   final List<String> initial;
   final Film? direct;
   final String? previousName;
+  final StartupUpdate? startupUpdate;
   final int? homeSeed;
   @override
   State<Studio> createState() => StudioState();
@@ -148,6 +151,18 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       } else {
         _prepareHero();
       }
+      final startup = widget.startupUpdate;
+      if (startup != null && mounted && !quitting && watching == null) {
+        unawaited(
+          startup.run(
+            context,
+            prefs,
+            create: () => desktopUpdater(desk, request: startup.request),
+            canShow: () => !quitting && watching == null,
+            onUpdate: (update) => _settings(readyUpdate: update),
+          ),
+        );
+      }
     });
   }
 
@@ -236,6 +251,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   Future<void> quit() async {
     if (quitting) return;
     quitting = true;
+    widget.startupUpdate?.cancel();
     try {
       _cancelBrowsing();
       await playerKey.currentState?.finish();
@@ -250,6 +266,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    widget.startupUpdate?.cancel();
     profileSyncChanges(prefs).removeListener(_syncChanged);
     stopProfileSync(prefs);
     HardwareKeyboard.instance.removeHandler(_keyboard);
