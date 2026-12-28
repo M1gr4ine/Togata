@@ -29,7 +29,7 @@ class SpeechController extends ChangeNotifier {
   bool _playing = false, _disposed = false, _asking = false, _busy = false;
   final _cues = <SpeechCue>[];
   String _text = '', _status = _off;
-  static const _off = '仅本次放映 · 需要单独同意发送音频';
+  static const _off = '';
 
   bool get active => _profile != null;
   String get status => _status;
@@ -142,7 +142,7 @@ class SpeechController extends ChangeNotifier {
       if (_playing) {
         _tick();
       } else {
-        _render('已同意本次听译 · 继续播放后开始');
+        _render('继续播放后开始');
       }
       return true;
     } finally {
@@ -162,7 +162,7 @@ class SpeechController extends ChangeNotifier {
       _busy = true;
       unawaited(_work(_epoch, from, bt ? min(5000, length) : length));
     }
-    _render(_busy ? '正在听译 · 点按停止' : '听译已开启 · 点按停止');
+    _render(_busy ? '正在听译' : '已开启');
   }
 
   void _render(String label) {
@@ -231,7 +231,7 @@ class SpeechController extends ChangeNotifier {
     _playing = false;
     if (!active) return;
     _cancel();
-    _render('听译已暂停 · 暂停期间不发送');
+    _render('已暂停');
   }
 
   void stop() {

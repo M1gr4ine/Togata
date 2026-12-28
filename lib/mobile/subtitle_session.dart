@@ -543,7 +543,7 @@ class MobileCaptions extends ChangeNotifier {
         child: ListView(
           shrinkWrap: true,
           children: [
-            const ListTile(title: Text('本片字幕翻译 API'), subtitle: Text('只对本片生效。翻译会发送字幕片段，服务商可能计费。')),
+            const ListTile(title: Text('本片字幕翻译 API')),
             ListTile(
               title: const Text('跟随默认配置'),
               subtitle: Text(current != null && current.enabled ? current.name : '默认配置未启用，显示原文'),

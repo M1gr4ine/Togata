@@ -48,7 +48,7 @@ Future<_Vault> _openProfile(WidgetTester tester, {Size size = const Size(1000, 7
   );
   await tester.tap(find.text('打开设置'));
   await tester.pumpAndSettle();
-  expect(find.textContaining('未启用 API 时显示原字幕'), findsOneWidget);
+  expect(find.text('字幕翻译 API'), findsOneWidget);
   await tester.tap(find.text('电影字幕'));
   await tester.pumpAndSettle();
   return vault;

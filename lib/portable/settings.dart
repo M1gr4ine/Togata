@@ -124,7 +124,7 @@ class _SettingsState extends State<_Settings> {
     if (step == _Step.preview) {
       await api!.confirm(selection!, selected, includeKeys: includeKeys);
       if (mounted) {
-        _finish('已加密保存 ${selected.length} 个配置。本机原有配置和默认项保持不变。请到「字幕翻译 API」核对并启用。');
+        _finish('已导入 ${selected.length} 个配置。');
       }
       return;
     }
@@ -151,11 +151,7 @@ class _SettingsState extends State<_Settings> {
       error = '已取消保存。';
       return;
     }
-    _finish(
-      files.desktop
-          ? '密文已复制。请将整段密文保存为 UTF-8 文本文件，或在另一台电脑上复制后导入。请单独保管口令。'
-          : '加密文件已保存。请将文件传到新设备，单独保管口令。电脑上可打开文件，复制整段密文后导入。',
-    );
+    _finish(files.desktop ? '加密配置已复制到剪贴板。' : '加密文件已保存。');
   }
 
   Widget _field(TextEditingController controller, String label) => Padding(
@@ -176,12 +172,8 @@ class _SettingsState extends State<_Settings> {
     final exporting = step == _Step.export;
     final full = list.capacity == 0;
     return [
-      if (exporting)
-        const Hint('只导出勾选的配置。文件始终加密，不包含当前项或启用状态。')
-      else
-        const Hint('请核对服务地址和模型。导入的配置默认停用，同名但内容不同的会自动编号。'),
       if (list.skipped > 0)
-        Hint(exporting ? '有 ${list.skipped} 个配置的名称、模型或地址不适合迁移，已跳过。' : '已跳过 ${list.skipped} 个相同配置。'),
+        Hint(exporting ? '已跳过 ${list.skipped} 个不适合迁移的配置。' : '已跳过 ${list.skipped} 个相同配置。'),
       if (list.rows.isEmpty)
         Hint(exporting ? '没有可导出的配置。' : '没有需要新增的配置。')
       else if (full)
@@ -218,13 +210,11 @@ class _SettingsState extends State<_Settings> {
             exporting ? '同时导出所选配置的密钥' : '同时导入所选配置的密钥',
             includeKeys,
             (value) => setState(() => includeKeys = value),
-            detail: exporting ? '持有密文和口令的人可使用密钥。' : '只保存在本机保险库。关闭时需另行填写。',
           ),
         if (!includeKeys && selected.any((i) => list.rows[i].keyOnly))
-          const Hint('勾选的配置中有仅密钥不同的项目。请取消勾选这些项目，或明确选择同时导入密钥。', warning: true),
+          const Hint('勾选的配置中有仅密钥不同的项目，请取消勾选或选择同时导入密钥。', warning: true),
         if (exporting) ...[
-          const Hint('请设置至少 8 个字符的独立长口令。口令无法找回，请与密文分开传递。'),
-          _field(password, '迁移口令'),
+          _field(password, '迁移口令（至少 8 个字符）'),
           _field(repeat, '再次输入口令'),
         ],
       ],
@@ -253,21 +243,17 @@ class _SettingsState extends State<_Settings> {
             },
             [
               if (step == _Step.home) ...[
-                const Hint('迁移与观看历史分开进行。密钥默认不迁移，全程无需联网。'),
                 ActionRow(
                   '导出本机配置',
                   icon: Icons.lock_outline_rounded,
-                  detail: desktop ? '选择配置并复制密文' : '选择配置并保存加密文件',
                   onTap: () => _run(_choose),
                 ),
                 ActionRow(
                   desktop ? '从剪贴板导入' : '选择迁移文件',
                   icon: Icons.file_download_outlined,
-                  detail: desktop ? '请先复制完整密文，解锁后可预览' : '解锁并预览后再决定是否导入',
                   onTap: () => _run(_read),
                 ),
               ] else if (step == _Step.unlock) ...[
-                const Hint('输入导出时设置的口令。预览不会改动本机配置。'),
                 _field(password, '迁移口令'),
               ] else if (step == _Step.done)
                 Hint(outcome)

@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../player/translation.dart';
@@ -57,18 +55,13 @@ class _ApiListState extends State<_ApiList> {
   Widget build(BuildContext context) => Panel.list(
     '字幕翻译 API',
     [
-      Hint(
-        Platform.isMacOS
-            ? '翻译配置在本机加密保存，加密密钥由 macOS 钥匙串保管。未启用 API 时显示原字幕。'
-            : '密钥由当前 Windows 账户加密保存在本机。未启用 API 时显示原字幕。',
-      ),
       if (vault.profiles.isNotEmpty)
         TextField(
           onChanged: (input) => setState(() => term = input.toLowerCase().trim()),
           decoration: const InputDecoration(hintText: '搜索名称、供应商或模型', prefixIcon: Icon(Icons.search_rounded)),
         ),
       Section('配置 · ${vault.profiles.length} / 20'),
-      if (vault.profiles.isEmpty) const Hint('还没有配置。可以先选服务商和模型，浏览预设不会联网。'),
+      if (vault.profiles.isEmpty) const Hint('还没有配置。'),
       for (final item in vault.profiles.where(
         (item) => [item.name, item.vendor, item.model].any((s) => s.toLowerCase().contains(term)),
       ))
@@ -325,8 +318,6 @@ class _ApiEditorState extends State<_ApiEditor> {
       ],
     ),
     if (result.isNotEmpty) Hint(result, warning: failed),
-    const Hint('测试连接会发送一句示例台词，服务商可能计费。获取模型只查询列表。'),
     Toggle('对文字字幕使用 API 翻译', enabled, (on) => setState(() => enabled = on)),
-    const Hint('开启后，无中文字幕时可用默认配置自动预译。只发送当前进度附近的文本，不发送音视频、影片地址或整份字幕。服务商可能计费。'),
   ], footer: FilledButton(onPressed: busy ? null : _save, child: const Text('保存并设为默认')));
 }

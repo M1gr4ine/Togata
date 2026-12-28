@@ -62,22 +62,16 @@ class _ConsentState extends State<_Consent> {
           ),
           const SizedBox(height: 8),
           Text(
-            '播放时，Togata 会把当前影片所选音轨按每段最多 8 秒发给上述服务识别。'
-            '${translate ? '识别文字也将发给同一服务翻译。' : ''}'
-            '服务商可能计费并保留收到的内容。',
+            '播放时会将当前音轨片段发往所选服务识别${translate ? '并翻译' : ''}，服务商可能计费。',
             style: const TextStyle(height: 1.5),
           ),
-          const SizedBox(height: 8),
-          const Text('不使用麦克风，不录制系统声音，听译不另存音频。暂停时停止发送，换片或切换线路后需重新同意。'),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
           TextField(
             controller: model,
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration(
               labelText: '识别模型 ID',
-              helperText: '服务需支持 audio/transcriptions 接口',
-              helperMaxLines: 2,
               errorText: invalid ? '请填写有效的识别模型 ID' : null,
             ),
             onChanged: (_) {
@@ -89,7 +83,6 @@ class _ConsentState extends State<_Consent> {
             dense: true,
             value: segments,
             title: const Text('使用分句时间戳'),
-            subtitle: const Text('需要支持 verbose_json，关闭后按片段显示'),
             onChanged: (value) => setState(() => segments = value == true),
           ),
           CheckboxListTile(
@@ -97,7 +90,7 @@ class _ConsentState extends State<_Consent> {
             dense: true,
             value: translate,
             title: const Text('译成简体中文'),
-            subtitle: Text(translate ? '翻译模型 · ${api.model}' : '只显示识别原文'),
+            subtitle: translate ? Text(api.model) : null,
             onChanged: (value) => setState(() => translate = value == true),
           ),
           const SizedBox(height: 10),

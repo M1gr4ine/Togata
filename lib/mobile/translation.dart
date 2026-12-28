@@ -174,12 +174,9 @@ class _MobileTranslationSettingsState extends State<MobileTranslationSettings> {
         : ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
             children: [
-              const Text('启用后，外语字幕文本会发送给所选 API 服务商，可能产生费用。请先确认服务商的隐私政策。密钥仅加密保存在此设备的应用资料中。'),
-              const SizedBox(height: 12),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('播放时自动预译'),
-                subtitle: const Text('需要启用当前 API；关闭后仍可手动选择预译。'),
                 value: widget.library.profile.translateCaptions,
                 onChanged: saving
                     ? null
@@ -210,7 +207,7 @@ class _MobileTranslationSettingsState extends State<MobileTranslationSettings> {
                 ),
               const Divider(),
               if (store.profiles.isEmpty && !readFailed)
-                const ListTile(title: Text('尚未配置 API'), subtitle: Text('添加配置不会自动发送请求。')),
+                const ListTile(title: Text('尚未配置 API')),
               for (final item in store.profiles)
                 ListTile(
                   title: Row(
@@ -529,8 +526,6 @@ class _ApiEditorState extends State<_ApiEditor> {
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text('选择预设只会填写地址和模型，不会联网。也可手动输入兼容的服务地址和模型。'),
-        const SizedBox(height: 12),
         DropdownButtonFormField<int>(
           initialValue: _presetIndex,
           isExpanded: true,
@@ -605,7 +600,6 @@ class _ApiEditorState extends State<_ApiEditor> {
           ],
         ),
         if (message.isNotEmpty) Text(message),
-        const Text('获取模型只查询列表。测试连接会发送一句示例台词，服务商可能计费。'),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('启用此 API'),

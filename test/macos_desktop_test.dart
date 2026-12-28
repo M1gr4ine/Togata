@@ -60,7 +60,7 @@ void main() {
       MaterialApp(
         theme: magazineTheme(false),
         home: Scaffold(
-          body: Settings(desk, _Window(), onAppearance: (_) {}, quit: () async {}),
+          body: Settings(desk, _Window(), quit: () async {}),
         ),
       ),
     );
@@ -75,7 +75,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('关于'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('macOS 正式版'), findsOneWidget);
+    expect(find.textContaining('macOS'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
   });
 }

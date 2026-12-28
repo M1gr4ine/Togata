@@ -5,7 +5,7 @@ import '../catalog/catalog.dart';
 import '../desk.dart';
 import 'theme.dart';
 
-const btDownloadNotice = '下载需要连接 BT 节点，可能公开你的 IP 和上传分片。只下载和分享你有权使用的资源。';
+const btDownloadNotice = '将连接 BT 节点，可能公开 IP 并上传分片。';
 
 bool canDownloadSource(MovieSource source) {
   final uri = publicWeb(source.url);
@@ -27,7 +27,6 @@ Future<void> showDownloads(BuildContext context, FilmDesk desk) => centeredPanel
             LinearProgressIndicator(value: downloads.progress),
           ],
           const SizedBox(height: 14),
-          const Hint('完成后可在「片库 → 范围 → 本机」离线播放。'),
           SelectableText(p.join(desk.paths.profile, 'downloads')),
         ],
         footer: downloads.active

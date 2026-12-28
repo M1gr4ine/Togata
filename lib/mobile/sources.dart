@@ -186,10 +186,6 @@ class _SourceChoicesState extends State<_SourceChoices> {
           Expanded(
             child: ListView(
               children: [
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 20),
-                  child: Text('保存后会向勾选的普通站点请求最新片目。查找未编目影片的线路时会发送片名，已编目影片会发送编号。新增、编辑和删除都在保存后生效。'),
-                ),
                 Wrap(
                   children: [
                     TextButton(
@@ -206,11 +202,6 @@ class _SourceChoicesState extends State<_SourceChoices> {
                     TextButton(onPressed: saving ? null : importConfig, child: const Text('导入配置')),
                   ],
                 ),
-                if (pending.isNotEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-                    child: Text('请核对站名和域名。只导入已勾选的新站点，每次最多读取 40 个有效片源。'),
-                  ),
                 for (final rule in custom)
                   CheckboxListTile(
                     controlAffinity: ListTileControlAffinity.leading,
@@ -324,9 +315,11 @@ class _EditSourceState extends State<_EditSource> {
           enableSuggestions: false,
           decoration: const InputDecoration(labelText: 'HTTPS API 地址'),
         ),
-        const SizedBox(height: 12),
-        const Text('支持公开的苹果 CMS 视频接口。请勿填写密钥或口令。'),
-        if (error.isNotEmpty) Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        if (error.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          ),
       ],
     ),
     actions: [

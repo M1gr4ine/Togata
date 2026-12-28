@@ -30,9 +30,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
-        home: Scaffold(
-          body: Settings(desk, _Desktop(), onAppearance: (_) {}, quit: () async {}),
-        ),
+        home: Scaffold(body: Settings(desk, _Desktop(), quit: () async {})),
       ),
     );
     Future<void> tap(String text) async {
@@ -40,6 +38,12 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    expect(find.text('首选画质'), findsOneWidget);
+    expect(find.text('按画质找片'), findsNothing);
+    expect(find.textContaining('停在海报上时'), findsOneWidget);
+    final api = find.widgetWithText(ActionRow, '字幕翻译 API');
+    expect(find.descendant(of: api, matching: find.byIcon(Icons.translate)), findsOneWidget);
+    expect(find.descendant(of: api, matching: find.textContaining('服务商、模型和密钥')), findsOneWidget);
     await tap('片源');
     await tap('网络加速');
     await tap('内置分组自动择优');

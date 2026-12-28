@@ -14,7 +14,7 @@
 | [共享传输](stream/core/)、[Dart FFI](lib/transport.dart) | 四端的 V1、V2 和混合磁力、本地种子、BT 核验与按需读取都走 Rust。Windows 加载 `media/togata_core.dll`，Android 加载 `libtogata_core.so`，苹果两端静态链接 `libtogata_core.a`。Windows 的种子与媒体数据仍需经过 AMSI 检查。 |
 | [中继](stream/README.md) | 桌面运行随包的 `togata-stream.exe` 或 `togata-stream`，处理普通媒体探测、Range、HLS、字幕与预读。手机在共享库中调用进程内中继，播放器读取带会话令牌的回环地址。 |
 | [片库](lib/catalog/)、[迁移](lib/portable/)、[同步](lib/sync/)、[听译](lib/speech/) | 四端共用片库和搜索。迁移翻译配置与同步观看资料分开。字幕翻译只发文字，听译默认关闭，每次开启需先确认音频发送范围。 |
-| `lib/profile.dart`、`lib/update.dart` | 独立资料目录、按项导入 2.0、更新校验与并排解包。 |
+| `lib/profile.dart`、`lib/update.dart` | 独立资料目录、观看记录、更新校验与并排解包。 |
 | `test` | Flutter 默认测试目录。依赖 Windows 播放组件的测试单独运行，见[复测](#复测)。 |
 | `tool` | 构建、打包和播放检查脚本。片库采集与校验脚本放在 `tool/catalog`，从仓库根目录运行。 |
 | `bench` | 离线样片、可独立运行的测试工具与历史对照结果，不进入交付目录。 |

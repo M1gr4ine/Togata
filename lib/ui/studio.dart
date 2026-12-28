@@ -122,7 +122,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         final path = desktop.desktopFolder;
         if (await File(p.join(path, 'Togata.lnk')).exists() &&
             mounted &&
-            await confirm(context, '更新桌面快捷方式？', '只调整指向上一版本的 Togata.lnk，旧版程序仍会保留。', '更新')) {
+            await confirm(context, '更新桌面快捷方式？', '将桌面上的 Togata.lnk 指向当前版本。', '更新')) {
           final changed = await WindowsUpdate.redirectShortcut(
             desk.paths,
             previous,

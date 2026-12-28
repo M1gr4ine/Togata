@@ -21,7 +21,9 @@ class FilmDesk {
       streams = Worker(paths.exe(paths.macOS ? 'togata-stream' : 'togata-stream.exe'), [
         '--catalog',
         paths.content,
-      ]);
+      ]) {
+    profile.remember = true;
+  }
 
   final Paths paths;
   final Profile profile;

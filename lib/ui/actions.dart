@@ -232,10 +232,7 @@ extension StudioActions on StudioState {
 
   Future<void> _settings() async {
     final epoch = desk.index.epoch;
-    final selection = await sideSheet<String>(
-      context,
-      (ctx) => Settings(desk, desktop, onAppearance: _appearance, quit: quit),
-    );
+    final selection = await sideSheet<String>(context, (ctx) => Settings(desk, desktop, quit: quit));
     if (!mounted) return;
     _refreshSources(epoch);
     switch (selection) {
@@ -243,10 +240,6 @@ extension StudioActions on StudioState {
         await _sites();
       case 'quality':
         await _quality();
-      case 'history':
-        _move(PageMode.frames);
-      case 'random':
-        await _random();
       case 'import':
         await _import();
     }
@@ -291,13 +284,12 @@ extension StudioActions on StudioState {
         ActionRow(
           '从电脑选择',
           icon: Icons.folder_open_rounded,
-          detail: '视频、M3U / JSON 片单、片源配置或 .torrent',
+          detail: '视频、片单、片源或 .torrent',
           onTap: () => Navigator.pop(ctx, 'pick'),
         ),
         ActionRow(
           '添加到片库',
           icon: Icons.video_library_outlined,
-          detail: '可多选，文件保留在原位，也可以把多部影片一起拖入窗口。',
           onTap: () => Navigator.pop(ctx, 'add'),
         ),
         const Section('粘贴地址'),
@@ -308,7 +300,6 @@ extension StudioActions on StudioState {
           onChanged: (input) => value = input,
           decoration: const InputDecoration(hintText: '视频直链、磁力、BT 详情链接或片单内容'),
         ),
-        const Hint('普通直链可能随历史记录保存在本机。磁力链接和种子仅用于本次播放。'),
         TextButton.icon(
           onPressed: () => Navigator.pop(ctx, 'bt'),
           icon: const Icon(Icons.video_library_outlined),
@@ -367,7 +358,7 @@ extension StudioActions on StudioState {
           return Panel.list(
             '随机放映',
             [
-              Hint('从 ${pick.count} 部想看中抽取，按未看完的时长筛选。'),
+              Hint('共 ${pick.count} 部想看'),
               Wrap(
                 spacing: 7,
                 runSpacing: 7,
@@ -439,8 +430,8 @@ extension StudioActions on StudioState {
     final marks = frames;
     final title = marks ? '清空留影标记？' : '清空观看记录？';
     final detail = marks
-        ? '只移除 ${prefs.frames.length} 条留影标记，保留截图原件、观看进度和搜索记录。'
-        : '移除全部 ${prefs.history.length} 条观看进度，保留搜索记录和留影。未入库的影片需要重新导入才能从留影跳转。';
+        ? '将移除 ${prefs.frames.length} 条留影标记，保留截图原件。'
+        : '将移除全部 ${prefs.history.length} 条观看记录。';
     if (!await confirm(context, title, detail, '清空')) return;
     change(() {
       if (marks) {
@@ -761,15 +752,13 @@ class _DetailsState extends State<_Details> {
             ))
               ActionRow(
                 '联网试播 ${qualityName(tier)}',
-                detail: '站点标称，开播后核验',
+                detail: '站点标称',
                 onTap: () => _bt(tier: tier),
               ),
-          if (lookup)
-            const Hint('画质为站点标称。先选择版本，确认后才会连接 BT 节点。')
-          else
+          if (!lookup)
             ActionRow(
               '查找 BT 版本',
-              detail: title?.providers.join(' / ') ?? '按原名和年份查找',
+              detail: title?.providers.join(' / ') ?? '',
               onTap: _bt,
               trailing: IconButton(
                 onPressed: () => _download(const [], const []),

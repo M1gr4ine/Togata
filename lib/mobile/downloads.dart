@@ -26,13 +26,11 @@ Future<void> showMobileDownloadStatus(BuildContext context, MobileLibrary librar
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (downloads.status.isNotEmpty) Text(downloads.status),
+            Text(downloads.status.isEmpty ? '当前没有下载任务。' : downloads.status),
             if (downloads.active) ...[
               const SizedBox(height: 12),
               LinearProgressIndicator(value: downloads.progress),
             ],
-            const SizedBox(height: 12),
-            const Text('下载完成后，在「片库 → 范围 → 个人片库」离线播放。'),
           ],
         ),
         actions: [
@@ -77,10 +75,7 @@ Future<void> startMobileDownload(
       builder: (dialog) => AlertDialog(
         title: const Text('确认 BT 下载'),
         scrollable: true,
-        content: Text(
-          '将下载《${film.title}》的 ${source.label.isEmpty ? '当前 BT 版本' : source.label}。'
-          'BT 会连接公开 P2P 网络，其他节点可看到你的 IP，可能上传分片并消耗流量。只下载有权使用和分享的内容。',
-        ),
+        content: Text('将连接 BT 节点下载《${film.title}》，可能公开 IP 并上传分片。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('开始下载')),

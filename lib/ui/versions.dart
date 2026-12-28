@@ -34,7 +34,7 @@ String sourceDetail(MovieSource source) => sentence([
   if (source.verified) '已核实',
 ]);
 
-const _peerNote = 'P2P 会向节点公开 IP，向 Tracker 发送种子标识，也可能上传已接收的分片。请只播放有权分享的内容。临时文件可能占用整部影片的空间，退出播放后清理。';
+const _peerNote = '将连接 BT 节点，可能公开 IP 并上传分片。';
 
 Future<bool> confirmEdition(
   BuildContext context,
@@ -57,7 +57,7 @@ Future<bool> confirmEdition(
         onTap: () => Navigator.pop(ctx, false),
       ),
       if (!restart)
-        ActionRow('以后直接播放已核验版本', detail: '可以在「核验 BT 片源」里关闭。', onTap: () => Navigator.pop(ctx, true)),
+        ActionRow('以后直接播放已核验版本', onTap: () => Navigator.pop(ctx, true)),
     ]),
   );
   if (selection == true) {
@@ -295,11 +295,6 @@ class _VersionsState extends State<_Versions> {
             Hint(_option(option)),
             if (widget.switching) const Hint('站点标称的版本可能是不同剪辑，切换后从头播放。', warning: true),
             Hint(widget.downloading ? btDownloadNotice : _peerNote),
-            Hint(
-              !desk.paths.macOS
-                  ? '多文件种子优先选择正片。系统防护未放行时将停止${widget.downloading ? '下载' : '播放'}。'
-                  : '多文件种子优先选择正片。',
-            ),
             if (measured == null && desk.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
           ],
           footer: FilledButton(
@@ -388,10 +383,9 @@ class _VersionsState extends State<_Versions> {
       if (submitted != null && !busy && choices.isEmpty && failures.isEmpty && message.isEmpty)
         Hint(
           !isDirect && selected != null
-              ? '${selected!.label} 没有符合条件的版本。可切换来源，或按片名查找更多版本。'
-              : '未找到其他版本。试试英文原名和年份。',
+              ? '${selected!.label} 没有符合条件的版本。'
+              : '未找到其他版本，试试英文原名和年份。',
         ),
-      if (choices.isNotEmpty) Hint(widget.downloading ? '标称画质和做种数来自站点。' : '标称画质和做种数来自站点。开播后按 I 看实际尺寸。'),
       for (final option in choices)
         ActionRow(
           option.name,
@@ -474,9 +468,7 @@ class _VerificationState extends State<_Verification> {
       Toggle('直接播放已核验版本', desk.profile.directVerifiedBt, (value) {
         setState(() => desk.profile.directVerifiedBt = value);
         unawaited(desk.profile.save());
-      }, detail: '仅跳过同一版本的再次确认。实测记录保留 30 天。'),
-      const Hint(_peerNote),
-      const Hint('联网核验会静音试播。每项最多接收 64 MiB 节点数据，另有网络开销。连续 6 项未通过后暂停。关闭面板即可停止。'),
+      }),
       if (active != null) const LinearProgressIndicator(minHeight: 2),
       if (status.isNotEmpty) Hint(status),
       Section('待核验 · ${queue.length} 项'),

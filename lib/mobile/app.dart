@@ -498,7 +498,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
         const SizedBox(height: 18),
         ActionRow(
           '在线片源',
-          detail: library.enabled.isEmpty ? '选择用于检索及核验的片源' : '已启用 ${library.enabled.length} 个片源',
+          detail: library.enabled.isEmpty ? '' : '已启用 ${library.enabled.length} 个片源',
           icon: Icons.public,
           onTap: () => chooseMobileSources(context, library),
         ),
@@ -513,7 +513,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
         ),
         ActionRow(
           '检查更新',
-          detail: defaultTargetPlatform == TargetPlatform.iOS ? 'Togata · iOS' : 'Togata · Android 正式版',
+          detail: defaultTargetPlatform == TargetPlatform.iOS ? 'Togata · iOS' : 'Togata · Android',
           icon: Icons.system_update_rounded,
           onTap: () => showDialog<void>(
             context: context,
@@ -526,7 +526,6 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
         const SizedBox(height: 8),
         ActionRow(
           '打开与导入',
-          detail: '视频、片单、种子文件或磁力链接',
           icon: Icons.create_new_folder_outlined,
           onTap: () => _action(() => showMobileImports(context, library)),
         ),
@@ -536,7 +535,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
             final status = library.downloads.status;
             return ActionRow(
               '影片下载',
-              detail: status.isEmpty ? '下载的影片保存在个人片库' : status,
+              detail: status,
               icon: Icons.download_outlined,
               onTap: () => showMobileDownloadStatus(context, library),
             );
@@ -556,7 +555,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
         ),
         ActionRow(
           '我的留影',
-          detail: '本机 · ${library.profile.frames.length} 张',
+          detail: '${library.profile.frames.length} 张',
           icon: Icons.photo_library_outlined,
           onTap: () =>
               Navigator.push<void>(context, MaterialPageRoute<void>(builder: (_) => MobileFrames(library))),
@@ -566,13 +565,11 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
         const SizedBox(height: 8),
         ActionRow(
           '跨设备同步',
-          detail: '观看进度、想看和偏好 · 默认关闭',
           icon: Icons.sync_rounded,
           onTap: () => _action(() => showSyncSettings(context, library.profile)),
         ),
         ActionRow(
           '迁移翻译 API',
-          detail: '用口令加密导出或导入配置',
           icon: Icons.key_rounded,
           onTap: () => _action(() => showPortableSettings(context, library.paths)),
         ),
@@ -585,7 +582,6 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('在线海报'),
-          subtitle: const Text('允许加载片库中的在线封面，可能产生网络流量。'),
           value: library.coversEnabled,
           onChanged: (v) => _action(() => library.setCovers(v)),
         ),
@@ -603,16 +599,11 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
             selected: {library.coverRoute},
             onSelectionChanged: (selection) => _action(() => library.setCoverRoute(selection.single)),
           ),
-          const SizedBox(height: 8),
-          Text(
-            '开 VPN 时建议选「默认」。自动择优和直连可能让海报站点看到你的直连出口 IP。',
-            style: TextStyle(color: context.muted, fontSize: 12),
-          ),
         ],
         const Divider(height: 32),
         ActionRow(
           '观看历史',
-          detail: '看过 · ${library.profile.history.length} 部电影',
+          detail: '${library.profile.history.length} 部',
           icon: Icons.history_rounded,
           onTap: () => _select(3),
         ),

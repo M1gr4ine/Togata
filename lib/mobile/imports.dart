@@ -120,7 +120,7 @@ class _ImportsState extends State<_Imports> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('播放会连接公开 P2P 网络，其他节点可看到你的 IP，可能上传已接收的分片并消耗流量。只播放有权分享的内容。'),
+            const Text('将连接 BT 节点，其他节点可看到你的 IP，可能上传分片并消耗流量。'),
             if (library.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
           ],
         ),
@@ -174,10 +174,7 @@ class _ImportsState extends State<_Imports> {
       builder: (dialog) => AlertDialog(
         title: Text('导入 ${films.length} 部影片？'),
         scrollable: true,
-        content: Text(
-          '来自 ${hosts.take(4).join('、')}${hosts.length > 4 ? ' 等站点' : ''}。'
-          '将保存视频网址和访问参数，跳过本机路径和不支持的地址。播放时才会连接站点。',
-        ),
+        content: Text('来自 ${hosts.take(4).join('、')}${hosts.length > 4 ? ' 等站点' : ''}。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('导入')),
@@ -291,27 +288,24 @@ class _ImportsState extends State<_Imports> {
                     ),
                   ],
                 ),
-                const Text('网址可能包含访问参数。磁力链接只用于本次播放。'),
                 const Divider(height: 32),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.video_file_outlined),
                   title: const Text('添加本机视频'),
-                  subtitle: const Text('复制到应用内，单个文件最多 16 GiB'),
                   onTap: busy ? null : () => _run(() => _local(torrent: false)),
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.file_open_outlined),
                   title: const Text('打开种子文件'),
-                  subtitle: const Text('.torrent，最多 8 MiB'),
                   onTap: busy ? null : () => _run(() => _local(torrent: true)),
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.playlist_add),
                   title: const Text('导入片单'),
-                  subtitle: const Text('UTF-8 的 M3U、JSON 或 TXT，最多 4 MB、2,000 部'),
+                  subtitle: const Text('M3U / JSON / TXT'),
                   onTap: busy ? null : () => _run(_playlist),
                 ),
                 if (busy && ModalRoute.isCurrentOf(context) == true) const LinearProgressIndicator(),

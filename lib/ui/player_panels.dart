@@ -398,7 +398,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
       (ctx) => Panel.list('确认切换', [
         Section(option.name),
         Hint('${option.provider} · 站点标称 ${option.quality}，从头播放。'),
-        const Hint('P2P 会向节点公开 IP，也可能上传已接收的分片。请只播放有权分享的内容。'),
+        const Hint('将连接 BT 节点，可能公开 IP 并上传分片。'),
       ], footer: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认切换'))),
     );
     if (mounted && accepted == true)
@@ -443,7 +443,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
       final measured = row.measuredTiers.contains(grade);
       return ActionRow(
         sentence([qualityName(grade), row.label.isEmpty ? row.provider : row.label]),
-        detail: measured ? 'HLS · 已实测，切换前复核' : 'HLS · 播放列表标称，切换前核对画质和片长',
+        detail: measured ? 'HLS · 已实测' : 'HLS · 播放列表标称',
         onTap: () => _grade(grade, only: row),
       );
     }
@@ -688,7 +688,6 @@ class _CaptionsState extends State<_Captions> {
                 ),
             ],
           ),
-          const Hint('负数让字幕提前，正数让字幕延后。'),
         ]);
       },
     ),
@@ -755,7 +754,6 @@ class _CaptionsState extends State<_Captions> {
         const SizedBox(height: 10),
         ActionRow(
           '提前预译',
-          detail: '通过所选 API 预译文字字幕，再点一次显示原文。',
           chosen: ai.mode == CaptionMode.text,
           onTap: () => act(() => _preview(subs)),
         ),
@@ -770,10 +768,6 @@ class _CaptionsState extends State<_Captions> {
         ),
         if (ai.status.isNotEmpty) Hint(ai.status),
         if (issue.isNotEmpty) Hint(issue, warning: true),
-        if (ai.api != null)
-          const Hint('文字预译发送字幕片段，语音听译经确认后发送影片音频片段。服务商可能计费。')
-        else
-          const Hint('请先选择或配置翻译 API。未启用时显示原字幕。'),
         const Section('字幕轨'),
         ActionRow(
           '关闭字幕',
@@ -783,7 +777,7 @@ class _CaptionsState extends State<_Captions> {
               session.state.selected('sub') == null,
           onTap: () => act(() => ai.select(null)),
         ),
-        if (subs.isEmpty && ai.pending.isEmpty) const Hint('没有字幕轨。可以导入字幕文件。'),
+        if (subs.isEmpty && ai.pending.isEmpty) const Hint('暂无字幕轨'),
         for (final track in subs)
           ActionRow(
             track.label,

@@ -3,12 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../desk.dart';
 import '../desktop.dart';
-import '../environment.dart';
 import '../grade_index.dart';
 import '../player/translation.dart';
 import '../portable/settings.dart' show showPortableSettings;
@@ -79,10 +77,6 @@ class _SitesState extends State<_Sites> {
           ? '先选几个片源'
           : '选择片源',
       [
-        if (widget.additions.isNotEmpty)
-          const Hint('只导入勾选的新片源。保存后，搜索时会向选中的站点发送片名。')
-        else
-          const Hint('同时搜索所选站点，合并同年同名电影，播放前核对画质。'),
         Row(
           children: [
             TextButton(
@@ -183,10 +177,9 @@ class _SitesState extends State<_Sites> {
 }
 
 class Settings extends StatefulWidget {
-  const Settings(this.desk, this.desktop, {required this.onAppearance, required this.quit, super.key});
+  const Settings(this.desk, this.desktop, {required this.quit, super.key});
   final FilmDesk desk;
   final Desktop desktop;
-  final ValueChanged<bool> onAppearance;
   final Future<void> Function() quit;
   @override
   State<Settings> createState() => _SettingsState();
@@ -210,7 +203,7 @@ class _SettingsState extends State<Settings> {
     super.dispose();
   }
 
-  Future<void> _act(Future<void> Function() work, {String success = ''}) async {
+  Future<void> _act(Future<void> Function() work) async {
     if (busy) return;
     setState(() {
       result = '';
@@ -220,7 +213,6 @@ class _SettingsState extends State<Settings> {
     try {
       await work();
       ok = true;
-      if (success.isNotEmpty) result = success;
     } catch (e) {
       result = errorText(e);
     } finally {
@@ -250,7 +242,6 @@ class _SettingsState extends State<Settings> {
               onChanged: (value) => address = value,
               decoration: const InputDecoration(labelText: 'HTTPS API 地址'),
             ),
-            const Hint('支持公开的苹果 CMS 视频接口。不会执行脚本或插件。'),
             if (error.isNotEmpty) Hint(error, warning: true),
           ],
           footer: FilledButton(
@@ -303,119 +294,37 @@ class _SettingsState extends State<Settings> {
     }
   }
 
-  Future<void> _importTogata2() async {
-    final localAppData = Platform.environment['LOCALAPPDATA'];
-    if (localAppData == null) throw const FileSystemException('找不到 2.0 的本机资料目录。');
-    final previous = Paths(desk.paths.installation, p.join(localAppData, 'Togata'));
-    if (previous.sameProfile(desk.paths)) throw StateError('当前已经在使用这个资料目录。');
-    await _importPrevious(previous, 'Togata 2.0');
-  }
-
-  Future<void> _importPrevious(Paths previous, String label) async {
-    final kind = await sideSheet<String>(
-      context,
-      (ctx) => Panel.list('从 $label 导入', [
-        const Hint('三个部分可以单独迁移。原目录和旧版程序不会被改动。'),
-        ActionRow(
-          '合并片库与历史',
-          detail: '想看、进度、搜索词、本机片单、留影和 BT 核验记录。进度保留时间较新的一份。',
-          onTap: () => Navigator.pop(ctx, 'library'),
-        ),
-        ActionRow(
-          '使用旧版设置',
-          detail: '替换新版的外观、画质、字幕、片源选择、自定义源、线路与播放偏好。',
-          onTap: () => Navigator.pop(ctx, 'settings'),
-        ),
-        ActionRow(
-          '复制翻译 API 配置',
-          detail: '在当前 Windows 账户下读取并加密保存。不替换当前默认项，不会发送请求。',
-          onTap: () => Navigator.pop(ctx, 'api'),
-        ),
-      ]),
-    );
-    if (kind == null || !mounted) return;
-    if (kind == 'api') {
-      if (!await confirm(context, '复制旧版翻译配置和密钥？', '只复制本机账户可解密的配置。旧版默认项不会自动启用。', '复制')) return;
-      final previousVault = Vault(previous, widget.desktop.protect)..load();
-      if (previousVault.profiles.isEmpty) throw const FormatException('没有可复制的旧版翻译配置。');
-      final current = Vault(desk.paths, widget.desktop.protect)..load();
-      final count = await current.merge(previousVault);
-      result = '已复制 $count 套配置，当前默认项不变。';
-      return;
-    }
-    if (!await File(previous.library).exists()) throw const FormatException('没有找到旧版片库。');
-    final old = Profile.read(previous)..bind(desk.catalog);
-    if (!mounted) return;
-    if (kind == 'settings') {
-      if (!await confirm(
-        context,
-        '使用 $label 的设置？',
-        '将替换新版偏好，包括 ${old.custom.length} 个自定义源和 BT 播放确认选项。不合并密钥。',
-        '使用旧版设置',
-      ))
-        return;
-      await desk.cancelWarmup();
-      desk.net.cancelCovers();
-      await desk.catalog.prepareDirectory(old.enabled);
-      await prefs.importSettings(old);
-      desk.net.resetConnections();
-      desk.refreshSources();
-      widget.onAppearance(old.light);
-      result = '已应用旧版设置。';
-      return;
-    }
-    if (!await confirm(
-      context,
-      '合并旧版收藏和进度？',
-      '旧版有 ${old.watchlist.length} 部想看、${old.history.length} 条观看记录、${old.frames.length} 张留影。不会替换设置或复制 API 密钥。',
-      '合并',
-    ))
-      return;
-    final skipped = await prefs.mergeLibrary(old);
-    desk.invalidateBt();
-    result = skipped == 0 ? '已合并，旧版数据保持不变。' : '已合并，跳过 $skipped 张缺失、同名或超过 128 MiB 的留影。';
-  }
-
   List<Widget> _projection() => [
-    Toggle(
-      '电影刊物 · 浅色',
-      prefs.light,
-      (light) => setState(() => widget.onAppearance(light)),
-      detail: '${desktopModifier}1 深色，${desktopModifier}2 浅色。',
-    ),
     ActionRow(
       '首选画质',
       detail: !prefs.qualityPicked
-          ? '默认优先 1080p，显示所有影片。'
+          ? '默认优先 1080p'
           : prefs.locked
-          ? '只显示已核实的 ${qualityName(prefs.tier)} 影片。'
-          : '自动匹配，显示所有影片。',
+          ? qualityName(prefs.tier)
+          : '自动',
       onTap: () => Navigator.pop(context, 'quality'),
     ),
-    ActionRow('按画质找片', detail: '查看各档位片单，核对更多影片。', onTap: () => Navigator.pop(context, 'quality')),
     Toggle('提前准备片头', prefs.warmup, (on) {
       _set(() => prefs.warmup = on);
       if (!on) unawaited(desk.cancelWarmup());
-    }, detail: '停在海报上时，预读一部影片的片头或前两个分片。'),
+    }, detail: '停在海报上时，预读一部影片的片头。HLS 最多预读前两个分片。'),
     const Section('字幕与翻译'),
     Toggle(
       '自动选择字幕',
       prefs.showChineseSubtitles,
       (on) => _set(() => prefs.showChineseSubtitles = on),
-      detail: '简体中文优先，其次是其他中文和 CC。',
     ),
     Toggle(
       '文字字幕自动翻译',
       prefs.translateCaptions,
       (on) => _set(() => prefs.translateCaptions = on),
-      detail: '没有中文字幕时，用已启用的默认 API 预译内封、随片或外挂的外语文字字幕。',
     ),
     ActionRow(
       '字幕翻译 API',
       detail: '配置或管理服务商、模型和密钥。',
+      icon: Icons.translate,
       onTap: () => _act(() => showApiSettings(context, Vault(desk.paths, widget.desktop.protect))),
     ),
-    ActionRow('随机放映', detail: '从想看里抽一部 · ${desktopModifier}R', onTap: () => Navigator.pop(context, 'random')),
   ];
 
   List<Widget> _sources() => [
@@ -425,7 +334,6 @@ class _SettingsState extends State<Settings> {
       onTap: () => sideSheet<void>(context, (ctx) => _NetworkPanel(desk)),
     ),
     ActionRow('搜索片源', detail: '已选 ${desk.enabled.length} 个来源', onTap: () => Navigator.pop(context, 'sites')),
-    const Hint('实时站点按片名查找，已编目站点只接收匹配的影片编号。精选海报按需联网加载。'),
     const Section('自定义来源'),
     Row(
       children: [
@@ -452,10 +360,58 @@ class _SettingsState extends State<Settings> {
       ),
   ];
 
+  Future<void> _clearData() async {
+    bool records = false, covers = false;
+    final confirmed = await centeredPanel<bool>(
+      context,
+      (ctx) => StatefulBuilder(
+        builder: (ctx, set) => Panel.list(
+          '选择清理内容',
+          [
+            ActionRow(
+              '观看与搜索记录',
+              detail: '包括观看进度、最近搜索和留影时间标记。',
+              onTap: () => set(() => records = !records),
+              trailing: Checkbox(value: records, onChanged: (value) => set(() => records = value!)),
+            ),
+            ActionRow(
+              '封面缓存',
+              detail: '浏览片库时会重新加载封面。',
+              onTap: () => set(() => covers = !covers),
+              trailing: Checkbox(value: covers, onChanged: (value) => set(() => covers = value!)),
+            ),
+            const Hint('保留影片、想看和截图原件。'),
+          ],
+          footer: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: records || covers ? () => Navigator.pop(ctx, true) : null,
+                child: const Text('清理所选'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    if (covers) {
+      await desk.net.clearCovers();
+      PaintingBinding.instance.imageCache.clear();
+    }
+    if (records) {
+      prefs.clearRecords();
+      desk.clearOnline();
+      await prefs.save();
+    }
+    result = '已清理所选内容。';
+  }
+
   List<Widget> _privacy() => [
     ActionRow(
       '跨设备同步',
-      detail: '观看进度、想看和偏好。默认关闭，使用自己的存储空间。',
       icon: Icons.sync_rounded,
       onTap: () => _act(() async {
         await showSyncSettings(context, prefs);
@@ -463,56 +419,12 @@ class _SettingsState extends State<Settings> {
     ),
     ActionRow(
       '迁移翻译 API',
-      detail: '用口令保护配置，导入前核对服务地址。',
       icon: Icons.key_rounded,
       onTap: () => _act(() => showPortableSettings(context, desk.paths, desktop: widget.desktop)),
     ),
-    Toggle(
-      '记住观看进度',
-      prefs.remember,
-      (on) => _set(() {
-        prefs.remember = on;
-        if (!on) desk.clearOnline();
-      }),
-      detail: '下次提前 5 秒续播，同时记录最近搜索和留影时刻。',
-    ),
-    ActionRow(
-      '清空观看与搜索记录',
-      detail: '保留电影、截图原件和想看。',
-      onTap: () => _act(() async {
-        if (!await confirm(context, '清空观看与搜索记录？', '会移除进度、留影时间标记和搜索词。', '清空')) return;
-        prefs.clearRecords();
-        desk.clearOnline();
-        await prefs.save();
-        result = '记录已清空。';
-      }),
-    ),
-    ActionRow(
-      '我的留影',
-      detail: '共 ${prefs.frames.length} 个时间标记，最多保留 500 个。',
-      onTap: () => Navigator.pop(context, 'history'),
-    ),
-    ActionRow(
-      '清理封面缓存',
-      detail: '精选封面最多 96 MiB，保留 7 天。第三方搜索结果不写入磁盘。',
-      onTap: () => _act(() async {
-        await desk.net.clearCovers();
-        PaintingBinding.instance.imageCache.clear();
-      }, success: '封面缓存已清理。'),
-    ),
-    if (!desk.paths.macOS) ...[
-      ActionRow('从 Togata 2.0 导入', detail: '分别选择片库与历史、放映设置或加密 API 配置。', onTap: () => _act(_importTogata2)),
-      if (Profile.previousNext(desk.paths, Platform.environment['LOCALAPPDATA']) case final previous?)
-        ActionRow(
-          '从 Next 测试版导入',
-          detail: '把之前存在本机的测试版资料按项导入，不改旧目录。',
-          onTap: () => _act(() => _importPrevious(previous, 'Next 测试版')),
-        ),
-    ],
+    ActionRow('清理记录与缓存', icon: Icons.delete_outline_rounded, onTap: () => _act(_clearData)),
     const Section('本机数据目录'),
     SelectableText(desk.paths.profile),
-    if (desk.paths.linkedProfile) const Hint('当前版本引用上面的资料目录。清理旧程序前，请确认没有删掉它正在使用的资料。'),
-    const Hint('手动添加的链接可能含访问参数，请勿公开个人资料文件。'),
   ];
 
   String get _updateLabel {
@@ -534,11 +446,6 @@ class _SettingsState extends State<Settings> {
     if (download != null) LinearProgressIndicator(value: download),
     if (update.notes.isNotEmpty) Hint(update.notes),
     FilledButton(onPressed: busy ? update.cancel : () => _act(_update), child: Text(_updateLabel)),
-    Hint(
-      desk.paths.macOS
-          ? '只检查 macOS 正式版。到发布页手动下载，退出 Togata 后替换应用。'
-          : '只检查正式发布的 Windows x64 便携版。新版解压到当前目录旁，继续引用原资料目录，不搬动或删除资料。',
-    ),
     const Section('电影按键'),
     Hint(
       '${desktopModifier}K 或 / 搜索 · ${desktopModifier}B BT 片库 · ${desktopModifier}O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',
@@ -556,11 +463,6 @@ class _SettingsState extends State<Settings> {
           if (mounted) await sideSheet<void>(context, (ctx) => Panel.list('内容与许可', [SelectableText(text)]));
         }),
       ),
-    Hint(
-      desk.paths.macOS
-          ? '应用随附许可位于 Togata.app/Contents/Resources/licenses。libmpv 由本机安装提供。'
-          : '播放器和其他依赖的许可位于程序目录内的 licenses 文件夹。',
-    ),
   ];
 
   @override
@@ -805,7 +707,6 @@ class _QualityPanelState extends State<QualityPanel> {
   Widget build(BuildContext context) {
     final counts = desk.gradeShelves();
     return Panel.list('首选画质', [
-      const Hint('默认优先 1080p，显示所有影片。固定档位后，只展示有这档实测画质的电影。'),
       Wrap(
         spacing: 6,
         runSpacing: 6,

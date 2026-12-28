@@ -488,7 +488,7 @@ class _MobileDetailState extends State<MobileDetail> {
       builder: (dialog) => AlertDialog(
         scrollable: true,
         title: Text(measured ? '播放已核验 BT 版本' : '确认 BT 播放'),
-        content: const Text('开始后会连接公开 P2P 网络，其他节点可看到你的 IP，Tracker 可见种子标识。播放时可能上传分片并产生流量。只播放有权分享的内容。'),
+        content: const Text('将连接 BT 节点，其他节点可看到你的 IP，可能上传分片并消耗流量。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('取消')),
           if (measured)

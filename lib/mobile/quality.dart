@@ -449,8 +449,6 @@ class _QualitySheetState extends State<_QualitySheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text('首选画质', style: headline(23)),
-            const SizedBox(height: 8),
-            const Text('默认优先 1080p，显示所有影片。固定画质后，普通片库只列出有这档实测画质的影片。自动模式优先选择更高清的线路。'),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -474,21 +472,19 @@ class _QualitySheetState extends State<_QualitySheet> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('候选预读'),
-              subtitle: const Text('在推荐或详情停留时，通过本机中继预读一条普通线路的片头或清单。会消耗流量，每 30 秒至多一次，不连接 BT。'),
+              subtitle: const Text('在推荐或详情停留时，预读一条普通线路的片头或清单。每 30 秒至多一次，会消耗流量，不连接 BT。'),
               value: quality.warmup,
               onChanged: saving ? null : (value) => _save(() => quality.setWarmup(value)),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('直接播放已核验版本'),
-              subtitle: const Text('仅在主动点播且版本匹配时跳过 BT 确认，有效期 30 天。节点可见你的 IP，可能上传分片并消耗流量。'),
               value: profile.directVerifiedBt,
               onChanged: saving ? null : (value) => _save(() => quality.setDirect(value)),
             ),
             if (failed) const Text('保存失败，请重试。'),
             ActionRow(
               '核验 BT 片源',
-              detail: '查看待核验版本，手动开始静音试播',
               icon: Icons.fact_check_outlined,
               onTap: saving ? null : () => showMobileVerification(context, quality.library),
             ),
@@ -610,11 +606,7 @@ class _VerificationSheetState extends State<_VerificationSheet> with WidgetsBind
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 children: [
                   Text('核验 BT 片源', style: headline(23)),
-                  const SizedBox(height: 10),
-                  const Text('点下方按钮才会联网。静音试播会向节点公开 IP，向 Tracker 发送种子标识，并可能上传分片。只核验有权分享的内容。'),
-                  const SizedBox(height: 8),
-                  const Text('单项接收限额 64 MiB，另有网络开销。连续 6 项未通过会暂停。关闭面板或退到后台即可停止。'),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   Text(
                     '待核验 ${queue.length} 项 · 已核验 ${quality.checked?.records.length ?? 0} 个版本',
                     style: TextStyle(color: context.muted),

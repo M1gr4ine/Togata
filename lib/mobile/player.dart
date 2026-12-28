@@ -948,10 +948,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
           child: Text(
-            [
-              if (restart) '两个版本的剪辑可能不同，切换后会从头播放。',
-              if (consent) 'BT 会向其他节点公开你的 IP，可能上传分片并产生流量。请只播放有权分享的内容。',
-            ].join('\n'),
+            [if (restart) '两个版本的剪辑可能不同，切换后会从头播放。', if (consent) '将连接 BT 节点，可能公开 IP 并上传分片。'].join('\n'),
             style: const TextStyle(color: paper, height: 1.5),
           ),
         ),
@@ -1176,8 +1173,6 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                     ),
                 ],
               ),
-              const SizedBox(height: 10),
-              const Text('负数让字幕提前，正数让字幕延后。', style: TextStyle(color: paper)),
             ],
           );
         },
@@ -1217,19 +1212,15 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         ),
       ActionRow(
         '打开外挂字幕',
-        detail: 'SRT / WebVTT / ASS / SSA · UTF-8',
+        detail: 'SRT / VTT / ASS / SSA',
         icon: Icons.folder_open,
         onTap: () => Navigator.pop(context, 'pick'),
       ),
       ActionRow('字幕延迟', detail: _delayText, onTap: () => Navigator.pop(context, 'timing')),
-      ActionRow('选择 API', detail: '仅用于本片', onTap: () => Navigator.pop(context, 'api')),
+      ActionRow('选择 API', onTap: () => Navigator.pop(context, 'api')),
       ActionRow(
         captions.translating ? '关闭翻译' : '提前预译',
-        detail: image
-            ? '图片字幕不支持预译'
-            : captions.status.isEmpty
-            ? '向所选 API 发送附近的文字字幕，服务商可能计费。'
-            : captions.status,
+        detail: image ? '图片字幕不支持预译' : captions.status,
         chosen: captions.translating,
         onTap: image ? null : () => Navigator.pop(context, 'translate'),
       ),

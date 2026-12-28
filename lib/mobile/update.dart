@@ -164,10 +164,8 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
           children: [
             if (ios case final release?) ...[
               Text(version == null ? '当前版本 ${release.currentVersion}' : '${release.currentVersion} → $version'),
-              if (step == _Step.releasePage) ...[
-                const Hint('iOS 需要在应用外签名安装，当前应用不会自动覆盖。'),
-                if (release.notes.trim().isNotEmpty) Hint(release.notes.trim()),
-              ],
+              if (step == _Step.releasePage && release.notes.trim().isNotEmpty)
+                Hint(release.notes.trim()),
             ],
             if (update != null)
               Text(
@@ -186,8 +184,6 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
             if (failure != null) Hint(failure!, warning: true),
             if (step == _Step.permission)
               const Hint('在系统设置里打开「允许来自此来源的应用」，返回后继续安装。')
-            else if (step == _Step.install && !busy)
-              const Hint('请在 Android 系统弹窗中确认安装。')
             else if (step == _Step.download && !busy && update!.notes.trim().isNotEmpty)
               Hint(update!.notes.trim()),
           ],

@@ -231,7 +231,6 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
         if (!widget.film.personal && !pending)
           ActionRow(
             bt ? '查找 BT 版本' : '重新查找普通片源',
-            detail: bt ? '选定版本并确认后才连接节点' : '向已启用的片源提交片名',
             icon: Icons.search_rounded,
             onTap: bt ? _findBt : _findDirect,
           ),
