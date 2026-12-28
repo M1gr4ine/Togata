@@ -4,9 +4,13 @@ param([ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9.-]*$')][string]$Folder = 'Togata'
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
+$release = python "$repo/tool/version.py"
+if ($LASTEXITCODE) { throw 'Inconsistent Togata version.' }
+$beta = $release.Contains('-beta.')
+if ($beta -and !$PSBoundParameters.ContainsKey('Folder')) { $Folder = 'Togata-Beta' }
 . "$repo/windows/bundle.ps1"
 $app = Join-Path $repo "outputs/$Folder"
-$destination = Join-Path $repo 'outputs/Togata-Windows-x64'
+$destination = if ($beta) { "$repo/outputs/Togata-Beta-Windows-x64" } else { "$repo/outputs/Togata-Windows-x64" }
 $work = Join-Path $repo '_work/win3'
 $bundle = 'Togata-Windows-x64.zip'
 $dart = Join-Path $repo '.tools/flutter/bin/cache/dart-sdk/bin/dart.exe'

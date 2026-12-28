@@ -4,6 +4,11 @@ param([switch]$Offline)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+$release = python "$root/tool/version.py"
+if ($LASTEXITCODE) { throw 'Inconsistent Togata version.' }
+$versionName, $versionCode = $release.Split('+')
+$expectedName = [regex]::Escape($versionName)
+$output = if ($versionName.Contains('-beta.')) { "$root/outputs/Beta" } else { "$root/outputs" }
 $tools = Join-Path $root '.tools/next-android'
 $mediaCache = Join-Path $root '.tools/android'
 $keyStore = Join-Path $mediaCache 'togata.p12'
@@ -115,7 +120,7 @@ try {
             '--ks-pass',"file:$secret",'--v4-signing-enabled','false','--out',$signed,$unsigned[0].FullName)
         Invoke-BuildTool java @('-jar',"$android/lib/apksigner.jar",'verify',$signed)
         $manifest = & "$android/aapt2.exe" dump badging $signed
-        if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='30' versionName='3\.2\.3' ") -or
+        if ($LASTEXITCODE -or !($manifest -match "^package: name='app\.togata' versionCode='$versionCode' versionName='$expectedName' ") -or
             !($manifest -match "^launchable-activity: name='app\.togata\.next\.MainActivity'")) {
             throw "Unexpected Android package or launcher in $signed."
         }
@@ -141,9 +146,9 @@ try {
             }
         } finally { $zip.Dispose() }
     }
-    New-Item -Type Directory -Force -Path "$root/outputs" | Out-Null
+    New-Item -Type Directory -Force -Path $output | Out-Null
     foreach ($abi in $engines.Keys) {
-        $result = Join-Path "$root/outputs" "Togata-Android-$abi.apk"
+        $result = Join-Path $output "Togata-Android-$abi.apk"
         Copy-Item -LiteralPath "$stage/Togata-Android-$abi.apk" -Destination $result -Force
         Get-FileHash -LiteralPath $result | Format-List
     }

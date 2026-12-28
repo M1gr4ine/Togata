@@ -12,6 +12,10 @@ on:
         description: iOS 改用 Intel Mac 构建机
         type: boolean
         default: false
+      verify_only:
+        description: 仅验证构建和播放，不上传安装包
+        type: boolean
+        default: false
       macos_runner:
         description: macOS 版的 Apple 芯片构建机
         type: choice
@@ -43,6 +47,8 @@ jobs:
           flutter-version: '3.50.4'
       - name: Prepare build tools
         run: |
+          source tool/apple-version.sh
+          echo "TOGATA_OUTPUT=$output" >> "$GITHUB_ENV"
           xcodebuild -version
           rustup toolchain install stable --profile minimal
           rustup default stable
@@ -91,10 +97,11 @@ jobs:
           flutter test --no-pub test/macos_desktop_test.dart
           bash build-macos.sh
           bash macos/smoke.sh
-          ditto -c -k --keepParent outputs/Togata.app outputs/Togata-macOS.zip
+          ditto -c -k --keepParent "$TOGATA_OUTPUT/Togata.app" "$TOGATA_OUTPUT/Togata-macOS.zip"
       - uses: actions/upload-artifact@v7
+        if: ${{ !inputs.verify_only }}
         with:
           name: Togata-${{ matrix.platform }}-${{ github.run_number }}
-          path: ${{ matrix.platform == 'ios' && 'outputs/Togata-iOS.ipa' || 'outputs/Togata-macOS.zip' }}
+          path: ${{ env.TOGATA_OUTPUT }}/${{ matrix.platform == 'ios' && 'Togata-iOS.ipa' || 'Togata-macOS.zip' }}
           if-no-files-found: error
           compression-level: 0

@@ -11,6 +11,8 @@ case "${1:-device}" in
   device) platform=iphoneos; flags=(--release --no-codesign) ;;
   *) echo "用法：bash build-ios.sh [simulator|device]" >&2; exit 1 ;;
 esac
+source tool/apple-version.sh
+flags+=("--build-name=${version%%-*}")
 if [[ -n "${TOGATA_SYNC_ORIGIN:-}" ]]; then
   flags+=("--dart-define=TOGATA_SYNC_ORIGIN=$TOGATA_SYNC_ORIGIN")
 fi
@@ -18,7 +20,10 @@ fi
 bash tool/prepare-apple.sh
 flutter pub get --enforce-lockfile
 mkdir -p ios/Flutter/ephemeral
-echo "ARCHS[sdk=iphonesimulator*] = $(uname -m)" > ios/Flutter/ephemeral/Togata.xcconfig
+cat > ios/Flutter/ephemeral/Togata.xcconfig <<EOF
+ARCHS[sdk=iphonesimulator*] = $(uname -m)
+TOGATA_VERSION = $version
+EOF
 sips -z 1024 1024 resources/Eri.png \
   --out ios/Runner/Assets.xcassets/AppIcon.appiconset/Togata.png >/dev/null
 # Match Runner's deployment target when compiling Rust and its C dependencies.
@@ -38,6 +43,9 @@ EOF
 
 flutter build ios --no-pub --target lib/main_ios.dart "${flags[@]}"
 app="build/ios/$platform/Runner.app"
+test "$(/usr/libexec/PlistBuddy -c 'Print :TogataVersion' "$app/Info.plist")" = "$version"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "${version%%-*}"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "${release##*+}"
 test -s "$app/content/discover.json"
 test -s "$app/content/series.json"
 test -s "$app/content/stations/bt-series.json"
@@ -56,12 +64,12 @@ if [[ "$platform" == iphonesimulator ]]; then
   echo "已构建模拟器应用 $app"
   exit 0
 fi
-mkdir -p outputs
+mkdir -p "$output"
 stage=$(mktemp -d artifacts/apple-core/ios/package.XXXXXXXX)
 mkdir "$stage/Payload"
 ditto "$app" "$stage/Payload/Runner.app"
 ditto -c -k --keepParent "$stage/Payload" "$stage/Togata-iOS.ipa"
-mv "$stage/Togata-iOS.ipa" outputs/Togata-iOS.ipa
+mv "$stage/Togata-iOS.ipa" "$output/Togata-iOS.ipa"
 rm -r "$stage/Payload"
 rmdir "$stage"
-echo "已构建 outputs/Togata-iOS.ipa（未签名，不能直接装到真机）。"
+echo "已构建 $output/Togata-iOS.ipa（未签名，不能直接装到真机）。"
