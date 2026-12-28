@@ -85,8 +85,17 @@ extension StudioActions on StudioState {
     }
   }
 
+  Future<Film?> _pickEpisode(Film series) =>
+      chooseEpisode(context, series, desk.catalog.episodesOf(series, enabled: desk.enabled), prefs,
+        refresh: () => desk.catalog.refreshEpisodes(series, enabled: desk.enabled));
+
   Future<void> _play(Ticket ticket) async {
     try {
+      if (ticket.film.isSeries) {
+        final episode = await _pickEpisode(ticket.film);
+        if (!mounted || quitting || episode == null) return;
+        ticket = Ticket(episode);
+      }
       final movie = ticket.film;
       final history = await desk.historyTicket(ticket);
       if (!mounted || quitting) return;
@@ -100,7 +109,10 @@ extension StudioActions on StudioState {
               '原版本未找到或已失效。请选择 BT 版本，不会自动切换到普通片源。',
               '选择 BT 版本',
             );
-            if (choose && mounted) await _versions(history.film, title: desk.bookmark(history.film));
+            if (choose && mounted) {
+              final film = history.film;
+              await _versions(film, title: film.isEpisode ? null : desk.bookmark(film));
+            }
           } else {
             tell('上次播放的线路不可用，请在影片详情中手动选择版本。');
           }
@@ -108,6 +120,8 @@ extension StudioActions on StudioState {
         }
         if (resumed.edition case final edition?) {
           if (!await confirmEdition(context, desk, edition) || !mounted) return;
+        } else if (resumed.film.isEpisode && resumed.bt != null) {
+          if (!await confirmEpisodeBt(context, resumed.bt!) || !mounted) return;
         }
         ticket = resumed;
       }
@@ -167,15 +181,17 @@ extension StudioActions on StudioState {
   }
 
   Future<void> _versions(Film? film, {BtTitle? title, String query = '', double? position}) async {
-    final ticket = await chooseTorrent(
-      context,
-      desk,
-      film,
-      title: title,
-      query: query,
-      filter: inBt ? torrents!.bt : const BtFilter(),
-      position: position,
-    );
+    final ticket = film?.isEpisode == true
+        ? await chooseEpisodeTorrent(context, desk, film!, position: position)
+        : await chooseTorrent(
+            context,
+            desk,
+            film,
+            title: title,
+            query: query,
+            filter: inBt ? torrents!.bt : const BtFilter(),
+            position: position,
+          );
     if (ticket != null && mounted) await _play(ticket);
   }
 
@@ -187,6 +203,11 @@ extension StudioActions on StudioState {
   }
 
   Future<void> _detail(Film film) async {
+    if (film.isSeries) {
+      final episode = await _pickEpisode(film);
+      if (!mounted || episode == null) return;
+      film = episode;
+    }
     final ticket = await sideSheet<Ticket>(
       context,
       (ctx) => _Details(
@@ -529,7 +550,7 @@ class _DetailsState extends State<_Details> {
     super.initState();
     movie = widget.film.id.startsWith('bt-') ? widget.film : desk.current(widget.film);
     if (movie.indexed && !movie.id.startsWith('bt-') && desk.enabled.isNotEmpty) _check();
-    if (!movie.personal)
+    if (!movie.personal && !movie.isEpisode)
       desk.torrents().then(
         (catalog) {
           if (mounted)
@@ -575,6 +596,11 @@ class _DetailsState extends State<_Details> {
   }
 
   Future<void> _bt({int? tier, bool downloading = false}) async {
+    if (movie.isEpisode) {
+      final ticket = await chooseEpisodeTorrent(context, desk, movie);
+      if (mounted && ticket != null) Navigator.pop(context, ticket);
+      return;
+    }
     final ticket = await chooseTorrent(
       context,
       desk,
@@ -608,7 +634,7 @@ class _DetailsState extends State<_Details> {
     }
     final film = movie;
     if (sources.isEmpty && editions.isEmpty) {
-      await _bt(downloading: true);
+      if (!film.isEpisode) await _bt(downloading: true);
       return;
     }
     if (sources.length == 1 && editions.isEmpty) {
@@ -730,7 +756,10 @@ class _DetailsState extends State<_Details> {
                 play(Ticket(movie, edition: edition));
             },
           ),
-        if (!movie.personal) ...[
+        if (movie.isEpisode) ...[
+          const Section('BT 片源'),
+          ActionRow('查找本集 BT 版本', onTap: _bt),
+        ] else if (!movie.personal) ...[
           Section('BT 片源', action: lookup ? Text(title?.providers.join(' / ') ?? '') : null),
           if (title != null)
             for (final tier in title!.tiers.where(

@@ -9,6 +9,7 @@ import '../portable/settings.dart' show showPortableSettings;
 import '../sync/settings.dart'
     show showSyncSettings, scheduleProfileSync, profileSyncChanges, stopProfileSync;
 import '../ui/artwork.dart' show Wordmark;
+import '../ui/episodes.dart';
 import '../ui/theme.dart';
 import 'browser.dart';
 import 'discovery.dart';
@@ -154,10 +155,20 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     if (mounted) browser.currentState?.showArrivals();
   }
 
-  void _detail(Film film, {BtTitle? torrent}) {
+  Future<void> _detail(Film film, {BtTitle? torrent}) async {
     FocusManager.instance.primaryFocus?.unfocus();
+    final selected = film.isSeries
+        ? await chooseEpisode(
+            context,
+            film,
+            library.catalog.episodesOf(film, enabled: library.enabled),
+            library.profile,
+            refresh: () => library.catalog.refreshEpisodes(film, enabled: library.enabled),
+          )
+        : film;
+    if (!mounted || selected == null) return;
     Navigator.of(context)
-        .push(MaterialPageRoute<void>(builder: (_) => MobileDetail(library, film, torrent: torrent)));
+        .push(MaterialPageRoute<void>(builder: (_) => MobileDetail(library, selected, torrent: torrent)));
   }
 
   Future<void> _action(Future<void> Function() action) async {

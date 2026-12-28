@@ -8,7 +8,8 @@ import 'package:flutter/foundation.dart' show SynchronousFuture, defaultTargetPl
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
-import '../profile.dart' show Frame;
+import '../profile.dart' show Frame, HistorySource;
+import '../ui/episode_bt.dart';
 import '../ui/theme.dart';
 import 'downloads.dart';
 import 'library.dart';
@@ -48,11 +49,13 @@ class MobilePoster extends StatelessWidget {
     final progress = library.profile.last(film)?.fraction ?? 0;
     final scale = math.min(1.3, MediaQuery.textScalerOf(context).scale(1));
     final minutes = film.durationSeconds > 0 ? (film.durationSeconds / 60).round() : 0;
-    final metadata = [
-      if (film.year > 0) '${film.year}',
-      if (minutes > 0 && (!compact || film.genres.isEmpty)) '$minutes 分钟',
-      if (film.genres.isNotEmpty) film.genres.first,
-    ].join(' · ');
+    final metadata = film.isSeries
+        ? film.credit
+        : [
+            if (film.year > 0) '${film.year}',
+            if (minutes > 0 && (!compact || film.genres.isEmpty)) '$minutes 分钟',
+            if (film.genres.isNotEmpty) film.genres.first,
+          ].join(' · ');
     return Semantics(
       button: true,
       label: film.title,
@@ -310,7 +313,10 @@ class _MobileDetailState extends State<MobileDetail> {
   void initState() {
     super.initState();
     // Local directory only. Never contact a directory site or peers on entry.
-    if (torrent != null || film.id.startsWith('bt-film:') || !film.personal && film.durationSeconds >= 3600) {
+    if (!film.isEpisode &&
+        (torrent != null ||
+            film.id.startsWith('bt-film:') ||
+            !film.personal && film.durationSeconds >= 3600)) {
       unawaited(_loadMeasurements());
     }
   }
@@ -372,7 +378,7 @@ class _MobileDetailState extends State<MobileDetail> {
     );
   }
 
-  Future<void> _findSources({bool download = false}) async {
+  Future<void> _findSources({bool download = false, HistorySource? resume}) async {
     final active = library.enabled;
     final custom = library.profile.custom;
     final target = library.profile.filterTier;
@@ -420,12 +426,21 @@ class _MobileDetailState extends State<MobileDetail> {
       },
       onDone: () {
         if (!mounted || current != revision) return;
+        final previousRoute = resume == null ? null : routes.where(resume.matchesRoute).firstOrNull;
         setState(() {
           looking = false;
-          if (found.isEmpty) sourceStatus = failure ?? '没有找到可播放线路，请更换片源重试。';
+          if (found.isEmpty) {
+            sourceStatus = failure ?? '没有找到可播放线路，请更换片源重试。';
+          } else if (resume != null && previousRoute == null) {
+            sourceStatus = '上次的线路不可用，请重新选择播放线路。';
+          }
         });
-        if (download && found.isNotEmpty && ModalRoute.isCurrentOf(context) == true) {
-          unawaited(_download(routes, const [], bt: false));
+        if (ModalRoute.isCurrentOf(context) == true) {
+          if (previousRoute != null) {
+            unawaited(_startPlayer([previousRoute]));
+          } else if (download && found.isNotEmpty) {
+            unawaited(_download(routes, const [], bt: false));
+          }
         }
       },
     );
@@ -556,16 +571,50 @@ class _MobileDetailState extends State<MobileDetail> {
   }
 
   Future<void> _playBt(BtOption option) async {
-    final editions = quality.editions(film, title: torrent);
-    final checked = editions.where((row) => row.matches(option)).firstOrNull;
-    if (checked != null) return _openMeasured(checked);
+    if (!film.isEpisode) {
+      final checked = quality.editions(film, title: torrent).where((row) => row.matches(option)).firstOrNull;
+      if (checked != null) return _openMeasured(checked);
+    }
     if (!await _consent(measured: false) || !mounted) return;
-    final versions = options.where((item) => btSource == null || btSource!.includes(item.provider)).toList();
+    final versions = film.isEpisode
+        ? [option]
+        : options.where((item) => btSource == null || btSource!.includes(item.provider)).toList();
     final sources = [
       for (final version in versions)
         MovieSource(provider: 'BT', url: version.magnet, label: version.name, tier: version.tier),
     ];
     await _startPlayer(sources, index: versions.indexOf(option), versions: versions);
+  }
+
+  Future<void> _findEpisodeBt() async {
+    final option = await chooseEpisodeBt(context, film, library.torrents);
+    if (mounted && option != null) await _playBt(option);
+  }
+
+  Future<void> _resumeEpisodeBt(HistorySource previous) async {
+    setState(() {
+      btLooking = true;
+      btStatus = '正在查找上次的 BT 版本…';
+    });
+    BtOption? option;
+    try {
+      final catalog = await library.torrents();
+      if (!mounted) return;
+      final versions = await catalog.episodeVersions(film, reference: previous.episodeRef);
+      option = versions.where((item) => item.fingerprint == previous.fingerprint).firstOrNull;
+    } on Exception {
+      if (mounted) setState(() => btStatus = '暂时无法查找上次的 BT 版本，请稍后重试。');
+      return;
+    } finally {
+      if (mounted) setState(() => btLooking = false);
+    }
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    if (option == null) {
+      setState(() => btStatus = '上次的 BT 版本不可用，请重新选择版本。');
+      return;
+    }
+    setState(() => btStatus = '');
+    await _playBt(option);
   }
 
   Future<void> _download(List<MovieSource> routes, List<BtEdition> editions, {required bool bt}) async {
@@ -648,10 +697,18 @@ class _MobileDetailState extends State<MobileDetail> {
           .where((route) => previous.matchesRoute(route) && library.internalUrl(film, route) != null)
           .firstOrNull;
       if (source == null) {
-        setState(() => sourceStatus = '上次的线路不可用，请重新选择播放线路。');
+        if (film.isEpisode) {
+          await _findSources(resume: previous);
+        } else {
+          setState(() => sourceStatus = '上次的线路不可用，请重新选择播放线路。');
+        }
         return;
       }
       await _startPlayer([source]);
+      return;
+    }
+    if (film.isEpisode && previous != null) {
+      await _resumeEpisodeBt(previous);
       return;
     }
     if (previous != null) {
@@ -747,7 +804,7 @@ class _MobileDetailState extends State<MobileDetail> {
         final routes = this.routes;
         final systemRoutes = routes.where((source) => library.playableUrl(film, source) != null).toList();
         final bt = torrent != null || film.id.startsWith('bt-film:');
-        final editions = quality.editions(film, title: torrent);
+        final editions = film.isEpisode ? const <BtEdition>[] : quality.editions(film, title: torrent);
         final preferred = editions
             .where((e) => !library.profile.locked || e.measurement.tier == library.profile.tier)
             .firstOrNull;
@@ -841,7 +898,7 @@ class _MobileDetailState extends State<MobileDetail> {
                       children: [
                         if (continuing && (historySource != null || historyBt || bt))
                           FilledButton.icon(
-                            onPressed: btLooking ? null : _resumeLast,
+                            onPressed: btLooking || film.isEpisode && looking ? null : _resumeLast,
                             icon: const Icon(Icons.play_arrow_rounded),
                             label: const Text('继续播放'),
                           )
@@ -950,58 +1007,65 @@ class _MobileDetailState extends State<MobileDetail> {
                         ],
                       ),
                     ],
-                    const SizedBox(height: 22),
-                    Text('BT 版本', key: _btSection, style: headline(21)),
-                    for (final edition in editions)
-                      ActionRow(
-                        '${edition.listing.provider} · 实测 ${edition.route.quality}',
-                        detail:
-                            '${edition.measurement.width} × ${edition.measurement.height} · '
-                            '${(edition.measurement.seconds / 60).round()} 分钟 · 已核验',
-                        icon: Icons.play_circle_outline_rounded,
-                        onTap: btLooking ? null : () => _openMeasured(edition),
-                      ),
-                    if (bt && torrent != null && torrent!.tiers.isNotEmpty)
-                      Text(
-                        '目录标称 ${torrent!.tiers.map(qualityName).join(' / ')}',
-                        style: TextStyle(color: context.muted),
-                      ),
-                    TextButton(
-                      onPressed: btLooking ? null : _findBt,
-                      child: Text(btOpened ? '重新查找 BT 版本' : '查看 BT 版本'),
-                    ),
-                    if (btStatus.isNotEmpty) Text(btStatus, style: TextStyle(color: context.muted)),
-                    if (btOpened && options.isNotEmpty) ...[
-                      Wrap(
-                        spacing: 5,
-                        children: [
-                          for (final (value, label) in <(BtVersionSource?, String)>[
-                            (null, '全部'),
-                            (BtVersionSource.yts, 'YTS'),
-                            (BtVersionSource.russian, '俄站'),
-                          ])
-                            ChoiceChip(
-                              label: Text(label),
-                              selected: btSource == value,
-                              onSelected: (_) => setState(() => btSource = value),
-                            ),
-                        ],
-                      ),
-                      if (!options.any((option) => btSource == null || btSource!.includes(option.provider)))
-                        Text('该来源没有可用版本。', style: TextStyle(color: context.muted)),
-                      for (final option in options.where(
-                        (option) => btSource == null || btSource!.includes(option.provider),
-                      ))
+                    if (film.isEpisode) ...[
+                      const SizedBox(height: 22),
+                      TextButton(onPressed: btLooking ? null : _findEpisodeBt, child: const Text('查找 BT 版本')),
+                      if (btStatus.isNotEmpty) Text(btStatus, style: TextStyle(color: context.muted)),
+                    ] else ...[
+                      const SizedBox(height: 22),
+                      Text('BT 版本', key: _btSection, style: headline(21)),
+                      for (final edition in editions)
                         ActionRow(
-                          option.name,
-                          detail: [
-                            option.details,
-                            if (editions.where((row) => row.matches(option)).firstOrNull case final edition?)
-                              '实测 ${edition.route.quality}',
-                          ].join(' · '),
+                          '${edition.listing.provider} · 实测 ${edition.route.quality}',
+                          detail:
+                              '${edition.measurement.width} × ${edition.measurement.height} · '
+                              '${(edition.measurement.seconds / 60).round()} 分钟 · 已核验',
                           icon: Icons.play_circle_outline_rounded,
-                          onTap: btLooking ? null : () => _playBt(option),
+                          onTap: btLooking ? null : () => _openMeasured(edition),
                         ),
+                      if (bt && torrent != null && torrent!.tiers.isNotEmpty)
+                        Text(
+                          '目录标称 ${torrent!.tiers.map(qualityName).join(' / ')}',
+                          style: TextStyle(color: context.muted),
+                        ),
+                      TextButton(
+                        onPressed: btLooking ? null : _findBt,
+                        child: Text(btOpened ? '重新查找 BT 版本' : '查看 BT 版本'),
+                      ),
+                      if (btStatus.isNotEmpty) Text(btStatus, style: TextStyle(color: context.muted)),
+                      if (btOpened && options.isNotEmpty) ...[
+                        Wrap(
+                          spacing: 5,
+                          children: [
+                            for (final (value, label) in <(BtVersionSource?, String)>[
+                              (null, '全部'),
+                              (BtVersionSource.yts, 'YTS'),
+                              (BtVersionSource.russian, '俄站'),
+                            ])
+                              ChoiceChip(
+                                label: Text(label),
+                                selected: btSource == value,
+                                onSelected: (_) => setState(() => btSource = value),
+                              ),
+                          ],
+                        ),
+                        if (!options.any((option) => btSource == null || btSource!.includes(option.provider)))
+                          Text('该来源没有可用版本。', style: TextStyle(color: context.muted)),
+                        for (final option in options.where(
+                          (option) => btSource == null || btSource!.includes(option.provider),
+                        ))
+                          ActionRow(
+                            option.name,
+                            detail: [
+                              option.details,
+                              if (editions.where((row) => row.matches(option)).firstOrNull
+                                  case final edition?)
+                                '实测 ${edition.route.quality}',
+                            ].join(' · '),
+                            icon: Icons.play_circle_outline_rounded,
+                            onTap: btLooking ? null : () => _playBt(option),
+                          ),
+                      ],
                     ],
                   ],
                 ),

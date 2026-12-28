@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart'
 
 import '../catalog/browse_options.dart' as options;
 import '../catalog/catalog.dart';
+import '../ui/episodes.dart';
 import '../ui/theme.dart';
 import 'library.dart';
 import 'quality.dart';
@@ -154,6 +155,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   DragStartDetails? swipeStart;
   Drag? swipe;
   final scroll = ScrollController();
+  final filterScroll = ScrollController();
   final input = TextEditingController();
   final focus = FocusNode();
   final filters = <String, String>{};
@@ -170,19 +172,22 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   BtCatalog? btCatalog;
   bool failed = false;
   bool directoryCoversApproved = false;
+  bool series = false;
   bool get bt => widget.bt;
+  bool get btFilms => bt && !series;
+  Map<CatalogSort, String> get order => series ? options.seriesOrder : options.order;
   @override
   bool get wantKeepAlive => true;
-  int get count => bt ? titles.length : films.length;
+  int get count => btFilms ? titles.length : films.length;
   int get pages => bt ? 1 : (count / options.sheetSize).ceil();
   int get start => (page - 1) * options.sheetSize;
   Map<String, List<String>> get choices => {
-    '范围': bt ? options.btScopes : _regular,
-    '类型': options.genres,
-    '地区': options.regions,
-    '年份': bt ? const [...options.years, '2021 年起'] : options.years,
-    '画质': bt ? _btGrades : options.tiers,
-    '排序': options.order.values.toList(),
+    if (bt || !series) '范围': bt ? (series ? options.btSeriesScopes : options.btScopes) : _regular,
+    '类型': series ? const ['全部类型', ...options.seriesGenres] : options.genres,
+    '地区': series ? options.seriesRegions : options.regions,
+    '年份': btFilms ? const [...options.years, '2021 年起'] : options.years,
+    if (!series) '画质': bt ? _btGrades : options.tiers,
+    '排序': order.values.toList(),
   };
 
   @override
@@ -207,6 +212,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     debounce?.cancel();
     input.dispose();
     focus.dispose();
+    filterScroll.dispose();
     scroll.dispose();
     super.dispose();
   }
@@ -230,6 +236,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     if (scroll.hasClients) scroll.jumpTo(0);
     setState(() {
       query = '';
+      series = false;
       filters.clear();
       filters['范围'] = '最近上新';
       page = 1;
@@ -293,16 +300,36 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   }
 
   void _refresh() {
-    final scope = filters['范围'] ?? (bt ? options.btScopes : _regular).first;
     final genre = filters['类型'] ?? '';
     final region = filters['地区'] ?? '';
     final period = filters['年份'] ?? '';
+    final sort = order.entries.firstWhere((e) => e.value == (filters['排序'] ?? order.values.first)).key;
+    if (series) {
+      if (bt) {
+        final catalog = btCatalog;
+        films = catalog == null
+            ? const []
+            : widget.library.catalog.browseBtSeries(
+                catalog,
+                filter: CatalogFilter(query: query, genre: genre, region: region, period: period, sort: sort),
+                matchedOnly: filters['范围'] != options.btSeriesScopes.last,
+              );
+      } else {
+        films = widget.library.browse(
+          scope: '电视剧',
+          query: query,
+          genre: genre,
+          region: region,
+          period: period,
+          sort: sort,
+        );
+      }
+      return;
+    }
+    final scope = filters['范围'] ?? (bt ? options.btScopes : _regular).first;
     final chosen = filters['画质'] ?? '';
     final measured = chosen.startsWith('实测') || chosen == '只看实测';
     final tier = !bt && pinned > 0 ? pinned : btTier(chosen.split(' ').last);
-    final sort = options.order.entries
-        .firstWhere((e) => e.value == (filters['排序'] ?? options.order.values.first))
-        .key;
     if (bt) {
       final russian = scope == '只看俄站' || scope == '俄站升级';
       final upgrades = scope == '原片升级' || scope == '俄站升级';
@@ -403,6 +430,24 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     if (mounted && activate && TickerMode.valuesOf(context).enabled) focus.requestFocus();
   }
 
+  void _selectKind(bool value) {
+    if (series == value) return;
+    if (filterScroll.hasClients) filterScroll.jumpTo(0);
+    series = value;
+    if (!bt) failed = false;
+    filters.remove('范围');
+    final allowed = choices;
+    filters.removeWhere((key, selected) => allowed[key]?.contains(selected) != true);
+    _update();
+  }
+
+  Future<void> _openBtSeries(Film show, {BtTitle? torrent}) async {
+    focus.unfocus();
+    final library = widget.library;
+    final episode = await chooseEpisode(context, show, library.catalog.btEpisodesOf(show), library.profile);
+    if (mounted && episode != null) widget.onFilm(episode);
+  }
+
   Future<void> _pick(String label, List<String> values) async {
     focus.unfocus();
     final grades = !bt && label == '画质';
@@ -481,9 +526,11 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         Expanded(
           child: ListView(
             key: PageStorageKey('filters-$bt'),
+            controller: filterScroll,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             children: [
+              LibraryKindSelector(series: series, onChanged: _selectKind),
               for (final entry in choices.entries)
                 TextButton(
                   key: ValueKey('filter-${entry.key}'),
@@ -516,13 +563,13 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             },
             child: const Text('重置'),
           ),
-        if (bt)
+        if (btFilms)
           IconButton(
             tooltip: '核验 BT 片源',
             onPressed: () => showMobileVerification(context, widget.library),
             icon: const Icon(Icons.fact_check_outlined, size: 21),
           )
-        else
+        else if (!bt)
           IconButton(
             tooltip: '选择片源',
             onPressed: () => chooseMobileSources(context, widget.library),
@@ -575,20 +622,9 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     mainAxisAlignment: MainAxisAlignment.spaceBetween,
     children: [
       Flexible(
-        child: Text('$count 部电影', style: TextStyle(color: context.muted, fontSize: 13)),
+        child: Text('$count 部${series ? '电视剧' : '电影'}', style: TextStyle(color: context.muted, fontSize: 13)),
       ),
       if (pages > 1) _pagination(),
-      if (bt)
-        Flexible(
-          flex: 2,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Text(
-              widget.library.coversEnabled ? 'BT 片源' : '海报可在「我的」开启',
-              style: TextStyle(color: context.muted, fontSize: 12),
-            ),
-          ),
-        ),
     ],
   );
 
@@ -599,7 +635,11 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
       focusNode: focus,
       textInputAction: TextInputAction.search,
       decoration: InputDecoration(
-        hintText: bt ? '搜索 BT 片名、原名、年份或 IMDb' : '搜索片名、原名、导演或年份',
+        hintText: series
+            ? '搜索剧名、原名或年份'
+            : bt
+            ? '搜索 BT 片名、原名、年份或 IMDb'
+            : '搜索片名、原名、导演或年份',
         prefixIcon: const Icon(Icons.search, size: 20),
         suffixIcon: ValueListenableBuilder(
           valueListenable: input,
@@ -627,15 +667,27 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     if (bt && btCatalog == null || filters['范围'] == '已核验 BT' && quality.catalog == null) {
       return const Center(child: CircularProgressIndicator());
     }
+    final library = widget.library;
+    final enabled = library.enabled;
+    if (series &&
+        !bt &&
+        (enabled.isEmpty || library.catalog.sitesIndexed && !library.catalog.hasSeries(enabled))) {
+      return Column(
+        children: [
+          Text('请先启用非凡资源或魔都资源', style: TextStyle(color: context.muted)),
+          TextButton(onPressed: () => chooseMobileSources(context, library), child: const Text('选择片源')),
+        ],
+      );
+    }
     return Column(
       children: [
-        Text('没有找到符合条件的电影', style: TextStyle(color: context.muted)),
-        if (!bt && pinned > 0)
+        Text('没有找到符合条件的${series ? '电视剧' : '电影'}', style: TextStyle(color: context.muted)),
+        if (!bt && !series && pinned > 0)
           TextButton(
             onPressed: () => showMobileQuality(context, widget.library),
             child: const Text('调整首选画质'),
           ),
-        if (!bt && query.isNotEmpty && filters.containsKey('范围'))
+        if (!bt && !series && query.isNotEmpty && filters.containsKey('范围'))
           TextButton(
             onPressed: () {
               filters.remove('范围');
@@ -659,7 +711,11 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final visible = bt ? const <Film>[] : films.skip(start).take(options.sheetSize).toList();
+    final visible = btFilms
+        ? const <Film>[]
+        : bt
+        ? films
+        : films.skip(start).take(options.sheetSize).toList();
     final compact =
         MediaQuery.sizeOf(context).width >= 700 && MediaQuery.textScalerOf(context).scale(1) < 1.4;
     return GestureDetector(
@@ -693,8 +749,8 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             MobileFilmGrid(
               library: widget.library,
               films: visible,
-              titles: titles,
-              onFilm: widget.onFilm,
+              titles: btFilms ? titles : const [],
+              onFilm: bt && series ? _openBtSeries : widget.onFilm,
             ),
             if (pages > 1)
               SliverToBoxAdapter(

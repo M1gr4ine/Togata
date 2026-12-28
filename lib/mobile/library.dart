@@ -251,7 +251,7 @@ class MobileLibrary extends ChangeNotifier {
 
   String? internalUrl(Film film, MovieSource source) {
     if (source.provider == 'BT') {
-      if (source.hls) return null;
+      if (source.hls || film.isEpisode) return null;
       final magnet = cleanMagnet(source.url);
       if (magnet != null) return film.personal ? source.url : magnet;
       return film.personal ? importedMediaPath(source.url, torrent: true) : null;
@@ -262,6 +262,7 @@ class MobileLibrary extends ChangeNotifier {
       }
       if (mobileVideoLink(source.url)) return source.url;
     }
+    if (film.isEpisode && !enabled.contains(source.provider)) return null;
     if (source.verified && publicWeb(source.url)?.scheme == 'https' && isProviderMedia(source.url))
       return source.url;
     if (!enabled.contains(source.provider)) return null;
@@ -466,6 +467,16 @@ class MobileLibrary extends ChangeNotifier {
     await _preferencesWriter;
     await profile.close();
     net.dispose();
+  }
+}
+
+extension MobileVersionPlayback on MobileLibrary {
+  String? playbackUrl(Film film, MovieSource source, {BtOption? option}) {
+    if (!film.isEpisode || source.provider != 'BT') return internalUrl(film, source);
+    if (source.hls || option == null || option.episodeFile.isEmpty || option.magnet != source.url) {
+      return null;
+    }
+    return cleanMagnet(source.url);
   }
 }
 

@@ -11,6 +11,7 @@ import '../player/ticket.dart';
 import 'artwork.dart';
 import 'bt_network.dart';
 import 'download.dart';
+import 'episode_bt.dart';
 import 'theme.dart';
 
 String sourceName(MovieSource source) => sentence([
@@ -35,6 +36,39 @@ String sourceDetail(MovieSource source) => sentence([
 ]);
 
 const _peerNote = '将连接 BT 节点，可能公开 IP 并上传分片。';
+
+Future<bool> confirmEpisodeBt(BuildContext context, BtOption option, {bool switching = false}) async {
+  final action = switching ? '确认切换' : '开始 BT 播放';
+  final agreed = await sideSheet<bool>(
+    context,
+    (ctx) => Panel.list(
+      switching ? '确认切换' : '确认 BT 播放',
+      [
+        Section(option.name),
+        Hint(option.provider),
+        if (switching) const Hint('切换后将从本集开头播放。', warning: true),
+        const Hint(_peerNote),
+      ],
+      footer: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action)),
+    ),
+  );
+  return agreed == true;
+}
+
+Future<Ticket?> chooseEpisodeTorrent(
+  BuildContext context,
+  FilmDesk desk,
+  Film episode, {
+  bool switching = false,
+  double? position,
+}) async {
+  final option = await chooseEpisodeBt(context, episode, desk.torrents);
+  if (option == null || !context.mounted) return null;
+  if (!await confirmEpisodeBt(context, option, switching: switching)) return null;
+  final previous = desk.profile.resumeSource(episode);
+  final resume = previous != null && previous.bt && previous.fingerprint == option.fingerprint;
+  return Ticket(episode, bt: option, position: switching ? 0 : position ?? (resume ? null : 0));
+}
 
 Future<bool> confirmEdition(
   BuildContext context,

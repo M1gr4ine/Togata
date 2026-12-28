@@ -501,6 +501,9 @@ class Screening extends ChangeNotifier {
     final version = ticket.edition;
     final option = ticket.bt ?? await desk.option(version!);
     if (!_current(revision)) return;
+    if (film.isEpisode && option.episodeFile.isEmpty) {
+      throw const WorkerProblem('请选择本集对应的 BT 文件。');
+    }
     if (version != null && !version.matches(option)) {
       throw const WorkerProblem('BT 标识与已核验版本不符，请重新选择。');
     }
@@ -639,7 +642,7 @@ class Screening extends ChangeNotifier {
       if (bytes == 0 &&
           film.origin == 'Community' &&
           decoded.duration > 0 &&
-          (decoded.duration < 1200 ||
+          (!film.isEpisode && decoded.duration < 1200 ||
               !sameCut(film.durationSeconds, decoded.duration.round()) ||
               !sameCut(source!.durationSeconds, decoded.duration.round()))) {
         throw const WorkerProblem('实际片长与正片不符，已跳过此线路。');

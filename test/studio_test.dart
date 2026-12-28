@@ -476,6 +476,8 @@ void main() {
       await tester.pumpAndSettle();
       final indexed = shelves(studio);
       expect(indexed.remove('片源目录'), isNotEmpty);
+      expect(indexed.remove('电视剧'), isNotEmpty);
+      expect(studio.shelves.singleWhere((s) => s.name == '电视剧').films.every((film) => film.isSeries), isTrue);
       expect(indexed, rows);
       expect(ids(studio.focus), heroes);
 
@@ -564,6 +566,42 @@ void main() {
       final hdComedy = mobile.browse(genre: '喜剧', tier: 1080);
       expect(hdComedy.length, inExclusiveRange(0, comedy.length));
       expectMatches(hdComedy);
+
+      expect(find.byTooltip('时长'), findsNothing);
+      await tap(find.byKey(const ValueKey('kind-电视剧')));
+      final studio = key.currentState!;
+      expect(studio.normal.scope, '电视剧');
+      expect(studio.normal.genre, '喜剧');
+      expect(studio.movies, isNotEmpty);
+      expect(studio.movies.every((film) => film.isSeries), isTrue);
+      expect(find.byTooltip('范围'), findsNothing);
+      expect(find.byTooltip('画质'), findsNothing);
+      await tap(find.byTooltip('排序'));
+      expect(find.text('较新开播'), findsOneWidget);
+      expect(find.text('片长由短到长'), findsNothing);
+      await tap(find.text('较新开播'));
+      await tap(find.byTooltip('类型'));
+      expect(find.text('国产剧'), findsNothing);
+      await tap(find.text('古装'));
+      await tap(find.byTooltip('地区'));
+      await tap(find.text('国产剧'));
+      expect(studio.movies, isNotEmpty);
+      expect(studio.movies.map((film) => film.genres.first), everyElement('国产剧'));
+      expect(studio.movies.map((film) => film.genres.skip(1).join(' / ')), everyElement(contains('古装')));
+      await tester.enterText(find.byType(TextField), '琅琊榜');
+      await tester.pump(const Duration(milliseconds: 160));
+      await tester.pumpAndSettle();
+      expect(studio.mode, PageMode.library);
+      expect(studio.movies.map((film) => film.title), contains('琅琊榜'));
+      await tap(find.byKey(const ValueKey('kind-电影')));
+      expect(studio.normal.scope, '全部');
+      expect(studio.normal.genre, '全部类型');
+      expect(studio.normal.area, '不限地区');
+      expect(studio.normal.page, 1);
+      expect(profile.filterTier, 1080);
+      expect(studio.movies.every((film) => !film.isSeries), isTrue);
+      expect(find.byTooltip('画质'), findsOneWidget);
+      expect(find.byTooltip('时长'), findsNothing);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       theme.dispose();
@@ -785,6 +823,31 @@ void main() {
       await step();
       await step();
       expect(studio.scroll.offset, closeTo(576 * studio.grid.stride * 5, 1));
+      await tester.tap(find.byKey(const ValueKey('kind-电视剧')));
+      await step();
+      expect(studio.torrents!.scope, '已匹配编号');
+      expect(studio.movies.every((film) => film.isSeries), isTrue);
+      expect(find.byTooltip('画质'), findsNothing);
+      expect(studio.scroll.offset, 0);
+      await tester.tap(find.byTooltip('范围'));
+      await step();
+      await tester.tap(find.text('全部剧集'));
+      await step();
+      await tester.enterText(field, '琅琊榜');
+      await step();
+      expect(studio.movies.map((film) => film.title), contains('琅琊榜'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      expect(studio.searchIndex, 0);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await step();
+      expect(find.byTooltip('关闭选集'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭选集'));
+      await step();
+      await tester.tap(find.byKey(const ValueKey('kind-电影')));
+      await step();
+      expect(studio.torrents!.scope, '全部');
+      expect(find.byTooltip('画质'), findsOneWidget);
+      expect(find.text('查找版本'), findsOneWidget);
       for (final film in desk.catalog.featured.take(12)) {
         profile.record(film, 35, 5400);
       }

@@ -88,6 +88,13 @@ extension _FrontPage on StudioState {
     } else {
       shelf('已核实的在线影片', eligible.where((f) => f.origin == 'Community'), false, () => _channel('已核实'));
     }
+    shelf(
+      '电视剧',
+      catalog.seriesCards(desk.enabled).take(60),
+      false,
+      () => _channel('电视剧'),
+      prefer: (film) => film.poster.isNotEmpty,
+    );
     shelf('本机与片单', imports, true, () => _channel('本机'), personal: true);
     if (prefs.locked) {
       final gradeName = qualityName(prefs.tier);

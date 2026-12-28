@@ -347,6 +347,17 @@ class _PosterState extends State<Poster> {
     final movie = widget.movie;
     final view = widget.desk.profile.last(movie);
     final grades = widget.bt?.tiers ?? widget.desk.grades(movie);
+    final label = widget.label.isNotEmpty
+        ? widget.label
+        : movie.isSeries && movie.credit.isNotEmpty
+        ? sentence([movie.credit, if (movie.year > 0) '${movie.year}'])
+        : meta(movie, short: true);
+    final caption = Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(color: context.muted, fontSize: 12, height: 1.45),
+    );
     return Semantics(
       label: movie.title,
       button: true,
@@ -401,12 +412,7 @@ class _PosterState extends State<Poster> {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              widget.label.isEmpty ? meta(movie, short: true) : widget.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: context.muted, fontSize: 12, height: 1.45),
-            ),
+            if (movie.isSeries) Tooltip(message: label, child: caption) else caption,
           ],
         ),
       ),

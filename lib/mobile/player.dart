@@ -12,6 +12,7 @@ import '../player/bt_stats.dart';
 import '../profile.dart' show Frame, HistorySource;
 import '../speech/speech.dart';
 import '../transport.dart';
+import '../ui/episode_bt.dart';
 import '../ui/theme.dart';
 import '../worker.dart';
 import 'android_mpv.dart';
@@ -34,7 +35,11 @@ Future<void> playMobile(
   int? positionMs,
   int? previousDurationMs,
 }) async {
-  if (index < 0 || index >= routes.length || library.internalUrl(film, routes[index]) == null) {
+  final source = index >= 0 && index < routes.length ? routes[index] : null;
+  final option = source != null && film.isEpisode && source.provider == 'BT'
+      ? versions.where((item) => item.magnet == source.url && item.name == source.label).firstOrNull
+      : null;
+  if (source == null || library.playbackUrl(film, source, option: option) == null) {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('该线路不适合在本机播放。')));
     return;
   }
@@ -129,7 +134,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final profile = widget.library.profile;
-    final saved = widget.positionMs == null && profile.remember ? profile.last(widget.film) : null;
+    final previous = profile.last(widget.film);
+    final episodeBt = widget.film.isEpisode && route.provider == 'BT';
+    final saved =
+        widget.positionMs == null &&
+            profile.remember &&
+            (!episodeBt ||
+                previous?.source?.bt == true &&
+                    previous?.source?.fingerprint == choices.versions[index]?.fingerprint)
+        ? previous
+        : null;
     position = widget.positionMs ?? ((saved?.resume ?? 0) * 1000).round();
     duration = widget.previousDurationMs ?? ((saved?.duration ?? 0) * 1000).round();
     unawaited(_open(index, saved: saved != null));
@@ -233,7 +247,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     // btKeep is irreversible. Commit only at a clean foreground exit, never
     // on a failed decode, a cancelled start, or a background stop.
     final keep = normal && foreground && btVerified && error.isEmpty;
-    final fingerprint = keep ? btFingerprint(route.url) : null;
+    final fingerprint = keep ? choices.versions[index]?.fingerprint ?? btFingerprint(route.url) : null;
     transfer = null;
     stream = null;
     btVerified = false;
@@ -288,7 +302,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       ..stop()
       ..reset();
     final source = choices.routes[next];
-    final url = widget.library.internalUrl(widget.film, source);
+    final version = choices.versions[next];
+    final url = widget.library.playbackUrl(widget.film, source, option: version);
     if (url == null) {
       if (texture != null) {
         _message('请重新选择可用的播放线路。');
@@ -303,7 +318,6 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     hide?.cancel();
     final old = texture;
     final closing = _closeSource(normal: old != null && !automaticRetry);
-    final version = choices.versions[next];
     if (old != null) {
       _save();
       unawaited(_close(old));
@@ -926,7 +940,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final source = choices.routes[next];
     final bt = source.provider == 'BT';
     final trusted = source.verified && source.measured && widget.library.profile.directVerifiedBt;
-    final consent = bt && !btConsented && !trusted;
+    final consent = bt && (widget.film.isEpisode || !btConsented && !trusted);
     final reference = duration > 0 ? (duration / 1000).round() : route.durationSeconds;
     final unknownBt = bt && (!source.measured || source.durationSeconds <= 0);
     final restart =
@@ -1345,7 +1359,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               ),
             ),
             if (compact && ready && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
-            if (ready)
+            if (ready && !(widget.film.isEpisode && route.provider == 'BT'))
               ListenableBuilder(
                 listenable: widget.library.downloads,
                 builder: (_, _) {

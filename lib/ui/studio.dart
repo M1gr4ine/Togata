@@ -18,6 +18,7 @@ import '../sync/settings.dart' show profileSyncChanges, scheduleProfileSync, sto
 import '../update.dart';
 import 'artwork.dart';
 import 'download.dart';
+import 'episodes.dart';
 import 'player.dart';
 import 'settings.dart';
 import 'theme.dart';
@@ -279,10 +280,13 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
 
   void _move(PageMode to, {bool back = false, bool reset = false}) {
     final hadTabs = _showLibraryTabs;
-    if (debounce?.isActive == true && inBt) torrents!.query = search.text.trim();
-    if (debounce?.isActive == true && to == PageMode.bt && !inBt) {
-      term = search.text.trim();
-      online = [];
+    if (debounce?.isActive == true) {
+      if (_localLibrarySearch) {
+        (inBt ? torrents! : normal).query = search.text.trim();
+      } else if (to == PageMode.bt) {
+        term = search.text.trim();
+        online = [];
+      }
     }
     if (inBt && to == PageMode.library && term.isNotEmpty && !reset) {
       to = PageMode.search;
@@ -302,10 +306,11 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     change(() {
       if (to == PageMode.bt && torrents == null) {
         torrents = _Filters()
+          ..scope = normal.series ? options.btSeriesScopes.first : _defaultChannel
           ..genre = normal.genre
           ..area = normal.area
           ..period = normal.period
-          ..tier = prefs.filterTier
+          ..tier = normal.series ? 0 : prefs.filterTier
           ..sort = normal.sort;
       }
       mode = to;
@@ -318,7 +323,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         term = '';
         submittedEpoch = null;
       }
-      search.text = inBt ? torrents!.query : term;
+      search.text = inBt ? torrents!.query : _browsingSeries ? normal.query : term;
       _refresh();
     });
     _position(positions[to] ?? 0);

@@ -239,6 +239,7 @@ class PlayerViewState extends State<PlayerView> {
       return;
     }
     final source = session.source;
+    if (session.bt && session.film.isEpisode) return;
     final route = source != null && source.hls && session.tier > 0
         ? source.copyWith(targetHeight: session.tier)
         : source;
@@ -382,8 +383,9 @@ class PlayerViewState extends State<PlayerView> {
             builder: (context, child) {
               final active = desk.downloads.active;
               final source = session.source;
-              final supported =
-                  session.bt ? session.torrent != null : source != null && canDownloadSource(source);
+              final supported = session.bt
+                  ? session.torrent != null && !session.film.isEpisode
+                  : source != null && canDownloadSource(source);
               final label = source?.local == true
                   ? '已在本机'
                   : source != null && !supported

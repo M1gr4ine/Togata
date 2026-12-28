@@ -200,7 +200,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
     // Never look up a local filename or a private magnet by its display name.
     if (movie.personal) return;
     if (btTab) {
-      if (!btRequested) unawaited(_findBt());
+      if (!movie.isEpisode && !btRequested) unawaited(_findBt());
     } else if (_direct == null && desk.enabled.isNotEmpty) {
       _findDirect();
     }
@@ -351,7 +351,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
           final route = desk.measured(master, data).copyWith(targetHeight: tier);
           if (!matches(route) ||
               !sameRendition(master.durationSeconds, route.durationSeconds) ||
-              movie.origin == 'Community' && route.durationSeconds < 1200)
+              movie.origin == 'Community' && !movie.isEpisode && route.durationSeconds < 1200)
             continue;
           if (!movie.personal) desk.index.observe(route);
           if (best == null || best.tier < route.tier) best = route;
@@ -380,15 +380,17 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
   }
 
   Future<void> _torrent() async {
-    final selected = await chooseTorrent(
-      context,
-      desk,
-      movie.personal ? null : movie,
-      title: title,
-      filter: BtFilter(tier: grade),
-      switching: true,
-      exclude: session.torrent?.fingerprint,
-    );
+    final selected = movie.isEpisode
+        ? await chooseEpisodeTorrent(context, desk, movie, switching: true)
+        : await chooseTorrent(
+            context,
+            desk,
+            movie.personal ? null : movie,
+            title: title,
+            filter: BtFilter(tier: grade),
+            switching: true,
+            exclude: session.torrent?.fingerprint,
+          );
     if (mounted && selected != null) _choose(selected);
   }
 
@@ -541,10 +543,14 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
             unawaited(_findBt());
           }),
         )
-      else if (!findingBt && !showCurrent && verified.isEmpty && other.isEmpty)
+      else if (!movie.isEpisode && !findingBt && !showCurrent && verified.isEmpty && other.isEmpty)
         Hint(movie.personal ? '输入片名和年份查找 BT 版本。' : '暂未找到匹配的 BT 片源。'),
-      ActionRow('查找其他 BT 版本', detail: title?.providers.join(' / ') ?? '按原名与年份查找', onTap: _torrent),
-      if (!movie.personal)
+      ActionRow(
+        movie.isEpisode ? '查找本集 BT 版本' : '查找其他 BT 版本',
+        detail: title?.providers.join(' / ') ?? '',
+        onTap: _torrent,
+      ),
+      if (!movie.personal && !movie.isEpisode)
         ActionRow(
           '批量核验 BT',
           onTap: () async {
@@ -565,11 +571,11 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
       final current = session.bt ? session.source : null;
       final seen = <String>{};
       if (current != null) {
-        grades.add(current.tier);
+        if (!movie.isEpisode) grades.add(current.tier);
         if (session.torrent?.fingerprint case final id?) seen.add(id);
       }
       final editions = [
-        if (!movie.personal)
+        if (!movie.personal && !movie.isEpisode)
           for (final e in desk.editions(movie))
             if (seen.add(e.measurement.fingerprint)) e,
       ];

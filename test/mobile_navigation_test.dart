@@ -372,6 +372,38 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('BT 片库切换电影和电视剧，按编号范围浏览并选集', (tester) async {
+    await launch(tester, size: const Size(320, 640), sources: {});
+    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('BT 片库'));
+    expect(find.text('${bt.titles.length} 部电影'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('kind-电视剧')));
+    final matched = library.catalog.browseBtSeries(bt);
+    expect(matched, isNotEmpty);
+    expect(find.text('${matched.length} 部电视剧'), findsOneWidget);
+    expect(find.byKey(const ValueKey('filter-画质')), findsNothing);
+    expect(find.byKey(const ValueKey('filter-时长')), findsNothing);
+    await tap(tester, find.byKey(const ValueKey('filter-范围')));
+    await tap(tester, find.widgetWithText(ChoiceChip, '全部剧集'));
+    final all = library.catalog.browseBtSeries(bt, matchedOnly: false);
+    expect(all.length, greaterThan(matched.length));
+    expect(find.text('${all.length} 部电视剧'), findsOneWidget);
+
+    final poster = movies.hitTestable().first;
+    final show = tester.widget<MobilePoster>(poster).film;
+    final episode = library.catalog.btEpisodesOf(show).first;
+    await tap(tester, poster);
+    await tap(tester, find.text(episode.title.replaceFirst('${show.title} · ', '')));
+    expect(tester.widget<MobileDetail>(find.byType(MobileDetail)).film.id, episode.id);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const ValueKey('kind-电影')));
+    expect(find.text('${bt.titles.length} 部电影'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('kind-电视剧')));
+    expect(find.text('${matched.length} 部电视剧'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('首页搜索聚焦，输入防抖、清除、系统返回和横滑切库互不覆盖', (tester) async {
     await launch(tester);
     await tap(tester, find.byTooltip('搜索片库'));
@@ -454,6 +486,8 @@ void main() {
     tester.view.padding = const FakeViewPadding(top: 32, bottom: 24);
     await launch(tester, size: const Size(320, 600));
     await tap(tester, find.text('片库'));
+    await tester.drag(find.byKey(const PageStorageKey('filters-false')), const Offset(-155, 0));
+    await tester.pumpAndSettle();
     await tap(tester, find.text('类型'));
     await tap(tester, find.text('剧情'));
     expect(find.text('重置'), findsOneWidget);

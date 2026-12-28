@@ -16,6 +16,7 @@ class _Filters {
       category = '全部',
       query = '';
   int tier = 0, page = 1, pages = 1;
+  bool get series => scope == '电视剧' || options.btSeriesScopes.contains(scope);
   CatalogSort sort = CatalogSort.recommended;
   BtFilter get bt => BtFilter(
     query: query,
@@ -30,7 +31,7 @@ class _Filters {
   );
 
   void reset(bool bt) {
-    if (bt) scope = '全部';
+    if (bt) scope = series ? options.btSeriesScopes.first : _defaultChannel;
     genre = _genres.first;
     area = _regions.first;
     period = _years.first;
@@ -42,7 +43,10 @@ class _Filters {
 }
 
 extension _Library on StudioState {
-  bool _matchesGrade(Film film) => !prefs.locked || desk.grades(film).contains(prefs.tier);
+  bool get _browsingSeries => inBt ? torrents!.series : mode == PageMode.library && normal.series;
+  bool get _localLibrarySearch => inBt || _browsingSeries;
+
+  bool _matchesGrade(Film film) => film.isSeries || !prefs.locked || desk.grades(film).contains(prefs.tier);
 
   bool get _hasLive =>
       desk.catalog.enabledRules(desk.enabled, custom: prefs.custom).any((rule) => !rule.directoryOnly);
@@ -62,14 +66,15 @@ extension _Library on StudioState {
   List<Film> _ordinary(_Filters f) {
     final active = desk.enabled;
     final scope = f.scope;
-    final shared = scope == _defaultChannel;
+    final shared = scope == _defaultChannel || scope == '电视剧';
     final filter = CatalogFilter(
       scope: scope == '本机' ? '个人' : scope,
+      query: f.series ? f.query : '',
       genre: f.genre,
       region: f.area,
       period: f.period,
       sort: f.sort,
-      tier: shared || scope == '典藏' ? prefs.filterTier : 0,
+      tier: !f.series && (shared || scope == '典藏') ? prefs.filterTier : 0,
     );
     if (shared) return desk.catalog.browse(filter: filter, enabled: active);
     final additions = switch (scope) {
@@ -111,7 +116,7 @@ extension _Library on StudioState {
       case PageMode.home:
         _front();
       case PageMode.library:
-        if (!_channels.contains(normal.scope)) {
+        if (!normal.series && !_channels.contains(normal.scope)) {
           normal.reset(false);
           normal.scope = _defaultChannel;
         }
@@ -121,7 +126,21 @@ extension _Library on StudioState {
           normal.page = normal.page.clamp(1, normal.pages);
         }
       case PageMode.bt:
-        titles = desk.bt?.browse(torrents!.bt) ?? [];
+        final f = torrents!;
+        final bt = desk.bt;
+        if (f.series) {
+          titles = [];
+          movies = bt == null
+              ? []
+              : desk.catalog.browseBtSeries(
+                  bt,
+                  filter: CatalogFilter(query: f.query, genre: f.genre, region: f.area, period: f.period, sort: f.sort),
+                  matchedOnly: f.scope == options.btSeriesScopes.first,
+                );
+        } else {
+          titles = bt?.browse(f.bt) ?? [];
+          movies = [];
+        }
       case PageMode.saved:
         movies = prefs.watchlist.where(_matchesGrade).toList();
       case PageMode.history:
@@ -145,7 +164,7 @@ extension _Library on StudioState {
         movies = mergeFilms([
           ...online,
           ...local.where((f) => !f.indexed || available),
-        ], query: term).where(_matchesGrade).toList();
+        ], query: term).where((f) => (previous.lastOrNull != PageMode.library || !f.isSeries) && _matchesGrade(f)).toList();
         if (selected != null) searchIndex = movies.indexWhere((f) => f.identity == selected);
     }
   }
@@ -164,6 +183,7 @@ extension _Library on StudioState {
 
   void _channel(String scope, {String? area, String? genre, String? category, String? period}) {
     normal.reset(false);
+    normal.query = '';
     normal.scope = scope;
     if (area != null) normal.area = area;
     if (genre != null) normal.genre = genre;
@@ -174,6 +194,8 @@ extension _Library on StudioState {
 
   void _submit(String value, {bool immediate = false, bool activate = false}) {
     final text = value.trim();
+    final local = _localLibrarySearch;
+    final filters = inBt ? torrents! : normal;
     debounce?.cancel();
     if (!immediate && !inBt) {
       submittedEpoch = null;
@@ -185,9 +207,10 @@ extension _Library on StudioState {
         searchFocus.requestFocus();
         return;
       }
-      if (inBt) {
+      if (local) {
         change(() {
-          torrents!.query = '';
+          filters.query = '';
+          filters.page = 1;
           searchIndex = -1;
           _refresh();
         });
@@ -200,7 +223,7 @@ extension _Library on StudioState {
         if (looksLikeBtInput(text) || webUri(text) != null || isLocalPath(text)) {
           unawaited(open(text));
         } else {
-          tell('请输入电影、导演、年份或视频地址。');
+          tell(_browsingSeries ? '请输入电视剧名、原名或年份。' : '请输入电影、导演、年份或视频地址。');
         }
       }
       return;
@@ -208,16 +231,17 @@ extension _Library on StudioState {
     if (immediate) {
       prefs.query(text);
       save();
-      if (activate && searchIndex >= 0 && text == (inBt ? torrents!.query : term)) {
+      if (activate && searchIndex >= 0 && text == (local ? filters.query : term)) {
         _activate(searchIndex);
         return;
       }
     }
 
     void run() {
-      if (inBt) {
+      if (local) {
         change(() {
-          torrents!.query = text;
+          filters.query = text;
+          filters.page = 1;
           searchIndex = -1;
           _refresh();
         });
@@ -328,7 +352,10 @@ extension _Library on StudioState {
   }
 
   void _activate(int index) {
-    if (inBt) {
+    if (inBt && _browsingSeries) {
+      final show = movies.elementAtOrNull(index);
+      if (show != null) _pickBtEpisode(show);
+    } else if (inBt) {
       final title = titles.elementAtOrNull(index);
       if (title != null) _versions(title.film, title: title);
     } else {
@@ -341,18 +368,21 @@ extension _Library on StudioState {
     onKeyEvent: (node, event) {
       final key = event.logicalKey;
       if (event is KeyUpEvent ||
-          !(inBt || searching) ||
+          !(_localLibrarySearch || searching) ||
           key != LogicalKeyboardKey.arrowDown && key != LogicalKeyboardKey.arrowUp)
         return KeyEventResult.ignored;
-      final count = inBt ? titles.length : movies.length;
-      if (count == 0) return KeyEventResult.ignored;
+      final count = inBt && !_browsingSeries ? titles.length : movies.length;
+      final paged = !inBt && _browsingSeries;
+      final first = paged ? (normal.page - 1) * _sheetSize : 0;
+      final end = paged ? math.min(count, first + _sheetSize) : count;
+      if (first >= end) return KeyEventResult.ignored;
       change(
         () =>
-            searchIndex = (searchIndex + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)).clamp(0, count - 1),
+            searchIndex = (searchIndex + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)).clamp(first, end - 1),
       );
       if (scroll.hasClients) {
         final position = scroll.position;
-        final top = (searchIndex ~/ grid.columns) * grid.stride;
+        final top = ((searchIndex - first) ~/ grid.columns) * grid.stride;
         final bottom = top + grid.stride - 18;
         if (top < position.pixels) {
           scroll.jumpTo(top);
@@ -370,7 +400,11 @@ extension _Library on StudioState {
       onChanged: (text) => _submit(text),
       onSubmitted: (text) => _submit(text, immediate: true, activate: true),
       decoration: InputDecoration(
-        hintText: inBt ? '在 BT 片库搜索片名、原名、年份或 IMDb' : '搜索电影、导演或视频链接',
+        hintText: _browsingSeries
+            ? '搜索电视剧名、原名或年份'
+            : inBt
+            ? '在 BT 片库搜索片名、原名、年份或 IMDb'
+            : '搜索电影、导演或视频链接',
         fillColor: context.panel.withValues(alpha: .91),
         prefixIcon: IconButton(
           style: const ButtonStyle(overlayColor: WidgetStatePropertyAll(Colors.transparent)),
@@ -408,6 +442,40 @@ extension _Library on StudioState {
     ),
   );
 
+  void _selectKind(bool series) {
+    final f = inBt ? torrents! : normal;
+    final genre = f.genre, area = f.area, period = f.period, sort = f.sort;
+    final query = search.text.trim();
+    if (inBt) {
+      debounce?.cancel();
+    } else {
+      _cancelBrowsing();
+    }
+    change(() {
+      final genres = series ? options.seriesGenres : _genres;
+      final regions = series ? options.seriesRegions : _regions;
+      final order = series ? options.seriesOrder : _order;
+      f.reset(inBt);
+      f.scope = series
+          ? inBt ? options.btSeriesScopes.first : '电视剧'
+          : _defaultChannel;
+      if (genres.contains(genre)) f.genre = genre;
+      if (regions.contains(area)) f.area = area;
+      f.period = period;
+      if (order.containsKey(sort)) f.sort = sort;
+      if (inBt || series) {
+        f.query = query;
+      } else {
+        search.clear();
+        f.query = '';
+      }
+      expanded = notice = problem = '';
+      searchIndex = -1;
+      _refresh();
+    });
+    _position(0);
+  }
+
   void _filter(String label, String pick) {
     final f = inBt ? torrents! : normal;
     final wasLive = !inBt && normal.scope == '在线';
@@ -435,16 +503,18 @@ extension _Library on StudioState {
             save();
           }
         case '排序':
-          f.sort = _order.keys.firstWhere((sort) => _order[sort] == pick);
+          final order = f.series ? options.seriesOrder : _order;
+          f.sort = order.keys.firstWhere((sort) => order[sort] == pick);
         case '清除':
           f.reset(inBt);
-          if (!inBt && prefs.locked) {
+          if (!inBt && !f.series && prefs.locked) {
             prefs.qualityPicked = false;
             prefs.tier = 1080;
             save();
           }
       }
       f.page = 1;
+      searchIndex = -1;
       _refresh();
     });
     _position(0);
@@ -458,15 +528,17 @@ extension _Library on StudioState {
 
   Widget _filters() {
     final f = inBt ? torrents! : normal;
+    final series = f.series;
     final grade = inBt ? f.tier : prefs.filterTier;
+    final order = series ? options.seriesOrder : _order;
     final entries = <String, (String, List<String>)>{
-      '范围': (f.scope, inBt ? options.btScopes : _channels),
+      if (inBt || !series) '范围': (f.scope, inBt ? (series ? options.btSeriesScopes : options.btScopes) : _channels),
       if (f.scope == '典藏') '典藏分类': (f.category, ['全部', '有声轨', '长片', '中篇', '随片字幕']),
-      '类型': (f.genre, _genres),
-      '地区': (f.area, _regions),
+      '类型': (f.genre, series ? const ['全部类型', ...options.seriesGenres] : _genres),
+      '地区': (f.area, series ? options.seriesRegions : _regions),
       '年份': (f.period, [..._years, if (inBt) '2021 年起']),
-      '画质': (grade == 0 ? _tiers.first : qualityName(grade), _tiers),
-      '排序': (_order[f.sort]!, _order.values.toList()),
+      if (!series) '画质': (grade == 0 ? _tiers.first : qualityName(grade), _tiers),
+      '排序': (order[f.sort]!, order.values.toList()),
     };
     final showing = entries[expanded];
     final active = entries.entries.any(
@@ -479,6 +551,7 @@ extension _Library on StudioState {
           spacing: 7,
           runSpacing: 6,
           children: [
+            LibraryKindSelector(series: series, onChanged: _selectKind),
             for (final entry in entries.entries)
               Tooltip(
                 message: entry.key,
@@ -583,6 +656,11 @@ extension _Library on StudioState {
     );
   }
 
+  Future<void> _pickBtEpisode(Film show) async {
+    final episode = await chooseEpisode(context, show, desk.catalog.btEpisodesOf(show), prefs);
+    if (mounted && !quitting && episode != null) await _versions(episode);
+  }
+
   Widget _poster(Film film, {bool wide = false, BtTitle? title}) {
     final last = prefs.last(film);
     final label = mode == PageMode.history && last != null
@@ -600,11 +678,13 @@ extension _Library on StudioState {
       key: ValueKey(film.id),
       wide: wide,
       bt: title,
-      canWarm: !searching || submittedEpoch != null,
+      canWarm: !film.isSeries && (!searching || submittedEpoch != null),
       label: label,
       selected: inBt ? torrents!.tier : prefs.filterTier,
-      play: () => title == null ? _play(Ticket(film)) : _versions(film, title: title),
-      details: () => _detail(film),
+      play: inBt && film.isSeries
+          ? () => _pickBtEpisode(film)
+          : () => title == null ? _play(Ticket(film)) : _versions(film, title: title),
+      details: inBt && film.isSeries ? () => _pickBtEpisode(film) : () => _detail(film),
       remove: switch (mode) {
         PageMode.saved => () => _toggle(film),
         PageMode.history => () => _removeHistory(film),
@@ -715,7 +795,7 @@ extension _Library on StudioState {
                 icon: const Icon(Icons.shuffle_rounded),
                 label: const Text('随机放映'),
               ),
-            if (browsing)
+            if (browsing && !_browsingSeries)
               TextButton(
                 onPressed: () => showVerification(context, desk).then((_) => change(_refresh)),
                 style: TextButton.styleFrom(foregroundColor: context.muted),
@@ -747,11 +827,16 @@ extension _Library on StudioState {
 
   Widget _empty() {
     final unavailable = searching || mode == PageMode.library && normal.scope != '本机' && desk.enabled.isEmpty;
+    final series = _browsingSeries;
     final message = switch (mode) {
       PageMode.saved => prefs.watchlist.isEmpty ? '还没有想看的电影' : '想看中没有符合当前画质的影片',
       PageMode.history => prefs.history.isEmpty ? '还没有观看记录' : '没有符合当前画质的观看记录',
       PageMode.frames => '播放中按 S，留下第一张画面',
       PageMode.library when normal.scope == '本机' => '打开视频或导入片单',
+      PageMode.library when series && !desk.catalog.hasSeries(desk.enabled) =>
+        '请先启用非凡资源或魔都资源',
+      PageMode.library when series => '没有匹配的电视剧',
+      PageMode.bt when series => thinking ? '正在读取电视剧目录…' : '没有匹配的 BT 电视剧',
       PageMode.library when normal.scope == '已核实' => '在搜索和播放时核实的在线版本会出现在这里',
       PageMode.library when unavailable => '打开影片或启用在线片源',
       _ => thinking ? '正在查找影片…' : '没有匹配的影片',
@@ -772,10 +857,11 @@ extension _Library on StudioState {
             Wrap(
               spacing: 8,
               children: [
-                if (prefs.locked && !inBt && !frames)
+                if (prefs.locked && !inBt && !frames && !series)
                   TextButton(onPressed: _quality, child: const Text('更换画质')),
-                if (unavailable) TextButton(onPressed: _sites, child: const Text('选择片源')),
-                if (inBt)
+                if (!inBt && (unavailable || series))
+                  TextButton(onPressed: _sites, child: const Text('选择片源')),
+                if (inBt && !series)
                   TextButton(
                     onPressed: () => _versions(null, query: search.text),
                     child: const Text('按原名在线查找'),
@@ -794,7 +880,10 @@ extension _Library on StudioState {
     if (mode != PageMode.library || page == normal.page || page < 1 || page > normal.pages) return;
     _pageDirection = (page - normal.page).sign;
     if (!MediaQuery.disableAnimationsOf(context)) _pageClock.forward(from: 0);
-    change(() => normal.page = page);
+    change(() {
+      normal.page = page;
+      searchIndex = -1;
+    });
     if (normal.scope == '在线') _feed();
     _position(0);
   }
@@ -813,7 +902,7 @@ extension _Library on StudioState {
         ? online.length == count
               ? '本页 $count 部'
               : '本页 ${online.length} 部中有 $count 部符合筛选'
-        : '$count 部电影';
+        : '$count 部${normal.series ? '电视剧' : '电影'}';
     return Padding(
       padding: const EdgeInsets.fromLTRB(1, 3, 16, 16),
       child: Row(
@@ -847,7 +936,8 @@ extension _Library on StudioState {
       if (pages < 2) return const SizedBox.shrink();
       return AnimatedBuilder(animation: scroll, builder: (ctx, child) => _Pages(current(), pages, jump));
     }
-    final label = Text('$count 部电影', style: TextStyle(color: context.muted, fontSize: 13));
+    final series = _browsingSeries;
+    final label = Text('$count 部${series ? '电视剧' : '电影'}', style: TextStyle(color: context.muted, fontSize: 13));
     return Padding(
       padding: const EdgeInsets.fromLTRB(1, 3, 16, 16),
       child: SizedBox(
@@ -866,7 +956,7 @@ extension _Library on StudioState {
             else
               label,
             const Spacer(),
-            if (torrents!.query.isNotEmpty)
+            if (!series && torrents!.query.isNotEmpty)
               TextButton(
                 onPressed: () => _versions(null, query: search.text),
                 child: const Text('查找版本'),
@@ -880,7 +970,7 @@ extension _Library on StudioState {
   Widget _grid() {
     final count = frames
         ? prefs.frames.length
-        : inBt
+        : inBt && !_browsingSeries
         ? titles.length
         : movies.length;
     final library = mode == PageMode.library;
@@ -919,9 +1009,9 @@ extension _Library on StudioState {
                     ),
                     itemBuilder: (ctx, index) {
                       if (frames) return _frameCard(prefs.frames[index]);
-                      final title = inBt ? titles[index] : null;
+                      final title = inBt && !_browsingSeries ? titles[index] : null;
                       final card = _poster(title?.film ?? movies[start + index], title: title, wide: wide);
-                      if (index != searchIndex) return card;
+                      if (start + index != searchIndex) return card;
                       return DecoratedBox(
                         decoration: BoxDecoration(border: Border.all(color: context.accent, width: 2)),
                         child: card,

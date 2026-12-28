@@ -1,0 +1,216 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../catalog/models.dart';
+import '../profile.dart';
+import 'theme.dart';
+
+class LibraryKindSelector extends StatelessWidget {
+  const LibraryKindSelector({super.key, required this.series, required this.onChanged});
+
+  final bool series;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget choice(String label, bool value) {
+      final selected = value == series;
+      return Semantics(
+        selected: selected,
+        child: TextButton(
+          key: ValueKey('kind-$label'),
+          onPressed: () {
+            if (!selected) onChanged(value);
+          },
+          style: TextButton.styleFrom(
+            foregroundColor: selected ? context.accent : context.muted,
+            backgroundColor: selected ? context.accent.withValues(alpha: .12) : Colors.transparent,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            minimumSize: const Size(0, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: Text(label, style: TextStyle(fontWeight: selected ? FontWeight.w600 : FontWeight.normal)),
+        ),
+      );
+    }
+
+    return Row(mainAxisSize: MainAxisSize.min, children: [choice('电视剧', true), choice('电影', false)]);
+  }
+}
+
+Future<Film?> chooseEpisode(
+  BuildContext context,
+  Film series,
+  List<Film> episodes,
+  Profile profile, {
+  Future<List<Film>> Function()? refresh,
+}) => showDialog<Film>(context: context, builder: (_) => _EpisodePicker(series, episodes, profile, refresh));
+
+final _numberQuery = RegExp(r'^(?:(?:第|EP?)\s*)?([0-9０-９]+)\s*集?$', caseSensitive: false);
+final _numberLabel = RegExp(
+  r'^(?:第[0-9０-９]+季\s*)?第?\s*([0-9０-９]+)(?:\s*[-–—－_至到]\s*([0-9０-９]+))?'
+  r'(?:\s*(?:\([^)]*\)|（[^）]*）))?\s*(?:集|全?$)',
+);
+typedef _Episode = ({Film film, String label, String key, int? first, int? last});
+
+class _EpisodePicker extends StatefulWidget {
+  const _EpisodePicker(this.series, this.episodes, this.profile, this.refresh);
+
+  final Film series;
+  final List<Film> episodes;
+  final Profile profile;
+  final Future<List<Film>> Function()? refresh;
+
+  @override
+  State<_EpisodePicker> createState() => _EpisodePickerState();
+}
+
+class _EpisodePickerState extends State<_EpisodePicker> {
+  late var _episodes = _index(widget.episodes);
+  var _query = '';
+  var _refreshing = false, _failed = false;
+
+  List<_Episode> _index(List<Film> episodes) => episodes.map((film) {
+    final label = film.title.replaceFirst('${widget.series.title} · ', '');
+    final match = _numberLabel.firstMatch(label);
+    final first = match?[1], last = match?[2];
+    return (
+      film: film,
+      label: label,
+      key: displayKey(label),
+      first: first == null ? null : int.tryParse(displayKey(first)),
+      last: last == null ? null : int.tryParse(displayKey(last)),
+    );
+  }).toList();
+
+  Future<void> _refresh(Future<List<Film>> Function() load) async {
+    setState(() {
+      _refreshing = true;
+      _failed = false;
+    });
+    try {
+      final episodes = await load();
+      if (mounted) {
+        setState(() {
+          _episodes = _index(episodes);
+          if (_episodes.isEmpty) _query = '';
+        });
+      }
+    } on Exception {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final key = displayKey(_query);
+    final digits = _numberQuery.firstMatch(_query.trim())?[1];
+    final number = digits == null ? null : int.tryParse(displayKey(digits));
+    final visible = key.isEmpty
+        ? _episodes
+        : _episodes.where((episode) {
+            final first = episode.first;
+            return number != null
+                ? first != null && number >= first && number <= (episode.last ?? first)
+                : episode.key.contains(key);
+          }).toList();
+    final series = widget.series;
+    final refresh = widget.refresh;
+    return Dialog(
+      backgroundColor: context.panel,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      constraints: const BoxConstraints(maxWidth: 460, maxHeight: 540),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    series.title,
+                    style: headline(24),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (refresh != null)
+                  IconButton(
+                    tooltip: '刷新选集',
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: _refreshing ? null : () => _refresh(refresh),
+                  ),
+                IconButton(
+                  tooltip: '关闭选集',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+            Text(
+              sentence([
+                series.genres.first,
+                if (series.year > 0) '${series.year}',
+                if (_episodes.isNotEmpty) '可选 ${_episodes.length} 集',
+              ]),
+              style: TextStyle(color: context.muted, fontSize: 13),
+            ),
+            const SizedBox(height: 10),
+            if (_episodes.isNotEmpty)
+              TextField(
+                textInputAction: TextInputAction.search,
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded),
+                  hintText: '搜索集号或篇名',
+                ),
+                onChanged: (value) => setState(() => _query = value),
+                onSubmitted: (_) {
+                  if (visible.length == 1) Navigator.pop(context, visible.single.film);
+                },
+              ),
+            if (_refreshing)
+              Semantics(liveRegion: true, child: const Hint('正在刷新选集…'))
+            else if (_failed)
+              Semantics(liveRegion: true, child: const Hint('刷新失败，请稍后再试。', warning: true)),
+            const SizedBox(height: 8),
+            if (visible.isEmpty)
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Hint(_episodes.isEmpty ? '没有有效分集，可切换片源后再试。' : '没有匹配的剧集。'),
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.builder(
+                  key: ValueKey(key),
+                  padding: EdgeInsets.zero,
+                  shrinkWrap: true,
+                  itemCount: visible.length,
+                  itemBuilder: (context, index) {
+                    final episode = visible[index];
+                    final viewed = widget.profile.last(episode.film);
+                    final finished = viewed?.finished == true;
+                    final resume = viewed?.resume ?? 0;
+                    return ActionRow(
+                      episode.label,
+                      detail: finished
+                          ? '已看完'
+                          : resume > 0
+                          ? '看到 ${clockText(resume)}'
+                          : '',
+                      icon: finished ? Icons.check_rounded : Icons.play_arrow_rounded,
+                      onTap: () => Navigator.pop(context, episode.film),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

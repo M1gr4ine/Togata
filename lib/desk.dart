@@ -125,7 +125,8 @@ class FilmDesk {
     library: catalog.featured.followedBy(catalog.directoryCards(enabled: enabled)),
   );
 
-  List<BtEdition> editions(Film film) => checked?.forFilm(film) ?? const [];
+  List<BtEdition> editions(Film film) =>
+      film.isSeries || film.isEpisode ? const [] : checked?.forFilm(film) ?? const [];
 
   /// Resolve an implicit resume before applying normal source preferences.
   /// A null ticket in a non-null result means the saved source is unavailable.
@@ -149,6 +150,15 @@ class FilmDesk {
     final original = view.film.id.startsWith('bt-film:') ? view.film : movie;
     if (saved?.bt ?? true) {
       final directory = await torrents();
+      if (movie.isEpisode) {
+        final versions = await directory.episodeVersions(movie, reference: saved!.episodeRef);
+        final version = versions.where((v) => v.fingerprint == saved.fingerprint).firstOrNull;
+        return (
+          ticket: version == null ? null : Ticket(movie, bt: version, fromHistory: true),
+          bt: true,
+          film: movie,
+        );
+      }
       var edition = saved == null ? null : editions(original).where(saved.matchesEdition).firstOrNull;
       if (edition == null) {
         final candidate = profile.resolveBtHistory(original, directory);
@@ -158,6 +168,14 @@ class FilmDesk {
     }
     final source = saved!;
     final matches = routes(current(movie), all: true).where(source.matchesRoute).toList();
+    if (movie.isEpisode && matches.isEmpty) {
+      await for (final event in resolve(movie, 0)) {
+        final found = event.film;
+        if (found == null) continue;
+        matches.addAll(routes(found, all: true).where(source.matchesRoute));
+        if (matches.isNotEmpty) break;
+      }
+    }
     final route =
         matches.where((row) => source.tier > 0 && row.tier == source.tier).firstOrNull ?? matches.firstOrNull;
     return (
@@ -171,6 +189,7 @@ class FilmDesk {
 
   Future<String> download(Ticket ticket) {
     if (ticket.torrent) {
+      if (ticket.film.isEpisode) throw const WorkerProblem('剧集 BT 版本仅支持播放。');
       return downloads.start(
         ticket.film,
         ticket.route ?? ticket.edition?.route ?? MovieSource(provider: 'BT'),
@@ -241,7 +260,7 @@ class FilmDesk {
       throw const WorkerProblem('请选择本机 .torrent 文件。');
     }
     final request = <String, dynamic>{
-      if (probe) 'input': input else ...profile.btNetwork.playback(input, option),
+      if (probe) ...BtOption.playback(input, option, webSeed: false) else ...profile.btNetwork.playback(input, option),
       'folder': p.join(paths.profile, 'bt'),
       'probe': probe,
       'directory': directory,

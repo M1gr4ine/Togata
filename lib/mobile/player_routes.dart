@@ -9,7 +9,9 @@ class _MobileChoices {
     for (final (i, source) in routes.indexed) {
       if (source.provider != 'BT') continue;
       final matches = remaining.where((item) => item.magnet == source.url);
-      final option = matches.where((item) => item.name == source.label).firstOrNull ?? matches.firstOrNull;
+      final option =
+          matches.where((item) => item.name == source.label).firstOrNull ??
+          (page.film.isEpisode ? null : matches.firstOrNull);
       if (option != null) {
         versions[i] = option;
         remaining.remove(option);
@@ -23,13 +25,19 @@ class _MobileChoices {
   final List<MovieSource> routes;
   final versions = <int, BtOption>{};
 
-  void add(MovieSource source, {BtOption? option}) {
+  int add(MovieSource source, {BtOption? option}) {
     final existing = routes.indexed
-        .where((row) => row.$2.url == source.url && versions[row.$1]?.provider == option?.provider)
+        .where(
+          (row) =>
+              row.$2.url == source.url &&
+              versions[row.$1]?.provider == option?.provider &&
+              versions[row.$1]?.episodeFile == option?.episodeFile,
+        )
         .firstOrNull;
     final index = existing?.$1 ?? routes.length;
     if (existing == null) routes.add(source);
     if (option != null) versions[index] = option;
+    return index;
   }
 
   void applyChecks(List<BtEdition> editions) {
@@ -64,7 +72,7 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
   @override
   void initState() {
     super.initState();
-    if (widget.choices.versions.isNotEmpty && widget.film.durationSeconds >= 3600) {
+    if (!widget.film.isEpisode && widget.choices.versions.isNotEmpty && widget.film.durationSeconds >= 3600) {
       unawaited(_checks());
     }
   }
@@ -90,6 +98,14 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
 
   Future<void> _findBt() async {
     final library = widget.library, film = widget.film;
+    if (film.isEpisode) {
+      final option = await chooseEpisodeBt(context, film, library.torrents);
+      if (!mounted || option == null) return;
+      final source = MovieSource(provider: 'BT', url: option.magnet, label: option.name, tier: option.tier);
+      final index = widget.choices.add(source, option: option);
+      Navigator.pop(context, index);
+      return;
+    }
     setState(() {
       loadingBt = true;
       btMessage = '正在查找 BT 版本…';
