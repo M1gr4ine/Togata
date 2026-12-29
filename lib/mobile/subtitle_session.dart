@@ -534,9 +534,11 @@ class MobileCaptions extends ChangeNotifier {
     if (_embedded) {
       final cue = active.lastOrNull;
       // Unknown native timestamps are display-only. Do not bill on every poll.
-      next = cue == null ? (text: _untimed, original: '') : captionLines([cue], line);
+      next = cue == null
+          ? (text: _untimed, original: '')
+          : captionLines([cue], line, translating: translating);
     } else {
-      next = captionLines(active, line);
+      next = captionLines(active, line, translating: translating);
     }
     if (next != _display) {
       _display = next;

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
@@ -1623,6 +1624,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final toolbarInset = show ? 80.0 : 16.0;
     return SafeArea(
       top: false,
+      minimum: EdgeInsets.symmetric(horizontal: max(media.padding.left, media.padding.right)),
       child: Align(
         alignment: Alignment.bottomCenter,
         child: Padding(
@@ -1775,43 +1777,46 @@ class TranslatedCaption extends StatelessWidget {
   Widget build(BuildContext context) {
     final style = TextStyle(
       inherit: false,
-      fontSize: landscape ? 21 : 18,
-      fontWeight: FontWeight.w700,
-      height: 1.24,
+      fontSize: landscape ? 17 : 16,
+      fontWeight: FontWeight.w600,
+      height: 1.2,
       color: const Color(0xfffffaf4),
       shadows: const [
-        Shadow(color: Colors.black87, offset: Offset(-.8, -.8), blurRadius: 1),
-        Shadow(color: Colors.black87, offset: Offset(.8, -.8), blurRadius: 1),
-        Shadow(color: Colors.black87, offset: Offset(-.8, .8), blurRadius: 1),
-        Shadow(color: Colors.black87, offset: Offset(.8, .8), blurRadius: 1),
-        Shadow(color: Colors.black, offset: Offset(0, 1), blurRadius: 4),
+        Shadow(color: Colors.black87, offset: Offset(-.6, -.6), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(.6, -.6), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(-.6, .6), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(.6, .6), blurRadius: 1),
+        Shadow(color: Colors.black, offset: Offset(0, 1), blurRadius: 3),
       ],
     );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      spacing: 2,
-      children: [
-        Flexible(
-          child: Text(
-            text,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 480),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 2,
+        children: [
+          Flexible(
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
+          Text(
+            original,
             textAlign: TextAlign.center,
-            maxLines: 4,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: style,
+            style: style.copyWith(
+              fontSize: landscape ? 12 : 11.5,
+              fontWeight: FontWeight.w400,
+              color: const Color(0xffe0e7ed),
+            ),
           ),
-        ),
-        Text(
-          original,
-          textAlign: TextAlign.center,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: style.copyWith(
-            fontSize: landscape ? 15 : 13,
-            fontWeight: FontWeight.w500,
-            color: const Color(0xffe0e7ed),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

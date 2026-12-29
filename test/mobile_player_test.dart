@@ -152,7 +152,13 @@ void main() {
     expect(library.profile.last(short)?.resume, 0);
   });
 
-  testWidgets('默认翻译预读为空时直接开播，内封对白到达后在播放页显示双语', (tester) async {
+  testWidgets('预读为空时直接开播，横屏内封短对白合为居中的双语两行', (tester) async {
+    tester.view.devicePixelRatio = 4;
+    tester.view.physicalSize = const Size(2816, 1280);
+    tester.view.padding = const FakeViewPadding(left: 128);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
     final fake = _TestLibrary(library);
     addTearDown(fake.dispose);
     final store = MobileTranslationStore(library.paths);
@@ -167,7 +173,7 @@ void main() {
         await request.drain<void>();
         request.response.headers.contentType = ContentType.json;
         request.response.write(
-          r'{"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"明天见。\"}]}"}}]}',
+          r'{"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"即使当你\\n行于阴影之中。\"}]}"}}]}',
         );
         await request.response.close();
       });
@@ -197,7 +203,7 @@ void main() {
             'durationMs': 60000,
             'playing': playing,
             'buffering': false,
-            if (playing) 'subtitle': 'See you tomorrow.',
+            if (playing) 'subtitle': 'Even when\nyou walked in shadows.',
             if (playing) 'subtitleEndMs': 3000,
             'textTracks': [
               {'id': '9', 'label': 'English', 'lang': 'en', 'selected': events.contains('subtitle')},
@@ -226,16 +232,17 @@ void main() {
     }
     expect(events, containsAllInOrder(['open', 'subtitle', 'subtitleCues', 'play']));
     await tester.pump(const Duration(milliseconds: 260));
-    for (var i = 0; i < 60 && find.text('明天见。').evaluate().isEmpty; i++) {
+    final top = find.text('即使当你行于阴影之中');
+    final bottom = find.text('Even when you walked in shadows.');
+    for (var i = 0; i < 60 && top.evaluate().isEmpty; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
       await tester.pump(const Duration(milliseconds: 10));
     }
-    expect(find.text('明天见。'), findsOneWidget);
-    expect(find.text('See you tomorrow.'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('明天见。')).dy,
-      lessThan(tester.getTopLeft(find.text('See you tomorrow.')).dy),
-    );
+    final center = tester.getCenter(find.byType(Texture)).dx;
+    expect(tester.getCenter(top).dx, closeTo(center, .5));
+    expect(tester.getCenter(bottom).dx, closeTo(center, .5));
+    expect(tester.getBottomLeft(top).dy, lessThan(tester.getTopLeft(bottom).dy));
+    expect(tester.getSize(find.byType(TranslatedCaption)).height, lessThan(40));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -18,12 +18,45 @@ enum CaptionMode { original, text }
 
 typedef CaptionLines = ({String text, String original});
 
-CaptionLines captionLines(Iterable<TimedCaption> cues, String Function(TimedCaption) displayed) {
+final _cueBreak = RegExp(r'\s*\n\s*');
+final _dialogueDash = RegExp(r'^[-–—](?![-–—\d])');
+final _speakerLabel = RegExp(r'^[^:：\n]{1,20}[:：](?!\d)');
+final _cjk = RegExp(r'[\u3000-\u30ff\u3400-\u9fff\uff01-\uff60]');
+final _finalPeriod = RegExp(r'。$', multiLine: true);
+
+// Reflow a single cue, keeping speaker changes and simultaneous cues separate.
+String _reflowCaption(String text) {
+  if (!text.contains('\n')) return text;
+  final parts = text.split(_cueBreak);
+  final labeled = _speakerLabel.hasMatch(parts.first);
+  var result = parts.first;
+  for (final line in parts.skip(1)) {
+    if (_dialogueDash.hasMatch(line) || labeled && _speakerLabel.hasMatch(line)) {
+      result += '\n';
+    } else if (!_cjk.hasMatch(result[result.length - 1]) && !_cjk.hasMatch(line[0])) {
+      result += ' ';
+    }
+    result += line;
+  }
+  return result;
+}
+
+CaptionLines captionLines(
+  Iterable<TimedCaption> cues,
+  String Function(TimedCaption) displayed, {
+  bool translating = true,
+}) {
+  if (!translating) return (text: cues.map(displayed).join('\n'), original: '');
   final primary = <String>[], originals = <String>[];
   for (final cue in cues) {
-    final line = displayed(cue);
-    primary.add(line);
-    if (line.trim() != cue.text.trim()) originals.add(cue.text.trim());
+    final line = _reflowCaption(displayed(cue).trim());
+    final source = _reflowCaption(cue.text.trim());
+    if (line == source) {
+      primary.add(source);
+      continue;
+    }
+    primary.add(line.replaceAll(_finalPeriod, ''));
+    originals.add(source);
   }
   return (text: primary.join('\n'), original: originals.join('\n'));
 }
@@ -682,15 +715,16 @@ class CaptionSession {
             .replaceAll('\\', '＼')
             .replaceAll('{', '｛')
             .replaceAll('}', '｝')
-            .replaceAll(RegExp(r'[\x00-\x1f]'), ' ');
+            .replaceAll(RegExp(r'[\x00-\x09\x0b-\x1f]'), ' ')
+            .replaceAll('\n', r'\N');
     final font = Platform.isMacOS ? 'PingFang SC' : 'Microsoft YaHei';
     final originalFont = Platform.isMacOS ? 'Helvetica Neue' : 'Segoe UI';
     final line = label == null
         ? ''
         : '{\\an2\\pos($_x,$_y)\\q0\\fn$font'
-              r'\fs36\b700\bord2\shad1.2\blur0.55\1c&HF4FAFF&\3c&H101010&\4a&H60&}'
+              r'\fs32\b600\bord1.6\shad1\blur0.5\1c&HF4FAFF&\3c&H101010&\4a&H60&}'
               '${safe(label.text)}\\N{\\fn$originalFont'
-              r'\fs25\b500\bord1.5\shad1\1c&HEDE7E0&}'
+              r'\fs22\b400\bord1.2\shad0.8\1c&HEDE7E0&}'
               '${safe(label.original)}';
     await Future.wait([
       engine.command(['osd-overlay', '73', line.isEmpty ? 'none' : 'ass-events', line, '1280', '720', '10']),

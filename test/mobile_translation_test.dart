@@ -483,9 +483,9 @@ void main() {
     final lead = captions.waitForLead();
     result.complete(['你好。', '你好吗？']);
     await lead;
-    expect(captions.text, '你好。');
+    expect(captions.text, '你好');
     captions.update(1600);
-    expect(captions.text, '你好。');
+    expect(captions.text, '你好');
     expect(captions.original, 'Hello there.');
     await captions.setTranslationEnabled(false);
     expect(captions.text, 'Hello there.');
@@ -517,7 +517,7 @@ void main() {
     captions.update(1500);
     expect(captions.text, isEmpty);
     captions.updateEmbedded(cue.text, cue.start, cue.end);
-    expect(captions.text, '你好。');
+    expect(captions.text, '你好');
     expect(captions.original, cue.text);
     captions.update(4500);
     expect(captions.text, isEmpty);
@@ -786,7 +786,7 @@ void main() {
     expect(captions.text, 'Hello there.');
     captions.update(900, seeking: true);
     captions.update(1500);
-    expect(captions.text, '你好。');
+    expect(captions.text, '你好');
   });
 
   test('timeout returns to original and an old failure cannot override a seek', () async {
@@ -843,7 +843,7 @@ void main() {
     result.complete(['你好。', '你好吗？']);
     await Future<void>.delayed(Duration.zero);
     captions.update(1500);
-    expect(captions.text, '你好。');
+    expect(captions.text, '你好');
     captions.dispose();
   });
 

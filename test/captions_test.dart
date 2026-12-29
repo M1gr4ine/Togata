@@ -196,6 +196,21 @@ void main() {
     expect(captionBatch([first, blank, second], 0, {first}), [second]);
   });
 
+  test('双语重排保留说话人分行、句中标点和原文句点', () {
+    const cue = (start: 0, end: 1000, text: 'Jay: Yes.\r\n- Are you\nsure?');
+    expect(captionLines([cue], (_) => '杰：是的。我确定。\n- 真的？'), (
+      text: '杰：是的。我确定\n- 真的？',
+      original: 'Jay: Yes.\n- Are you sure?',
+    ));
+  });
+
+  test('预译等待和回包共用同一行原文，关闭翻译保留字幕文件的排版', () {
+    const cue = (start: 0, end: 1000, text: 'Meet me\r\n\r\nat 8:30.');
+    expect(captionLines([cue], (c) => c.text, translating: false).text, cue.text);
+    expect(captionLines([cue], (c) => c.text), (text: 'Meet me at 8:30.', original: ''));
+    expect(captionLines([cue], (_) => '八点半（今晚）\n见。'), (text: '八点半（今晚）见', original: 'Meet me at 8:30.'));
+  });
+
   test('重叠对白仅为实际显示的译文补上原文', () {
     const one = (start: 0, end: 1000, text: 'Hello');
     const two = (start: 0, end: 1000, text: 'OK');
@@ -279,7 +294,7 @@ void main() {
       expect(session.status, '已预译 2 条文字字幕');
       session.onState(playing);
       await Future<void>.delayed(Duration.zero);
-      expect(engine.commands.where((args) => args.contains('ass-events')).last[3], contains('译 Hello '));
+      expect(engine.commands.where((args) => args.contains('ass-events')).last[3], contains(r'译 Hello\N'));
       await session.changeApi(null);
       expect(session.mode, CaptionMode.original);
       expect(engine.changes, contains(('sub-visibility', true)));
@@ -367,7 +382,7 @@ void main() {
       session.onState(PlaybackSnapshot(position: .5, duration: 30, paused: true, tracks: [sub]));
       await session.prefetch();
       session.onState(playing);
-      expect(engine.commands.last[3], contains('译 Hello '));
+      expect(engine.commands.last[3], contains(r'译 Hello\N'));
       final overlays = engine.commands.length;
 
       service.pendingSmart = Completer<List<String>>()..complete(['新译文', '世界']);
