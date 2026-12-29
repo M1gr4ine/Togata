@@ -93,8 +93,8 @@ class _DownloadDesk extends _DelayedDirectoryDesk {
   }
 }
 
-Rect _marker(WidgetTester tester, Axis axis, {bool? outlined}) {
-  final track = find.byKey(ValueKey(axis));
+Rect _marker(WidgetTester tester) {
+  final track = find.byKey(const ValueKey(Axis.vertical));
   late Rect rect;
   expect(
     track,
@@ -104,64 +104,42 @@ Rect _marker(WidgetTester tester, Axis axis, {bool? outlined}) {
       return true;
     }),
   );
-  if (outlined != null) {
-    final border = paints
-      ..rrect(style: PaintingStyle.fill)
-      ..rrect(style: PaintingStyle.stroke);
-    expect(track, outlined ? border : isNot(border));
-  }
   return rect.shift(tester.getTopLeft(track));
 }
 
 Future<void> _switchTabs(WidgetTester tester) async {
-  final initial = _marker(tester, Axis.vertical);
+  final initial = _marker(tester);
   final saved = find.byTooltip('想看');
   final target = tester.getCenter(saved).dy;
   await tester.tap(find.byTooltip('历史与留影'));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 24));
-  final moving = _marker(tester, Axis.vertical);
+  final moving = _marker(tester);
   expect(moving.center.dy, inExclusiveRange(initial.center.dy, target));
   expect(moving.height, greaterThan(initial.height));
   expect(moving.width, initial.width);
 
   await tester.tap(saved);
   await tester.pump();
-  expect(_marker(tester, Axis.vertical), moving);
+  expect(_marker(tester), moving);
   final empty = find.text('还没有想看的影片');
   final before = tester.getCenter(empty).dy;
   await tester.pump(const Duration(milliseconds: 295));
-  final landed = _marker(tester, Axis.vertical);
+  final landed = _marker(tester);
   expect(landed.center.dy, closeTo(target, .01));
   expect(landed.size, initial.size);
   expect(tester.getCenter(empty).dy, greaterThan(before));
 
-  await tester.tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
+  await tester.tap(find.byTooltip('片库 · Ctrl+B'));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
-  final ordinary = _marker(tester, Axis.horizontal, outlined: true);
-  final grid = find.byType(CustomScrollView);
-  final rest = tester.getTopLeft(grid).dx;
-  await tester.tap(find.text('BT 片库'));
-  await tester.pump();
-  final entering = tester.getTopLeft(grid).dx;
-  expect(entering, lessThan(rest));
-  final card = tester.widget<Poster>(find.byType(Poster).first);
-  await tester.pump(const Duration(milliseconds: 78));
-  final stretched = _marker(tester, Axis.horizontal, outlined: false);
-  expect(stretched.center.dx, inExclusiveRange(ordinary.center.dx, tester.getCenter(find.text('BT 片库')).dx));
-  expect(stretched.width, greaterThan(ordinary.width));
-  expect(stretched.height, ordinary.height);
-  expect(tester.getTopLeft(grid).dx, inExclusiveRange(entering, rest));
-  expect(tester.widget<Poster>(find.byType(Poster).first), same(card));
-
-  await tester.tap(find.text('普通片库'));
-  await tester.pump();
-  expect(_marker(tester, Axis.horizontal, outlined: false), stretched);
-  expect(tester.getTopLeft(grid).dx, greaterThan(rest));
-  await tester.pump(const Duration(milliseconds: 295));
-  expect(_marker(tester, Axis.horizontal, outlined: true), ordinary);
-  expect(tester.getTopLeft(grid).dx, rest);
+  expect(find.text('普通片库'), findsNothing);
+  expect(find.text('BT 片库'), findsNothing);
+  expect(find.text('片库'), findsOneWidget);
+  expect(find.textContaining('核验'), findsNothing);
+  final cards = tester.widgetList<Poster>(find.byType(Poster));
+  expect(cards.any((card) => card.bt != null), isTrue);
+  expect(cards.any((card) => !card.movie.id.startsWith('bt-')), isTrue);
 }
 
 Future<void> _checkPages(WidgetTester tester, StudioState studio) async {
@@ -258,9 +236,15 @@ Future<void> _checkPages(WidgetTester tester, StudioState studio) async {
   await settle();
 }
 
+Future<void> _leftClick(WidgetTester tester, Finder target) async {
+  final mouse = await tester.startGesture(tester.getCenter(target), kind: PointerDeviceKind.mouse);
+  await mouse.up();
+  await mouse.removePointer();
+}
+
 Future<void> _hoverPoster(WidgetTester tester) async {
   final poster = find.byType(Poster).first;
-  final play = find.descendant(of: poster, matching: find.byIcon(Icons.play_circle_fill_rounded));
+  final play = find.descendant(of: poster, matching: find.byIcon(Icons.video_library_rounded));
   final details = find.descendant(of: poster, matching: find.byTooltip('版本与详情'));
   final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
   const outside = Offset(5, 5);
@@ -398,8 +382,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
-      await tap(find.text('BT 片库'));
+      await tap(find.byTooltip('片库 · Ctrl+B'));
       await tap(find.byKey(const ValueKey('kind-电视剧')));
       await tester.enterText(find.byType(TextField), '是，首相');
       await tester.pump(const Duration(milliseconds: 160));
@@ -415,7 +398,10 @@ void main() {
       expect(profile.watchlist.single.id, series.id);
       expect(profile.savedFromBt(series), isTrue);
       expect(find.text('移出想看'), findsOneWidget);
-      expect(find.text('BT 片源'), findsNothing);
+      expect(find.text('BT 片源'), findsOneWidget);
+      await tap(find.text('在线播放'));
+      expect(find.text('选择片源'), findsOneWidget);
+      await tap(find.text('BT 片源'));
       expect(key.currentState!.watching, isNull);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
@@ -443,7 +429,7 @@ void main() {
 
       profile.selectedSites = desk.catalog.recommended;
       await tester.runAsync(() => desk.catalog.prepareDirectory(profile.selectedSites));
-      await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
+      await tap(find.byTooltip('片库 · Ctrl+B'));
       await tap(find.byKey(const ValueKey('kind-电视剧')));
       await tester.enterText(find.byType(TextField), '是，首相');
       await tester.pump(const Duration(milliseconds: 160));
@@ -451,6 +437,10 @@ void main() {
       await tester.tap(card, kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
       expect(tester.getRect(sheet), Rect.fromLTWH(1320 - sheetWidth, 0, sheetWidth, 850));
+      expect(find.byTooltip('刷新选集'), findsOneWidget);
+      await tap(find.text('BT 片源'));
+      expect(find.byTooltip('刷新选集'), findsNothing);
+      await tap(find.text('在线播放'));
       expect(find.byTooltip('刷新选集'), findsOneWidget);
       await tap(find.text('加入想看'));
       expect(profile.watchlist.single.id, series.id);
@@ -677,6 +667,14 @@ void main() {
       expect(indexed, rows);
       expect(ids(studio.focus), heroes);
 
+      await _leftClick(tester, find.byType(Poster).hitTestable().first);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('继续上次版本'), findsOneWidget);
+      expect(find.text('在线播放'), findsOneWidget);
+      expect(find.text('BT 片源'), findsOneWidget);
+      expect(studio.watching, isNull);
+      await tap('关闭 · Esc');
+
       final before = shelves(studio);
       tester.view.physicalSize = const Size(800, 530);
       await tester.pumpAndSettle();
@@ -770,7 +768,7 @@ void main() {
         home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
       ));
       await tester.pumpAndSettle();
-      await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
+      await tap(find.byTooltip('片库 · Ctrl+B'));
       final state = key.currentState!;
       await tap(find.byTooltip('IMDb 评分'));
       await tap(find.text('8–9 分'));
@@ -821,7 +819,7 @@ void main() {
     }
   });
 
-  testWidgets('普通片库在目录加载完成后直接刷新，与手机端按同样的片源和筛选计数', (tester) async {
+  testWidgets('BT 目录仍在加载时，已就绪的在线目录可按片源和筛选浏览', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);
     addTearDown(tester.view.reset);
@@ -863,7 +861,7 @@ void main() {
       await tap(find.text('清空'));
       await tap(find.text('不启用在线片源'));
       expect(find.text('还没有可浏览的影片'), findsOneWidget);
-      await tap(find.byTooltip('片库 · Ctrl+B 打开 BT'));
+      await tap(find.byTooltip('片库 · Ctrl+B'));
       expect(key.currentState!.normal.scope, '全部');
       expectMatches(mobile.browse());
       final before = key.currentState!.movies.length;
@@ -972,7 +970,7 @@ void main() {
     final desk = _OfflineStudioDesk(data, profile);
     final key = GlobalKey<StudioState>();
     final theme = ValueNotifier(false);
-    final libraryLink = find.byTooltip('片库 · Ctrl+B 打开 BT');
+    final libraryLink = find.byTooltip('片库 · Ctrl+B');
     Future<void> tap(Finder finder) async {
       await tester.tap(finder.hitTestable().first);
       await tester.pumpAndSettle();
@@ -1016,11 +1014,9 @@ void main() {
       await tap(find.byTooltip('清空搜索'));
       expect(studio.normal.genre, '动画');
 
-      await tap(find.text('BT 片库'));
-      expect(studio.torrents!.genre, '全部类型');
       await tap(find.byTooltip('地区'));
       await tap(find.text('英国'));
-      await tap(find.text('普通片库'));
+      expect(studio.normal.area, '英国');
       expect(studio.normal.genre, '动画');
       await tap(find.byTooltip('想看'));
       await tap(libraryLink);
@@ -1053,19 +1049,19 @@ void main() {
       await tap(libraryLink);
       expect(studio.normal.genre, '科幻');
       expect(studio.scroll.offset, 0);
-      await tap(find.text('BT 片库'));
-      expect(studio.torrents!.area, '英国');
-      await tester.enterText(find.byType(TextField), '沙丘');
-      await tester.pump(const Duration(milliseconds: 145));
+      expect(studio.normal.area, '不限地区');
+      await tap(find.byTooltip('范围'));
+      await tap(find.text('BT 目录'));
+      expect(studio.normal.genre, '科幻');
       await tap(find.byTooltip('画质'));
       await tap(find.text('4K'));
-      expect(studio.torrents!.tier, 2160);
+      expect(studio.normal.grades, {'4K'});
+      expect(profile.filterTier, 0);
       await tap(clear);
-      expect(studio.mode, PageMode.bt);
-      expect(studio.torrents!.area, '不限地区');
-      expect(studio.torrents!.tier, 0);
-      expect(studio.search.text, '沙丘');
-      expect(studio.titles, isNotEmpty);
+      expect(studio.mode, PageMode.library);
+      expect(studio.normal.scope, '全部');
+      expect(studio.normal.grades, isEmpty);
+      expect(studio.movies, isNotEmpty);
       expect(studio.scroll.offset, 0);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1188,27 +1184,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(studio.focus[studio.heroIndex], selected);
       final field = find.byType(TextField);
-      Future<void> swap() async {
+      Future<void> libraryShortcut() async {
         await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await step();
       }
 
+      Future<void> expectChoice() async {
+        await tester.pumpAndSettle();
+        final panel = find.byType(Panel);
+        expect(tester.getRect(panel).right, tester.view.physicalSize.width);
+        expect(find.widgetWithText(FilledButton, '在线播放').hitTestable(), findsOneWidget);
+        expect(find.widgetWithText(OutlinedButton, 'BT 片源').hitTestable(), findsOneWidget);
+        expect(studio.watching, isNull);
+        await tester.tap(find.byTooltip('关闭 · Esc'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.widgetWithText(FilledButton, '选择片源'));
+      await expectChoice();
+      await _leftClick(tester, find.byType(Poster).hitTestable().first);
+      await expectChoice();
       final sherlock = desk.bt!.browse(const BtFilter(query: '福尔摩斯'));
       expect(sherlock, isNotEmpty);
       await tester.enterText(field, '福尔摩斯');
       await step();
       expect(studio.mode, PageMode.search);
-      await tester.tap(find.text('BT 大片'));
-      await step();
-      expect(studio.mode, PageMode.bt);
+      expect(find.text('BT 大片'), findsNothing);
       expect(studio.search.text, '福尔摩斯');
-      expect(studio.titles, orderedEquals(sherlock));
-      await swap();
-      expect(studio.mode, PageMode.search);
-      expect(studio.search.text, '福尔摩斯');
-      expect(studio.movies, isNotEmpty);
+      expect(studio.movies.any((f) => !f.id.startsWith('bt-')), isTrue);
+      expect([for (var i = 0; i < studio.movies.length; i++) studio.movies.titleAt(i)], containsAll(sherlock));
+      await _leftClick(tester, find.byType(Poster).first);
+      await expectChoice();
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await step();
       expect(studio.mode, PageMode.home);
@@ -1217,30 +1225,30 @@ void main() {
       expect(studio.normal.scope, '全部');
       await _hoverPoster(tester);
       await _checkPages(tester, studio);
-      final libraryLink = find.byTooltip('片库 · Ctrl+B 打开 BT');
+      final libraryLink = find.byTooltip('片库 · Ctrl+B');
       await tester.tap(find.byTooltip('想看'));
       await tester.pumpAndSettle();
-      final savedMarker = _marker(tester, Axis.vertical);
+      final savedMarker = _marker(tester);
       await tester.tap(field);
       await tester.pumpAndSettle();
       expect(studio.mode, PageMode.saved);
-      expect(_marker(tester, Axis.vertical), savedMarker);
+      expect(_marker(tester), savedMarker);
       await tester.enterText(field, '福尔摩斯');
       await tester.pump(const Duration(milliseconds: 145));
       await tester.pump(const Duration(milliseconds: 40));
       expect(studio.mode, PageMode.search);
       expect(
-        _marker(tester, Axis.vertical).center.dy,
+        _marker(tester).center.dy,
         inExclusiveRange(tester.getCenter(libraryLink).dy, savedMarker.center.dy),
       );
       await step();
-      final libraryMarker = _marker(tester, Axis.vertical);
+      final libraryMarker = _marker(tester);
       expect(libraryMarker.center.dy, tester.getCenter(libraryLink).dy);
       await tester.tap(find.byTooltip('清空搜索'));
       await step();
       expect(studio.mode, PageMode.library);
       expect(studio.search.text, isEmpty);
-      expect(_marker(tester, Axis.vertical), libraryMarker);
+      expect(_marker(tester), libraryMarker);
 
       await tester.enterText(field, '福尔摩斯');
       await step();
@@ -1252,11 +1260,8 @@ void main() {
       expect(studio.problem, isEmpty);
       expect(profile.queries, isEmpty);
       expect(studio.movies, isNotEmpty);
-      await swap();
-      expect(studio.mode, PageMode.bt);
-      expect(studio.search.text, '福尔摩斯');
-      expect(studio.titles, orderedEquals(sherlock));
-      expect(find.text('查找版本'), findsOneWidget);
+      expect(studio.movies.every((film) => !film.isSeries), isTrue);
+      expect([for (var i = 0; i < studio.movies.length; i++) studio.movies.titleAt(i)], containsAll(sherlock));
       await tester.tap(
         find.byType(Poster).first,
         kind: PointerDeviceKind.mouse,
@@ -1266,7 +1271,7 @@ void main() {
       await step();
       expect(find.text('影片详情'), findsOneWidget);
       expect(find.byTooltip('加入想看'), findsOneWidget);
-      expect(find.text('查找 BT 版本'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'BT 片源'), findsOneWidget);
       expect(studio.watching, isNull);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
@@ -1276,45 +1281,60 @@ void main() {
       expect(find.text('影片详情'), findsNothing);
       await tester.enterText(field, '沙丘');
       await step();
-      expect(find.text('查找版本'), findsOneWidget);
-      expect(studio.titles.length, 3);
+      expect(studio.movies.map((m) => m.title), contains('沙丘'));
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       expect(studio.searchIndex, 0);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await expectChoice();
       await tester.enterText(field, '流浪地球');
-      await tester.tap(find.text('普通片库'));
       await step();
       expect(studio.mode, PageMode.search);
       expect(studio.search.text, '流浪地球');
       expect(studio.movies.map((film) => film.title), contains('流浪地球'));
-      await tester.tap(find.text('BT 片库'));
-      await step();
-      expect(studio.search.text, '流浪地球');
-      expect(studio.titles, orderedEquals(desk.bt!.browse(const BtFilter(query: '流浪地球'))));
-      await tester.tap(find.text('普通片库'));
-      await step();
+      // The first film is online only. The sequel is present in both catalogues.
+      void checkEarth() {
+        final first = studio.movies.indexWhere((f) => f.title == '流浪地球' && f.year == 2019);
+        final sequel = studio.movies.indexWhere((f) => f.title == '流浪地球2' && f.year == 2023);
+        expect(first, greaterThanOrEqualTo(0));
+        expect(sequel, greaterThanOrEqualTo(0));
+        expect(studio.movies.titleAt(first), isNull);
+        expect(studio.movies[sequel].id.startsWith('bt-'), isFalse);
+        expect(studio.movies.titleAt(sequel)?.imdb, 'tt13539646');
+        expect(studio.movies.where((film) => film.title == '流浪地球2' && film.year == 2023), hasLength(1));
+      }
+      checkEarth();
+      await tester.tap(find.text('搜索片源'));
+      await tester.pumpAndSettle();
+      checkEarth();
+      expect(find.textContaining('BT 目录 1 部'), findsOneWidget);
       profile.online = false;
       profile.selectedSites = {};
       await tester.tap(find.byTooltip('清空搜索'));
       await step();
       expect(studio.mode, PageMode.library);
-      expect(studio.movies, isEmpty);
+      expect(studio.movies.length, desk.bt!.titles.length);
       tester.view.physicalSize = const Size(800, 530);
       await step();
-      await tester.tap(find.text('BT 片库'));
-      await step();
       expect(studio.search.text, isEmpty);
-      expect(identical(studio.titles, desk.bt!.titles), isTrue);
       await tester.enterText(field, '沙丘');
       await step();
-      expect(studio.titles.length, 3);
-      await swap();
-      expect(studio.mode, PageMode.search);
-      expect(studio.search.text, '沙丘');
-      await swap();
+      expect(studio.movies.length, 3);
+      expect(studio.movies.every((f) => f.id.startsWith('bt-film:')), isTrue);
+      await _leftClick(tester, find.byType(Poster).first);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(FilledButton, '在线播放'), findsOneWidget);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'BT 片源'));
+      await tester.pumpAndSettle();
+      expect(find.text('查找版本'), findsOneWidget);
+      expect(studio.watching, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
       expect(studio.search.text, '沙丘');
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await step();
-      expect(studio.titles.length, 32647);
+      expect(studio.movies.length, desk.bt!.titles.length);
       expect(studio.search.text, isEmpty);
       await tester.tap(field);
       await step();
@@ -1324,35 +1344,31 @@ void main() {
       }
       expect(studio.scroll.offset, greaterThan(0));
       final position = studio.scroll.offset;
-
-      await swap();
+      await tester.tap(find.byTooltip('想看'));
+      await step();
+      await libraryShortcut();
       expect(studio.mode, PageMode.library);
-      expect(studio.search.text, isEmpty);
-      await swap();
-      expect(studio.mode, PageMode.bt);
       expect(studio.scroll.offset, closeTo(position, 1));
-      expect(find.byTooltip('下一页'), findsNothing);
-      await tester.tap(find.byTooltip('跳转页码'));
+      studio.scroll.jumpTo(0);
+      await step();
+      await tester.tap(find.byTooltip('跳转页码').hitTestable().first);
       await step();
       await step();
       final number = find.descendant(of: find.byType(Panel), matching: field);
-      await tester.enterText(number, '0');
-      await tester.tap(find.text('跳转'));
-      await step();
-      expect(find.textContaining('之间的页码'), findsOneWidget);
       await tester.enterText(number, '577');
       await tester.tap(find.text('跳转'));
       await step();
       await step();
-      expect(studio.scroll.offset, closeTo(576 * studio.grid.stride * 5, 1));
+      expect(studio.normal.page, 577);
+      expect(tester.widget<Poster>(find.byType(Poster).first).movie.id, desk.bt!.titles[576 * 36].id);
       await tester.tap(find.byTooltip('年份'));
       await step();
       await tester.tap(find.text('2021 年起'));
       await step();
-      expect(studio.torrents!.period, '2021 年起');
+      expect(studio.normal.period, '2021 年起');
       await tester.tap(find.byKey(const ValueKey('kind-电视剧')));
       await step();
-      expect(studio.torrents!.series, isTrue);
+      expect(studio.normal.series, isTrue);
       expect(find.text('不限年代'), findsOneWidget);
       expect(studio.movies.every((film) => film.isSeries), isTrue);
       expect(studio.movies.any((film) => !desk.bt!.hasSeriesRef(film)), isTrue);
@@ -1373,10 +1389,10 @@ void main() {
       await step();
       await tester.tap(find.byKey(const ValueKey('kind-电影')));
       await step();
-      expect(studio.torrents!.scope, '全部');
+      expect(studio.normal.scope, '全部');
       expect(find.byTooltip('范围'), findsOneWidget);
       expect(find.byTooltip('画质'), findsOneWidget);
-      expect(find.text('查找版本'), findsOneWidget);
+      expect(studio.search.text, isEmpty);
       for (final film in desk.catalog.featured.take(12)) {
         profile.record(film, 35, 5400);
       }
@@ -1416,7 +1432,7 @@ void main() {
       await tester.enterText(field, bookmarked.title);
       await tester.pump(const Duration(milliseconds: 145));
       expect(studio.mode, PageMode.search);
-      expect(_marker(tester, Axis.vertical).center.dy, tester.getCenter(libraryLink).dy);
+      expect(_marker(tester).center.dy, tester.getCenter(libraryLink).dy);
       expect(tester.widgetList<Poster>(find.byType(Poster)).map((p) => p.movie.id), contains(bookmarked.id));
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await step();

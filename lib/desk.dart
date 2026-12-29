@@ -26,7 +26,6 @@ class FilmDesk {
   final Profile profile;
   final CatalogWeb net;
   final Worker streams;
-  // Playback and strict probes share Rust's short-lived, verified source cache.
   final MediaTransport media;
   late final downloads = MovieDownloads(paths.profile, mobile: false, add: _addDownload);
   bool _closing = false;
@@ -68,7 +67,6 @@ class FilmDesk {
 
   late final Catalog catalog;
   BtCatalog? bt;
-  BtVerifiedIndex? _checked;
   Future<void>? _loading;
   bool loaded = false;
   final _releases = <String, BtOption>{};
@@ -102,7 +100,6 @@ class FilmDesk {
 
   Future<void> indexSites() async {
     await catalog.indexSites(enabled: enabled);
-    invalidateBt();
     net.approveCovers(catalog.bundledCoverUrls);
     paths.log('site index ready');
   }
@@ -118,16 +115,24 @@ class FilmDesk {
     return titles;
   }
 
-  void invalidateBt() => _checked = null;
-
-  BtVerifiedIndex? get checked => _checked ??= bt?.verifiedIndex(
-    additional: profile.measurements,
-    blocked: profile.blocked,
-    library: catalog.featured.followedBy(catalog.directoryCards(enabled: enabled)),
-  );
-
-  List<BtEdition> editions(Film film) =>
-      film.isSeries || film.isEpisode ? const [] : checked?.forFilm(film) ?? const [];
+  Future<BtOption?> _previousBt(BtCatalog directory, Film film, BtTitle? title, String fingerprint) async {
+    final cached = _releases[fingerprint];
+    if (cached != null) return cached;
+    if (title != null) {
+      final options = await directory.versions(title);
+      return options.where((o) => o.fingerprint == fingerprint).firstOrNull;
+    }
+    // The picker can also find a film by name when it has no bundled BT card.
+    // A failed provider must not hide an exact match from another directory.
+    final name = film.originalTitle.isEmpty ? film.title : film.originalTitle;
+    final results = await Future.wait([
+      for (final russian in [false, true])
+        directory
+            .findVersions(name, film.year, russian: russian)
+            .onError<Exception>((_, _) => const <BtOption>[]),
+    ]);
+    return results.expand((rows) => rows).where((o) => o.fingerprint == fingerprint).firstOrNull;
+  }
 
   /// Resolve an implicit resume before applying normal source preferences.
   /// A null ticket in a non-null result means the saved source is unavailable.
@@ -160,11 +165,26 @@ class FilmDesk {
           film: movie,
         );
       }
-      var edition = saved == null ? null : editions(original).where(saved.matchesEdition).firstOrNull;
-      if (edition == null) {
-        final candidate = profile.resolveBtHistory(original, directory);
-        if (candidate != null && (saved == null || saved.matchesEdition(candidate))) edition = candidate;
+      // Current history identifies the exact torrent without needing a previous
+      // measurement. Ignore the active quality and provider filters on resume.
+      if (view.source != null && saved != null) {
+        final title = directory.directoryMatch(original);
+        final option = await _previousBt(directory, original, title, saved.fingerprint);
+        return (
+          ticket: option == null
+              ? null
+              : Ticket(
+                  original,
+                  bt: option,
+                  listing: title == null ? null : directory.listingFor(title, option),
+                  fromHistory: true,
+                ),
+          bt: true,
+          film: original,
+        );
       }
+      // Old records did not store a fingerprint. Only resume a unique local match.
+      final edition = profile.resolveBtHistory(original, directory);
       return (ticket: edition == null ? null : Ticket(original, edition: edition), bt: true, film: original);
     }
     final source = saved!;
@@ -186,7 +206,7 @@ class FilmDesk {
     );
   }
 
-  BtTitle? bookmark(Film movie) => checked?.titleFor(movie) ?? bt?.titleForBookmark(movie);
+  BtTitle? bookmark(Film movie) => bt?.titleForBookmark(movie);
 
   Future<String> download(Ticket ticket) {
     if (ticket.torrent) {
@@ -215,18 +235,12 @@ class FilmDesk {
     }
   }
 
-  DateTime? get nextExpiry {
-    final online = index.nextExpiry, torrent = checked?.nextExpiryAt();
-    if (online == null) return torrent;
-    if (torrent == null || online.isBefore(torrent)) return online;
-    return torrent;
-  }
+  DateTime? get nextExpiry => index.nextExpiry;
 
   void revoke(BtMeasurement measurement) {
     profile.blocked.add(measurement.fingerprint);
     _releases.remove(measurement.fingerprint);
     profile.measurements.removeWhere((m) => m.fingerprint == measurement.fingerprint);
-    invalidateBt();
   }
 
   Future<BtOption> option(BtEdition edition) async {
@@ -245,14 +259,13 @@ class FilmDesk {
   }
 
   void note(BtMeasurement row, BtOption option) {
-    // A manual mirror belongs to a single play, never to a verified release.
+    // A manual mirror belongs to a single play, never to a saved release.
     if (option.webSeedUrls.isEmpty) _releases[row.fingerprint] = option;
     profile.blocked.remove(row.fingerprint);
     profile.measure(row);
-    invalidateBt();
   }
 
-  Message _torrentInput(BtOption option, {bool probe = false}) {
+  Message _torrentInput(BtOption option) {
     final local = option.provider == '本机';
     final input = local ? option.magnet : cleanMagnet(option.magnet);
     if (input == null) throw const WorkerProblem('磁力链接里的 BT 标识无效或有冲突。');
@@ -260,12 +273,9 @@ class FilmDesk {
       throw const WorkerProblem('请选择本机 .torrent 文件。');
     }
     return {
-      if (probe)
-        ...BtOption.playback(input, option, webSeed: false)
-      else
-        ...profile.btNetwork.playback(input, option),
+      ...profile.btNetwork.playback(input, option),
       'folder': p.join(paths.profile, 'bt'),
-      'probe': probe,
+      'probe': false,
       'directory': option.fromDirectory,
     };
   }
@@ -284,8 +294,8 @@ class FilmDesk {
     return null;
   }
 
-  Future<Message> torrentRequest(BtOption option, {bool probe = false}) async {
-    final request = _torrentInput(option, probe: probe);
+  Future<Message> torrentRequest(BtOption option) async {
+    final request = _torrentInput(option);
     await _attachManifest(option, request);
     return request;
   }
@@ -313,10 +323,8 @@ class FilmDesk {
     if (film.personal) return verifiedGrades(film);
     final normal = catalog.grades(index.current(_directOnly(film)), enabled: enabled);
     final sampled = index.sampledGrades(film);
-    final matches = film.durationSeconds >= 3600 ? editions(film) : const <BtEdition>[];
-    if (sampled.isEmpty && matches.isEmpty) return normal;
-    return {...normal, ...sampled, for (final e in matches) e.measurement.tier}.toList()
-      ..sort((a, b) => b - a);
+    if (sampled.isEmpty) return normal;
+    return {...normal, ...sampled}.toList()..sort((a, b) => b - a);
   }
 
   List<MovieSource> routes(Film film, {int? tier, bool all = false}) {
@@ -338,11 +346,10 @@ class FilmDesk {
       ? film.copyWith(sources: film.sources.where((s) => s.provider != 'BT').toList())
       : film;
 
-  Iterable<Film> get verified =>
-      mergeFilms([...index.recent(), ...index.sampledCards(), ...?checked?.activeFilms(withRoutes: true)]);
+  Iterable<Film> get onlineFilms => mergeFilms([...index.recent(), ...index.sampledCards()]);
 
   Map<int, List<Film>> gradeShelves() {
-    final candidates = mergeFilms([...catalog.featured, ...verified]);
+    final candidates = mergeFilms([...catalog.featured, ...onlineFilms]);
     final shelves = <int, List<Film>>{};
     for (final film in candidates) {
       for (final tier in grades(film)) {
@@ -416,7 +423,6 @@ class FilmDesk {
     index.reset();
     catalog.clearOnlineObservations();
     _warm.clear();
-    invalidateBt();
     net.approveCovers(catalog.bundledCoverUrls);
   }
 

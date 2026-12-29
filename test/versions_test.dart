@@ -7,9 +7,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/desk.dart';
+import 'package:togata/environment.dart';
 import 'package:togata/player/engine.dart';
 import 'package:togata/player/screening.dart';
 import 'package:togata/player/ticket.dart';
+import 'package:togata/profile.dart';
 import 'package:togata/ui/player.dart';
 import 'package:togata/ui/theme.dart';
 import 'package:togata/ui/versions.dart';
@@ -90,6 +92,8 @@ class _Desk extends Fake implements FilmDesk {
   _Desk(this.directory);
   final BtCatalog directory;
   @override
+  final Profile profile = Profile(Paths('.', '.'));
+  @override
   BtCatalog? get bt => directory;
   @override
   Future<BtCatalog> torrents() async => directory;
@@ -117,6 +121,7 @@ Future<void> _open(
   _Desk desk, {
   BtFilter filter = const BtFilter(),
   String? exclude,
+  ValueChanged<Ticket?>? onChosen,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -124,8 +129,17 @@ Future<void> _open(
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
-            onPressed: () =>
-                chooseTorrent(context, desk, null, title: _title(), filter: filter, exclude: exclude),
+            onPressed: () async {
+              final ticket = await chooseTorrent(
+                context,
+                desk,
+                _title().film,
+                title: _title(),
+                filter: filter,
+                exclude: exclude,
+              );
+              onChosen?.call(ticket);
+            },
             child: const Text('打开'),
           ),
         ),
@@ -153,10 +167,9 @@ Future<void> _select(WidgetTester tester, String label) async {
 }
 
 class _RoutesDesk extends _Desk {
-  _RoutesDesk(super.directory, this.ordinary, this.btEditions);
+  _RoutesDesk(super.directory, this.ordinary);
 
   final List<MovieSource> ordinary;
-  final List<BtEdition> btEditions;
   final probes = <(MovieSource, int)>[];
   final pending = Completer<Message>();
   Stream<OnlineUpdate> Function()? search;
@@ -174,8 +187,6 @@ class _RoutesDesk extends _Desk {
   BtTitle? bookmark(Film movie) => _title();
   @override
   List<MovieSource> routes(Film film, {int? tier, bool all = false}) => ordinary;
-  @override
-  List<BtEdition> editions(Film film) => btEditions;
   @override
   WorkerCall request(String op, MovieSource source, int tier) {
     expect(op, 'check');
@@ -324,7 +335,7 @@ void main() {
   testWidgets('多次重新查找只保留一个弹层，一次返回即回到上一页', (tester) async {
     _routeView(tester);
     final base = await tester.runAsync(_Fixture().desk);
-    final desk = _RoutesDesk(base!.directory, [], [])..enabled = {'fake'};
+    final desk = _RoutesDesk(base!.directory, [])..enabled = {'fake'};
     final session = _RoutesScreening(
       desk,
       film: _title().film,
@@ -372,7 +383,7 @@ void main() {
       unawaited(pending.close());
     });
     var searches = 0;
-    final desk = _RoutesDesk(base!.directory, [], [])
+    final desk = _RoutesDesk(base!.directory, [])
       ..enabled = {'fake'}
       ..search = () => ++searches == 1
           ? Stream.value(const OnlineUpdate('普通测试站', issue: '暂无直连', done: true))
@@ -428,7 +439,7 @@ void main() {
     final fixture = _Fixture();
     final base = await tester.runAsync(fixture.desk);
     final ordinary = _ordinaryRoutes();
-    final desk = _RoutesDesk(base!.directory, ordinary, []);
+    final desk = _RoutesDesk(base!.directory, ordinary);
     final session = _RoutesScreening(desk, film: _title().film, source: ordinary.first, bt: false);
     Ticket? selected;
     await _openPlaybackRoutes(tester, session, (ticket) => selected = ticket);
@@ -491,7 +502,7 @@ void main() {
         fingerprint: current.fingerprint!,
       ),
     );
-    final desk = _RoutesDesk(base!.directory, ordinary, [edition]);
+    final desk = _RoutesDesk(base!.directory, ordinary);
     final session = _RoutesScreening(
       desk,
       film: _title().film,
@@ -528,7 +539,7 @@ void main() {
   testWidgets('普通片源查找失败仅在该分类提示，返回 BT 仍能选版本', (tester) async {
     _routeView(tester);
     final base = await tester.runAsync(_Fixture().desk);
-    final desk = _RoutesDesk(base!.directory, [], [])..enabled = {'fake'};
+    final desk = _RoutesDesk(base!.directory, [])..enabled = {'fake'};
     final session = _RoutesScreening(
       desk,
       film: _title().film,
@@ -563,7 +574,7 @@ void main() {
       availableTiers: [2160, 1080, 720],
       measuredTiers: [720],
     );
-    final desk = _RoutesDesk(base!.directory, [master], []);
+    final desk = _RoutesDesk(base!.directory, [master]);
     final session = _RoutesScreening(
       desk,
       film: _title().film.copyWith(personal: true),
@@ -589,6 +600,26 @@ void main() {
     expect(selected, isNull, reason: '实测 4K 不符合所选的 720p，不能自动改档');
     expect(find.textContaining('暂时没有核实到 720p'), findsOneWidget);
     expect(fixture.calls, isEmpty);
+  });
+
+  testWidgets('BT 版本没有核验分组或二次弹窗，选中后直接交给播放器', (tester) async {
+    _routeView(tester, size: const Size(1200, 800));
+    final fixture = _Fixture();
+    final desk = await tester.runAsync(fixture.desk);
+    Ticket? selected;
+    await _open(tester, desk!, onChosen: (value) => selected = value);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('核验'), findsNothing);
+    expect(find.textContaining('可能公开 IP'), findsOneWidget);
+    expect(tester.widgetList<ActionRow>(find.byType(ActionRow)).any((row) => row.chosen), isFalse);
+    final item = find.textContaining('YTS1080');
+    await tester.ensureVisible(item);
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+    expect(find.text('确认 BT 播放'), findsNothing);
+    expect(selected?.bt?.fingerprint, btFingerprint('magnet:?xt=urn:btih:$_yts1080Hash'));
+    expect(selected?.edition, isNull);
+    expect(selected?.listing?.provider, 'YTS');
   });
 
   testWidgets('默认全部来源，切换过滤并复用已取结果', (tester) async {

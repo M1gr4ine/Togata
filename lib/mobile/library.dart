@@ -470,7 +470,6 @@ extension MobileBrowse on MobileLibrary {
           : catalog.search(term, filter: filter(scope), additions: additions, enabled: enabled, limit: 1000);
     }
 
-    if (scope == '已核验 BT') return select('在线', verified);
     final personal = scope == '个人片库' || scope == '个人';
     var films = select(scope, personal ? profile.imports : const []);
     if (scope == '全部' && profile.imports.isNotEmpty) {

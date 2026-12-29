@@ -39,15 +39,6 @@ class _MobileChoices {
     if (option != null) versions[index] = option;
     return index;
   }
-
-  void applyChecks(List<BtEdition> editions) {
-    for (final (i, source) in routes.indexed) {
-      final option = versions[i];
-      if (option == null || source.measured) continue;
-      final checked = editions.where((edition) => edition.matches(option)).firstOrNull;
-      if (checked != null) routes[i] = checked.route.copyWith(url: source.url, label: source.label);
-    }
-  }
 }
 
 class _MobileRoutePicker extends StatefulWidget {
@@ -68,24 +59,6 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
   bool loadingBt = false;
   String btMessage = '', directMessage = '';
   StreamSubscription<OnlineUpdate>? lookup;
-
-  @override
-  void initState() {
-    super.initState();
-    if (!widget.film.isEpisode && widget.choices.versions.isNotEmpty && widget.film.durationSeconds >= 3600) {
-      unawaited(_checks());
-    }
-  }
-
-  Future<void> _checks() async {
-    try {
-      final quality = mobileQuality(widget.library);
-      await quality.load();
-      if (mounted) setState(() => widget.choices.applyChecks(quality.editions(widget.film)));
-    } on Exception {
-      // A listing without a current check is still available with confirmation.
-    }
-  }
 
   @override
   void dispose() {
@@ -111,11 +84,9 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
       btMessage = '正在查找 BT 版本…';
     });
     try {
-      final quality = mobileQuality(library);
-      final catalog = await quality.load();
+      final catalog = await library.torrents();
       if (!mounted) return;
-      final title =
-          catalog.titleForBookmark(film) ?? catalog.match(film) ?? catalog.match(film, upgrade: true);
+      final title = catalog.directoryMatch(film) ?? catalog.match(film) ?? catalog.match(film, upgrade: true);
       final options = title == null ? const <BtOption>[] : await catalog.versions(title);
       if (!mounted) return;
       var found = false;
@@ -125,7 +96,6 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
         found = true;
         widget.choices.add(source, option: option);
       }
-      widget.choices.applyChecks(quality.editions(film, title: title));
       btMessage = found ? '' : '未找到可用的 BT 版本。';
     } on Exception {
       if (mounted) btMessage = '查找失败，请稍后重试。';
@@ -241,6 +211,7 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
           ),
         ],
         const SizedBox(height: 10),
+        if (bt && rows.isNotEmpty) const Text(btPlaybackNotice, style: TextStyle(color: paper)),
         for (final (i, route) in rows)
           if (tier == 0 || _grade(route) == tier) _row(i, route),
         if (message.isNotEmpty) Text(message, style: const TextStyle(color: paper)),

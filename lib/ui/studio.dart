@@ -20,6 +20,7 @@ import 'artwork.dart';
 import 'download.dart';
 import 'episodes.dart';
 import 'imdb.dart';
+import 'library_movies.dart';
 import 'player.dart';
 import 'settings.dart';
 import 'startup_update.dart';
@@ -31,7 +32,7 @@ part 'library.dart';
 part 'actions.dart';
 part 'motion.dart';
 
-enum PageMode { home, library, bt, saved, history, frames, search }
+enum PageMode { home, library, saved, history, frames, search }
 
 class Studio extends StatefulWidget {
   const Studio({
@@ -64,7 +65,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   final playerKey = GlobalKey<PlayerViewState>();
   final search = TextEditingController();
   final searchFocus = FocusNode();
-  late final _TabMotion _railMotion, _libraryMotion;
+  late final _RailMotion _railMotion;
   late final AnimationController _heroClock, _pageClock;
   int _heroDirection = 0, _pageDirection = 0;
   late final _homeSeed = widget.homeSeed ?? math.Random().nextInt(1 << 32);
@@ -80,7 +81,6 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   _Filters? _homeFilters;
   _Filters get normal => _homeFilters ?? _ordinaryFilters;
   final draw = WatchlistDraw();
-  _Filters? torrents;
   final scrollKey = PageStorageBucket();
   PageMode mode = PageMode.home;
   String expanded = '', term = '', notice = '', problem = '', toast = '';
@@ -90,18 +90,17 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   bool quitting = false, thinking = false;
   Timer? debounce, toastTimer, prepare, expiry;
   Ticket? watching;
-  List<Film> focus = [], movies = [], online = [];
-  List<BtTitle> titles = [];
+  List<Film> focus = [], online = [];
+  LibraryMovies movies = LibraryMovies([]);
   List<_Shelf> shelves = [];
   StreamSubscription<OnlineUpdate>? _searching;
   StreamSubscription<FeedPage>? _feeding;
   StreamSubscription<GradeProgress>? _sampling;
   int _revision = 0;
   bool get searching => mode == PageMode.search;
-  bool get inBt => mode == PageMode.bt;
   bool get frames => mode == PageMode.frames;
   bool get inHistory => mode == PageMode.history || frames;
-  bool get browsing => inBt || mode == PageMode.library;
+  bool get browsing => mode == PageMode.library;
   bool get drawerOpen => ModalRoute.of(context)?.isCurrent == false;
 
   @override
@@ -109,8 +108,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     super.initState();
     profileSyncChanges(prefs).addListener(_syncChanged);
     if (desk.loaded) desk.catalog.ratings.addListener(_ratingsChanged);
-    _railMotion = _TabMotion(this, Axis.vertical);
-    _libraryMotion = _TabMotion(this, Axis.horizontal);
+    _railMotion = _RailMotion(this);
     _heroClock = AnimationController(vsync: this, duration: _travelTime, value: 1);
     _pageClock = AnimationController(vsync: this, duration: _travelTime, value: 1);
     HardwareKeyboard.instance.addHandler(_keyboard);
@@ -175,12 +173,11 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
           if (watching == null && (mode == PageMode.home || searching || mode == PageMode.library))
             change(_refresh);
         }),
-        desk.torrents(),
+        desk.torrents().then((_) {
+          if (watching == null) change(_refresh);
+        }),
       ]);
-      if (mounted && !quitting && watching == null) {
-        change(_refresh);
-        _surveyCustomSites();
-      }
+      if (mounted && !quitting && watching == null) _surveyCustomSites();
     } catch (e) {
       if (mounted && !quitting) report(e);
     }
@@ -281,7 +278,6 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     search.dispose();
     searchFocus.dispose();
     _railMotion.clock.dispose();
-    _libraryMotion.clock.dispose();
     _heroClock.dispose();
     _pageClock.dispose();
     _frontScroll.dispose();
@@ -307,18 +303,9 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   }
 
   void _move(PageMode to, {bool back = false, bool reset = false, _Filters? homeFilters}) {
-    final hadTabs = _showLibraryTabs;
-    final pendingSearch = debounce?.isActive == true;
-    final switchToBt = to == PageMode.bt && !inBt && (browsing || searching || pendingSearch);
-    final switchToOrdinary = to == PageMode.library && inBt && !reset;
-    final input = search.text.trim();
-    final query = isSearchTerm(input) ? input : '';
-    if (pendingSearch && _localLibrarySearch && !switchToBt && !switchToOrdinary) {
-      (inBt ? torrents! : normal).query = query;
-    }
-    if (switchToOrdinary && !normal.series && query.isNotEmpty) {
-      to = PageMode.search;
-      back = true;
+    if (debounce?.isActive == true && _browsingSeries) {
+      final query = search.text.trim();
+      normal.query = isSearchTerm(query) ? query : '';
     }
     _cancelBrowsing();
     _popSheets();
@@ -332,58 +319,25 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       }
     }
     change(() {
-      if (reset || (to != PageMode.library && to != PageMode.bt && to != PageMode.search)) {
+      if (reset || (to != PageMode.library && to != PageMode.search)) {
         positions.remove(_homeFilters);
         _homeFilters = homeFilters;
       }
-      if (to == PageMode.bt && torrents == null) {
-        final filters = _ordinaryFilters;
-        torrents = _Filters()
-          ..scope = filters.series ? '电视剧' : _defaultChannel
-          ..genres = filters.genres
-          ..regions = filters.regions
-          ..periods = filters.periods
-          ..ratings = filters.ratings
-          ..doubanRatings = filters.doubanRatings
-          ..grades = filters.series ? const {} : filters.qualityLabels(prefs.filterTier)
-          ..sort = filters.sort;
-      }
       mode = to;
-      if (switchToBt && torrents!.query != query) {
-        torrents!.query = query;
-        positions.remove(PageMode.bt);
-      }
-      if (switchToOrdinary) {
-        if (searching && term != query) {
-          term = query;
-          online = [];
-          submittedEpoch = null;
-          positions.remove(PageMode.search);
-        } else if (_browsingSeries && normal.query != query) {
-          normal.query = query;
-          normal.page = 1;
-          positions.remove(normal);
-        }
-      }
       _pageClock.value = 1;
-      _animateSwitch(hadTabs);
+      _animateSwitch();
       expanded = notice = problem = '';
       searchIndex = -1;
       if (reset) positions.remove(_positionKey);
-      if (!searching && !inBt) {
+      if (!searching) {
         term = '';
         submittedEpoch = null;
       }
-      search.text = inBt
-          ? torrents!.query
-          : _browsingSeries
-          ? normal.query
-          : term;
+      search.text = _browsingSeries ? normal.query : term;
       _refresh();
     });
     _position(positions[_positionKey] ?? 0);
-    if (to == PageMode.bt && desk.bt == null) _loadBt();
-    if (!switchToOrdinary && searching && submittedEpoch != null && submittedEpoch != desk.index.epoch) {
+    if (searching && submittedEpoch != null && submittedEpoch != desk.index.epoch) {
       _requestSearch();
     }
     if (to == PageMode.library && normal.scope == '在线') _feed();
@@ -423,8 +377,6 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       searchFocus.unfocus();
     } else if (searchFocus.hasFocus) {
       searchFocus.unfocus();
-    } else if (inBt && term.isNotEmpty) {
-      _move(PageMode.search, back: true);
     } else if (previous.isNotEmpty || mode != PageMode.home) {
       _move(previous.isEmpty ? PageMode.home : previous.removeLast(), back: true);
     }
@@ -471,7 +423,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       return true;
     }
     if (ctrl && key == LogicalKeyboardKey.keyB) {
-      if (event is! KeyRepeatEvent) _move(inBt ? PageMode.library : PageMode.bt);
+      if (event is! KeyRepeatEvent) _move(PageMode.library);
       return true;
     }
     if (ctrl && key == LogicalKeyboardKey.keyR) {
@@ -563,7 +515,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
                 link(Icons.explore_outlined, '发现', () => _move(PageMode.home, reset: true), slot: 0),
                 link(
                   Icons.video_library_outlined,
-                  '片库 · ${desktopModifier}B 打开 BT',
+                  '片库 · ${desktopModifier}B',
                   () => _move(PageMode.library),
                   slot: 1,
                 ),

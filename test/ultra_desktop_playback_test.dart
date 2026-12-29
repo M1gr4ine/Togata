@@ -10,7 +10,6 @@ import 'package:togata/catalog/catalog.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
-import 'package:togata/player/bt_probe.dart';
 import 'package:togata/player/engine.dart';
 import 'package:togata/player/screening.dart';
 import 'package:togata/player/ticket.dart';
@@ -64,7 +63,8 @@ class _Decoder extends Fake implements Engine {
   int loads = 0;
   double duration = 7200, lastStart = 0, lastSpeed = 1;
   double? startOverride, seekOverride;
-  bool lastPaused = false, probe = false, failNextLoad = false;
+  bool lastPaused = false, lastMuted = false, failNextLoad = false;
+  String audio = 'aac';
 
   @override
   Stream<PlaybackEvent> get events => _events.stream;
@@ -77,7 +77,7 @@ class _Decoder extends Fake implements Engine {
         width: 1920,
         height: 1080,
         codec: 'h264',
-        audio: 'aac',
+        audio: audio,
         position: position,
         duration: duration,
         paused: lastPaused,
@@ -106,13 +106,10 @@ class _Decoder extends Fake implements Engine {
     lastStart = start;
     lastSpeed = speed;
     lastPaused = pause;
+    lastMuted = muted;
     if (torrentBytes > 0) {
       expect(transport, isA<RustBt>());
       expect(stream, _stream);
-    }
-    if (probe) {
-      expect(muted, isTrue);
-      expect(budgetMiB, 64);
     }
     if (failNextLoad) {
       failNextLoad = false;
@@ -120,7 +117,6 @@ class _Decoder extends Fake implements Engine {
       return;
     }
     emit('started', startOverride ?? start);
-    if (probe) emit('state', .5);
   }
 
   @override
@@ -144,9 +140,8 @@ class _Decoder extends Fake implements Engine {
 
 class _BtFixture {
   final calls = <String>[], requests = <Message>[], metadata = <Message>[];
-  bool limited = false, stale = false, headerTimeout = false;
+  bool headerTimeout = false;
   bool waitingForMetadata = false;
-  int polls = 0;
   late final transport = RustBt.forTesting((op, body) {
     calls.add(op);
     if (op == 'btOpen') {
@@ -161,7 +156,6 @@ class _BtFixture {
       return {};
     }
     if (op == 'btStats') {
-      polls++;
       if (waitingForMetadata) return {'stage': 'metadata', 'headerReady': false};
       if (headerTimeout) {
         return {
@@ -173,7 +167,7 @@ class _BtFixture {
         };
       }
       return {
-        'stream': stale && polls > 1 ? 'stale' : _stream,
+        'stream': _stream,
         'url': _video,
         'audioUrl': _oldAudioUrl,
         'name': 'Fixture.mp4',
@@ -181,7 +175,6 @@ class _BtFixture {
         'payload': 4096,
         'peers': 1,
         'headerReady': true,
-        'probeLimit': limited && polls > 1,
       };
     }
     if (op != 'btKeep' && op != 'btClose') throw StateError(op);
@@ -530,7 +523,7 @@ void main() {
     });
   }
 
-  test('已核验版与传入磁力不符时关闭旧流，在开流前拒绝新版本', () async {
+  test('历史版本与传入磁力不符时关闭旧流，在开流前拒绝新版本', () async {
     final desk = await _desk();
     final session = _session(desk, _Decoder(), Ticket(_film, bt: _option(_hybrid)));
     await session.start();
@@ -644,64 +637,57 @@ void main() {
     });
   }
 
-  test('核验和下载只预取匹配的 V1 清单，错误格式直接拒绝，网络失败允许核心取清单', () async {
+  test('下载只预取匹配的 V1 清单，错误格式直接拒绝，网络失败允许核心取清单', () async {
     final desk = await _desk();
     desk.profile.btNetwork = const BtNetwork(autoPlayback: true);
     var calls = 0;
     desk.bt = await _catalog(desk, (uri, maxBytes) async {
       calls++;
-      if (calls == 3) return Uint8List.fromList([0]);
-      if (calls == 4) throw const SocketException('fixture');
+      if (calls == 2) return Uint8List.fromList([0]);
+      if (calls == 3) throw const SocketException('fixture');
       return Uint8List.fromList(ascii.encode('de'));
     });
     final v1 = _yts(_hybrid.split('&').first);
-    for (final probe in [true, false]) {
-      final valid = await desk.torrentRequest(v1, probe: probe);
-      expect(valid['metadata'], base64Encode(ascii.encode('de')));
-      expect(valid['probe'], probe);
-      expect(valid['autoPlayback'], isNot(true));
-      expect(valid.containsKey('pendingMetadata'), isFalse);
-    }
+    final valid = await desk.torrentRequest(v1);
+    expect(valid['metadata'], base64Encode(ascii.encode('de')));
+    expect(valid['probe'], isFalse);
+    expect(valid['autoPlayback'], isNot(true));
+    expect(valid.containsKey('pendingMetadata'), isFalse);
     await expectLater(desk.torrentRequest(v1), throwsFormatException);
     expect((await desk.torrentRequest(v1)).containsKey('metadata'), isFalse);
     expect((await desk.torrentRequest(_yts(_hybrid))).containsKey('metadata'), isFalse);
     expect((await desk.torrentRequest(_yts('magnet:?xt=$_v2'))).containsKey('metadata'), isFalse);
-    expect(calls, 4);
+    expect(calls, 3);
     expect(desk.btFixture.calls, isEmpty);
   });
 
-  for (final (limit, stale, detail) in [
-    (false, false, '通过 1 项'),
-    (true, false, '64 MiB'),
-    (false, true, '会话已改变'),
-  ]) {
-    test('批量静音核验 · $detail · 仅通过后才允许短时缓存，最后关闭同一会话', () async {
-      final success = !limit && !stale;
+  for (final saved in [false, true]) {
+    test('${saved ? '历史' : '目录'} BT 版本直接开播，实播片长与目录不同时仍可观看', () async {
       final desk = await _desk();
-      desk.btFixture
-        ..limited = limit
-        ..stale = stale;
-      desk.bt = await _catalog(desk, (uri, maxBytes) async {
-        expect(uri.toString(), _listing.url);
-        final html =
-            '<title>Fixture (2025) 1080p</title><div id="download">'
-            '<a href="${_hybrid.replaceAll('&', '&amp;')}">m</a></div>';
-        return Uint8List.fromList(utf8.encode(html));
-      });
-      final title = BtTitle(title: 'Fixture', originalTitle: 'Fixture', year: 2025, listings: [_listing]);
-      final progress = <String>[];
-      final batch = ProbeBatch(desk, progress.add, createEngine: () async => _Decoder()..probe = true);
-      final target = BtTarget(title, 1080, false);
-      await batch.run([target]).timeout(const Duration(seconds: 5));
-      expect(batch.done, {target.key});
-      expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btStats', if (success) 'btKeep', 'btClose']);
-      expect(desk.btFixture.requests.single['probe'], isTrue);
-      expect(desk.btFixture.requests.single['directory'], isTrue);
-      expect(desk.btFixture.requests.single['input'], _hybrid);
-      expect(desk.profile.measurements, hasLength(success ? 1 : 0));
-      expect(Profile.read(desk.paths).measurements, hasLength(success ? 1 : 0));
-      expect(progress.last, contains(detail));
-      if (success) expect((await desk.option(_edition)).magnet, _hybrid);
+      final option = _option(_hybrid);
+      if (saved) desk.note(_edition.measurement, option);
+      final decoder = _Decoder()..duration = 8400;
+      final ticket = saved ? Ticket(_film, edition: _edition) : Ticket(_film, bt: option, listing: _listing);
+      final session = _session(desk, decoder, ticket);
+      await session.start();
+      expect(session.ready, isTrue, reason: session.error);
+      expect(session.state.duration, 8400);
+      expect(decoder.loads, 1);
+      expect(decoder.lastMuted, isFalse);
+      final request = desk.btFixture.requests.single;
+      expect(request['probe'], isFalse);
+      expect(request['directory'], isTrue);
+      expect(request['input'], _hybrid);
+      expect(desk.profile.blocked, isEmpty);
     });
   }
+
+  test('BT 视频有画面但没有音轨也能直接观看', () async {
+    final desk = await _desk();
+    final decoder = _Decoder()..audio = '';
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid), listing: _listing));
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.state.audio, isEmpty);
+  });
 }

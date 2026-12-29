@@ -45,7 +45,7 @@
 | [iOS 15 及以上](使用说明.md#ios) | [Togata-iOS.ipa](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa) 未签名，需要自行签名后安装。 |
 | [macOS · Apple 芯片](使用说明.md#macos) | 先用 Homebrew 安装 `mpv`，再解压 [Togata-macOS.zip](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip) 打开应用。 |
 
-第一次打开 Windows 版，选好片源后点「开始使用」。在普通片库里搜《搏击俱乐部》，点击海报就能播放。想先挑个版本，可以右键点击海报。
+第一次打开 Windows 版，选好片源后点「开始使用」。在桌面开发版的片库里搜《搏击俱乐部》，在线和 BT 的结果会一起显示。左键点击海报，再在右侧选择「在线播放」或「BT 片源」。在 BT 列表里点选具体版本就会开始播放。
 
 [![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
 
@@ -98,15 +98,15 @@ macOS 用 `⌘O` 打开影片。Android 和 iOS 从「我的 → 打开与导入
 
 跨设备同步不包含个人影片、播放链接或翻译密钥。翻译服务配置可从「迁移翻译 API」单独加密导出，密钥默认不迁移。[同步与迁移范围](使用说明.md#跨设备同步与-api-迁移)
 
-> 使用 BT 时，其他节点可能看到你的 IP，你的设备也可能上传已收到的分片。只播放和分享你有权使用的内容。每次核验单个版本，所有节点共用 **64 MiB 接收预算**，另有网络开销。正常播放不受这项核验预算限制。
+> 使用 BT 时，其他节点可能看到你的 IP，你的设备也可能上传已收到的分片。只播放和分享你有权使用的内容。
 
 ## 参与开发
 
 欢迎通过 [Issues](https://github.com/M1gr4ine/Togata/issues) 反馈问题、提出建议，也欢迎直接提交 [Pull Request](https://github.com/M1gr4ine/Togata/pulls) 一起完善 Togata。提交改动前，可以先参考[开发约定](AGENTS.md)和[构建与测试](BUILDING.md)。
 
-四个平台共用 Flutter 工程、Dart 片库和 [Rust 传输核心](stream/core/)，处理 V1、V2 和混合种子的磁力链接、本地种子及静音核验。V2 需要支持相应协议的节点，清单和分片验证失败时不会退回 V1。[传输范围和限制](stream/README.md#四端共享-bt-核心与统计契约)
+四个平台共用 Flutter 工程、Dart 片库和 [Rust 传输核心](stream/core/)，处理 V1、V2 和混合种子的磁力链接和本地种子。V2 需要支持相应协议的节点，清单和分片验证失败时不会退回 V1。[传输范围和限制](stream/README.md#四端共享-bt-核心与统计契约)
 
-[Rust 中继](stream/README.md)在桌面以独立进程运行，手机通过共享库在应用内调用。四端内置播放器都用 libmpv。Android 播放优先用系统 MediaCodec 硬解，片源核验独立静音运行。
+[Rust 中继](stream/README.md)在桌面以独立进程运行，手机通过共享库在应用内调用。四端内置播放器都用 libmpv。Android 播放优先用系统 MediaCodec 硬解，普通在线线路的画质检查独立静音运行。
 
 [构建与测试](BUILDING.md)　·　[开发约定](AGENTS.md)　·　[更新记录](CHANGELOG.md)　·　[路线图](ROADMAP.md)
 

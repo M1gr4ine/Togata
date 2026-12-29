@@ -702,8 +702,8 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
           },
         ),
         ActionRow(
-          '画质与核验',
-          detail: '首选画质、片头预读和 BT 版本核验',
+          '画质设置',
+          detail: '首选画质和片头预读',
           icon: Icons.high_quality_outlined,
           onTap: () => _action(() => showMobileQuality(context, library)),
         ),

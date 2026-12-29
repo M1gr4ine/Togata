@@ -4,6 +4,8 @@ import '../catalog/catalog.dart';
 import 'artwork.dart';
 import 'theme.dart';
 
+const btPlaybackNotice = '选择版本将连接 BT 节点，可能公开 IP 并上传分片。';
+
 String btOptionDetail(BtOption option) => sentence([
   option.provider,
   if (option.quality.isNotEmpty) '标称 ${option.quality}',
@@ -20,20 +22,8 @@ Panel btVersionsPanel({
   required List<BtOption> options,
   required ValueChanged<BtOption> onSelect,
   List<Widget> messages = const [],
-  String? Function(BtOption)? verifiedDetail,
   bool downloading = false,
 }) {
-  ActionRow row(BtOption option) {
-    final verified = verifiedDetail?.call(option);
-    return ActionRow(
-      option.name,
-      maxLines: 3,
-      detail: sentence([btOptionDetail(option), ?verified]),
-      chosen: verified != null,
-      onTap: () => onSelect(option),
-    );
-  }
-
   return Panel.list(downloading ? '选择 BT 下载版本' : 'BT 片源', [
     if (film != null) ...[Section(film.title), Hint(meta(film))],
     query,
@@ -47,7 +37,9 @@ Panel btVersionsPanel({
     ),
     const SizedBox(height: 14),
     if (busy) const LinearProgressIndicator(minHeight: 2),
+    if (!downloading) const Hint(btPlaybackNotice),
     ...messages,
-    for (final option in options) row(option),
+    for (final option in options)
+      ActionRow(option.name, maxLines: 3, detail: btOptionDetail(option), onTap: () => onSelect(option)),
   ]);
 }

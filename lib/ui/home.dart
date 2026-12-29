@@ -99,7 +99,7 @@ extension _FrontPage on StudioState {
       }
       shelf('片源目录', directory, false, () => _channel('片源目录'), prefer: (f) => f.poster.isNotEmpty);
     } else {
-      shelf('已核实的在线影片', eligible.where((f) => f.origin == 'Community'), false, () => _channel('已核实'));
+      shelf('在线影片', eligible.where((f) => f.origin == 'Community'), false, () => _channel('典藏'));
     }
     shelf(
       '电视剧',
@@ -192,7 +192,9 @@ extension _FrontPage on StudioState {
                     Wrap(
                       spacing: 8,
                       children: [
-                        FilledButton(onPressed: _import, child: const Text('打开影片')),
+                        if (desk.bt != null)
+                          FilledButton(onPressed: () => _move(PageMode.library), child: const Text('浏览片库')),
+                        TextButton(onPressed: _import, child: const Text('打开影片')),
                         TextButton(onPressed: _sites, child: const Text('选择片源')),
                         if (filtered) TextButton(onPressed: _quality, child: const Text('更换画质')),
                       ],
@@ -232,7 +234,7 @@ extension _FrontPage on StudioState {
     final saved = prefs.saved(film);
     final small = height < 485;
     final base = context.ground;
-    final action = actionLabel(prefs.last(film));
+    final action = film.personal ? '查看详情' : '选择片源';
     final lower = height * (small ? .14 : .17);
     final textWidth = (width * .33).clamp(320.0, 560.0);
     return Stack(
@@ -326,8 +328,8 @@ extension _FrontPage on StudioState {
                 Row(
                   children: [
                     FilledButton.icon(
-                      onPressed: () => _play(Ticket(film)),
-                      icon: const Icon(Icons.play_arrow_rounded, size: 22),
+                      onPressed: () => _detail(film),
+                      icon: const Icon(Icons.video_library_outlined, size: 21),
                       label: Text(action),
                       style: FilledButton.styleFrom(minimumSize: const Size(133, 46)),
                     ),

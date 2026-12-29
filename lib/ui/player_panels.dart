@@ -494,10 +494,9 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
     ];
   }
 
-  List<Widget> _btRows(MovieSource? current, List<BtEdition> editions, List<BtOption> candidates) {
+  List<Widget> _btRows(MovieSource? current, List<BtOption> candidates) {
     bool matches(int tier) => grade == 0 || grade == tier;
     final showCurrent = current != null && matches(current.tier);
-    final verified = editions.where((e) => matches(e.route.tier));
     final other = candidates.where((o) => matches(o.tier));
     return [
       if (findingBt) const LinearProgressIndicator(minHeight: 2),
@@ -507,17 +506,6 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
           detail: sentence(['正在播放', sourceDetail(current)]),
           chosen: true,
           onTap: () => Navigator.pop(context),
-        ),
-      for (final entry in verified)
-        ActionRow(
-          sourceName(entry.route),
-          detail: sourceDetail(entry.route),
-          onTap: () async {
-            if (await confirmEdition(context, desk, entry, previousSeconds: session.state.duration.round()) &&
-                mounted) {
-              _choose(Ticket(movie, edition: entry));
-            }
-          },
         ),
       for (final row in other)
         ActionRow(
@@ -539,28 +527,19 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
             unawaited(_findBt());
           }),
         )
-      else if (!movie.isEpisode && !findingBt && !showCurrent && verified.isEmpty && other.isEmpty)
+      else if (!movie.isEpisode && !findingBt && !showCurrent && other.isEmpty)
         Hint(movie.personal ? '输入片名和年份查找 BT 版本。' : '暂未找到匹配的 BT 片源。'),
       ActionRow(
         movie.isEpisode ? '查找本集 BT 版本' : '查找其他 BT 版本',
         detail: title?.providers.join(' / ') ?? '',
         onTap: _torrent,
       ),
-      if (!movie.personal && !movie.isEpisode)
-        ActionRow(
-          '批量核验 BT',
-          onTap: () async {
-            await showVerification(context, desk);
-            if (mounted) setState(() {});
-          },
-        ),
     ];
   }
 
   @override
   Widget build(BuildContext context) {
-    // Measured dimensions take precedence over the advertised BT quality.
-    // A release should never appear in two different grade filters.
+    // Keep the active stream only once, even when the directory advertises a different grade.
     final grades = <int>{if (grade > 0) grade};
     final List<Widget> rows;
     if (btTab) {
@@ -570,18 +549,12 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
         if (!movie.isEpisode) grades.add(current.tier);
         if (session.torrent?.fingerprint case final id?) seen.add(id);
       }
-      final editions = [
-        if (!movie.personal && !movie.isEpisode)
-          for (final e in desk.editions(movie))
-            if (seen.add(e.measurement.fingerprint)) e,
-      ];
       final candidates = [
         for (final row in options)
           if (row.fingerprint == null || seen.add(row.fingerprint!)) row,
       ];
-      grades.addAll(editions.map((e) => e.route.tier));
       grades.addAll(candidates.map((o) => o.tier));
-      rows = _btRows(current, editions, candidates);
+      rows = _btRows(current, candidates);
     } else {
       final routes = _routes;
       grades.addAll(routes.expand(_tiers));
@@ -680,6 +653,7 @@ class _CaptionsState extends State<_Captions> {
     }
     await ai.setTranslationEnabled(enabled);
   }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: session,
@@ -726,10 +700,12 @@ class _CaptionsState extends State<_Captions> {
           status: ai.status,
           issue: issue,
           image: session.state.selected('sub')?.image == true,
-          export: ai.output == null ? null : () => act(() async {
-            await Clipboard.setData(ClipboardData(text: ai.output!.path));
-            session.message('已复制精译字幕路径。');
-          }),
+          export: ai.output == null
+              ? null
+              : () => act(() async {
+                  await Clipboard.setData(ClipboardData(text: ai.output!.path));
+                  session.message('已复制精译字幕路径。');
+                }),
         ),
       ]);
     },

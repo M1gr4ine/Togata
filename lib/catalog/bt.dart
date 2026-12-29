@@ -963,6 +963,30 @@ final class BtCatalog {
 
   List<BtTitle> browse([BtFilter filter = const BtFilter()]) => _browse(filter, null);
 
+  /// Pair catalogue cards for display only. A name match with unknown runtime
+  /// does not verify a cut, a playback route, or a resume position.
+  BtTitle? directoryMatch(Film film) {
+    if (film.personal || film.isSeries || film.isEpisode) return null;
+    if (film.id.startsWith('bt-')) return titleForBookmark(film);
+    final year = _byYear[film.year];
+    if (year == null) return null;
+    final primary = year[film.titleKey];
+    final original = film.originalKey.isEmpty ? null : year[film.originalKey];
+    if (primary == null && original == null) return null;
+    BtTitle? match;
+    for (final candidate in {...?primary, ...?original}) {
+      if (film.imdb.isNotEmpty && candidate.imdb.isNotEmpty && film.imdb != candidate.imdb) continue;
+      if (film.durationSeconds > 0 &&
+          candidate.listings.any(
+            (row) => row.durationSeconds > 0 && (row.durationSeconds - film.durationSeconds).abs() > 90,
+          ))
+        continue;
+      if (match != null) return null;
+      match = candidate;
+    }
+    return match;
+  }
+
   /// Empty measured tiers mean any verified grade. Advertised grades in
   /// [filter] are alternatives, and must not influence a measured-only tie.
   List<BtTitle> browseMeasured(

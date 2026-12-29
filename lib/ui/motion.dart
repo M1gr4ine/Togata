@@ -4,13 +4,11 @@ const _travelTime = Duration(milliseconds: 295);
 const _travel = Cubic(.20, .74, .22, 1);
 const _railStep = 54.0;
 const _dotSize = 6.0;
-const _tabGap = 6.0;
 
-class _TabMotion {
-  _TabMotion(TickerProvider vsync, this.axis)
+class _RailMotion {
+  _RailMotion(TickerProvider vsync)
     : clock = AnimationController(vsync: vsync, duration: _travelTime, value: 1);
 
-  final Axis axis;
   final AnimationController clock;
   int index = 0;
   double _from = 0, _startStretch = 0, _peak = 0, _direction = 0;
@@ -40,106 +38,53 @@ class _TabMotion {
     _startStretch = stretch;
     final delta = (next - _from) * step;
     _direction = delta.abs() < .5 ? (next - index).sign.toDouble() : delta.sign;
-    final limit = axis == Axis.vertical ? _dotSize * 1.4 : 24.0;
+    const limit = _dotSize * 1.4;
     _peak = math.max(_startStretch, math.min(limit, delta.abs() * .235));
     index = next;
     clock.forward(from: 0);
-  }
-
-  Rect tabRect(Size size) {
-    final width = (size.width - _tabGap) / 2;
-    return Rect.fromCenter(
-      center: Offset(width / 2 + center * (width + _tabGap), size.height / 2),
-      width: width + stretch,
-      height: size.height,
-    );
-  }
-
-  // Reveal the inverse lettering exactly where the moving pill crosses a
-  // glyph. Animating the two label colors independently loses contrast midway.
-  Widget _labels(BuildContext context, Widget buttons) {
-    final normal = context.muted, selected = context.ground;
-    return AnimatedBuilder(
-      animation: clock,
-      child: buttons,
-      builder: (context, child) => ShaderMask(
-        blendMode: BlendMode.srcIn,
-        shaderCallback: (bounds) {
-          final tab = tabRect(bounds.size);
-          final left = (tab.left / bounds.width).clamp(0.0, 1.0);
-          final right = (tab.right / bounds.width).clamp(0.0, 1.0);
-          return LinearGradient(
-            colors: [normal, selected, selected, normal],
-            stops: [left, left, right, right],
-          ).createShader(bounds);
-        },
-        child: child,
-      ),
-    );
   }
 
   Widget track(BuildContext context, Widget buttons) => Stack(
     children: [
       Positioned.fill(
         child: RepaintBoundary(
-          child: CustomPaint(key: ValueKey(axis), painter: _TabMarker(this, context.ink, context.accent)),
+          child: CustomPaint(key: const ValueKey(Axis.vertical), painter: _RailMarker(this, context.accent)),
         ),
       ),
-      axis == Axis.vertical ? buttons : _labels(context, buttons),
+      buttons,
     ],
   );
 }
 
-class _TabMarker extends CustomPainter {
-  _TabMarker(this.motion, this.ink, this.accent) : super(repaint: motion.clock);
-  final _TabMotion motion;
-  final Color ink, accent;
+class _RailMarker extends CustomPainter {
+  _RailMarker(this.motion, this.accent) : super(repaint: motion.clock);
+  final _RailMotion motion;
+  final Color accent;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final vertical = motion.axis == Axis.vertical;
-    final rect = vertical
-        ? Rect.fromCenter(
-            center: Offset(15, (motion.center + .5) * _railStep),
-            width: _dotSize,
-            height: _dotSize + motion.stretch,
-          )
-        : motion.tabRect(size);
-    final marker = RRect.fromRectAndRadius(rect, Radius.circular(vertical ? 3 : 6));
-    canvas.drawRRect(marker, Paint()..color = vertical ? accent : ink);
-    if (!vertical && motion.clock.value == 1) {
-      canvas.drawRRect(
-        marker.deflate(.5),
-        Paint()
-          ..color = accent
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1,
-      );
-    }
+    final rect = Rect.fromCenter(
+      center: Offset(15, (motion.center + .5) * _railStep),
+      width: _dotSize,
+      height: _dotSize + motion.stretch,
+    );
+    canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)), Paint()..color = accent);
   }
 
   @override
-  bool shouldRepaint(_TabMarker old) => old.ink != ink || old.accent != accent || old.motion != motion;
+  bool shouldRepaint(_RailMarker old) => old.accent != accent || old.motion != motion;
 }
 
 extension _BrowseMotion on StudioState {
-  bool get _showLibraryTabs => browsing || searching && previous.lastOrNull == PageMode.library;
-  double get _tabWidth => 34 + 4 * MediaQuery.textScalerOf(context).scale(17);
-
-  void _animateSwitch(bool hadTabs) {
+  void _animateSwitch() {
     final slot = switch (mode) {
       PageMode.home => 0,
-      PageMode.library || PageMode.bt || PageMode.search => 1,
+      PageMode.library || PageMode.search => 1,
       PageMode.saved => 2,
       PageMode.history || PageMode.frames => 3,
     };
     final animate = !MediaQuery.disableAnimationsOf(context) && !MediaQuery.reduceMotionOf(context);
     _railMotion.select(slot, step: _railStep, animate: animate);
-    _libraryMotion.select(
-      inBt ? 1 : 0,
-      step: _tabWidth + _tabGap,
-      animate: animate && hadTabs && _showLibraryTabs,
-    );
   }
 
   // Only the transform ticks. The poster grid, filters and hero keep their
@@ -151,16 +96,15 @@ extension _BrowseMotion on StudioState {
     bool hero = false,
     bool page = false,
   }) {
-    final x = hero ? _heroClock : _libraryMotion.clock;
     return AnimatedBuilder(
       animation: Listenable.merge([
         if (vertical != 0) _railMotion.clock,
-        if (horizontal != 0) x,
+        if (hero) _heroClock,
         if (page) _pageClock,
       ]),
       child: RepaintBoundary(child: child),
       builder: (context, child) {
-        final shift = hero ? _heroDirection * (_travel.transform(x.value) - 1) : _libraryMotion.shift;
+        final shift = hero ? _heroDirection * (_travel.transform(_heroClock.value) - 1) : 0;
         final turn = page ? _pageDirection * (_travel.transform(_pageClock.value) - 1) : 0;
         return Transform.translate(
           offset: Offset(horizontal * (shift + turn), vertical * _railMotion.shift),

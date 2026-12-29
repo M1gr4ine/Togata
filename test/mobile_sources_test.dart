@@ -79,6 +79,7 @@ void main() {
   late MobileLibrary library;
   late _FixtureLibrary fixture;
   Completer<Uint8List>? directoryReply;
+  Completer<void>? directoryGate;
   int fetches = 0;
   final metadata = Uint8List.fromList(utf8.encode('d4:infodee'));
   Exception? Function(Uri)? failure;
@@ -93,6 +94,7 @@ void main() {
     fetches = 0;
     failure = null;
     directoryReply = null;
+    directoryGate = null;
     mediaCalls.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(media, (
       call,
@@ -104,6 +106,7 @@ void main() {
       p.absolute('content'),
       fetch: (uri, maxBytes) async {
         fetches++;
+        if (directoryGate != null) await directoryGate!.future;
         if (failure?.call(uri) case final error?) throw error;
         if (uri.host == 'yts.pw') return directoryReply == null ? metadata : await directoryReply!.future;
         if (uri.host == 'rutor.info') {
@@ -276,6 +279,7 @@ void main() {
   });
 
   Future<void> openBtHistory(WidgetTester tester, {String? hash, int tier = 1080}) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final catalog = await tester.runAsync(() => fixture.torrents());
     final film = catalog!.titles.firstWhere((title) => title.imdb == 'tt1160419').film;
     final source = hash == null
@@ -292,7 +296,37 @@ void main() {
     expect(fetches, 0);
   }
 
-  testWidgets('已核验的 BT 续播优先使用实测记录，确认前不查站点', (tester) async {
+  List<Message> pendingBtRequests() {
+    final requests = <Message>[];
+    fixture.transfer = () => MockMobileBt((op, body) {
+      expect(op, 'btOpen');
+      requests.add(body);
+      return Completer<Message>().future;
+    });
+    return requests;
+  }
+
+  testWidgets('续播查询在后台返回时不连接 BT 节点', (tester) async {
+    final requests = pendingBtRequests();
+    await openBtHistory(tester, hash: 'D' * 40);
+    directoryGate = Completer<void>();
+    await tester.tap(find.text('继续播放'));
+    await tester.pump();
+    expect(fetches, greaterThan(0));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    try {
+      directoryGate!.complete();
+      await tester.idle();
+    } finally {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    expect(find.byType(MobilePlayerPage), findsNothing);
+  });
+
+  testWidgets('有历史实测记录时按原版本指纹直接续播，无额外确认', (tester) async {
+    final requests = pendingBtRequests();
     final catalog = await tester.runAsync(() => fixture.torrents());
     final title = catalog!.titles.firstWhere((title) => title.imdb == 'tt1160419');
     final listing = title.listings.firstWhere((row) => row.provider == 'YTS');
@@ -303,17 +337,20 @@ void main() {
       quality: '1080p',
       magnet: 'magnet:?xt=urn:btih:$hash',
     );
-    library.profile.measure(BtMeasurement.observe(listing, option, width: 1920, height: 1080, seconds: 9325)!);
+    library.profile.measure(
+      BtMeasurement.observe(listing, option, width: 1920, height: 1080, seconds: 9325)!,
+    );
     await openBtHistory(tester, hash: hash);
     await tester.tap(find.text('继续播放'));
-    await tester.pumpAndSettle();
-    expect(find.text('播放已核验 BT 版本'), findsOneWidget);
-    expect(fetches, 0);
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('核验'), findsNothing);
+    expect(find.byType(MobilePlayerPage), findsOneWidget);
+    expect(requests.single['input'], option.magnet);
+    await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('从看过找回未核验的 BT 原版本，忽略列表筛选，确认后回退五秒续播', (tester) async {
+  testWidgets('从看过按原版本指纹续播，忽略列表筛选，回退五秒', (tester) async {
     final requests = <Message>[];
     fixture.transfer = () => MockMobileBt((op, body) {
       if (op == 'btOpen') {
@@ -332,27 +369,22 @@ void main() {
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(player, null));
-    library.profile.directVerifiedBt = true;
     final hash = 'D' * 40;
     await openBtHistory(tester, hash: hash);
-    await tester.tap(find.text('继续播放'));
+    await tester.ensureVisible(find.text('查看 BT 版本'));
+    await tester.tap(find.text('查看 BT 版本'));
     await tester.pumpAndSettle();
-    expect(find.text('确认 BT 播放'), findsOneWidget);
     expect(requests, isEmpty);
     final lookups = fetches;
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('俄站'));
     await tester.tap(find.text('俄站'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('继续播放'));
     await tester.tap(find.text('继续播放'));
-    await tester.pumpAndSettle();
-    expect(fetches, lookups);
-    expect(requests, isEmpty);
-    await tester.tap(find.text('开始播放'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
+    expect(fetches, lookups);
+    expect(find.text('确认 BT 播放'), findsNothing);
     expect(requests.single['input'], 'magnet:?xt=urn:btih:$hash');
     expect(requests.single['directory'], isTrue);
     expect(seeks, [27000]);
@@ -375,11 +407,13 @@ void main() {
     expect(find.byType(MobilePlayerPage), findsNothing);
     expect(library.profile.history.single.resume, 32);
     failure = null;
+    final requests = pendingBtRequests();
     await tester.tap(find.text('继续播放'));
-    await tester.pumpAndSettle();
-    expect(find.text('确认 BT 播放'), findsOneWidget);
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(MobilePlayerPage), findsOneWidget);
+    expect(requests.single['input'], 'magnet:?xt=urn:btih:${'E' * 40}');
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('BT 电影只有进度没有版本指纹时，继续播放直接展开版本供选择', (tester) async {
@@ -469,9 +503,7 @@ void main() {
     failure = (_) => const HttpException('请检查代理的 Fake-IP 设置。');
     final rule = fixture.catalog.rules.firstWhere((rule) => !rule.directoryOnly);
     await fixture.setSources({rule.id});
-    final film = fixture.catalog.films.firstWhere(
-      (film) => film.title == '星际穿越' && film.year == 2014,
-    );
+    final film = fixture.catalog.films.firstWhere((film) => film.title == '星际穿越' && film.year == 2014);
     await tester.runAsync(() => fixture.torrents());
     await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
     await tester.pumpAndSettle();
@@ -724,7 +756,9 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('BT 版本仅主动查找，确认前取消不启动播放器', (tester) async {
+  testWidgets('BT 版本仅主动查找，切换来源不连接节点，点击版本直接播放', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final requests = pendingBtRequests();
     final listing = BtListing(
       title: 'Fixture Film',
       originalTitle: 'Fixture Film',
@@ -762,12 +796,16 @@ void main() {
     await tester.tap(find.text('YTS'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.textContaining('Fixture Film (2024)'));
+    expect(find.textContaining('可能公开 IP'), findsOneWidget);
+    expect(requests, isEmpty);
     await tester.tap(find.textContaining('Fixture Film (2024)'));
-    await tester.pumpAndSettle();
-    expect(find.text('确认 BT 播放'), findsOneWidget);
-    expect(find.textContaining('其他节点可看到你的 IP'), findsOneWidget);
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('确认 BT 播放'), findsNothing);
+    expect(find.byType(MobilePlayerPage), findsOneWidget);
+    expect(requests.single['input'], 'magnet:?xt=urn:btih:${'A' * 40}');
+    expect(requests.single.containsKey('probe'), isFalse);
+    await tester.pumpWidget(const SizedBox());
     expect(mediaCalls, isEmpty);
   });
 }

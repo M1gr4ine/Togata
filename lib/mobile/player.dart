@@ -13,6 +13,7 @@ import '../player/caption_project.dart' show TranslationMode;
 import '../profile.dart' show Frame, HistorySource;
 import '../sync/settings.dart' show syncPlayback;
 import '../transport.dart';
+import '../ui/bt_versions_panel.dart' show btPlaybackNotice;
 import '../ui/episode_bt.dart';
 import '../ui/subtitle_controls.dart';
 import '../ui/theme.dart';
@@ -22,7 +23,6 @@ import 'downloads.dart';
 import 'library.dart';
 import 'media.dart';
 import 'playback_session.dart';
-import 'quality.dart';
 import 'translation.dart';
 
 part 'player_routes.dart';
@@ -105,7 +105,6 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   late final choices = _MobileChoices(widget);
   late int index = widget.index;
   MovieSource get route => choices.routes[index];
-  late bool btConsented = widget.routes[widget.index].provider == 'BT';
   final details = ValueNotifier<String>('');
   Message btInfo = const {};
   bool btVerified = false, foreground = true, paused = false, capturing = false;
@@ -576,7 +575,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           // The decoder is ready. While the user decides, the new cut is
           // paused and the loading indicator must not cover its first frame.
           setState(() => buffering = false);
-          final accepted = await _confirmSwitch(restart: true, consent: false);
+          final accepted = await _confirmSwitch();
           if (!mounted || revision != epoch) return;
           if (!accepted) {
             await _open(fallbackIndex!);
@@ -621,7 +620,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         buffering = isBuffering;
         if (length > 0) duration = length;
         buffered = state['bufferedMs'] ?? 0;
-        if (!buffering && (playing || ended || length > 0 || preparingCaptions && state['frameReady'] == true)) {
+        if (!buffering &&
+            (playing || ended || length > 0 || preparingCaptions && state['frameReady'] == true)) {
           started = true;
           hadFrame = true;
           if (foreground && !preparingCaptions) paused = !playing && !ended;
@@ -875,7 +875,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               data: magazineTheme(false),
               child: Material(
                 color: const Color(0xf2111110),
-                borderRadius: subtitles && !side ? const BorderRadius.vertical(top: Radius.circular(22)) : null,
+                borderRadius: subtitles && !side
+                    ? const BorderRadius.vertical(top: Radius.circular(22))
+                    : null,
                 clipBehavior: subtitles ? Clip.antiAlias : Clip.none,
                 child: SafeArea(
                   top: side || !subtitles,
@@ -1017,33 +1019,24 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ]);
     if (!mounted || next == null || next == index || revision != epoch) return;
     final source = choices.routes[next];
-    final bt = source.provider == 'BT';
-    final trusted = source.verified && source.measured && widget.library.profile.directVerifiedBt;
-    final consent = bt && (widget.film.isEpisode || !btConsented && !trusted);
     final reference = duration > 0 ? (duration / 1000).round() : route.durationSeconds;
-    final unknownBt = bt && (!source.measured || source.durationSeconds <= 0);
     final restart =
         !ended &&
         position > 0 &&
-        (unknownBt ||
-            source.durationSeconds > 0 && !sameRendition(reference, source.durationSeconds) ||
-            source.durationSeconds > 0 && position >= source.durationSeconds * 1000);
-    if (restart || consent) {
-      final accepted = await _confirmSwitch(restart: restart, consent: consent);
+        source.durationSeconds > 0 &&
+        (!sameRendition(reference, source.durationSeconds) || position >= source.durationSeconds * 1000);
+    if (restart) {
+      final accepted = await _confirmSwitch();
       if (!mounted || !accepted || revision != epoch) return;
-      if (consent) btConsented = true;
     }
     await _open(next, restart: restart);
   }
 
-  Future<bool> _confirmSwitch({required bool restart, required bool consent}) async =>
-      await _sheet<bool>(restart ? '从头播放新版本？' : '确认 BT 播放', [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-          child: Text(
-            [if (restart) '两个版本的剪辑可能不同，切换后会从头播放。', if (consent) '将连接 BT 节点，可能公开 IP 并上传分片。'].join('\n'),
-            style: const TextStyle(color: paper, height: 1.5),
-          ),
+  Future<bool> _confirmSwitch() async =>
+      await _sheet<bool>('从头播放新版本？', [
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          child: Text('两个版本的剪辑可能不同，切换后会从头播放。', style: TextStyle(color: paper, height: 1.5)),
         ),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
@@ -1171,10 +1164,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
-  Future<void> _selectEmbedded(
-    MobileSubtitleTrack track, {
-    bool initialized = false,
-  }) async {
+  Future<void> _selectEmbedded(MobileSubtitleTrack track, {bool initialized = false}) async {
     final id = texture, revision = epoch;
     if (id == null) return;
     final generation = ++captionRevision;
@@ -1798,7 +1788,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                   if (show) _header(compact),
                   Expanded(
                     child: Center(
-                      child: IgnorePointer(ignoring: error.isEmpty && !offerRetry, child: _status(offerRetry)),
+                      child: IgnorePointer(
+                        ignoring: error.isEmpty && !offerRetry,
+                        child: _status(offerRetry),
+                      ),
                     ),
                   ),
                   if (show) _bar(compact),

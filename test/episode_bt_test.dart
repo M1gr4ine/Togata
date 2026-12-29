@@ -152,10 +152,12 @@ void main() {
       orderedEquals(shows.map((f) => f.year).toList()..sort((a, b) => b.compareTo(a))),
     );
     expect(
-      catalog.browseBtSeries(
-        bt,
-        filter: const CatalogFilter(query: '神探夏洛克', region: '日剧'),
-      ).map((film) => film.title),
+      catalog
+          .browseBtSeries(
+            bt,
+            filter: const CatalogFilter(query: '神探夏洛克', region: '日剧'),
+          )
+          .map((film) => film.title),
       ['女神探夏洛克'],
     );
   });
@@ -182,7 +184,7 @@ void main() {
     expect(ops, ['btOpen', 'btStats', 'btClose']);
   });
 
-  testWidgets('桌面单集从右侧 BT 片源改集重查，确认后返回所选文件', (tester) async {
+  testWidgets('桌面单集从右侧 BT 片源改集重查，点击即返回所选文件', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1320, 848));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final paths = Paths('_work/series-bt', '_work/series-bt');
@@ -208,15 +210,14 @@ void main() {
     await tester.tap(find.text('查找版本'));
     await tester.pumpAndSettle();
     expect(requests.last.path, endsWith('/tt0108778:2:2.json'));
+    expect(find.textContaining('可能公开 IP'), findsOneWidget);
     await tester.tap(find.text('Fixture.S02E02.mkv'));
     await tester.pumpAndSettle();
-    expect(find.text('确认 BT 播放'), findsOneWidget);
-    await tester.tap(find.text('开始 BT 播放'));
-    await tester.pumpAndSettle();
+    expect(find.text('确认 BT 播放'), findsNothing);
     expect((await selection)!.bt!.episodeFile, 'Fixture.S02E02.mkv');
   });
 
-  testWidgets('窄屏 BT 片库从中文剧名选到指定季集再查版本，确认前仅查目录', (tester) async {
+  testWidgets('窄屏 BT 片库从中文剧名选到指定季集再查版本，选择前仅查目录', (tester) async {
     await tester.binding.setSurfaceSize(const Size(340, 600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final profile = Profile(Paths('_work/series-bt', '_work/series-bt'))..selectedSites = {};

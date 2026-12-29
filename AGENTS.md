@@ -8,7 +8,7 @@
 |---|---|
 | 桌面片库、筛选、想看 | `lib/main.dart` → `lib/ui/studio.dart`。页面和操作分在同目录的 `library.dart`、`actions.dart` 等 `part` 文件里。 |
 | 桌面放映、换线、字幕 | `lib/ui/player.dart` 和 `player_panels.dart` → `lib/player/screening.dart` → `engine.dart`、`mpv_api.dart`。Windows 子窗口见 `windows/runner.cpp`，macOS 纹理见 `macos/Runner/Desktop.m`。 |
-| 四端网络媒体与 BT | [Rust 中继](stream/README.md)提供桌面进程和手机回环服务。[共享核心](stream/core/)由 [Dart FFI](lib/transport.dart) 调用。V1、V2、混合磁力和本地种子都走 `RustBt`。桌面核验见 `lib/player/bt_probe.dart`，手机见 `lib/mobile/media.dart`，每项的 64 MiB 节点接收预算由 Rust 统一执行。 |
+| 四端网络媒体与 BT | [Rust 中继](stream/README.md)提供桌面进程和手机回环服务。[共享核心](stream/core/)由 [Dart FFI](lib/transport.dart) 调用。V1、V2、混合磁力和本地种子都走 `RustBt`。桌面 BT 选源见 `lib/ui/versions.dart`，手机见 `lib/mobile/widgets.dart`，播放分别进入 `lib/player/screening.dart` 和 `lib/mobile/player.dart`。 |
 | 手机片库与放映 | `lib/mobile/bootstrap.dart` → `app.dart`、`player.dart`。导入、画质、网络、字幕和留影分别见同目录的 `imports.dart`、`quality.dart`、`network_settings.dart`、`subtitle_session.dart` 和 `frames.dart`。 |
 | Android | `lib/main_android.dart` → `lib/mobile/`。原生通道在 [MainActivity.java](android/src/main/java/app/togata/next/MainActivity.java) 注册。播放从 `android_mpv.dart` 进入 `lib/player/engine.dart`，静音核验在 `android_probe.dart`。`app.togata/player` 只接 `MobilePlayer.java` 的 Surface、音频焦点和系统控制，回环地址校验见 `LoopbackMedia.java`，系统 VPN 路由见 `MobileDns.java`。 |
 | iOS 和 macOS | Xcode 工程在 `ios` 和 `macos`，分别从 `lib/main_ios.dart` 和 `lib/main.dart` 启动。共用的 BT 代码在 `stream/core`。 |

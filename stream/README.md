@@ -64,7 +64,7 @@ Android 和 iOS 通过 [Dart FFI](../lib/transport.dart) 的 `RustRelay.open` �
 
 `btOpen.episodeFile` 指定单集视频的完整文件名，不含路径。V1、V2 和混合种子均要求清单中只有一个文件匹配。缺失或重名会报错，客户端也会核对返回的 `name`。未指定分集文件时仍按原有规则选片。
 
-Windows、macOS、iOS 和 Android 都由 [RustBt](../lib/transport.dart) 调用 [stream/core](core/src/lib.rs)。桌面从 [FilmDesk](../lib/desk.dart) 进入，手机从 [播放器](../lib/mobile/player.dart) 或[静音核验](../lib/mobile/media.dart)进入。Windows 的 `media/togata_core.dll`、Android 的 `libtogata_core.so` 和苹果两端静态链接的 `libtogata_core.a` 提供同一套 FFI。桌面中继的逐行 JSON 协议只用于普通媒体。
+Windows、macOS、iOS 和 Android 都由 [RustBt](../lib/transport.dart) 调用 [stream/core](core/src/lib.rs)。桌面从 [FilmDesk](../lib/desk.dart) 进入，手机从[播放器](../lib/mobile/player.dart)进入。Windows 的 `media/togata_core.dll`、Android 的 `libtogata_core.so` 和苹果两端静态链接的 `libtogata_core.a` 提供同一套 FFI。桌面中继的逐行 JSON 协议只用于普通媒体。
 
 - **输入与选片。** [清单检查](core/src/manifest.rs)接受 V1、V2 和混合磁力，以及本机 `.torrent` 文件。清单最多 8 MiB。拒绝私有种子、危险路径、链接与特殊文件，需要能选出唯一正片。V1 使用[本地维护的 librqbit](vendor/librqbit-8.1.1/TOGATA.md)。
 - **V2 范围。** [V2 传输](core/src/v2/)通过共享的 TCP 和 uTP 连接器并发调度最多 6 个 BEP 52 节点。磁力的 V2 标识采用 `btmh:1220` 加完整的十六进制 SHA-256。文件树最多 2,048 个文件，分片长度为 16 KiB 至 64 MiB 之间的 2 的幂。多分片文件的本地种子须带完整分片层，磁力缺少分片层时需要节点提供可验证的哈希证明。混合种子的两套文件布局、顺序与填充必须一致，数据分片还会校验 V1 摘要。缺少证明、数据异常或对端只支持 V1 时不能保证播放，不会因校验失败降级到 V1。
@@ -80,7 +80,7 @@ Windows、macOS、iOS 和 Android 都由 [RustBt](../lib/transport.dart) 调用 
 - **起播重查。** 开启择优后，首轮所有端点均失败可提前使用一次恢复查找，距首轮发起至少 2 秒，沿用常规路由。返回有效空列表不重查。目录磁力可在清单阶段重查，手动磁力需先确认是公开 V1 种子。查找期间切网会丢弃旧结果，可在新网络重新解析并使用剩余的一次重查。V1 磁力等清单或片头时可在切网后重新获取 DHT，最多两次，读到片头后结束。重查实际发出后，后续 HTTPS 恢复仍需间隔 10 分钟。
 - **播放断流。** [V1 恢复](core/src/recovery.rs)在已有播放数据交付且当前读请求持续停滞时启动，开启播放择优后也覆盖首次前台读取。无活动连接时等 3 秒，有活动连接时等 8 秒。先尝试已供过校验片的节点，按需补充发现，最多 3 轮。V2 和混合路径也只对已验证的供片节点作有界重拨。换读和退出会取消旧任务。恢复时复用原回环地址与缓存，`recovery` 可能为 `reconnecting`、`searching` 或 `waiting`，恢复后移除。核验不参与。
 - **播放缓存。** 每次播放使用 1 GiB 滚动分片预算。拖动会更新请求优先级，缺失的数据须重新取回并校验。释放存储槽时同步撤销可读状态。
-- **核验预算。** `btOpen` 带 `probe: true` 时，单个版本一次核验的全部节点共用 **64 MiB 接收总预算**。按实际读入的节点字节累计，包含握手、协议控制、节点提供的清单、重试、被拒绝的数据及正片载荷。内部重建不重置预算。上传单独计数，DHT、Tracker、代理建连和网络开销不计入。限额触发时 `probeLimit` 为 `true`，`failureCode` 为 `bt-probe-limit`，停止会话。正常点播不使用该预算。
+- **底层测试探测预算。** 客户端正常点播不启用探测模式。`btOpen` 带 `probe: true` 时，单个版本一次核验的全部节点共用 **64 MiB 接收总预算**。按实际读入的节点字节累计，包含握手、协议控制、节点提供的清单、重试、被拒绝的数据及正片载荷。内部重建不重置预算。上传单独计数，DHT、Tracker、代理建连和网络开销不计入。限额触发时 `probeLimit` 为 `true`，`failureCode` 为 `bt-probe-limit`，停止会话。正常点播不使用该预算。
 - **成功条件。** 核验要求片头已确认、未到限额、回环会话与本次打开结果一致，还要通过静音解码、画质及片长检查。站点标称画质不能替代实测。成功时可用 `btKeep` 短暂保留匹配的清单与候选节点，结束仍需 `btClose`。
 
 `btStats` 与 `btProgress` 保持既有字段语义：`peers` 为当前活动连接数，`handshakes` 为累计有效 BT 握手事件（不去重），`observedTcp` 与 `observedHandshake` 保持“曾观察到”的布尔语义。Rust 正片阶段（`video` / `decode`）另提供以下可选诊断项：

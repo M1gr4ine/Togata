@@ -146,7 +146,7 @@ void main() {
       expect(parseRutor(row("""<a href="$_v1'&amp;xt=bad">m</a>"""), 'Fixture', 2025), isEmpty);
     });
 
-    test('已核验的混合版本不会给同一 BTIH 或同一 BTMH 的其他版本背书', () {
+    test('保存的混合版本不能匹配只含同一 BTIH 或同一 BTMH 的其他版本', () {
       const listing = BtListing(
         title: '样片',
         originalTitle: 'Fixture',
@@ -167,7 +167,7 @@ void main() {
   });
 
   for (final macOS in [false, true]) {
-    test('${macOS ? 'macOS' : 'Windows'} 的目录、本地、纯 V2 和混合磁力分别构造播放与核验请求', () async {
+    test('${macOS ? 'macOS' : 'Windows'} 的目录、本地、纯 V2 和混合磁力统一构造普通请求', () async {
       final root = p.absolute('_work', 'ultra-desktop');
       final paths = Paths(root, p.join(root, 'sandbox'), macOS: macOS);
       final desk = FilmDesk(paths, Profile(paths));
@@ -180,15 +180,16 @@ void main() {
         _option('$_hybrid&dn=ignored&tr=$_tracker'),
         _option(file, '本机'),
       ]) {
-        for (final probe in [true, false]) {
-          expect(await desk.torrentRequest(option, probe: probe), {
-            'input': cleanMagnet(option.magnet) ?? file,
-            'folder': p.join(paths.profile, 'bt'),
-            'probe': probe,
-            'directory': option.provider == 'YTS',
-            if (!probe) ...{'listen': false, 'upnp': false, 'holepunch': false, 'webSeed': false},
-          });
-        }
+        expect(await desk.torrentRequest(option), {
+          'input': cleanMagnet(option.magnet) ?? file,
+          'folder': p.join(paths.profile, 'bt'),
+          'probe': false,
+          'directory': option.provider == 'YTS',
+          'listen': false,
+          'upnp': false,
+          'holepunch': false,
+          'webSeed': false,
+        });
       }
       for (final bad in [
         _option('$_hybrid&xt=bad'),
@@ -203,12 +204,12 @@ void main() {
     });
   }
 
-  test('取消一个核验请求只关闭对应会话，成功播放的缓存及关闭命令独立', () async {
+  test('取消尚未就绪的请求只关闭对应会话，成功播放的缓存及关闭命令独立', () async {
     final progress = <Message>[], calls = <String>[];
     final token = 'a' * 48;
     final transfer = RustBt.forTesting((op, body) {
-      final key = body['stream'] ?? (body['probe'] == true ? 'check' : token);
-      calls.add('$op/${key == token ? 'play' : 'check'}');
+      final key = body['stream'] ?? (calls.isEmpty ? 'pending' : token);
+      calls.add('$op/${key == token ? 'play' : 'pending'}');
       return switch (op) {
         'btOpen' => {'stream': key},
         'btStats' => {
@@ -222,28 +223,28 @@ void main() {
     });
     addTearDown(transfer.dispose);
     transfer.events.listen(progress.add);
-    final check = transfer.begin('btOpen', {'probe': true});
+    final pending = transfer.begin('btOpen', {'probe': false});
     final cancelled = expectLater(
-      check.result,
+      pending.result,
       throwsA(isA<WorkerProblem>().having((e) => e.code, 'code', 'cancelled')),
     );
     final play = await transfer.call('btOpen', {'probe': false});
     expect(play['stream'], token);
-    await check.cancel();
-    await check.cancel();
+    await pending.cancel();
+    await pending.cancel();
     await cancelled;
     expect(transfer.active, isTrue);
-    expect(progress.single['request'], check.id);
+    expect(progress.single['request'], pending.id);
     expect(progress.single['event'], 'btProgress');
     await transfer.call('btKeep', {'stream': token});
     await transfer.call('btClose', {'stream': token});
     expect(transfer.active, isFalse);
     expect(calls, [
-      'btOpen/check',
-      'btStats/check',
+      'btOpen/pending',
+      'btStats/pending',
       'btOpen/play',
       'btStats/play',
-      'btClose/check',
+      'btClose/pending',
       'btKeep/play',
       'btClose/play',
     ]);

@@ -455,7 +455,7 @@ class _SettingsState extends State<Settings> {
     if (update.notes.isNotEmpty) Hint(update.notes),
     const Section('电影按键'),
     Hint(
-      '${desktopModifier}K 或 / 搜索 · ${desktopModifier}B BT 片库 · ${desktopModifier}O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',
+      '${desktopModifier}K 或 / 搜索 · ${desktopModifier}B 片库 · ${desktopModifier}O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',
     ),
     const Section('内容与许可'),
     for (final name in ['CREDITS.md', 'CATALOG-CREDITS.md', 'fonts/OFL.txt'])
@@ -727,7 +727,7 @@ class _QualityPanelState extends State<QualityPanel> {
       for (final tier in [2160, 1440, 1080, 720])
         ActionRow(
           qualityName(tier),
-          detail: '${counts[tier]?.length ?? 0} 部已核实',
+          detail: '${counts[tier]?.length ?? 0} 部在线影片',
           onTap: () => widget.browse(tier),
         ),
       if (status.isNotEmpty) Hint(status),

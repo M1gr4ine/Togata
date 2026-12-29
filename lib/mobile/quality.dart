@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -11,20 +10,15 @@ import '../profile.dart';
 import '../transport.dart';
 import '../ui/theme.dart';
 import 'library.dart';
-import 'media.dart';
 
 final _quality = Expando<MobileQuality>();
 
 MobileQuality mobileQuality(MobileLibrary library) => _quality[library] ??= MobileQuality(library);
 
-/// The same directory and 30-day acceptance rules back the posters, detail
-/// page and batch queue. Neither a saved magnet nor its label grants consent.
 class MobileQuality extends ChangeNotifier {
   MobileQuality(this.library);
   final MobileLibrary library;
   Profile get profile => library.profile;
-  BtCatalog? catalog;
-  BtVerifiedIndex? _index;
   late final _ordinary = GradeIndex(
     activeSources: (film) => library.catalog.activeSources(film, enabled: library.enabled),
     rememberEnabled: () => profile.remember,
@@ -43,58 +37,7 @@ class MobileQuality extends ChangeNotifier {
     notifyListeners();
   }
 
-  Iterable<Film> verifiedFilms({bool btOnly = false}) sync* {
-    if (!btOnly) yield* _ordinary.recent();
-    if (checked case final index?) yield* index.activeFilms(withRoutes: true);
-  }
-
-  Future<BtCatalog> load() async {
-    final data = catalog ?? await library.torrents();
-    if (catalog != data) {
-      catalog = data;
-      refresh();
-    }
-    return data;
-  }
-
-  void refresh() {
-    _rebuild();
-    notifyListeners();
-  }
-
-  void _rebuild() {
-    _index = catalog?.verifiedIndex(additional: profile.measurements, blocked: profile.blocked);
-  }
-
-  BtVerifiedIndex? get checked {
-    if (_index?.currentAt(DateTime.now()) == false) _rebuild();
-    return _index;
-  }
-
-  List<BtEdition> editions(Film film, {BtTitle? title}) {
-    final index = checked;
-    if (index == null || film.personal) return const [];
-    final bookmark = title ?? catalog?.titleForBookmark(film);
-    final rows = bookmark == null
-        ? index.forFilm(film)
-        : index.forTitle(bookmark).where((e) => sameCut(e.measurement.seconds, film.durationSeconds));
-    final result = rows.where((e) => !profile.blocked.contains(e.measurement.fingerprint)).toList();
-    result.sort((a, b) {
-      final x = a.measurement.tier, y = b.measurement.tier;
-      if (x == y) return b.measurement.checkedAt.compareTo(a.measurement.checkedAt);
-      return x == profile.tier
-          ? -1
-          : y == profile.tier
-          ? 1
-          : y - x;
-    });
-    return result;
-  }
-
-  List<int> btGrades(BtTitle title) => {
-    for (final e in checked?.forTitle(title) ?? const <BtEdition>[])
-      if (!profile.blocked.contains(e.measurement.fingerprint)) e.measurement.tier,
-  }.toList()..sort((x, y) => y - x);
+  Iterable<Film> verifiedFilms() => _ordinary.recent();
 
   List<int> grades(Film film) {
     final direct = film.sources.any((s) => s.provider == 'BT')
@@ -103,26 +46,7 @@ class MobileQuality extends ChangeNotifier {
     return {
       ...library.catalog.grades(direct, enabled: library.enabled),
       ..._ordinary.sampledGrades(film),
-      for (final e in editions(film)) e.measurement.tier,
     }.toList()..sort((x, y) => y - x);
-  }
-
-  Future<BtOption?> resolve(BtEdition edition) async {
-    final data = await load();
-    final row = edition.measurement;
-    bool valid() =>
-        row.valid(edition.listing, DateTime.now()) &&
-        data.verifiedIndex(additional: profile.measurements, blocked: profile.blocked).records.contains(row);
-    if (!valid()) return null;
-    final rows = await data.directory(edition.listing.url, expected: edition.listing);
-    if (!valid()) return null;
-    final option = rows.where(edition.matches).firstOrNull;
-    if (option != null) return option;
-    profile.blocked.add(row.fingerprint);
-    profile.measurements.removeWhere((item) => item.fingerprint == row.fingerprint);
-    refresh();
-    await profile.save();
-    return null;
   }
 
   Future<void> choose(int? tier) async {
@@ -135,19 +59,6 @@ class MobileQuality extends ChangeNotifier {
     } catch (_) {
       profile.tier = before.$1;
       profile.qualityPicked = before.$2;
-      rethrow;
-    } finally {
-      notifyListeners();
-    }
-  }
-
-  Future<void> setDirect(bool enabled) async {
-    final before = profile.directVerifiedBt;
-    profile.directVerifiedBt = enabled;
-    try {
-      await profile.save();
-    } catch (_) {
-      profile.directVerifiedBt = before;
       rethrow;
     } finally {
       notifyListeners();
@@ -454,189 +365,10 @@ class _QualitySheetState extends State<_QualitySheet> {
               value: quality.warmup,
               onChanged: saving ? null : (value) => _save(() => quality.setWarmup(value)),
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('直接播放已核验版本'),
-              value: profile.directVerifiedBt,
-              onChanged: saving ? null : (value) => _save(() => quality.setDirect(value)),
-            ),
             if (failed) const Text('保存失败，请重试。'),
-            ActionRow(
-              '核验 BT 片源',
-              icon: Icons.fact_check_outlined,
-              onTap: saving ? null : () => showMobileVerification(context, quality.library),
-            ),
           ],
         ),
       ),
     );
   }
-}
-
-Future<void> showMobileVerification(BuildContext context, MobileLibrary library) =>
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      backgroundColor: context.panel,
-      builder: (_) => _VerificationSheet(mobileQuality(library)),
-    );
-
-Future<List<BtTarget>> _plan(BtVerifiedIndex index, List<(Film, int)> grades) =>
-    Isolate.run(() => index.plan(grades: grades));
-
-class _VerificationSheet extends StatefulWidget {
-  const _VerificationSheet(this.quality);
-  final MobileQuality quality;
-  @override
-  State<_VerificationSheet> createState() => _VerificationSheetState();
-}
-
-class _VerificationSheetState extends State<_VerificationSheet> with WidgetsBindingObserver {
-  MobileQuality get quality => widget.quality;
-  List<BtTarget> queue = [];
-  MobileBtBatch? batch;
-  String status = '整理本机目录…';
-  bool failed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final library = quality.library;
-      await quality.load();
-      if (!mounted) return;
-      final enabled = library.enabled;
-      final grades = [
-        for (final film in library.catalog.featured)
-          for (final tier in library.catalog.grades(film, enabled: enabled)) (film, tier),
-      ];
-      final targets = await _plan(quality.checked!, grades);
-      if (!mounted) return;
-      setState(() {
-        queue = targets;
-        status = '';
-      });
-    } catch (_) {
-      if (mounted)
-        setState(() {
-          failed = true;
-          status = 'BT 目录加载失败。';
-        });
-    }
-  }
-
-  Future<void> _run(int count) async {
-    if (batch != null || queue.isEmpty || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)
-      return;
-    final library = quality.library;
-    final active = MobileBtBatch(
-      catalog: quality.catalog!,
-      profile: quality.profile,
-      folder: library.btCache,
-      createTransfer: library.createBtTransfer,
-      onProgress: (text) {
-        if (mounted) setState(() => status = text);
-      },
-    );
-    setState(() => batch = active);
-    try {
-      await active.run(queue.take(count));
-      queue.removeWhere((row) => active.done.contains(row.key));
-    } finally {
-      quality.refresh();
-      if (mounted) setState(() => batch = null);
-    }
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) batch?.cancel();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    batch?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => PopScope<void>(
-    onPopInvokedWithResult: (popped, _) {
-      if (popped) batch?.cancel();
-    },
-    child: SafeArea(
-      top: false,
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * .8,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                children: [
-                  Text('核验 BT 片源', style: headline(23)),
-                  const SizedBox(height: 12),
-                  Text(
-                    '待核验 ${queue.length} 项 · 已核验 ${quality.checked?.records.length ?? 0} 个版本',
-                    style: TextStyle(color: context.muted),
-                  ),
-                  if (failed)
-                    TextButton(
-                      onPressed: () {
-                        setState(() {
-                          failed = false;
-                          status = '整理本机目录…';
-                        });
-                        _load();
-                      },
-                      child: const Text('重试'),
-                    ),
-                  const SizedBox(height: 12),
-                  for (final row in queue.take(32))
-                    ActionRow(
-                      row.title.title,
-                      detail:
-                          '${row.title.year} · 标称 ${qualityName(row.tier)}${row.upgrade ? ' · 原片升级' : ''}',
-                    ),
-                ],
-              ),
-            ),
-            if (batch case final active?)
-              LinearProgressIndicator(value: active.total == 0 ? null : active.done.length / active.total),
-            if (status.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                child: Text(status, maxLines: 3, overflow: TextOverflow.ellipsis),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
-              child: batch != null
-                  ? FilledButton(onPressed: batch!.cancel, child: const Text('停止核验'))
-                  : Wrap(
-                      alignment: WrapAlignment.spaceEvenly,
-                      spacing: 4,
-                      children: [
-                        for (final count in [1, 8, 32])
-                          if (count == 1 || queue.length >= count)
-                            FilledButton(
-                              onPressed: queue.isEmpty ? null : () => _run(count),
-                              child: Text('联网核验 $count 项'),
-                            ),
-                      ],
-                    ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
 }

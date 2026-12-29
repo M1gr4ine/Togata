@@ -38,7 +38,7 @@ class BtNetworkControls extends StatelessWidget {
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
       title: Text('BT 播放', style: headline(19)),
-      subtitle: Text(active == 0 ? '入站、端口映射、打洞和 WebSeed 均已关闭' : '已开启 $active 项，核验时均停用'),
+      subtitle: Text(active == 0 ? '入站、端口映射、打洞和 WebSeed 均已关闭' : '已开启 $active 项'),
       children: [
         const Hint('保存后对下次播放生效。入站、映射和打洞仅用于 V1。不会修改系统 VPN 或代理。'),
         IgnorePointer(
@@ -80,7 +80,7 @@ class BtNetworkControls extends StatelessWidget {
   }
 }
 
-/// Kept inside the consent sheet. Neither the editor nor its value is restored.
+/// Scoped to a single selection. Neither the editor nor its value is restored.
 class BtMirrorField extends StatefulWidget {
   const BtMirrorField(this.onChanged, {super.key});
 

@@ -522,7 +522,7 @@ class Screening extends ChangeNotifier {
       throw const WorkerProblem('请选择本集对应的 BT 文件。');
     }
     if (version != null && !version.matches(option)) {
-      throw const WorkerProblem('BT 标识与已核验版本不符，请重新选择。');
+      throw const WorkerProblem('BT 标识与所选版本不符，请重新选择。');
     }
     torrent = option;
     final begin = await desk.prepareBtPlayback(option);
@@ -558,8 +558,6 @@ class Screening extends ChangeNotifier {
     final preroll = !ticket.paused && captions!.shouldPreroll(film);
     final played = await _load(reply['url'], ticket, 0, bytes: reply['bytes'], preroll: preroll);
     if (!_current(revision)) return;
-    if (played.audio.isEmpty || played.codec.isEmpty || played.duration <= 0)
-      throw const WorkerProblem('BT 视频缺少音轨或完整时长。');
     final listing = version?.listing ?? ticket.listing;
     if (listing != null) {
       final measured = BtMeasurement.observe(
@@ -569,14 +567,6 @@ class Screening extends ChangeNotifier {
         height: played.height,
         seconds: played.duration.toInt(),
       );
-      if (version != null &&
-          (measured == null ||
-              measured.tier != version.measurement.tier ||
-              !sameCut(version.measurement.seconds, measured.seconds))) {
-        desk.revoke(version.measurement);
-        await prefs.save();
-        throw const WorkerProblem('BT 版本的实测结果已改变，请重新选择。');
-      }
       if (measured != null) {
         await transport.call('btKeep', {'stream': peer});
         if (!_current(revision)) return;

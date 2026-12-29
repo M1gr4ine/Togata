@@ -222,7 +222,7 @@ void main() {
     expect(BtOption.playback(other, option, webSeed: true), {'input': other});
   });
 
-  test('目录和本地种子仅在播放时按开关取镜像，probe 不带权限或地址', () async {
+  test('目录和本地种子统一按 BT 网络开关取镜像', () async {
     final profile = await _profile();
     final desk = FilmDesk(profile.paths, profile);
     addTearDown(desk.shutdown);
@@ -234,19 +234,19 @@ void main() {
     final picked = option.withMirrors([_file, _signed]);
     final off = await desk.torrentRequest(picked);
     expect(off['input'], _topic);
+    expect(off['probe'], isFalse);
     expect(off.containsKey('webSeedUrls'), isFalse);
     profile.btNetwork = _on;
     final play = await desk.torrentRequest(picked);
     expect(play['directory'], isTrue);
+    expect(play['probe'], isFalse);
     expect(play['input'], cleanMagnet(_input, webSeed: true));
     expect(play['webSeedUrls'], [_file, _signed]);
     expect(play.containsKey('autoPlayback'), isFalse);
     expect((await desk.torrentRequest(option)).containsKey('webSeedUrls'), isFalse);
-    final probe = await desk.torrentRequest(picked, probe: true);
-    expect(probe['input'], _topic);
-    expect(probe.keys, unorderedEquals(['probe', 'directory', 'input', 'folder']));
     final local = BtOption(name: '种子', provider: '本机', quality: '', magnet: p.join(_root.path, 'sample.torrent'));
     final request = await desk.torrentRequest(local.withMirrors([_file]));
+    expect(request['probe'], isFalse);
     expect(request['webSeedUrls'], [_file]);
     expect(request['input'], local.magnet);
     expect(jsonEncode(profile.toJson()), isNot(contains('example.org')));

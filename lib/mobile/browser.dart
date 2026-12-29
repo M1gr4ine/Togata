@@ -182,19 +182,8 @@ class _LibraryPage extends StatefulWidget {
   State<_LibraryPage> createState() => _LibraryPageState();
 }
 
-const _regular = ['全部', '最近上新', '精选', '片源目录', '典藏', '个人片库', '已核验 BT'];
-const _btGrades = [
-  '不限画质',
-  '只看实测',
-  '实测 4K',
-  '实测 2K',
-  '实测 1080p',
-  '实测 720p',
-  '标称 4K',
-  '标称 2K',
-  '标称 1080p',
-  '标称 720p',
-];
+const _regular = ['全部', '最近上新', '精选', '片源目录', '典藏', '个人片库'];
+const _btGrades = ['不限画质', '标称 4K', '标称 2K', '标称 1080p', '标称 720p'];
 
 class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClientMixin {
   DragStartDetails? swipeStart;
@@ -246,7 +235,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
       _loadBt();
     } else {
       _refresh();
-      if (pinned > 0) _loadBt();
       widget.library.addListener(_syncDirectory);
       _syncDirectory();
     }
@@ -336,14 +324,14 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
   Future<void> _loadBt() async {
     if (failed) setState(() => failed = false);
     try {
-      final catalog = await quality.load();
+      final catalog = await widget.library.torrents();
       if (mounted)
         setState(() {
           btCatalog = catalog;
           _refresh();
         });
     } catch (_) {
-      if (mounted && (bt || scope == '已核验 BT')) setState(() => failed = true);
+      if (mounted && bt) setState(() => failed = true);
     }
   }
 
@@ -359,7 +347,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
       page = changed ? 1 : page.clamp(1, math.max(1, pages));
     });
     if (changed) widget.onFiltersChanged();
-    if (changed && tier > 0 && quality.catalog == null) _loadBt();
   }
 
   void _refresh() {
@@ -411,11 +398,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         for (final label in chosen)
           if (label.startsWith('标称 ')) btTier(label.split(' ').last),
       };
-      final measured = <int>{
-        for (final label in chosen)
-          if (label.startsWith('实测 ')) btTier(label.split(' ').last),
-      };
-      final anyGrade = chosen.contains('只看实测');
       final filter = BtFilter(
         query: query,
         genres: genres,
@@ -428,19 +410,10 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
         russian: russian,
         upgrades: upgrades,
       );
-      titles =
-          (anyGrade || measured.isNotEmpty
-              ? btCatalog?.browseMeasured(
-                  filter,
-                  quality.checked!,
-                  measuredTiers: anyGrade ? const {} : measured,
-                  blocked: quality.profile.blocked,
-                )
-              : btCatalog?.browse(filter)) ??
-          const [];
+      titles = btCatalog?.browse(filter) ?? const [];
     } else {
       films = widget.library.browse(
-        verified: quality.verifiedFilms(btOnly: scope == '已核验 BT'),
+        verified: quality.verifiedFilms(),
         scope: scope ?? _regular.first,
         query: query,
         genres: genres,
@@ -608,11 +581,6 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
     } else {
       filters[label] = result;
     }
-    if (!bt && label == '范围') {
-      failed = false;
-      if (scope == '已核验 BT' && quality.catalog == null) _loadBt();
-    }
-    if (grades && filters.containsKey('画质') && quality.catalog == null) _loadBt();
     _update();
   }
 
@@ -660,13 +628,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
             ],
           ),
         ),
-        if (btFilms)
-          IconButton(
-            tooltip: '核验 BT 片源',
-            onPressed: () => showMobileVerification(context, widget.library),
-            icon: const Icon(Icons.fact_check_outlined, size: 21),
-          )
-        else if (!bt)
+        if (!bt)
           IconButton(
             tooltip: '选择片源',
             onPressed: () => chooseMobileSources(context, widget.library),
@@ -733,7 +695,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
           TextButton(onPressed: _loadBt, child: const Text('重试')),
         ],
       );
-    if (bt && btCatalog == null || scope == '已核验 BT' && quality.catalog == null) {
+    if (bt && btCatalog == null) {
       return const Center(child: CircularProgressIndicator());
     }
     final library = widget.library;

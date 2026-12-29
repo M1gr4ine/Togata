@@ -67,6 +67,8 @@ typedef _Episode = ({Film film, String label, String key, int? first, int? last}
 class EpisodePicker extends StatefulWidget {
   const EpisodePicker._dialog(this.series, this.episodes, this.profile, this.refresh, this.ratings)
     : poster = null,
+      btEpisodes = null,
+      chooseSites = null,
       toggle = null;
 
   const EpisodePicker.desktop(
@@ -75,6 +77,8 @@ class EpisodePicker extends StatefulWidget {
     this.profile, {
     required Widget poster,
     required VoidCallback toggle,
+    this.btEpisodes,
+    this.chooseSites,
     this.refresh,
     this.ratings,
     super.key,
@@ -84,17 +88,23 @@ class EpisodePicker extends StatefulWidget {
   final ImdbRatings? ratings;
   final Film series;
   final List<Film> episodes;
+  final List<Film>? btEpisodes;
   final Profile profile;
   final Future<List<Film>> Function()? refresh;
   final Widget? poster;
   final VoidCallback? toggle;
+  final VoidCallback? chooseSites;
 
   @override
   State<EpisodePicker> createState() => _EpisodePickerState();
 }
 
 class _EpisodePickerState extends State<EpisodePicker> {
-  late var _episodes = _index(widget.episodes);
+  // Keep the search box and refreshed online list when switching playback sources.
+  late var _online = _index(widget.episodes);
+  late final _bt = _index(widget.btEpisodes!);
+  bool get _inBt => widget.btEpisodes != null;
+  List<_Episode> get _episodes => _inBt ? _bt : _online;
   var _query = '';
   var _refreshing = false, _failed = false;
 
@@ -120,8 +130,8 @@ class _EpisodePickerState extends State<EpisodePicker> {
       final episodes = await load();
       if (mounted) {
         setState(() {
-          _episodes = _index(episodes);
-          if (_episodes.isEmpty) _query = '';
+          _online = _index(episodes);
+          if (!_inBt && _online.isEmpty) _query = '';
         });
       }
     } on Exception {
@@ -238,7 +248,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
         children: [
           _heading(context),
           SizedBox(height: desktop ? 18 : 10),
-          if (_episodes.isNotEmpty)
+          if (_episodes.isNotEmpty || _query.isNotEmpty)
             TextField(
               textInputAction: TextInputAction.search,
               decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: '搜索集号或篇名'),
@@ -247,20 +257,31 @@ class _EpisodePickerState extends State<EpisodePicker> {
                 if (visible.length == 1) Navigator.pop(context, visible.single.film);
               },
             ),
-          if (_refreshing)
+          if (!_inBt && _refreshing)
             Semantics(liveRegion: true, child: const Hint('正在刷新选集…'))
-          else if (_failed)
+          else if (!_inBt && _failed)
             Semantics(liveRegion: true, child: const Hint('刷新失败，请稍后再试。', warning: true)),
           const SizedBox(height: 8),
           if (visible.isEmpty)
             Flexible(
               child: SingleChildScrollView(
-                child: Hint(
-                  _episodes.isNotEmpty
-                      ? '没有匹配的剧集。'
-                      : desktop && widget.refresh == null
-                      ? '当前 BT 目录暂无分集。'
-                      : '没有有效分集，可切换片源后再试。',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Hint(
+                      _episodes.isNotEmpty
+                          ? '没有匹配的剧集。'
+                          : _inBt
+                          ? '当前 BT 目录暂无分集。'
+                          : '没有有效分集，可切换片源后再试。',
+                    ),
+                    if (!_inBt && _episodes.isEmpty && widget.chooseSites != null)
+                      TextButton.icon(
+                        onPressed: widget.chooseSites,
+                        icon: const Icon(Icons.tune_rounded),
+                        label: const Text('选择片源'),
+                      ),
+                  ],
                 ),
               ),
             )

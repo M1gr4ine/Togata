@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:flutter_test/flutter_test.dart';
@@ -20,7 +21,6 @@ class _Profile extends Profile {
 class _Desk extends FilmDesk {
   _Desk(super.paths, super.profile, this.directory);
   final BtCatalog directory;
-  final choices = <BtEdition>[];
   int loads = 0;
   final ordinary = <MovieSource>[];
 
@@ -35,12 +35,9 @@ class _Desk extends FilmDesk {
     loads++;
     return directory;
   }
-
-  @override
-  List<BtEdition> editions(Film film) => choices;
 }
 
-Future<BtCatalog> _emptyCatalog() async {
+Future<BtCatalog> _emptyCatalog({CatalogFetch? fetch}) async {
   final parent = await Directory('_work').create(recursive: true);
   final root = await parent.createTemp('desktop-history-empty-');
   final stations = await Directory(p.join(root.path, 'stations')).create();
@@ -57,7 +54,7 @@ Future<BtCatalog> _emptyCatalog() async {
   ]) {
     await File(p.join(stations.path, '$name.json')).writeAsString('[]');
   }
-  return BtCatalog.load(root.path);
+  return BtCatalog.load(root.path, fetch: fetch);
 }
 
 class _ActualDesk extends FilmDesk {
@@ -66,9 +63,6 @@ class _ActualDesk extends FilmDesk {
 
   @override
   Future<BtCatalog> torrents() async => directory;
-
-  @override
-  List<BtEdition> editions(Film film) => const [];
 }
 
 void main() {
@@ -151,7 +145,21 @@ void main() {
       durationSeconds: listing.durationSeconds,
     );
     final normal = legacy.copyWith(id: 'normal-fixture', identity: legacy.identity);
-    final directory = await BtCatalog.load(root.path, library: [normal]);
+    var requests = 0;
+    final directory = await BtCatalog.load(
+      root.path,
+      library: [normal],
+      fetch: (uri, maxBytes) async {
+        requests++;
+        expect(uri.toString(), listing.url);
+        return Uint8List.fromList(
+          utf8.encode(
+            '<title>Fixture (2025) 2160p Rutor</title>'
+            '<div id="download"><a href="${option.magnet}">download</a></div>',
+          ),
+        );
+      },
+    );
     final profile = Profile(paths)..measure(edition.measurement);
     profile.record(legacy, 300, 9325.035);
     final desk = _ActualDesk(paths, profile, directory);
@@ -161,20 +169,53 @@ void main() {
     expect(result?.ticket?.edition?.measurement.fingerprint, edition.measurement.fingerprint);
     expect(result?.ticket?.edition?.measurement.tier, 2160);
     expect(result?.ticket?.film.id, legacy.id);
+    expect(requests, 0);
+
+    profile.measurements.clear();
+    profile.record(legacy, 320, 9325, source: HistorySource.capture(edition.route, option: option));
+    final current = await desk.historyTicket(Ticket(normal));
+    expect(current?.ticket?.bt?.fingerprint, option.fingerprint);
+    expect(current?.ticket?.edition, isNull);
+    expect(current?.ticket?.fromHistory, isTrue);
+    expect(requests, 1);
   });
 
-  test('记录的 BT 指纹优先于普通片源和首选画质', () async {
+  test('未收录的片目通过片名和年份找回原 BT 指纹，不受失效站点、普通片源和首选画质干扰', () async {
     final profile = _Profile(paths)..tier = 1080;
-    final desk = _Desk(paths, profile, await _emptyCatalog());
+    final directory = await _emptyCatalog(
+      fetch: (uri, maxBytes) async {
+        if (uri.host != 'movies-api.accel.li') throw const FormatException('站点不可用');
+        expect(uri.queryParameters['query_term'], 'Fixture');
+        return Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'data': {
+                'movies': [
+                  {
+                    'title': listing.title,
+                    'year': listing.year,
+                    'runtime': 155,
+                    'torrents': [
+                      {'quality': '1080p', 'hash': 'B' * 40},
+                      {'quality': '2160p', 'hash': 'A' * 40},
+                    ],
+                  },
+                ],
+              },
+            }),
+          ),
+        );
+      },
+    );
+    final desk = _Desk(paths, profile, directory);
     addTearDown(desk.shutdown);
     final ordinary = MovieSource(url: 'https://fixture.invalid/video.mp4', provider: 'Fixture');
     desk.ordinary.add(ordinary);
-    desk.choices.add(edition);
     final normal = film.copyWith(id: 'normal-fixture', identity: film.identity);
     profile.record(normal, 300, 9325, source: HistorySource.capture(edition.route, option: option));
 
     final result = await desk.historyTicket(Ticket(normal));
-    expect(result?.ticket?.edition, same(edition));
+    expect(result?.ticket?.bt?.fingerprint, option.fingerprint);
     expect(result?.ticket?.route, isNull);
     expect(result?.ticket?.position, isNull);
     expect(desk.loads, 1);

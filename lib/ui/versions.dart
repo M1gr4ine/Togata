@@ -1,12 +1,10 @@
 import 'dart:async';
-import 'dart:isolate';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../desk.dart';
-import '../player/bt_probe.dart';
 import '../player/ticket.dart';
 import 'bt_network.dart';
 import 'bt_versions_panel.dart';
@@ -32,24 +30,9 @@ String sourceDetail(MovieSource source) => sentence([
   if (source.megabits > 0) '${source.megabits.toStringAsFixed(1)} Mbps',
   if (source.openingKbps > 0) '首段 ${(source.openingKbps / 1000).toStringAsFixed(1)} Mbps',
   if (source.frequentResets) '时间轴重置 ${source.discontinuities} 次',
-  if (source.verified) '已核实',
 ]);
 
 const _peerNote = '将连接 BT 节点，可能公开 IP 并上传分片。';
-
-Future<bool> confirmEpisodeBt(BuildContext context, BtOption option, {bool switching = false}) async {
-  final action = switching ? '确认切换' : '开始 BT 播放';
-  final agreed = await sideSheet<bool>(
-    context,
-    (ctx) => Panel.list(switching ? '确认切换' : '确认 BT 播放', [
-      Section(option.name),
-      Hint(option.provider),
-      if (switching) const Hint('切换后将从本集开头播放。', warning: true),
-      const Hint(_peerNote),
-    ], footer: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action))),
-  );
-  return agreed == true;
-}
 
 Future<Ticket?> chooseEpisodeTorrent(
   BuildContext context,
@@ -60,40 +43,10 @@ Future<Ticket?> chooseEpisodeTorrent(
 }) async {
   final option = await chooseEpisodeBt(context, episode, desk.torrents, desktop: true);
   if (option == null || !context.mounted) return null;
-  if (!await confirmEpisodeBt(context, option, switching: switching)) return null;
+  if (switching && !await confirm(context, '确认切换', '切换后将从本集开头播放。', '确认切换')) return null;
   final previous = desk.profile.resumeSource(episode);
   final resume = previous != null && previous.bt && previous.fingerprint == option.fingerprint;
   return Ticket(episode, bt: option, position: switching ? 0 : position ?? (resume ? null : 0));
-}
-
-Future<bool> confirmEdition(
-  BuildContext context,
-  FilmDesk desk,
-  BtEdition edition, {
-  int previousSeconds = 0,
-}) async {
-  final restart = !sameRendition(previousSeconds, edition.measurement.seconds);
-  if (!restart && desk.profile.directVerifiedBt) return true;
-  final selection = await sideSheet<bool>(
-    context,
-    (ctx) => Panel.list(restart ? '确认切换' : '播放已核验 BT 版本', [
-      Section(edition.measurement.title),
-      Hint(sourceDetail(edition.route)),
-      if (restart) const Hint('这个版本与当前影片的片长不同，切换后将从头播放。', warning: true),
-      const Hint(_peerNote),
-      ActionRow(
-        restart ? '确认切换' : '仅这一次',
-        icon: Icons.play_arrow_rounded,
-        onTap: () => Navigator.pop(ctx, false),
-      ),
-      if (!restart) ActionRow('以后直接播放已核验版本', onTap: () => Navigator.pop(ctx, true)),
-    ]),
-  );
-  if (selection == true) {
-    desk.profile.directVerifiedBt = true;
-    await desk.profile.save();
-  }
-  return selection != null;
 }
 
 Future<Ticket?> chooseTorrent(
@@ -148,6 +101,7 @@ class _VersionsState extends State<_Versions> {
   String message = '';
   String? submitted;
   bool opening = false;
+  List<String>? mirrors = const [];
   int request = 0;
   FilmDesk get desk => widget.desk;
   Film? get movie {
@@ -185,6 +139,7 @@ class _VersionsState extends State<_Versions> {
   // share the same results, even when one directory is still responding.
   void _reset() {
     request++;
+    mirrors = const [];
     opening = false;
     title = null;
     submitted = null;
@@ -271,7 +226,7 @@ class _VersionsState extends State<_Versions> {
         next = await catalog.directory(input);
       } else {
         if (initial) {
-          title = widget.title ?? (film == null ? null : desk.bookmark(film) ?? catalog.match(film));
+          title = widget.title ?? (film == null ? null : desk.bookmark(film) ?? catalog.directoryMatch(film));
         }
         if (title == null && (!isSearchTerm(input) || looksLikeBtInput(input))) {
           throw const FormatException('请输入片名和年份、磁力链接或目录详情链接。');
@@ -285,7 +240,8 @@ class _VersionsState extends State<_Versions> {
       direct = next
           .where((option) => widget.exclude == null || option.fingerprint != widget.exclude)
           .toList();
-      if (direct.length == 1 && {'本机', '磁力'}.contains(direct.first.provider)) await _confirm(direct.first);
+      if (direct.length == 1 && {'本机', '磁力'}.contains(direct.first.provider))
+        await _selectVersion(direct.first, imported: true);
     } catch (e) {
       if (mounted && id == request) message = errorText(e);
     } finally {
@@ -293,41 +249,44 @@ class _VersionsState extends State<_Versions> {
     }
   }
 
-  BtEdition? _verified(BtOption option) {
-    final film = movie;
-    return film == null ? null : desk.editions(film).where((e) => e.matches(option)).firstOrNull;
-  }
-
-  Future<void> _confirm(BtOption option) async {
-    final measured = _verified(option);
-    if (measured != null && !widget.downloading) {
-      final previous = widget.switching ? movie?.durationSeconds ?? 0 : 0;
-      if (!await confirmEdition(context, desk, measured, previousSeconds: previous) || !mounted) return;
-    } else {
-      List<String>? mirrors = const [];
-      final confirmTitle = widget.switching ? '确认切换' : '确认 BT 播放';
-      final action = widget.switching ? '确认切换' : '开始 BT 播放';
+  Future<void> _selectVersion(BtOption option, {bool imported = false}) async {
+    // A pasted magnet or a dropped file skips the version list entirely.
+    if (widget.downloading || widget.switching || imported) {
+      List<String>? input = const [];
+      final action = widget.downloading
+          ? '开始下载'
+          : widget.switching
+          ? '确认切换'
+          : '开始 BT 播放';
       final answer = await sideSheet<List<String>>(
         context,
         (ctx) => Panel.list(
-          widget.downloading ? '确认 BT 下载' : confirmTitle,
+          widget.downloading
+              ? '确认 BT 下载'
+              : widget.switching
+              ? '确认切换'
+              : '确认 BT 播放',
           [
             Section(option.name),
             Hint(btOptionDetail(option)),
             if (widget.switching) const Hint('站点标称的版本可能是不同剪辑，切换后从头播放。', warning: true),
             Hint(widget.downloading ? btDownloadNotice : _peerNote),
-            if (measured == null && desk.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
+            if (desk.profile.btNetwork.webSeed) BtMirrorField((urls) => input = urls),
           ],
           footer: FilledButton(
             onPressed: () {
-              if (mirrors != null) Navigator.pop(ctx, mirrors);
+              if (input != null) Navigator.pop(ctx, input);
             },
-            child: Text(widget.downloading ? '开始下载' : action),
+            child: Text(action),
           ),
         ),
       );
       if (answer == null || !mounted) return;
       option = option.withMirrors(answer);
+    } else {
+      final urls = mirrors;
+      if (urls == null) return;
+      if (urls.isNotEmpty) option = option.withMirrors(urls);
     }
     final magnetId = btMagnetId(option.magnet);
     final chosenFilm =
@@ -346,11 +305,8 @@ class _VersionsState extends State<_Versions> {
       Ticket(
         chosenFilm,
         bt: option,
-        edition: measured,
         listing: listing,
-        position: widget.switching && measured == null || movie == null && option.fromDirectory
-            ? 0
-            : widget.position,
+        position: widget.switching || movie == null && option.fromDirectory ? 0 : widget.position,
       ),
     );
   }
@@ -392,114 +348,15 @@ class _VersionsState extends State<_Versions> {
       busy: busy,
       onSearch: _load,
       messages: [
+        if (!widget.switching && !widget.downloading && submitted != null && desk.profile.btNetwork.webSeed)
+          BtMirrorField((urls) => mirrors = urls, key: ValueKey(request)),
         if (message.isNotEmpty) Hint(message, warning: true),
         for (final failure in failures) Hint(failure, warning: true),
         if (submitted != null && !busy && choices.isEmpty && failures.isEmpty && message.isEmpty)
           Hint(!isDirect && selected != null ? '${selected!.label} 没有符合条件的版本。' : '未找到其他版本，试试英文原名和年份。'),
       ],
       options: choices,
-      verifiedDetail: (option) {
-        final edition = _verified(option);
-        return edition == null ? null : sourceDetail(edition.route);
-      },
-      onSelect: _confirm,
+      onSelect: _selectVersion,
     );
   }
-}
-
-Future<void> showVerification(BuildContext context, FilmDesk desk) =>
-    sideSheet<void>(context, (ctx) => _Verification(desk));
-
-class _Verification extends StatefulWidget {
-  const _Verification(this.desk);
-  final FilmDesk desk;
-  @override
-  State<_Verification> createState() => _VerificationState();
-}
-
-class _VerificationState extends State<_Verification> {
-  FilmDesk get desk => widget.desk;
-  List<BtTarget> queue = [];
-  ProbeBatch? active;
-  String status = '整理本机目录…';
-  final tried = <String>{};
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      await desk.torrents();
-      if (!mounted) return;
-      final pending = await Isolate.run(desk.checked!.plan);
-      if (!mounted) return;
-      setState(() {
-        queue = pending.where((entry) => !tried.contains(entry.key)).toList();
-        status = '';
-      });
-    } catch (e) {
-      if (mounted) setState(() => status = errorText(e));
-    }
-  }
-
-  Future<void> run(int count) async {
-    final batch = ProbeBatch(desk, (message) {
-      if (mounted) setState(() => status = message);
-    });
-    setState(() => active = batch);
-    try {
-      await batch.run(queue.take(count));
-      tried.addAll(batch.done);
-      queue.removeWhere((target) => tried.contains(target.key));
-    } catch (e) {
-      status = errorText(e);
-    } finally {
-      if (mounted) setState(() => active = null);
-    }
-  }
-
-  @override
-  void dispose() {
-    unawaited(active?.cancel());
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Panel.list(
-    '核验 BT 片源',
-    [
-      Toggle('直接播放已核验版本', desk.profile.directVerifiedBt, (value) {
-        setState(() => desk.profile.directVerifiedBt = value);
-        unawaited(desk.profile.save());
-      }),
-      if (active != null) const LinearProgressIndicator(minHeight: 2),
-      if (status.isNotEmpty) Hint(status),
-      Section('待核验 · ${queue.length} 项'),
-      if (desk.checked case final verified?)
-        Hint('已核验 ${verified.activeFilms().length} 部 · 优先升级 ${queue.where((t) => t.upgrade).length} 个版本'),
-      for (final row in queue.take(32))
-        ActionRow(
-          row.title.title,
-          detail: sentence(['${row.title.year}', qualityName(row.tier), if (row.upgrade) '原片升级']),
-        ),
-    ],
-    footer: active != null
-        ? FilledButton(onPressed: active!.cancel, child: const Text('停止核验'))
-        : Row(
-            children: [
-              for (final n in [8, 32])
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: FilledButton(
-                      onPressed: queue.isEmpty ? null : () => run(n),
-                      child: Text('联网核验 $n 项'),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-  );
 }

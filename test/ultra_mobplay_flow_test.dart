@@ -283,17 +283,16 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('跨分类和档位不打断放映，同剪辑 BT 经确认续播', (tester) async {
+  testWidgets('跨分类和档位不打断放映，点选同剪辑 BT 直接续播', (tester) async {
     await start(tester, [direct, bt], positionMs: 23456);
     await tap(tester, find.text('画质'));
     await tap(tester, find.text('BT 片源'));
     await tap(tester, find.text('1080p'));
     expect(native.opens, hasLength(1));
     expect(library.btCalls, isEmpty);
+    expect(find.textContaining('可能公开 IP'), findsOneWidget);
     await tap(tester, find.text('实测乙'));
-    expect(find.text('确认 BT 播放'), findsOneWidget);
-    expect(library.btCalls, isEmpty);
-    await tap(tester, find.text('切换版本'));
+    expect(find.text('确认 BT 播放'), findsNothing);
     expect(native.opens.last['positionMs'], 23456);
     expect(native.opens.last['torrentBytes'], 4194304);
     await tap(tester, find.byTooltip('播放信息'));

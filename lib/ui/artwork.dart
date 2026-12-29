@@ -304,7 +304,7 @@ class _PosterState extends State<Poster> {
                   child: Transform.scale(
                     scale: .94 + .06 * amount,
                     child: Icon(
-                      widget.bt == null ? Icons.play_circle_fill_rounded : Icons.video_library_rounded,
+                      Icons.video_library_rounded,
                       size: 43,
                       color: paper.withValues(alpha: amount),
                     ),
