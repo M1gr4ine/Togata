@@ -72,7 +72,9 @@ class MobileSubtitleTrack {
 class MobileRecentBt {
   final _recent = <String, DateTime>{};
 
-  bool contains(String? fingerprint) => _recent[fingerprint]?.isAfter(DateTime.now()) == true;
+  // A recent peer manifest may have no outer url-list when WebSeed is enabled later.
+  bool canSkipManifest(String? fingerprint, {required bool webSeed}) =>
+      !webSeed && _recent[fingerprint]?.isAfter(DateTime.now()) == true;
 
   Future<void> close(MediaTransport bt, {String? stream, String? fingerprint}) async {
     try {

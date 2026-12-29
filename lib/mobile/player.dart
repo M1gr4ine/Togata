@@ -318,6 +318,26 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         );
   }
 
+  Future<Uint8List?> _manifest(BtOption version, int revision) async {
+    final library = widget.library;
+    try {
+      final catalog = await library.torrents();
+      if (!mounted || epoch != revision) return null;
+      return await catalog.manifest(version).timeout(const Duration(seconds: 4));
+    } on IOException catch (e) {
+      library.paths.log('bt manifest ${e.runtimeType}; using peer metadata');
+    } on TimeoutException {
+      library.paths.log('bt manifest timeout; using peer metadata');
+    }
+    return null;
+  }
+
+  void _showBtStartup(Message state) {
+    btInfo = {...state}..removeWhere((key, _) => key == 'url' || key == 'audioUrl' || key == 'stream');
+    details.value = mobileTransferDetails(btInfo, duration, speed);
+    setState(() => stats = BtStats.mobileStartup(btInfo));
+  }
+
   Future<void> _open(
     int next, {
     int? seekTo,
@@ -404,41 +424,48 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     try {
       if (old != null) await closing;
       if (!mounted || revision != epoch) return;
-      Uint8List? metadata;
-      if (version != null && version.hasManifest && !recentBt.contains(version.fingerprint)) {
-        final catalog = await widget.library.torrents();
-        if (!mounted || epoch != revision) return;
-        try {
-          metadata = await catalog.manifest(version).timeout(const Duration(seconds: 4));
-        } on IOException catch (e) {
-          widget.library.paths.log('bt manifest ${e.runtimeType}; using peer metadata');
-        } on TimeoutException {
-          widget.library.paths.log('bt manifest timeout; using peer metadata');
-        }
-        if (!mounted || epoch != revision) return;
-      }
       var address = url;
       var torrentBytes = 0;
       if (route.provider == 'BT') {
+        final network = widget.library.profile.btNetwork;
         final bt = transfer = widget.library.createBtTransfer();
         bt.events.listen((event) {
-          if (!mounted || revision != epoch || transfer != bt) return;
-          btInfo = event;
-          details.value = mobileTransferDetails(event, duration, speed);
-          setState(() => stats = BtStats.mobileStartup(event));
+          if (!mounted || revision != epoch || transfer != bt || stream != null) return;
+          _showBtStartup(event);
         });
-        final opened = await bt.call('btOpen', {
-          ...widget.library.profile.btNetwork.playback(url, version),
-          'autoPlayback': widget.library.profile.btNetwork.autoPlayback,
+        final request = <String, dynamic>{
+          ...network.playback(url, version),
+          'autoPlayback': network.autoPlayback,
           'folder': widget.library.btCache,
           'directory': version?.fromDirectory ?? false,
-          if (metadata != null) 'metadata': base64Encode(metadata),
-        });
-        if (!mounted || epoch != revision) return;
+        };
+        final manifest =
+            version != null &&
+                version.canFetchManifest &&
+                !recentBt.canSkipManifest(version.fingerprint, webSeed: network.webSeed)
+            ? version
+            : null;
+        final Message opened;
+        if (manifest != null && bt is RustBt && network.canRaceManifest(manifest, url)) {
+          opened = await bt.beginWithMetadata(request, () => _manifest(manifest, revision)).result;
+        } else {
+          if (manifest != null) {
+            final metadata = await _manifest(manifest, revision);
+            if (!mounted || epoch != revision) return;
+            if (metadata != null) request['metadata'] = base64Encode(metadata);
+          }
+          opened = await bt.call('btOpen', request);
+        }
+        if (!mounted || epoch != revision || transfer != bt) return;
         stream = opened['stream'];
         address = opened['url'];
         torrentBytes = opened['bytes'] as int? ?? 0;
-        btInfo = {'bytes': torrentBytes};
+        // Rust may return the verified header before its next progress event.
+        if (opened['headerReady'] == true) {
+          _showBtStartup(opened);
+        } else {
+          btInfo = {'bytes': torrentBytes};
+        }
       } else if ((Platform.isAndroid || Platform.isIOS) && publicWeb(url)?.scheme == 'https') {
         final nextRelay = relay = RustRelay.open(url, hls: route.hls);
         if (foreground) RustRelay.prefetch(nextRelay, enabled: true);
@@ -1540,7 +1567,12 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     );
   }
 
-  Widget _status() {
+  bool get _offerBtRetry {
+    if (started || stream != null || transfer == null || error.isNotEmpty) return false;
+    return BtStats.parse(btInfo).canRetryDiscovery;
+  }
+
+  Widget _status(bool offerRetry) {
     final failed = error.isNotEmpty;
     final notice = preview != null
         ? '${mobileTime(preview!)}  /  ${mobileTime(duration)}'
@@ -1565,7 +1597,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if ((buffering || preparingCaptions) && !failed) ...[
+              if ((buffering || preparingCaptions) && !failed && !offerRetry) ...[
                 const SizedBox.square(
                   dimension: 20,
                   child: CircularProgressIndicator(color: flame, strokeWidth: 2),
@@ -1583,6 +1615,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                     ? '正在准备字幕'
                     : started
                     ? '正在缓冲'
+                    : offerRetry
+                    ? '暂未找到节点'
                     : '准备放映',
                 textAlign: TextAlign.center,
                 style: headline(19, color: paper),
@@ -1599,7 +1633,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                   textAlign: TextAlign.center,
                 ),
               ],
-              if (failed) ...[
+              if (failed || offerRetry) ...[
                 const SizedBox(height: 15),
                 Wrap(
                   alignment: WrapAlignment.center,
@@ -1733,6 +1767,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final media = MediaQuery.of(context);
     final compact = media.size.width - media.padding.horizontal < 370;
     final show = !menu && (controls || !started || error.isNotEmpty);
+    // Keep listening for late peers while the user decides whether to retry.
+    final offerRetry = _offerBtRetry;
     return PopScope<void>(
       canPop: !forcedLandscape,
       onPopInvokedWithResult: (didPop, _) {
@@ -1762,7 +1798,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                   if (show) _header(compact),
                   Expanded(
                     child: Center(
-                      child: IgnorePointer(ignoring: error.isEmpty, child: _status()),
+                      child: IgnorePointer(ignoring: error.isEmpty && !offerRetry, child: _status(offerRetry)),
                     ),
                   ),
                   if (show) _bar(compact),

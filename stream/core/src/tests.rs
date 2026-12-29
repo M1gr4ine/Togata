@@ -18,6 +18,7 @@ pub(crate) fn ffi(request: Value) -> Value {
 
 pub(crate) fn test_transfer() -> Arc<Transfer> {
     Arc::new(Transfer {
+        directory_reply: Mutex::default(),
         quota: None,
         stop: CancellationToken::new(),
         handshakes: Arc::default(),
@@ -60,6 +61,89 @@ fn network_permissions_are_opt_in_and_disabled_for_every_probe() -> Result<()> {
 }
 
 mod webseed_playback;
+
+#[tokio::test]
+async fn directory_and_peer_manifests_race_without_losing_ready_suppliers() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use manifest::{DirectoryReply::*, with_directory};
+    use std::future::{pending, ready};
+    use tokio::sync::oneshot::channel;
+
+    let address = "127.0.0.1:8008".parse()?;
+    let from_peer = || ready(Ok((vec![1], vec![address])));
+    let (send, receive) = channel();
+    let result = timeout(
+        Duration::from_millis(250),
+        with_directory(Some(receive), from_peer()),
+    )
+    .await??;
+    assert_eq!(result, (vec![1], vec![address]));
+    assert!(send.send(Unavailable).is_err(), "late reply was retained");
+
+    let (send, receive) = channel();
+    send.send(Data(STANDARD.encode([2]))).unwrap();
+    let result = with_directory(Some(receive), from_peer()).await?;
+    assert_eq!(result, (vec![2], vec![address]));
+
+    let (send, receive) = channel();
+    send.send(Unavailable).unwrap();
+    assert_eq!(with_directory(Some(receive), from_peer()).await?.0, [1]);
+    for failure in [Invalid, Data("invalid!".to_owned())] {
+        let (send, receive) = channel();
+        send.send(failure).unwrap();
+        assert!(with_directory(Some(receive), from_peer()).await.is_err());
+    }
+    let (send, receive) = channel();
+    let supplied = async {
+        tokio::task::yield_now().await;
+        send.send(Data(STANDARD.encode([3]))).unwrap();
+    };
+    let ((), result) = tokio::join!(supplied, with_directory(Some(receive), pending()));
+    assert_eq!(result?, (vec![3], vec![]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn late_directory_manifest_cannot_replace_the_requested_identity() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("sample-video.mp4");
+    std::fs::write(&path, vec![1; 32768])?;
+    let other = create_torrent(&path, Default::default()).await?;
+    let wrong = Id20::new([7; 20]);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mut request = json!({
+        "op":"btOpen", "input":Magnet::from_id20(wrong, vec![], None).to_string(),
+        "directory":true, "autoPlayback":true, "pendingMetadata":true,
+        "folder":root.path().join("cache"), "peer":listener.local_addr()?,
+        "probe":true,
+    });
+    assert!(ffi(request.clone())["error"].is_string());
+    request["probe"] = json!(false);
+    request["webSeed"] = json!(true);
+    assert!(ffi(request.clone())["error"].is_string());
+    request["webSeed"] = json!(false);
+    let stream = ffi(request)["stream"].clone();
+    assert!(stream.is_string());
+    let reply =
+        json!({"op":"btMetadata","stream":stream,"metadata":STANDARD.encode(other.as_bytes()?)});
+    assert_eq!(ffi(reply.clone()), json!({}));
+    let failed = timeout(Duration::from_secs(3), async {
+        loop {
+            let state = ffi(json!({"op":"btStats","stream":stream}));
+            if state["failure"].is_string() {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert_eq!(failed["failure"], "BT 清单与磁力链接不一致");
+    assert!(failed["url"].is_null());
+    ffi(json!({"op":"btClose","stream":stream}));
+    assert!(ffi(reply)["error"].is_string());
+    Ok(())
+}
 
 #[test]
 fn seek_interrupts_only_the_captured_read() {
@@ -367,6 +451,30 @@ async fn verify_stalled_start(bytes: &[u8], hash: Id20, peer: SocketAddr) -> Res
         id: Identity::V1(hash),
         trackers: vec![],
     };
+    // YTS answers while the supplementary peer is still being asked
+    // for metadata. Its address must remain available for piece zero.
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let mut extras = Some(Box::pin(async {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        send.send(manifest::DirectoryReply::Data(STANDARD.encode(bytes)))
+            .unwrap();
+        Some(vec![peer])
+    }));
+    let (catalog, suppliers) = timeout(
+        Duration::from_secs(1),
+        transfer.metadata_with_discovery(
+            &session,
+            &input,
+            std::future::pending(),
+            &mut extras,
+            true,
+            Some(receive),
+        ),
+    )
+    .await??;
+    assert_eq!(catalog, bytes);
+    assert_eq!(suppliers, [peer]);
+    assert!(extras.is_none());
     let (started, pending) = tokio::sync::oneshot::channel();
     let (response, wait) = tokio::sync::oneshot::channel();
     let mut lookup = Some(Box::pin(async {
@@ -379,8 +487,8 @@ async fn verify_stalled_start(bytes: &[u8], hash: Id20, peer: SocketAddr) -> Res
         Ok((bytes.to_vec(), vec![]))
     };
     let (data, seen) = timeout(
-        Duration::from_millis(1750),
-        transfer.metadata_with_discovery(&session, &input, fetch, &mut lookup, true),
+        Duration::from_millis(400),
+        transfer.metadata_with_discovery(&session, &input, fetch, &mut lookup, true, None),
     )
     .await??;
     assert_eq!(data, bytes);
@@ -406,7 +514,7 @@ async fn verify_stalled_start(bytes: &[u8], hash: Id20, peer: SocketAddr) -> Res
     assert_eq!(transfer.handshakes.video().handshakes, 1);
     let ready = timeout(
         Duration::from_secs(15),
-        transfer.head_with_discovery(&stalled, &video, lookup, cache.path(), true),
+        transfer.head_with_discovery(&stalled, &video, lookup, None, cache.path(), true),
     )
     .await??;
     assert!(Arc::ptr_eq(&stalled, &ready));
@@ -432,7 +540,7 @@ async fn verify_stalled_start(bytes: &[u8], hash: Id20, peer: SocketAddr) -> Res
     let initial_error = std::future::ready(Err(anyhow::anyhow!("mock primary lookup failure")));
     let (metadata, sources) = timeout(
         Duration::from_secs(5),
-        transfer.metadata_with_discovery(&client, &input, initial_error, &mut lookup, true),
+        transfer.metadata_with_discovery(&client, &input, initial_error, &mut lookup, true, None),
     )
     .await??;
     assert!(lookup.is_none());

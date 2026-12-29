@@ -1,14 +1,13 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use bytes::{Bytes, BytesMut};
 use http::{Method, StatusCode, Uri, header};
-use reqwest::Client;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -31,12 +30,78 @@ type VpnCheck = fn(IpAddr) -> bool;
 type ProxyCheck = fn(&str) -> Option<String>;
 static VPN_CHECK: Mutex<Option<VpnCheck>> = Mutex::new(None);
 static NETWORK_GENERATION: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
-static TRACKER_CLIENTS: Mutex<[Option<Client>; 2]> = Mutex::new([None, None]);
+static TRACKER_CLIENTS: Mutex<Option<Arc<net::TrackerClients>>> = Mutex::new(None);
 static MEDIA_ORIGIN: Mutex<Option<Arc<Origin>>> = Mutex::new(None);
 static PROXY_CHECK: Mutex<Option<ProxyCheck>> = Mutex::new(None);
 
 pub fn set_system_proxy_check(check: ProxyCheck) {
     *PROXY_CHECK.lock().unwrap() = Some(check);
+}
+
+// A second dual-stack lookup filtered to IPv4 cannot independently verify
+// the synthetic A records. Ask the system for AF_INET only and keep every
+// answer for comparison. The preceding lookup_host initializes Winsock.
+#[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+fn resolve_tracker_ipv4(host: &str) -> Option<Vec<Ipv4Addr>> {
+    #[cfg(not(windows))]
+    use libc::{
+        AF_INET, SOCK_STREAM, addrinfo as AddrInfo, freeaddrinfo, getaddrinfo,
+        sockaddr_in as SockAddrIn,
+    };
+    #[cfg(windows)]
+    use windows_sys::Win32::Networking::WinSock::{
+        ADDRINFOA as AddrInfo, AF_INET, SOCK_STREAM, SOCKADDR_IN as SockAddrIn,
+        freeaddrinfo, getaddrinfo,
+    };
+
+    let name = std::ffi::CString::new(host).ok()?;
+    // SAFETY: getaddrinfo receives a live C string and zeroed input hints.
+    // Its list is owned until freeaddrinfo and only AF_INET records of
+    // sufficient size are read, copying the network-order bytes out.
+    unsafe {
+        let mut hints: AddrInfo = std::mem::zeroed();
+        hints.ai_family = AF_INET as _;
+        hints.ai_socktype = SOCK_STREAM;
+        let mut first = std::ptr::null_mut();
+        if getaddrinfo(name.as_ptr().cast(), std::ptr::null(), &hints, &mut first) != 0
+            || first.is_null()
+        {
+            return None;
+        }
+        let mut result = Vec::new();
+        let mut cursor = first;
+        while let Some(entry) = cursor.as_ref() {
+            if entry.ai_family != hints.ai_family
+                || entry.ai_addr.is_null()
+                || (entry.ai_addrlen as usize) < size_of::<SockAddrIn>()
+            {
+                result.clear();
+                break;
+            }
+            let address = &*entry.ai_addr.cast::<SockAddrIn>();
+            #[cfg(windows)]
+            let raw = address.sin_addr.S_un.S_addr;
+            #[cfg(not(windows))]
+            let raw = address.sin_addr.s_addr;
+            result.push(raw.to_ne_bytes().into());
+            cursor = entry.ai_next;
+        }
+        freeaddrinfo(first);
+        (!result.is_empty()).then_some(result)
+    }
+}
+
+pub(crate) async fn tracker_ipv4(host: &str) -> Option<Vec<Ipv4Addr>> {
+    #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+    {
+        let host = host.to_owned();
+        tokio::task::spawn_blocking(move || resolve_tracker_ipv4(&host)).await.ok()?
+    }
+    #[cfg(not(any(windows, target_vendor = "apple", target_os = "android")))]
+    {
+        let _ = host;
+        None
+    }
 }
 
 // System APIs receive only the origin. They cannot see a signed path, a
@@ -130,7 +195,7 @@ pub fn is_public_peer(address: IpAddr) -> bool {
 
 pub fn network_changed() {
     // New requests use a fresh pool and resolve again on the new active network.
-    *TRACKER_CLIENTS.lock().unwrap() = [None, None];
+    TRACKER_CLIENTS.lock().unwrap().take();
     MEDIA_ORIGIN.lock().unwrap().take();
     NETWORK_GENERATION.send_modify(|generation| *generation = generation.wrapping_add(1));
 }
@@ -145,15 +210,12 @@ fn media_origin() -> Result<Arc<Origin>> {
     Ok(origin)
 }
 
-// This client is reserved for the three fixed HTTPS trackers. Media
-// origins always use Origin, including direct DNS and the HLS allowlist.
-fn tracker_client(tunnel: bool) -> Result<Client> {
-    let mut clients = TRACKER_CLIENTS.lock().unwrap();
-    let slot = &mut clients[usize::from(tunnel)];
-    if let Some(client) = slot.as_ref() {
-        return Ok(client.clone());
+fn tracker_clients() -> Result<Arc<net::TrackerClients>> {
+    let mut slot = TRACKER_CLIENTS.lock().unwrap();
+    if let Some(clients) = slot.as_ref() {
+        return Ok(clients.clone());
     }
-    let next = net::guarded_client(true, tunnel)?;
+    let next = Arc::new(net::TrackerClients::new()?);
     *slot = Some(next.clone());
     Ok(next)
 }
@@ -758,6 +820,32 @@ where
     unreachable!("redirect limit is enforced above")
 }
 
+/// Only these local categories cross the playback statistics boundary.
+/// Never carry a tracker URL, a peer address or a server error string.
+#[derive(Debug)]
+pub struct TrackerIssue(pub &'static str);
+
+impl std::fmt::Display for TrackerIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BT Tracker {}", self.0)
+    }
+}
+
+impl std::error::Error for TrackerIssue {}
+
+#[cfg(target_os = "android")]
+type AndroidTracker = fn(&str, &str) -> Result<Vec<u8>, TrackerIssue>;
+
+#[cfg(target_os = "android")]
+static ANDROID_TRACKER: OnceLock<AndroidTracker> = OnceLock::new();
+#[cfg(target_os = "android")]
+static ANDROID_TRACKER_SLOTS: Semaphore = Semaphore::const_new(6);
+
+#[cfg(target_os = "android")]
+pub fn set_android_tracker(request: AndroidTracker) {
+    let _ = ANDROID_TRACKER.set(request);
+}
+
 pub const HTTPS_TRACKERS: [&str; 3] = [
     "https://t1.hloli.org/announce",
     "https://tracker.nekomi.cn/announce",
@@ -776,26 +864,48 @@ pub async fn tracker_announce(url: &str, prefer_system_proxy: bool) -> Result<By
     );
     let url = Url::parse(url)?;
     tokio::time::timeout(Duration::from_secs(6), async {
-        let mut response = net::request_tracker(
-            prefer_system_proxy,
-            |tunnel| {
-                Ok(tracker_client(tunnel)?
-                    .get(url.clone())
-                    .header(header::ACCEPT_ENCODING, "identity")
-                    .send())
-            },
-            net::tracker_system_proxy(&url),
-        )
-        .await?;
-        ensure!(
-            response.status.is_success() && response.identity(),
-            "BT tracker 返回 HTTP {} 或不支持的数据编码。",
-            response.status
-        );
-        response.read(16 * 1024, false).await
+        let generation = *NETWORK_GENERATION.borrow();
+        let clients = tracker_clients().context(TrackerIssue("connect"))?;
+        let route = clients.resolve(&url, prefer_system_proxy).await?;
+        ensure!(*NETWORK_GENERATION.borrow() == generation, TrackerIssue("network"));
+
+        // On Android use the platform HTTP stack for the auto mode's first
+        // verified loopback CONNECT. The existing retry uses Rust + the VPN.
+        #[cfg(target_os = "android")]
+        if prefer_system_proxy
+            && let net::TrackerRoute::Proxy(proxy) = &route
+            && let Some(request) = ANDROID_TRACKER.get()
+            // A closing stream may still be unwinding a platform socket.
+            // Under load go straight to the cancellable Rust client.
+            && let Ok(permit) = ANDROID_TRACKER_SLOTS.try_acquire()
+        {
+            let (pending, _guard) = oneshot::channel::<()>();
+            let proxy = format!("http://{}", proxy.authority().unwrap());
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                if pending.is_closed() || *NETWORK_GENERATION.borrow() != generation {
+                    return Err(TrackerIssue("network"));
+                }
+                request(url.as_str(), &proxy)
+            }).await.context(TrackerIssue("connect"))??;
+            ensure!(*NETWORK_GENERATION.borrow() == generation, TrackerIssue("network"));
+            ensure!(result.len() <= 16 * 1024, TrackerIssue("body"));
+            return Ok(Bytes::from(result));
+        }
+        let client = clients.client(&url, route).context(TrackerIssue("connect"))?;
+        let mut response: Incoming = client
+            .get(url)
+            .header(header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .map_err(|error| TrackerIssue(if error.is_timeout() { "timeout" } else { "connect" }))?
+            .into();
+        ensure!(response.status.is_success(), TrackerIssue("http"));
+        ensure!(response.identity(), TrackerIssue("encoding"));
+        response.read(16 * 1024, false).await.context(TrackerIssue("body"))
     })
     .await
-    .map_err(|_| anyhow!("BT Tracker 请求超时。"))?
+    .map_err(|_| TrackerIssue("timeout"))?
 }
 
 async fn send_media(

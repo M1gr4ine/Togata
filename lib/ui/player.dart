@@ -10,6 +10,7 @@ import '../desk.dart';
 import '../desktop.dart';
 import '../player/bt_stats.dart';
 import '../player/captions.dart';
+import '../player/engine.dart' show Engine;
 import '../player/screening.dart';
 import '../player/ticket.dart';
 import '../player/translation.dart';
@@ -34,6 +35,7 @@ class PlayerView extends StatefulWidget {
     required this.open,
     required this.changeMovie,
     required this.download,
+    this.createEngine,
     super.key,
   });
 
@@ -43,6 +45,7 @@ class PlayerView extends StatefulWidget {
   final Future<void> Function() leave, exit, open;
   final Future<void> Function(Ticket) changeMovie;
   final Future<String> Function(Ticket) download;
+  final Future<Engine> Function()? createEngine;
   @override
   State<PlayerView> createState() => PlayerViewState();
 }
@@ -63,7 +66,14 @@ class PlayerViewState extends State<PlayerView> {
   @override
   void initState() {
     super.initState();
-    session = Screening(desk, window, widget.ticket, notify, onPlaybackSaved: syncPlayback);
+    session = Screening(
+      desk,
+      window,
+      widget.ticket,
+      notify,
+      createEngine: widget.createEngine,
+      onPlaybackSaved: syncPlayback,
+    );
     session.addListener(_update);
     unawaited(session.start());
   }
@@ -564,6 +574,7 @@ class PlayerViewState extends State<PlayerView> {
 
   Widget _status() {
     final failed = session.error.isNotEmpty;
+    final offerRetry = session.offerBtRetry;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -573,7 +584,7 @@ class PlayerViewState extends State<PlayerView> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (!session.finished && !failed)
+                if (!session.finished && !failed && !offerRetry)
                   const SizedBox.square(dimension: 30, child: CircularProgressIndicator(strokeWidth: 2)),
                 const SizedBox(height: 16),
                 Text(
@@ -583,12 +594,19 @@ class PlayerViewState extends State<PlayerView> {
                             : '这条线路没有打开'
                       : session.finished
                       ? '放映结束'
+                      : offerRetry
+                      ? '暂未找到节点'
                       : session.progress.isEmpty
                       ? '准备放映'
                       : session.progress,
                   style: headline(27, color: paper),
                   textAlign: TextAlign.center,
                 ),
+                if (offerRetry)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 13),
+                    child: Text('仍在查找节点，可继续等待或切换线路。', style: TextStyle(color: paper)),
+                  ),
                 if (failed)
                   Padding(
                     padding: const EdgeInsets.only(top: 13),
@@ -613,7 +631,7 @@ class PlayerViewState extends State<PlayerView> {
                   runSpacing: 8,
                   alignment: WrapAlignment.center,
                   children: [
-                    if (failed || session.finished)
+                    if (failed || session.finished || offerRetry)
                       FilledButton(
                         onPressed: () => session.finished ? session.toggle() : replace(session.retryTicket),
                         child: Text(session.finished ? '再看一次' : '重试'),

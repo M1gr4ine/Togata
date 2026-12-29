@@ -264,13 +264,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         Handshake::new(self.info_hash, self.peer_id).serialize(&mut write_buf);
         let deadline = tokio::time::Instant::now() + rwtimeout;
         let mut negotiate = false;
+        let mut retry_video_tcp_eof = false;
         let punch = self.handler.take_holepunch();
         let (read, write, read_buf, handshake_supports_extended) = loop {
             let now = Instant::now();
             let connect = async {
                 match punch {
                     Some(prefer_incoming) => self.connector.connect_utp(self.addr, prefer_incoming).await,
-                    None => self.connector.connect(self.addr).await,
+                    None => self.connector.connect_for_handshake(self.addr, retry_video_tcp_eof).await,
                 }
             };
             let (read, write, is_utp) = tokio::select! {
@@ -314,6 +315,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     }
                     stats.negotiation_attempts += 1;
                     negotiate = true;
+                    retry_video_tcp_eof = video_stop.is_some() && !is_utp;
                 }
             }
         };

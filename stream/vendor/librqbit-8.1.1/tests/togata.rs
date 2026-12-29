@@ -9,7 +9,7 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
     time::timeout,
 };
 
@@ -315,6 +315,88 @@ async fn quota_during_plain_or_mse_is_not_a_remote_disconnect() -> Result<()> {
             assert_eq!(counts.handshake_partial + counts.handshake_rejected, 0);
             assert_eq!(q.received(), 37);
             assert_eq!(q.sent(), 68 + 96 * u64::from(negotiate));
+            Ok::<_, anyhow::Error>(())
+        }).await??;
+    }
+    Ok(())
+}
+
+async fn video_tcp_eof(
+    cache: &TempDir,
+    listener: &TcpListener,
+    enabled: bool,
+    metered: bool,
+) -> Result<(Arc<Session>, Arc<HandshakeStats>)> {
+    let stats = Arc::new(HandshakeStats::default());
+    let client = Session::new_with_opts(
+        cache.path().into(),
+        SessionOptions {
+            disable_dht: true,
+            disable_dht_persistence: true,
+            listen_loopback_only: true,
+            prefer_utp_after_tcp_eof: enabled,
+            peer_quota: metered.then(|| Arc::new(PeerQuota::new(1024))),
+            handshake_stats: stats.clone(),
+            ..Default::default()
+        },
+    )
+    .await?;
+    video(&client, &[listener.local_addr()?]).await?;
+    // The first connection must still be TCP and carry a plain BT handshake.
+    let (mut socket, _) = accept(listener).await?;
+    socket.shutdown().await?;
+    Ok((client, stats))
+}
+
+#[tokio::test]
+async fn tcp_eof_uses_utp_for_the_single_video_negotiation() -> Result<()> {
+    use librqbit_utp::{SocketOpts, UtpSocketUdp};
+
+    timeout(DEADLINE, async {
+        let cache = tempfile::tempdir()?;
+        let listener = listen().await?;
+        let opts = SocketOpts::default();
+        let _stop = opts.cancellation_token.clone().drop_guard();
+        let server = UtpSocketUdp::new_udp_with_opts(listener.local_addr()?, opts).await?;
+        let (client, stats) = video_tcp_eof(&cache, &listener, true, false).await?;
+        let mut peer = tokio::select! {
+            stream = server.accept() => stream?,
+            _ = listener.accept() => anyhow::bail!("TCP won again despite reachable uTP"),
+        };
+        ensure!(peer.remote_addr().ip().is_loopback());
+        peer.read_exact(&mut [0; 96]).await?;
+        let counts = stats.video();
+        assert_eq!((counts.tcp_connections, counts.utp_connections), (1, 1));
+        assert_eq!((counts.handshake_eof, counts.negotiation_attempts), (1, 1));
+        assert_eq!(counts.handshakes, 0);
+        client.cancellation_token().cancel();
+        Ok::<_, anyhow::Error>(())
+    }).await?
+}
+
+#[tokio::test]
+async fn tcp_eof_falls_back_to_tcp_and_respects_opt_in_and_quota() -> Result<()> {
+    for (enabled, metered) in [(true, false), (false, false), (true, true)] {
+        timeout(DEADLINE, async {
+            let cache = tempfile::tempdir()?;
+            let listener = listen().await?;
+            let silent = UdpSocket::bind(listener.local_addr()?).await?;
+            let (client, stats) = video_tcp_eof(&cache, &listener, enabled, metered).await?;
+            let mut datagram = [0; 1500];
+            if enabled && !metered {
+                let (n, source) = silent.recv_from(&mut datagram).await?;
+                ensure!(source.ip().is_loopback() && n >= 20 && datagram[0] == 0x41);
+            }
+            // TCP must not wait for the full three-second uTP timeout.
+            let (mut peer, _) = timeout(Duration::from_secs(2), listener.accept()).await??;
+            peer.read_exact(&mut [0; 96]).await?;
+            if !enabled || metered {
+                assert!(timeout(Duration::from_millis(100), silent.recv_from(&mut datagram)).await.is_err());
+            }
+            let counts = stats.video();
+            assert_eq!((counts.tcp_connections, counts.utp_connections), (2, 0));
+            assert_eq!((counts.handshake_eof, counts.negotiation_attempts), (1, 1));
+            client.cancellation_token().cancel();
             Ok::<_, anyhow::Error>(())
         }).await??;
     }

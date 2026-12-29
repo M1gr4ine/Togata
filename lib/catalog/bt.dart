@@ -431,6 +431,8 @@ final class BtOption {
   final int? seeds;
   final String? size;
   final bool hasManifest;
+  String? get _directoryManifest => hasManifest && provider == 'YTS' ? _manifestAddress(magnet) : null;
+  bool get canFetchManifest => _directoryManifest != null;
   final List<String> webSeedUrls;
   final String episodeFile;
   final EpisodeRef? episodeRef;
@@ -1239,8 +1241,8 @@ final class BtCatalog {
   }
 
   Future<Uint8List?> manifest(BtOption option) async {
-    final address = _manifestAddress(option.magnet);
-    if (!option.hasManifest || option.provider != 'YTS' || address == null) return null;
+    final address = option._directoryManifest;
+    if (address == null) return null;
     final data = await _read(address);
     if (data.isEmpty || data.first != 0x64) throw const FormatException('返回的种子清单格式异常。');
     return data;

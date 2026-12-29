@@ -443,64 +443,114 @@ fn tracker_fake_ip_proxy(url: &Url, proxy: &Uri, addresses: &[SocketAddr]) -> bo
         && only_fake_ips(addresses)
 }
 
-impl Origin {
-    async fn tracker_proxy(&self, url: &Url, answers: &[SocketAddr]) -> Result<Option<Incoming>> {
-        ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
-        // Never expose the announce parameters to proxy auto-configuration.
-        let uri: Uri = url[..url::Position::AfterPath]
-            .parse()
-            .map_err(|_| anyhow!("BT Tracker 地址无效"))?;
-        let choices = self.system_choices(&uri).await?;
-        let Some(proxy) = choices.first().context("系统未设置可用的 BT Tracker 代理")? else {
-            return Ok(None);
-        };
-        ensure!(
-            tracker_fake_ip_proxy(url, proxy, answers),
-            "BT Tracker 代理或地址不符合安全要求"
-        );
-        let host = url.host_str().context("BT Tracker 缺少主机名")?;
-        let response = self
-            .proxy_client(Some(proxy), host)?
-            .get(url.clone())
-            .header(header::ACCEPT_ENCODING, "identity")
-            .send()
-            .await
-            .map_err(|_| anyhow!("无法连接 BT tracker。"))?;
-        Ok(Some(response.into()))
-    }
-}
-
-/// `None` means the effective system choice is DIRECT for this tracker.
-pub(crate) async fn tracker_system_proxy(url: &Url) -> Result<Option<Incoming>> {
-    ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
-    let host = url.host_str().context("BT Tracker 缺少主机名")?;
-    let answers = lookup(host).await?;
-    ensure!(only_fake_ips(&answers), "BT Tracker 地址未通过代理校验。");
-    Origin::network_only()?.tracker_proxy(url, &answers).await
-}
-
-pub(crate) async fn request_tracker<T>(
-    prefer_system_proxy: bool,
-    direct: impl Fn(bool) -> Result<T>,
-    system: impl Future<Output = Result<Option<Incoming>>>,
-) -> Result<Incoming>
-where
-    T: Future<Output = std::result::Result<reqwest::Response, reqwest::Error>>,
-{
-    match direct(!prefer_system_proxy)?.await {
-        Ok(response) => Ok(response.into()),
-        // A DNS rejection happens before opening a socket or sending the announce.
-        Err(error) if caused_by_fake_ip(&error) => {
-            if let Some(response) = system.await? {
-                return Ok(response);
+// Some VPNs pair a synthetic A record with a Mihomo ULA.
+// A ULA is never a connection target or permission to delegate DNS.
+fn tracker_ipv4_candidates(answers: &[SocketAddr]) -> Option<Vec<SocketAddr>> {
+    let mut v4 = Vec::new();
+    let mut ula = false;
+    for &address in answers {
+        match address.ip() {
+            IpAddr::V4(_) if fake_ip(address.ip()) => {
+                if !v4.contains(&address) {
+                    v4.push(address);
+                }
             }
-            ensure!(prefer_system_proxy, "系统未设置可用的 BT Tracker 代理");
-            direct(true)?
-                .await
-                .map(Into::into)
-                .map_err(|_| anyhow!("无法连接 BT tracker。"))
+            IpAddr::V6(ip) if matches!(ip.segments(), [0xfdfe, 0xdcba, 0x9876, 0, ..]) => ula = true,
+            _ => return None,
         }
-        Err(_) => Err(anyhow!("无法连接 BT tracker。")),
+    }
+    (ula && !v4.is_empty()).then_some(v4)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TrackerRoute {
+    Pinned(Vec<SocketAddr>),
+    Proxy(Uri),
+}
+
+pub(crate) struct TrackerClients {
+    origin: Origin,
+    direct: Mutex<HashMap<String, (Vec<SocketAddr>, Client)>>,
+}
+
+impl TrackerClients {
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self { origin: Origin::network_only()?, direct: Mutex::new(HashMap::new()) })
+    }
+
+    async fn route(
+        &self,
+        url: &Url,
+        answers: &[SocketAddr],
+        prefer_system_proxy: bool,
+        routed: impl Fn(IpAddr) -> bool,
+        ipv4: impl Future<Output = Option<Vec<std::net::Ipv4Addr>>>,
+    ) -> Result<TrackerRoute> {
+        ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
+        let v4 = match mobile_answers(answers, |ip| !prefer_system_proxy && routed(ip)) {
+            Ok(addresses) => return Ok(TrackerRoute::Pinned(addresses)),
+            Err(error) if error.is::<FakeIpError>() => None,
+            Err(error) => Some(tracker_ipv4_candidates(answers).ok_or(error)?),
+        };
+        // Keep the binary announce query out of system proxy selection.
+        let origin: Uri = url.origin().ascii_serialization().parse()?;
+        let choices = self.origin.system_choices(&origin).await?;
+        let proxy = choices.first().context("系统未设置可用的 BT Tracker 代理")?;
+        if let Some(v4) = v4 {
+            let mut checked = ipv4.await.context("无法核对 BT Tracker 的 IPv4 地址")?;
+            checked.sort_unstable();
+            checked.dedup();
+            ensure!(
+                checked.len() == v4.len()
+                    && v4.iter().all(|a| checked.iter().any(|ip| IpAddr::V4(*ip) == a.ip())),
+                "BT Tracker 两次解析的 IPv4 地址不一致"
+            );
+            let verified = mobile_answers(&v4, routed)?;
+            if let Some(proxy) = proxy {
+                // Only delegate the fixed hostname after all A records also
+                // pass the VPN route check. Never connect to the ULA.
+                ensure!(verified.len() == v4.len() && tracker_fake_ip_proxy(url, proxy, &verified),
+                    "BT Tracker 代理或地址不符合安全要求");
+                return Ok(TrackerRoute::Proxy(proxy.clone()));
+            }
+            return Ok(TrackerRoute::Pinned(verified));
+        }
+        if let Some(proxy) = proxy {
+            ensure!(tracker_fake_ip_proxy(url, proxy, answers), "BT Tracker 代理或地址不符合安全要求");
+            return Ok(TrackerRoute::Proxy(proxy.clone()));
+        }
+        ensure!(prefer_system_proxy, "未能确认 BT Tracker 的 VPN 路由");
+        Ok(TrackerRoute::Pinned(mobile_answers(answers, routed)?))
+    }
+
+    // Reuse connections only while the same checked addresses apply.
+    pub(crate) fn pinned(&self, host: &str, addresses: Vec<SocketAddr>) -> Result<Client> {
+        let mut clients = self.direct.lock().unwrap();
+        if let Some((previous, client)) = clients.get(host) && previous == &addresses {
+            return Ok(client.clone());
+        }
+        let client = Origin::client().resolve_to_addrs(host, &addresses).build()?;
+        clients.insert(host.to_owned(), (addresses, client.clone()));
+        Ok(client)
+    }
+
+    pub(crate) async fn resolve(&self, url: &Url, prefer_system_proxy: bool) -> Result<TrackerRoute> {
+        use crate::mobile::TrackerIssue;
+        ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
+        let host = url.host_str().context("BT Tracker 缺少主机名")?;
+        let answers = lookup(host).await.context(TrackerIssue("dns"))?;
+        self.route(
+            url, &answers, prefer_system_proxy, crate::mobile::vpn_routes,
+            crate::mobile::tracker_ipv4(host),
+        ).await.context(TrackerIssue("route"))
+    }
+
+    pub(crate) fn client(&self, url: &Url, route: TrackerRoute) -> Result<Client> {
+        let host = url.host_str().context("BT Tracker 缺少主机名")?;
+        match route {
+            TrackerRoute::Pinned(addresses) => self.pinned(host, addresses),
+            TrackerRoute::Proxy(proxy) => self.origin.proxy_client(Some(&proxy), host),
+        }
     }
 }
 
@@ -1890,12 +1940,8 @@ mod tests {
         let bind = if cfg!(windows) { "127.37.9.42:0" } else { "127.0.0.1:0" };
         let listener = tokio::net::TcpListener::bind(bind).await.unwrap();
         let proxy: Uri = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
-        let mut origin = Origin::network_only().unwrap();
-        origin.test_choices = Some(vec![Some(proxy.clone()), None]);
-        let strict = Origin::client()
-            .dns_resolver(Arc::new(FakeDns { mobile: true }))
-            .build()
-            .unwrap();
+        let mut clients = TrackerClients::new().unwrap();
+        clients.origin.test_choices = Some(vec![Some(proxy.clone()), None]);
         let fake = ["198.18.2.1:0".parse().unwrap(), "[2001:2::1]:0".parse().unwrap()];
         let url = Url::parse("https://t1.hloli.org/announce?info_hash=fixture").unwrap();
         let server = async {
@@ -1907,61 +1953,102 @@ mod tests {
             assert!(!head.contains("info_hash"));
             socket.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nnot TLS").await.unwrap();
         };
-        let request = request_tracker(true, |tunnel| {
-            assert!(!tunnel, "the verified VPN route must not outrank the selected proxy");
-            Ok(strict.get(url.clone()).send())
-        }, origin.tracker_proxy(&url, &fake));
+        let route = clients.route(&url, &fake, true, |_| true, std::future::pending()).await.unwrap();
+        assert_eq!(route, TrackerRoute::Proxy(proxy.clone()));
+        let client = clients.origin.proxy_client(Some(&proxy), url.host_str().unwrap()).unwrap();
+        let request = client.get(url.clone()).send();
         let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(server, request)
         }).await.unwrap();
         assert!(result.is_err(), "invalid TLS must not be accepted");
         assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
-        origin.test_choices = Some(vec![None, Some(proxy)]);
-        assert!(origin.tracker_proxy(&url, &fake).await.unwrap().is_none());
+        let no_dns = || async { panic!("ordinary answers must be resolved only once") };
+        assert_eq!(clients.route(&url, &fake, false, |_| true, no_dns()).await.unwrap(),
+            TrackerRoute::Pinned(fake.to_vec()));
+        clients.origin.test_choices = Some(vec![None, Some(proxy)]);
+        assert_eq!(clients.route(&url, &fake, true, |_| true, no_dns()).await.unwrap(),
+            TrackerRoute::Pinned(fake.to_vec()));
+        assert!(clients.route(&url, &fake, true, |_| false, no_dns()).await.is_err());
+        clients.origin.test_choices = Some(vec![Some("http://192.168.1.2:8080".parse().unwrap())]);
+        assert!(clients.route(&url, &fake, true, |_| true, no_dns()).await.is_err());
+    }
+
+    #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+    #[tokio::test]
+    async fn tracker_system_ipv4_preserves_address_bytes_for_dual_stack_verification() {
+        // Initialize Winsock locally. Numeric input lets the native resolver
+        // run without contacting a tracker or a DNS server.
+        let _socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut clients = TrackerClients::new().unwrap();
+        clients.origin.test_choices = Some(vec![None]);
+        let url = Url::parse("https://t1.hloli.org/announce?info_hash=fixture").unwrap();
+        let a: SocketAddr = "198.18.2.7:0".parse().unwrap();
+        let ula = "[fdfe:dcba:9876::7]:0".parse().unwrap();
+        let route = clients.route(
+            &url, &[a, ula], true, |ip| ip == a.ip(), crate::mobile::tracker_ipv4("198.18.2.7"),
+        ).await.unwrap();
+        assert_eq!(route, TrackerRoute::Pinned(vec![a]));
+        assert!(crate::mobile::tracker_ipv4("198.18.2.7\0invalid").await.is_none());
     }
 
     #[tokio::test]
-    async fn tracker_tries_vpn_only_when_the_system_selects_direct() {
-        use reqwest::ResponseBuilderExt;
-        use std::cell::RefCell;
-
-        let strict = Origin::client()
-            .dns_resolver(Arc::new(FakeDns { mobile: true }))
-            .build()
-            .unwrap();
+    async fn tracker_dual_stack_needs_matching_a_records_and_verified_vpn() {
+        let mut clients = TrackerClients::new().unwrap();
+        clients.origin.test_choices = Some(vec![None]);
         let url = Url::parse("https://t1.hloli.org/announce?info_hash=fixture").unwrap();
-        let fake = ["198.18.2.1:0".parse().unwrap()];
-        let calls = RefCell::new(Vec::new());
-        let direct = |tunnel| {
-            calls.borrow_mut().push(tunnel);
-            let (strict, url) = (&strict, &url);
-            Ok(async move {
-                if tunnel {
-                    Ok(reqwest::Response::from(http::Response::builder()
-                        .url(url.clone()).body("via verified VPN").unwrap()))
-                } else {
-                    strict.get(url.clone()).send().await
-                }
-            })
-        };
-        let mut origin = Origin::network_only().unwrap();
-        origin.test_choices = Some(vec![None]);
-        let mut response = request_tracker(true, direct, origin.tracker_proxy(&url, &fake)).await.unwrap();
-        assert_eq!(response.read(32, false).await.unwrap(), "via verified VPN");
-        assert_eq!(calls.take(), [false, true]);
+        let a: SocketAddr = "198.18.2.1:0".parse().unwrap();
+        let b: SocketAddr = "198.19.1.2:0".parse().unwrap();
+        let ula = "[fdfe:dcba:9876::1]:0".parse().unwrap();
+        let pair = [a, b, ula];
+        let same = || async { Some(vec![[198,19,1,2].into(), [198,18,2,1].into()]) };
+        for auto in [true, false] {
+            let route = clients.route(&url, &pair, auto, |ip| ip == a.ip(), same()).await.unwrap();
+            assert_eq!(route, TrackerRoute::Pinned(vec![a]));
+            assert!(clients.route(&url, &pair, auto, |_| false, same()).await.is_err());
+            for reply in [None, Some(vec![[198,18,2,1].into()]), Some(vec![[198,18,2,1].into(), [8,8,8,8].into()])] {
+                assert!(clients.route(&url, &pair, auto, |_| true, async { reply }).await.is_err());
+            }
+        }
+        for bad in ["[fdfe:dcba:9876:1::1]:0", "127.0.0.1:0", "10.1.0.1:0", "8.8.8.8:0"] {
+            let mixed = [a, b, ula, bad.parse().unwrap()];
+            assert!(clients.route(&url, &mixed, true, |_| true, same()).await.is_err());
+        }
+        let proxy: Uri = "http://127.37.9.42:8080".parse().unwrap();
+        clients.origin.test_choices = Some(vec![Some(proxy.clone())]);
+        for auto in [true, false] {
+            assert_eq!(clients.route(&url, &pair, auto, |_| true, same()).await.unwrap(),
+                TrackerRoute::Proxy(proxy.clone()));
+            assert!(clients.route(&url, &pair, auto, |ip| ip == a.ip(), same()).await.is_err());
+            assert!(clients.route(&url, &pair, auto, |_| true, async { None }).await.is_err());
+            assert!(clients.route(&url, &pair, auto, |_| true,
+                async { Some(vec![[198,18,2,1].into()]) }).await.is_err());
+        }
+        clients.origin.test_choices = Some(vec![Some("http://10.0.0.1:8080".parse().unwrap())]);
+        assert!(clients.route(&url, &pair, true, |_| true, same()).await.is_err());
+    }
 
-        origin.test_choices = Some(vec![Some("http://192.168.1.2:8080".parse().unwrap())]);
-        let rejected = request_tracker(true, direct, origin.tracker_proxy(&url, &fake)).await;
-        assert!(rejected.is_err());
-        assert_eq!(calls.take(), [false]);
-
-        origin.test_choices = Some(vec![None]);
-        let denied_vpn = request_tracker(true, |tunnel| {
-            calls.borrow_mut().push(tunnel);
-            Ok(strict.get(url.clone()).send())
-        }, origin.tracker_proxy(&url, &fake)).await;
-        assert!(denied_vpn.is_err());
-        assert_eq!(calls.take(), [false, true]);
+    #[tokio::test]
+    async fn tracker_pins_the_checked_answer_and_refreshes_on_address_change() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let clients = TrackerClients::new()?;
+        for _ in 0..2 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let client = clients.pinned("tracker.invalid", vec![listener.local_addr()?])?;
+            let server = async {
+                let (mut socket, _) = listener.accept().await?;
+                let mut request = [0; 2048];
+                let size = socket.read(&mut request).await?;
+                assert!(std::str::from_utf8(&request[..size])?.to_lowercase().contains("host: tracker.invalid"));
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            let request = client.get("http://tracker.invalid/").send();
+            let ((), response) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::try_join!(server, async { Ok::<_, anyhow::Error>(request.await?) })
+            }).await??;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        Ok(())
     }
 
     #[tokio::test]

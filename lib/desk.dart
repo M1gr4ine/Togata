@@ -252,35 +252,61 @@ class FilmDesk {
     invalidateBt();
   }
 
-  Future<Message> torrentRequest(BtOption option, {bool probe = false}) async {
-    final directory = option.fromDirectory;
+  Message _torrentInput(BtOption option, {bool probe = false}) {
     final local = option.provider == '本机';
     final input = local ? option.magnet : cleanMagnet(option.magnet);
     if (input == null) throw const WorkerProblem('磁力链接里的 BT 标识无效或有冲突。');
     if (local && (!isDesktopFile(input, macOS: paths.macOS) || !input.toLowerCase().endsWith('.torrent'))) {
       throw const WorkerProblem('请选择本机 .torrent 文件。');
     }
-    final request = <String, dynamic>{
+    return {
       if (probe)
         ...BtOption.playback(input, option, webSeed: false)
       else
         ...profile.btNetwork.playback(input, option),
       'folder': p.join(paths.profile, 'bt'),
       'probe': probe,
-      'directory': directory,
+      'directory': option.fromDirectory,
     };
-    if (directory && option.hasManifest) {
-      try {
-        final bytes = await bt!.manifest(option);
-        if (bytes != null) request['metadata'] = base64Encode(bytes);
-      } on IOException catch (e) {
-        // Only network failures allow peer metadata. A mismatched manifest is fatal.
-        paths.log('bt manifest ${e.runtimeType}; using peer metadata');
-      } on TimeoutException {
-        paths.log('bt manifest timeout; using peer metadata');
-      }
+  }
+
+  Future<List<int>?> _manifest(BtOption option, {bool parallel = false}) async {
+    try {
+      final catalog = bt ?? await torrents();
+      final fetch = catalog.manifest(option);
+      return await (parallel ? fetch.timeout(const Duration(seconds: 4)) : fetch);
+    } on IOException catch (e) {
+      // Only network failures allow peer metadata. A mismatched manifest is fatal.
+      paths.log('bt manifest ${e.runtimeType}; using peer metadata');
+    } on TimeoutException {
+      paths.log('bt manifest timeout; using peer metadata');
     }
+    return null;
+  }
+
+  Future<Message> torrentRequest(BtOption option, {bool probe = false}) async {
+    final request = _torrentInput(option, probe: probe);
+    await _attachManifest(option, request);
     return request;
+  }
+
+  Future<void> _attachManifest(BtOption option, Message request) async {
+    if (option.fromDirectory && option.canFetchManifest) {
+      final bytes = await _manifest(option);
+      if (bytes != null) request['metadata'] = base64Encode(bytes);
+    }
+  }
+
+  // Start only after Screening has rechecked the selection and subscribed to progress.
+  Future<WorkerCall Function()> prepareBtPlayback(BtOption option) async {
+    final transport = media;
+    final network = profile.btNetwork;
+    final request = _torrentInput(option)..['autoPlayback'] = network.autoPlayback;
+    if (transport is RustBt && network.canRaceManifest(option, request['input'])) {
+      return () => transport.beginWithMetadata(request, () => _manifest(option, parallel: true));
+    }
+    await _attachManifest(option, request);
+    return () => transport.begin('btOpen', request);
   }
 
   List<int> grades(Film film) {

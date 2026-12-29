@@ -128,13 +128,31 @@ void main() {
     await recent.close(worker(), stream: 'active');
     await recent.close(worker(), fingerprint: 'no-stream');
     expect(trace, ['closed', 'closed']);
-    expect(recent.contains('no-stream'), isFalse);
+    expect(recent.canSkipManifest('no-stream', webSeed: false), isFalse);
     trace.clear();
     await recent.close(worker(fail: true), stream: 'active', fingerprint: 'failed');
     await recent.close(worker(), stream: 'active', fingerprint: 'remembered');
     expect(trace, ['btKeep', 'closed', 'btKeep', 'closed']);
-    expect(recent.contains('failed'), isFalse);
-    expect(recent.contains('remembered'), isTrue);
+    expect(recent.canSkipManifest('failed', webSeed: false), isFalse);
+    expect(recent.canSkipManifest('remembered', webSeed: false), isTrue);
+    expect(recent.canSkipManifest('remembered', webSeed: true), isFalse);
+  });
+
+  test('单节点慢速起播显示实测速率、分片大小和补充的候选数，断开时不继续显示正在接收', () {
+    final slow = {
+      'stage': 'video',
+      'peers': 1,
+      'startupPeers': 7,
+      'payload': 950000,
+      'verifiedPieces': 0,
+      'rate': 12288,
+      'pieceBytes': 2 << 20,
+    };
+    final text = mobileTransferDetails(slow, 0, 1);
+    expect(text, contains('起播时补充了 7 个候选节点'));
+    expect(text, contains('分片大小 2.00 MiB'));
+    expect(text, contains('等待完整片头 · 1 个节点 · 12 KiB/s'));
+    expect(mobileTransferDetails({...slow, 'peers': 0}, 0, 1), contains('等待节点重新连接'));
   });
 
   test('协议信息区分握手、等待、速率需求且不显示原始端点', () {

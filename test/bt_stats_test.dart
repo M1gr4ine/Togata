@@ -17,6 +17,7 @@ import 'package:togata/player/engine.dart';
 import 'package:togata/player/screening.dart';
 import 'package:togata/player/ticket.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/ui/player.dart' show PlayerView, PlayerViewState;
 import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
 
@@ -153,19 +154,6 @@ class _MockDesktopBt implements MediaTransport {
   }
 }
 
-class _TestDesk extends FilmDesk {
-  _TestDesk(Paths paths, Profile profile, {required MediaTransport customBt})
-    : super(paths, profile, media: customBt);
-
-  @override
-  Future<Message> torrentRequest(BtOption option, {bool probe = false}) async => {
-    'input': option.magnet,
-    'folder': p.join(paths.profile, 'bt'),
-    'probe': probe,
-    'directory': option.fromDirectory,
-  };
-}
-
 class _MobileBtTestLibrary extends ChangeNotifier implements MobileLibrary {
   _MobileBtTestLibrary(this.real, this.factory);
   final MobileLibrary real;
@@ -272,6 +260,69 @@ void main() {
           expect(status({...event, 'discovery': 'exhausted', 'peers': 1}), isNot(contains('失败')));
         }
         expect(BtStats.headerTimeout({...event, 'discovery': 'exhausted'}), contains('补充查找也失败了'));
+      }
+    });
+
+    test('零节点只显示已知的 HTTPS 查找失败类别，去重且不回显上游内容', () {
+      final event = <String, dynamic>{'stage': 'video', 'discovered': 0, 'discovery': 'exhausted'};
+      final failed = {
+        ...event,
+        'discoveryIssues': ['tls', 'dns', 'tls', 'private-url', 3, null],
+      };
+      for (final text in [
+        BtStats.startup(failed),
+        BtStats.mobileStartup(failed),
+        BtStats.headerTimeout(failed),
+        BtStats.desktopSummary(failed, readableBytes),
+      ]) {
+        expect(text, contains('TLS 握手失败、域名解析失败'));
+        expect(text.split('TLS 握手失败'), hasLength(2));
+        expect(text, isNot(contains('private-url')));
+      }
+      expect(BtStats.headerTimeout(failed), contains('未发现节点'));
+      expect(BtStats.headerTimeout(failed), contains('切换版本'));
+      expect(BtStats.mobileStartup(failed), contains('可切换版本'));
+      expect(BtStats.headerTimeout({...failed, 'stage': 'metadata'}), contains('TLS 握手失败'));
+      for (final invalid in ['private-url', ['private-url'], null]) {
+        final unknown = {...event, 'discoveryIssues': invalid};
+        expect(BtStats.mobileStartup(unknown), BtStats.mobileStartup(event));
+        expect(BtStats.headerTimeout(unknown), BtStats.headerTimeout(event));
+        expect(BtStats.desktopSummary(unknown, readableBytes), BtStats.desktopSummary(event, readableBytes));
+      }
+    });
+
+    test('仅在两轮查找耗尽且没有任何连接或传输进展时提前提供重试', () {
+      const event = <String, dynamic>{'stage': 'video', 'discovery': 'exhausted', 'discovered': 0};
+      expect(BtStats.parse(event).canRetryDiscovery, isTrue);
+      expect(BtStats.parse({'discovery': 'exhausted'}).canRetryDiscovery, isFalse);
+      for (final progress in [
+        {'discovery': 'retryPending'},
+        {'discovery': 'retrying'},
+        {'discovered': 1},
+        {'connecting': 1},
+        {'tcpConnections': 1},
+        {'utpConnections': 1},
+        {'webSeedCount': 1},
+      ]) {
+        expect(BtStats.parse({...event, ...progress}).canRetryDiscovery, isFalse, reason: '$progress');
+      }
+    });
+
+    test('已收到数据或连接节点时优先显示真实进度', () {
+      for (final progress in [
+        {'peers': 1},
+        {'payload': 30},
+        {'webSeedBytes': 30},
+        {'verifiedPieces': 1},
+        {'headerReady': true},
+        {'handshakes': 1},
+      ]) {
+        final state = <String, dynamic>{'stage': 'video', 'discovered': 0, ...progress};
+        final failed = {...state, 'discovery': 'exhausted', 'discoveryIssues': ['tls']};
+        expect(BtStats.parse(failed).canRetryDiscovery, isFalse, reason: '$progress');
+        for (final status in [BtStats.startup, BtStats.mobileStartup, BtStats.headerTimeout]) {
+          expect(status(failed), status(state));
+        }
       }
     });
 
@@ -439,6 +490,12 @@ void main() {
 
   group('桌面端 Screening 状态刷新', () {
     late Directory sandbox;
+    const option = BtOption(
+      name: 'Fixture 1080p',
+      provider: 'YTS',
+      quality: '1080p',
+      magnet: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
+    );
     setUp(() async {
       final root = Directory(p.absolute('.', '_work', 'bt-swarm-client'));
       await root.create(recursive: true);
@@ -446,6 +503,81 @@ void main() {
     });
     tearDown(() async {
       if (await sandbox.exists()) await sandbox.delete(recursive: true);
+    });
+
+    testWidgets('桌面零节点可立即重试原版本，忽略旧请求，继续等待有进展后收起重试', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final paths = Paths(Directory.current.path, sandbox.path);
+      final gate = Completer<Message>();
+      final requests = <void Function(Message)>[];
+      final bt = _MockDesktopBt((id, op, body, emit) {
+        expect(op, 'btOpen');
+        requests.add(emit);
+        return gate.future;
+      });
+      final desk = FilmDesk(paths, Profile(paths), media: bt);
+      addTearDown(desk.shutdown);
+      final ticket = Ticket(Film(id: 'bt-retry', title: '回环样本', year: 2026), bt: option, position: 180);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: PlayerView(
+            desk: desk,
+            desktop: _FakeDesktop(),
+            ticket: ticket,
+            createEngine: () async => _FakeEngine(),
+            leave: () async {},
+            exit: () async {},
+            open: () async {},
+            changeMovie: (_) async {},
+            download: (_) async => '',
+          ),
+        ),
+      );
+      await tester.pump();
+      final view = tester.state<PlayerViewState>(find.byType(PlayerView));
+      const empty = <String, dynamic>{
+        'stage': 'video',
+        'discovery': 'exhausted',
+        'discoveryIssues': ['route'],
+        'discovered': 0,
+        'peers': 0,
+      };
+      expect(requests, hasLength(1));
+      requests.first(empty);
+      await tester.pump();
+      expect(find.text('暂未找到节点'), findsOneWidget);
+      expect(find.textContaining('线路不可用'), findsOneWidget);
+      expect(find.text('重试').hitTestable(), findsOneWidget);
+      expect(find.text('切换线路').hitTestable(), findsOneWidget);
+      expect(view.session.error, isEmpty);
+
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      // Cancelling the broadcast subscription can complete outside fake time.
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(view.session.error, isEmpty);
+      expect(requests, hasLength(2), reason: view.session.progress);
+      expect(view.session.ticket, same(ticket));
+      requests.first(empty);
+      await tester.pump();
+      expect(find.text('重试'), findsNothing);
+
+      requests.last(empty);
+      await tester.pump();
+      expect(find.text('重试').hitTestable(), findsOneWidget);
+      requests.last({...empty, 'discovered': 1, 'peers': 1});
+      await tester.pump();
+      expect(find.text('暂未找到节点'), findsNothing);
+      expect(find.text('重试'), findsNothing);
+      expect(view.session.error, isEmpty);
+      expect(requests, hasLength(2));
+
+      gate.completeError(const WorkerProblem('等待 BT 片头超时', 'bt-head-timeout'));
+      await tester.pump();
+      await tester.runAsync(view.finish);
     });
 
     test('Screening 同步等待阶段文案，失败保留最后统计并格式化超时，快速打开立即同步最终状态', () async {
@@ -489,14 +621,8 @@ void main() {
         },
       );
 
-      final desk = _TestDesk(paths, await Profile.open(paths), customBt: bt);
+      final desk = FilmDesk(paths, await Profile.open(paths), media: bt);
       addTearDown(desk.shutdown);
-      const option = BtOption(
-        name: 'Fixture 1080p',
-        provider: 'YTS',
-        quality: '1080p',
-        magnet: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
-      );
       final film = Film(id: 'bt-test', title: '回环样本', year: 2026);
       final session = Screening(
         desk,
@@ -579,6 +705,73 @@ void main() {
       if (await temp.exists()) await temp.delete(recursive: true);
     });
 
+    for (final verified in [true, false]) {
+      testWidgets('手机等待解码器时${verified ? '立即显示已核验的片头' : '不凭地址推断片头已就绪'}，忽略迟到的进度', (tester) async {
+        final events = StreamController<Message>.broadcast();
+        addTearDown(events.close);
+        final opening = Completer<Message>();
+        final decoder = Completer<int>();
+        var decoding = false;
+        messenger.setMockMethodCallHandler(bridge, (call) async {
+          if (call.method == 'open') {
+            decoding = true;
+            return decoder.future;
+          }
+          if (call.method == 'state') return {'buffering': true};
+          return null;
+        });
+        final library = _MobileBtTestLibrary(
+          realLibrary,
+          () => MockMobileBt(
+            (op, body) => op == 'btOpen' ? opening.future : <String, dynamic>{},
+            events: events.stream,
+          ),
+        );
+        addTearDown(library.dispose);
+        const magnet = 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567';
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: magazineTheme(false),
+            home: MobilePlayerPage(
+              library: library,
+              film: Film(id: 'mobile-bt-open', title: '手机片头样本', year: 2026),
+              routes: [MovieSource(provider: 'BT', url: magnet, label: '版本甲')],
+            ),
+          ),
+        );
+        const pending = <String, dynamic>{'stage': 'video', 'peers': 1, 'payload': 16384};
+        events.add(pending);
+        await tester.pump();
+        expect(find.text(BtStats.mobileStartup(pending)), findsOneWidget);
+
+        final stream = 'a' * 48;
+        opening.complete({
+          'stream': stream,
+          'url': 'http://127.0.0.1:41234/$stream/video.mp4',
+          if (verified) ...{'stage': 'decode', 'headerReady': true, 'verifiedPieces': 1},
+        });
+        await tester.pump();
+        expect(decoding, isTrue);
+        final ready = find.text('已读到正片片头 · 正在准备画面');
+        expect(ready, verified ? findsOneWidget : findsNothing);
+        events.add({'stage': 'video', 'discovered': 0, 'discovery': 'exhausted'});
+        await tester.pump();
+        expect(ready, verified ? findsOneWidget : findsNothing);
+        expect(find.textContaining('HTTPS 查找失败'), findsNothing);
+        if (verified) {
+          await tester.tap(find.byTooltip('播放信息'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(find.textContaining('片头已就绪'), findsOneWidget);
+          expect(find.textContaining(stream), findsNothing);
+          expect(find.textContaining('127.0.0.1'), findsNothing);
+        }
+        decoder.complete(1);
+        await tester.pump();
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
     testWidgets('MobilePlayerPage 实时区分握手中断、短连、已校验非片头与超时诊断', (tester) async {
       final events = StreamController<Message>.broadcast();
       addTearDown(events.close);
@@ -615,6 +808,20 @@ void main() {
 
       events.add({
         'stage': 'video',
+        'discovery': 'exhausted',
+        'discoveryIssues': ['route'],
+        'discovered': 0,
+        'peers': 0,
+      });
+      await tester.pump();
+      expect(find.text('暂未找到节点'), findsOneWidget);
+      expect(find.textContaining('线路不可用'), findsOneWidget);
+      expect(find.text('重试').hitTestable(), findsOneWidget);
+      expect(find.text('切换线路').hitTestable(), findsOneWidget);
+      expect(find.text('这条线路没有打开'), findsNothing);
+
+      events.add({
+        'stage': 'video',
         'peers': 0,
         'tcpConnections': 2,
         'handshakeEof': 2,
@@ -624,6 +831,8 @@ void main() {
       });
       await tester.pump();
       expect(find.text('连接未完成握手（零回包 2） · 继续尝试'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+      expect(find.text('暂未找到节点'), findsNothing);
 
       events.add({
         'stage': 'video',

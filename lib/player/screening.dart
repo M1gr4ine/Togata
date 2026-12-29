@@ -76,6 +76,14 @@ class Screening extends ChangeNotifier {
   Completer<PlaybackSnapshot>? _started;
   final _tried = <String>{};
   bool get bt => ticket.torrent;
+  bool get offerBtRetry =>
+      bt &&
+      _opening != null &&
+      _peer == null &&
+      !ready &&
+      !finished &&
+      error.isEmpty &&
+      BtStats.parse(stats).canRetryDiscovery;
   bool get playing => ready && !state.paused && !finished;
   bool get audible => playing && !state.muted && state.volume > 0;
   bool get canSeek => ready && state.duration > 0;
@@ -517,16 +525,16 @@ class Screening extends ChangeNotifier {
       throw const WorkerProblem('BT 标识与已核验版本不符，请重新选择。');
     }
     torrent = option;
-    final request = await desk.torrentRequest(option);
-    request['autoPlayback'] = desk.profile.btNetwork.autoPlayback;
+    final begin = await desk.prepareBtPlayback(option);
     if (!_current(revision)) return;
     progress = '准备 BT 播放 · ${option.provider}';
     notifyListeners();
+    if (!_current(revision)) return;
     final transport = desk.media;
     _mediaEvents = transport.events.listen(_mediaEvent);
     final Message reply;
     try {
-      reply = await _wait(transport.begin('btOpen', request));
+      reply = await _wait(begin());
     } on WorkerProblem catch (e) {
       if (e.code == 'bt-head-timeout' && stats.isNotEmpty) {
         throw WorkerProblem(BtStats.headerTimeout(stats), e.code);

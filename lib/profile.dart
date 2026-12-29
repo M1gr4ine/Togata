@@ -249,6 +249,10 @@ final class BtNetwork {
 
   JsonMap toJson() => {..._peerOptions(), 'autoPlayback': autoPlayback};
 
+  // Peer metadata omits the outer torrent's WebSeed list.
+  bool canRaceManifest(BtOption option, String input) =>
+      autoPlayback && !webSeed && option.fromDirectory && option.canFetchManifest && option.magnet == input;
+
   JsonMap playback(String input, BtOption? option) => {
     ..._peerOptions(),
     ...BtOption.playback(input, option, webSeed: webSeed),

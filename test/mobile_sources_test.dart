@@ -13,6 +13,7 @@ import 'package:togata/mobile/player.dart';
 import 'package:togata/mobile/sources.dart';
 import 'package:togata/mobile/widgets.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/transport.dart';
 import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
 
@@ -77,6 +78,7 @@ void main() {
   late Directory work;
   late MobileLibrary library;
   late _FixtureLibrary fixture;
+  Completer<Uint8List>? directoryReply;
   int fetches = 0;
   final metadata = Uint8List.fromList(utf8.encode('d4:infodee'));
   Exception? Function(Uri)? failure;
@@ -90,6 +92,7 @@ void main() {
     library.profile.online = true;
     fetches = 0;
     failure = null;
+    directoryReply = null;
     mediaCalls.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(media, (
       call,
@@ -102,7 +105,7 @@ void main() {
       fetch: (uri, maxBytes) async {
         fetches++;
         if (failure?.call(uri) case final error?) throw error;
-        if (uri.host == 'yts.pw') return metadata;
+        if (uri.host == 'yts.pw') return directoryReply == null ? metadata : await directoryReply!.future;
         if (uri.host == 'rutor.info') {
           return Uint8List.fromList(
             utf8.encode(
@@ -513,6 +516,110 @@ void main() {
     expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
     expect(tester.getBottomLeft(retry).dy, lessThanOrEqualTo(tester.getTopLeft(status).dy));
     expect(fetches, 3);
+  });
+
+  testWidgets('YTS 择优并行查找，清单失败时继续用节点，启用镜像时保留外层清单', (tester) async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(fixture.channel, (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(fixture.channel, null));
+    await tester.runAsync(() => fixture.torrents());
+    final link = 'magnet:?xt=urn:btih:${'B' * 40}';
+    final option = BtOption(name: '测试', provider: 'YTS', quality: '1080p', magnet: link, hasManifest: true);
+    final opens = <Message>[], replies = <Message>[];
+    fixture.transfer = () => RustBt.forTesting((op, body) {
+      if (op == 'btOpen') {
+        opens.add(body);
+        return {'stream': 'session'};
+      }
+      if (op == 'btMetadata') replies.add(body);
+      return {};
+    });
+    for (final mode in ['ok', 'timeout', 'io', 'invalid', 'webSeed', 'cancel']) {
+      opens.clear();
+      replies.clear();
+      final response = Completer<Uint8List>();
+      directoryReply = response;
+      fixture.profile.btNetwork = BtNetwork(autoPlayback: true, webSeed: mode == 'webSeed');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: MobilePlayerPage(
+            library: fixture,
+            film: Film(id: 'test', title: '测试', year: 2024),
+            routes: [MovieSource(provider: 'BT', url: link, label: option.name)],
+            versions: [option],
+          ),
+        ),
+      );
+      await tester.pump();
+      if (mode == 'webSeed') {
+        expect(opens, isEmpty);
+        response.complete(metadata);
+        await tester.pump();
+        expect(opens.single['metadata'], base64Encode(metadata));
+        expect(opens.single.containsKey('pendingMetadata'), isFalse);
+        expect(replies, isEmpty);
+      } else {
+        expect(opens.single['pendingMetadata'], isTrue);
+        expect(replies, isEmpty);
+        if (mode == 'io') {
+          response.completeError(const HttpException('offline'));
+        } else if (mode == 'invalid') {
+          response.complete(Uint8List.fromList([0]));
+        } else {
+          if (mode == 'timeout') {
+            await tester.pump(const Duration(milliseconds: 3999));
+            expect(replies, isEmpty);
+            await tester.pump(const Duration(milliseconds: 1));
+          }
+          if (mode == 'cancel') await tester.pumpWidget(const SizedBox());
+          response.complete(metadata);
+        }
+        await tester.pump();
+        if (mode == 'cancel') {
+          expect(replies, isEmpty);
+        } else {
+          expect(replies.single, {
+            'stream': 'session',
+            if (mode == 'ok') 'metadata': base64Encode(metadata),
+            if (mode == 'invalid') 'invalid': true,
+          });
+        }
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+  });
+
+  test('节点先就绪或取消后不再向原会话追加目录清单', () async {
+    final token = 'a' * 48;
+    for (final cancel in [false, true]) {
+      final lateReply = Completer<List<int>?>();
+      final calls = <String>[];
+      final bt = RustBt.forTesting((op, body) {
+        calls.add(op);
+        if (op == 'btOpen') return {'stream': token};
+        if (op == 'btStats' && !cancel) {
+          return {'stream': token, 'headerReady': true, 'url': 'http://127.0.0.1:42619/$token/video.mp4'};
+        }
+        return {};
+      });
+      final opening = bt.beginWithMetadata({'autoPlayback': true, 'directory': true}, () => lateReply.future);
+      if (cancel) {
+        await opening.cancel();
+        await expectLater(
+          opening.result,
+          throwsA(isA<WorkerProblem>().having((error) => error.code, 'code', 'cancelled')),
+        );
+      } else {
+        expect((await opening.result)['stream'], token);
+      }
+      lateReply.completeError(const FormatException('stale'));
+      await Future<void>.delayed(Duration.zero);
+      expect(bt.active, !cancel);
+      await bt.dispose();
+      expect(calls, ['btOpen', 'btStats', 'btClose']);
+    }
   });
 
   testWidgets('同一磁力链接按所选站点传清单，等待节点时可直接切换', (tester) async {

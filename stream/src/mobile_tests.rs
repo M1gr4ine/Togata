@@ -1,4 +1,4 @@
-use reqwest::ResponseBuilderExt;
+use reqwest::{Client, ResponseBuilderExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
@@ -10,9 +10,12 @@ static NETWORK_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[tokio::test]
 #[ignore = "Contacts only the three built-in HTTPS endpoints, without torrent identifiers"]
 async fn tracker_tls_check_without_announce() {
-    let client = tracker_client(true).unwrap();
     for endpoint in HTTPS_TRACKERS {
         assert!(!endpoint.contains('?'));
+        let url = Url::parse(&format!("{endpoint}?")).unwrap();
+        let clients = tracker_clients().unwrap();
+        let route = clients.resolve(&url, true).await.unwrap();
+        let client = clients.client(&url, route).unwrap();
         let response = client.head(endpoint).timeout(Duration::from_secs(6)).send().await;
         let host = Url::parse(endpoint).unwrap();
         println!("{} {:?}", host.host_str().unwrap(), response.as_ref().map(|r| r.status()).ok());
@@ -703,22 +706,20 @@ async fn network_change_retires_connections_used_by_the_mobile_client() -> Resul
             });
         }
     });
-    let target = format!("http://{address}/");
-    let read_socket = |tunnel| {
-        let target = target.as_str();
-        async move {
-            Ok::<_, anyhow::Error>(tracker_client(tunnel)?.get(target).send().await?.text().await?)
-        }
+    let read_socket = |host: &'static str| async move {
+        let client = tracker_clients()?.pinned(host, vec![address])?;
+        Ok::<_, anyhow::Error>(client.get(format!("http://{address}/")).send().await?.text().await?)
     };
     let media = media_origin()?;
     assert!(std::sync::Arc::ptr_eq(&media, &media_origin()?));
-    let first = read_socket(true).await?;
-    let strict = read_socket(false).await?;
-    assert_eq!(read_socket(true).await?, first);
-    assert_eq!(read_socket(false).await?, strict);
+    let first = read_socket("first.test").await?;
+    let second = read_socket("second.test").await?;
+    assert_ne!(first, second);
+    assert_eq!(read_socket("first.test").await?, first);
+    assert_eq!(read_socket("second.test").await?, second);
     network_changed();
-    assert_ne!(read_socket(true).await?, first);
-    assert_ne!(read_socket(false).await?, strict);
+    assert_ne!(read_socket("first.test").await?, first);
+    assert_ne!(read_socket("second.test").await?, second);
     assert!(!std::sync::Arc::ptr_eq(&media, &media_origin()?));
     network_changed();
     server.abort();

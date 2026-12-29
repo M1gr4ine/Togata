@@ -4,6 +4,7 @@ class BtSnapshot {
   const BtSnapshot({
     this.stage,
     this.discovery,
+    this.discoveryIssues,
     this.peers = 0,
     this.discovered,
     this.connecting,
@@ -35,6 +36,7 @@ class BtSnapshot {
   factory BtSnapshot.parse(Json data) => BtSnapshot(
     stage: data['stage'] as String?,
     discovery: data['discovery'] as String?,
+    discoveryIssues: _issueLabels(data['discoveryIssues']),
     peers: _countOrZero(data['peers']),
     discovered: _optionalCount(data['discovered']),
     connecting: _optionalCount(data['connecting']),
@@ -81,8 +83,30 @@ class BtSnapshot {
 
   static int _countOrZero(Object? value) => _optionalCount(value) ?? 0;
 
+  // Never echo tracker messages, addresses or unknown codes to the player.
+  static String? _issueLabels(Object? codes) {
+    if (codes is! List) return null;
+    const labels = {
+      'dns': '域名解析失败',
+      'route': '线路不可用',
+      'connect': '连接失败',
+      'tls': 'TLS 握手失败',
+      'timeout': '请求超时',
+      'http': 'HTTP 响应异常',
+      'encoding': '不支持的响应编码',
+      'body': '读取响应失败',
+      'rejected': '服务器拒绝查找',
+      'malformed': '节点列表格式异常',
+      'network': '网络已切换',
+      'other': '其他错误',
+    };
+    final issues = {for (final code in codes) if (labels[code] case final label?) label};
+    return issues.isEmpty ? null : issues.join('、');
+  }
+
   final String? stage;
   final String? discovery;
+  final String? discoveryIssues;
   final int peers;
   final int? discovered;
   final int? connecting;
@@ -131,8 +155,25 @@ class BtSnapshot {
 
   bool get lookupFailed => discovery == 'unavailable' || discovery == 'exhausted';
 
+  bool get canRetryDiscovery =>
+      discovery == 'exhausted' &&
+      discovered == 0 &&
+      peers == 0 &&
+      (connecting ?? 0) == 0 &&
+      !hasTcpConnection &&
+      utpConnections == 0 &&
+      incomingBytes == 0 &&
+      webSeedCount == 0 &&
+      !hasVerifiedNonHeader &&
+      !isHeaderReady;
+
   String? get lookupProgress {
     if (peers > 0 || webSeedCount > 0 || incomingBytes > 0 || isHeaderReady || hasVerifiedNonHeader) return null;
+    if (lookupFailed && discoveryIssues != null && (discovered ?? 0) == 0) {
+      if (hasTcpConnection || utpConnections > 0 || (connecting ?? 0) > 0) return null;
+      final label = discovery == 'exhausted' ? '两次 HTTPS 查找失败' : 'HTTPS 查找失败';
+      return '$label（$discoveryIssues） · 仍在找节点，可切换版本';
+    }
     return switch (discovery) {
       'https' => '正在通过 HTTPS 补充查找节点',
       'retryPending' => '首次 HTTPS 查找失败 · 稍后自动重查',
@@ -249,7 +290,13 @@ class BtStats {
     }
     if (s.webSeedBytes > 0) return '已收到镜像数据 · 正在校验片头';
     if (s.webSeedCount > 0 && s.peers == 0) return '正在请求镜像并查找 BT 节点';
-    if (s.payload > 0) return '正在接收并校验正片片头 · ${s.peers} 个节点';
+    if (s.payload > 0) {
+      if (s.peers == 0) return '已收到部分数据 · 等待节点重新连接';
+      final speed = s.rate < 1048576
+          ? '${(s.rate / 1024).toStringAsFixed(0)} KiB/s'
+          : '${(s.rate / 1048576).toStringAsFixed(2)} MiB/s';
+      return '等待完整片头 · ${s.peers} 个节点 · $speed';
+    }
     if (s.peers > 0) return '正在等待片头 · ${s.peers} 个节点';
     if (s.hasShortDisconnect) {
       final count = s.validVideoHandshakes;
@@ -296,6 +343,10 @@ class BtStats {
     final ports = [if (inbound != null) '入站 $inbound', if (mapping != null) '端口映射 $mapping'];
     return [
       '发现 ${s.discovered ?? 0}   ·   $connection   ·   当前连接 ${s.peers}',
+      if (data['startupPeers'] case final int added when added > 0) '起播时补充了 $added 个候选节点',
+      if (data['pieceBytes'] case final int size when size > 0 && !s.isHeaderReady && s.stage == 'video')
+        '分片大小 ${formatBytes(size)}',
+      if (s.lookupFailed && s.discoveryIssues != null) 'HTTPS 查找失败 · ${s.discoveryIssues}',
       if (s.recovery case final recovery?) recovery,
       '已收 ${formatBytes(s.received)}   ·   ${formatBytes(s.rate)}/s   ·   已校验 ${s.verifiedPieces} 片',
       if (s.webSeedCount > 0)
@@ -315,7 +366,11 @@ class BtStats {
     final String advice;
     if (s.inMetadataStage) {
       detail = '仍在等待或核验种子清单，尚未进入正片传输';
-      advice = s.lookupFailed ? '补充查找也失败了，可检查网络、VPN 或代理线路，或尝试其他版本。' : '请尝试同片的其他版本。';
+      if (s.discovered == 0 && s.peers == 0 && s.lookupFailed && s.discoveryIssues != null) {
+        advice = 'HTTPS 查找失败（${s.discoveryIssues}），请切换版本或更换网络后重试。';
+      } else {
+        advice = s.lookupFailed ? '补充查找也失败了，可检查网络、VPN 或代理线路，或尝试其他版本。' : '请尝试同片的其他版本。';
+      }
     } else if (s.isHeaderReady) {
       detail = '已读到匹配封装的正片片头，但启动播放超时';
       advice = '请重试或尝试同片的其他版本。';
@@ -372,6 +427,9 @@ class BtStats {
     } else if ((s.discovered ?? 0) > 0) {
       detail = '发现了节点，超时时没有可用连接';
       advice = s.lookupFailed ? '补充查找也失败了，可检查 VPN 或代理线路。' : '请尝试同片的其他版本。';
+    } else if (s.discovered == 0 && s.lookupFailed && s.discoveryIssues != null) {
+      detail = '未发现节点，HTTPS 查找失败（${s.discoveryIssues}）';
+      advice = '请切换版本或更换网络后重试。';
     } else if (s.discovered == 0) {
       detail = '未发现节点，可能缺少做种或网络限制了节点查找';
       advice = s.lookupFailed ? '补充查找也失败了，可检查 VPN 或代理线路。' : '可检查网络或 VPN 是否限制节点查找，或试试同片其他版本。';

@@ -8,6 +8,11 @@ import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.os.Build;
 import android.os.Handler;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.SocketTimeoutException;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -19,6 +24,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -121,6 +129,85 @@ final class MobileDns {
             return "http://" + host + ":" + endpoint.getPort();
         } catch (RuntimeException error) {
             return "";
+        }
+    }
+
+    // Only the three built-in HTTPS origins can receive the binary announce
+    // query. Proxy selection sees the origin alone, never this URL.
+    static boolean trackerTarget(URI url) {
+        String host = url.getHost();
+        return "https".equals(url.getScheme()) && url.getRawUserInfo() == null
+            && url.getPort() == -1 && url.getRawFragment() == null
+            && "/announce".equals(url.getRawPath()) && url.getRawQuery() != null
+            && ("t1.hloli.org".equals(host) || "tracker.nekomi.cn".equals(host)
+                || "tracker.aburaya.live".equals(host));
+    }
+
+    static Proxy trackerProxy(String selected) throws IOException {
+        URI uri = URI.create(selected);
+        String host = uri.getHost();
+        if (!"http".equals(uri.getScheme()) || host == null || uri.getPort() < 1 || uri.getPort() > 65535
+                || uri.getRawUserInfo() != null || !"".equals(uri.getRawPath())
+                || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || !(host.matches("127(\\.[0-9]{1,3}){3}") || host.matches("\\[[0-9a-fA-F:]+\\]"))) {
+            throw new IOException("Invalid local proxy");
+        }
+        InetAddress ip = InetAddress.getByName(host);
+        if (!ip.isLoopbackAddress()) throw new IOException("Non-loopback address");
+        return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(ip, uri.getPort()));
+    }
+
+    private static final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1);
+    static {
+        deadlines.setRemoveOnCancelPolicy(true);
+        deadlines.setKeepAliveTime(10, TimeUnit.SECONDS);
+        deadlines.allowCoreThreadTimeOut(true);
+    }
+
+    // A valid bencoded dictionary cannot be one byte. Use single-byte status
+    // codes for JNI so exception strings and signed URLs never leave this call.
+    byte[] trackerRequest(String raw, String selected) {
+        HttpsURLConnection request = null;
+        ScheduledFuture<?> deadline = null;
+        try {
+            URI url = URI.create(raw);
+            if (raw.length() > 4096 || !trackerTarget(url)) return new byte[]{1};
+            Proxy proxy = trackerProxy(selected);
+            if (!proxy.equals(trackerProxy(systemProxy("https://" + url.getHost())))) return new byte[]{1};
+            request = (HttpsURLConnection) url.toURL().openConnection(proxy);
+            // A read timeout alone does not stop a trickle of response bytes.
+            deadline = deadlines.schedule(request::disconnect, 5, TimeUnit.SECONDS);
+            request.setInstanceFollowRedirects(false);
+            request.setUseCaches(false);
+            request.setConnectTimeout(3000);
+            request.setReadTimeout(3000);
+            request.setRequestProperty("Accept-Encoding", "identity");
+            request.setRequestProperty("User-Agent", "Togata/3 (https://github.com/M1gr4ine/Togata)");
+            if (request.getResponseCode() != 200) return new byte[]{2};
+            String encoding = request.getContentEncoding();
+            if (encoding != null && !"identity".equalsIgnoreCase(encoding)) return new byte[]{3};
+            int length = request.getContentLength();
+            if (length > 16384) return new byte[]{4};
+            try (InputStream stream = request.getInputStream()) {
+                byte[] body = new byte[16385];
+                int size = 0;
+                while (size < body.length) {
+                    int n = stream.read(body, size, body.length - size);
+                    if (n < 0) break;
+                    size += n;
+                }
+                if (size < 2 || size > 16384 || (length >= 0 && length != size)) return new byte[]{4};
+                return Arrays.copyOf(body, size);
+            }
+        } catch (SSLException error) {
+            return new byte[]{5};
+        } catch (SocketTimeoutException error) {
+            return new byte[]{6};
+        } catch (IOException | RuntimeException error) {
+            return new byte[]{7};
+        } finally {
+            if (deadline != null) deadline.cancel(false);
+            if (request != null) request.disconnect();
         }
     }
 

@@ -11,7 +11,7 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 
 const RETRY_GAPS: [Duration; 2] = [Duration::from_secs(8), Duration::from_secs(20)];
 const SEARCH_LIMIT: Duration = Duration::from_secs(6);
-pub(crate) const STARTUP_HTTPS_GAP: Duration = Duration::from_secs(10);
+const STARTUP_HTTPS_GAP: Duration = Duration::from_secs(10);
 const HTTPS_RETRY_GAP: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
@@ -255,7 +255,7 @@ async fn find(
                 let size = transfer.state.lock().unwrap()["bytes"].as_u64().unwrap_or(1);
                 let verified = torrent.live().map_or(0, |live| live.get_downloaded_bytes());
                 if let Ok(peers) = crate::discovery::supplemental_peers(
-                    &hash.0, size.saturating_sub(verified), auto_playback, false,
+                    &hash.0, size.saturating_sub(verified), auto_playback, false, None,
                 ).await {
                     for peer in peers {
                         yield peer;
@@ -487,6 +487,17 @@ mod tests {
     #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn supplementary_supplier_unblocks_header_while_other_pieces_are_ready() -> Result<()> {
+        check_header_supplier(false).await
+    }
+
+    #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_tracker_unblocks_header_after_other_pieces_were_verified() -> Result<()> {
+        check_header_supplier(true).await
+    }
+
+    #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+    async fn check_header_supplier(late: bool) -> Result<()> {
         use crate::{AddTorrentOptions, SessionOptions, Source, manifest, storage};
         use librqbit::storage::StorageFactoryExt;
         use std::io::SeekFrom;
@@ -553,22 +564,44 @@ mod tests {
         })
         .await??;
         let head_addr = head_peer.local_addr()?;
-        let lookup = Some(async {
+        let tail_addr = tail_peer.local_addr()?;
+        let started = Instant::now();
+        let lookup = (!late).then_some(async {
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "unexpected discovery grace"
+            );
             let snapshot = torrent.live().unwrap().stats_snapshot();
             assert_eq!(snapshot.downloaded_and_checked_pieces, 1);
             assert!(snapshot.fetched_bytes > 0);
             assert!(transfer.state.lock().unwrap()["headerReady"].is_null());
             Some(vec![head_addr])
         });
+        // In the late case the metadata stage already used the first batch.
+        // Its sole supplier has delivered piece 1 but does not have piece 0.
+        let remaining = late.then(|| {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let batches = stream::iter([Ok(vec![tail_addr]), Ok(vec![head_addr, head_addr])]);
+            let _ = send.send(crate::discovery::TrackerTail::new(peer_pool::generation(), batches));
+            receive
+        });
         let (ready, _head) = timeout(Duration::from_secs(7), async {
             tokio::try_join!(
-                transfer.head_with_discovery(&torrent, &video, lookup, root.path(), true),
+                transfer.head_with_discovery(&torrent, &video, lookup, remaining, root.path(), true),
                 async { send_piece(head_peer.accept().await?.0, 0, &head).await }
             )
         })
         .await??;
+        eprintln!(
+            "supplemental peer to verified header (including discovery delay): {:?}",
+            started.elapsed()
+        );
         assert!(Arc::ptr_eq(&ready, &torrent));
         assert_eq!(transfer.state.lock().unwrap()["headerReady"], true);
+        if late {
+            assert!(started.elapsed() >= Duration::from_secs(2));
+            assert_eq!(transfer.state.lock().unwrap()["startupPeers"], 1);
+        }
         let client = reqwest::Client::builder().no_proxy().build()?;
         let player = async {
             let url = loop {

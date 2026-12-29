@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 const MAX_PEERS: usize = 40;
 
 #[derive(Debug)]
-struct TrackersUnavailable;
+struct TrackersUnavailable(Vec<&'static str>);
 
 impl std::fmt::Display for TrackersUnavailable {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -19,19 +19,78 @@ impl std::error::Error for TrackersUnavailable {}
 pub(crate) use trackers::peers as supplemental_peers;
 
 #[cfg(any(test, windows, target_os = "android", target_vendor = "apple"))]
+pub(crate) struct TrackerTail {
+    network: u64,
+    resume: tokio::time::Instant,
+    batches: futures_util::stream::BoxStream<'static, Result<Vec<SocketAddr>>>,
+}
+
+#[cfg(any(test, windows, target_os = "android", target_vendor = "apple"))]
 mod trackers {
-    use super::{MAX_PEERS, TrackersUnavailable, compact};
+    use super::{MAX_PEERS, TrackerTail, TrackersUnavailable, compact};
     use crate::{dual_stack, peer_pool};
     use anyhow::{Result, ensure};
     use futures_util::{StreamExt, stream::FuturesUnordered};
     use std::{net::SocketAddr, sync::Mutex, time::Duration};
-    use togata_stream::mobile::{HTTPS_TRACKERS, tracker_announce};
-    use tokio::time::{Instant, timeout_at};
+    use togata_stream::mobile::{HTTPS_TRACKERS, TrackerIssue, tracker_announce};
+    use tokio::{
+        sync::oneshot,
+        time::{Instant, timeout_at},
+    };
+    use tokio_util::sync::CancellationToken;
 
     const COUNT: usize = HTTPS_TRACKERS.len();
     const MAX_AGE: Duration = Duration::from_secs(300);
     const HEDGE: Duration = Duration::from_millis(250);
     const COLLECT: Duration = Duration::from_millis(100);
+    const HEADER_GRACE: Duration = Duration::from_secs(2);
+
+    impl TrackerTail {
+        pub(crate) fn new(
+            network: u64,
+            batches: impl futures_util::Stream<Item = Result<Vec<SocketAddr>>> + Send + 'static,
+        ) -> Self {
+            Self {
+                network,
+                resume: Instant::now() + HEADER_GRACE,
+                batches: batches.boxed(),
+            }
+        }
+
+        pub(super) async fn deliver(
+            mut self,
+            stop: &CancellationToken,
+            mut offer: impl FnMut(Vec<SocketAddr>) -> bool,
+        ) {
+            let current = || !stop.is_cancelled() && self.network == peer_pool::generation();
+            let resume = async {
+                tokio::time::sleep_until(self.resume).await;
+                // Recheck before polling, including after a network change
+                // while a request was asleep. Never start a stale announce.
+                while let Some(batch) = std::future::poll_fn(|cx| {
+                    if current() {
+                        self.batches.poll_next_unpin(cx)
+                    } else {
+                        std::task::Poll::Ready(None)
+                    }
+                })
+                .await
+                {
+                    if !current() {
+                        break;
+                    }
+                    if let Ok(peers) = batch && !peers.is_empty() && !offer(peers) {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => {}
+                _ = resume => {}
+            }
+        }
+    }
 
     // Only per-endpoint timing and outcome, never a hash, query or peer list.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,10 +138,14 @@ mod trackers {
         }
     }
 
-    async fn race<F, Fut>(history: &Mutex<History>, query: F) -> Result<Vec<SocketAddr>>
+    async fn race<F, Fut>(
+        history: &Mutex<History>,
+        tail: Option<oneshot::Sender<TrackerTail>>,
+        query: F,
+    ) -> Result<Vec<SocketAddr>>
     where
         F: Fn(usize) -> Fut,
-        Fut: Future<Output = Result<Vec<SocketAddr>>>,
+        Fut: Future<Output = Result<Vec<SocketAddr>>> + Send + 'static,
     {
         let network = peer_pool::generation();
         let started = Instant::now();
@@ -104,6 +167,7 @@ mod trackers {
         }
         let mut deadline = Instant::now() + HEDGE;
         let mut valid = false;
+        let mut failures = Vec::with_capacity(COUNT);
         let mut peers = Vec::new();
         while !pending.is_empty() {
             let response = if peers.is_empty() && remaining.len() == 0 {
@@ -126,7 +190,13 @@ mod trackers {
                             Outcome::Useful
                         }
                     }
-                    Err(_) => Outcome::Failed,
+                    Err(error) => {
+                        let code = error.downcast_ref::<TrackerIssue>().map_or("other", |e| e.0);
+                        if !failures.contains(&code) {
+                            failures.push(code);
+                        }
+                        Outcome::Failed
+                    }
                 };
                 let mut history = history.lock().unwrap();
                 if history.network == network {
@@ -161,8 +231,20 @@ mod trackers {
                 }
             }
         }
-        ensure!(valid, TrackersUnavailable);
-        Ok(dual_stack::balanced(peers, MAX_PEERS))
+        ensure!(valid, TrackersUnavailable(failures));
+        let peers = dual_stack::balanced(peers, MAX_PEERS);
+        if let Some(send) = tail
+            && !peers.is_empty()
+            && (!pending.is_empty() || remaining.len() != 0)
+        {
+            // Move the original requests, including any already running on
+            // Android. Pushing a new future does not poll it or send an announce.
+            for i in remaining {
+                pending.push(launch(i));
+            }
+            let _ = send.send(TrackerTail::new(network, pending.map(|(_, result, _)| result)));
+        }
+        Ok(peers)
     }
 
     #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
@@ -171,6 +253,7 @@ mod trackers {
         left: u64,
         auto_playback: bool,
         prefer_system_proxy: bool,
+        tail: Option<oneshot::Sender<TrackerTail>>,
     ) -> Result<Vec<SocketAddr>> {
         static HISTORY: std::sync::LazyLock<Mutex<History>> =
             std::sync::LazyLock::new(Default::default);
@@ -183,9 +266,18 @@ mod trackers {
             left.max(1)
         );
         let ipv6 = !auto_playback || dual_stack::has_ipv6_route();
-        race(&HISTORY, |i| {
+        race(&HISTORY, tail, |i| {
             let url = format!("{}{query}", HTTPS_TRACKERS[i]);
-            async move { compact(&tracker_announce(&url, prefer_system_proxy).await?, ipv6) }
+            async move {
+                let bytes = tracker_announce(&url, prefer_system_proxy).await?;
+                compact(&bytes, ipv6).map_err(|error| {
+                    if error.is::<TrackerIssue>() {
+                        error
+                    } else {
+                        error.context(TrackerIssue("malformed"))
+                    }
+                })
+            }
         })
         .await
     }
@@ -201,9 +293,81 @@ mod trackers {
         }
 
         #[tokio::test]
+        async fn slow_header_resumes_the_pending_request_and_polls_the_unused_tracker_once() -> Result<()> {
+            use std::sync::Arc;
+            let history = Mutex::new(History::default());
+            let calls = Arc::new(Mutex::new([0; COUNT]));
+            let slow = Arc::new(tokio::sync::Notify::new());
+            let (send, receive) = oneshot::channel();
+            let first = race(&history, Some(send), |i| {
+                let calls = calls.clone();
+                let slow = slow.clone();
+                async move {
+                    calls.lock().unwrap()[i] += 1;
+                    if i == 1 {
+                        return Ok(batch());
+                    }
+                    if i == 0 {
+                        slow.notified().await;
+                    }
+                    Ok(vec![SocketAddr::from(([8, 8, 4, 4], 80 + i as u16))])
+                }
+            });
+            assert_eq!(tokio::time::timeout(Duration::from_secs(1), first).await??, batch());
+            let mut tail = receive.await?;
+            assert_eq!(*calls.lock().unwrap(), [1, 1, 0]);
+            // The first request can finish while its future is parked.
+            slow.notify_one();
+            tail.resume = Instant::now();
+            let mut ports = Vec::new();
+            let stop = CancellationToken::new();
+            let follow = tail.deliver(&stop, |peers| {
+                ports.extend(peers.into_iter().map(|peer| peer.port()));
+                true
+            });
+            tokio::time::timeout(Duration::from_secs(1), follow).await?;
+            ports.sort_unstable();
+            assert_eq!(ports, [80, 82]);
+            assert_eq!(*calls.lock().unwrap(), [1, 1, 1]);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn fast_header_cancel_or_changed_network_never_polls_unused_trackers() -> Result<()> {
+            let history = Mutex::new(History::default());
+            {
+                let mut state = history.lock().unwrap();
+                state.network = peer_pool::generation();
+                state.samples[0] = Some(Sample {
+                    at: Instant::now(),
+                    outcome: Outcome::Useful,
+                    elapsed: Duration::from_millis(10),
+                });
+            }
+            for reason in ["ready", "closed", "changed"] {
+                let (send, receive) = oneshot::channel();
+                let first = race(&history, Some(send), |i| async move {
+                    assert_eq!(i, 0, "late announce after the startup ended");
+                    Ok(batch())
+                }).await?;
+                assert_eq!(first, batch());
+                let mut tail = receive.await?;
+                let stop = CancellationToken::new();
+                match reason {
+                    "ready" => continue,
+                    "closed" => stop.cancel(),
+                    _ => tail.network = tail.network.wrapping_sub(1),
+                }
+                tail.resume = Instant::now();
+                tail.deliver(&stop, |_| panic!("unexpected late peers")).await;
+            }
+            Ok(())
+        }
+
+        #[tokio::test]
         async fn slow_endpoint_does_not_hold_up_results_or_the_next_lookup() -> Result<()> {
             let history = Mutex::new(History::default());
-            let first = race(&history, |i| async move {
+            let first = race(&history, None, |i| async move {
                 match i {
                     0 => std::future::pending().await,
                     1 => Ok(batch()),
@@ -214,7 +378,7 @@ mod trackers {
                 tokio::time::timeout(Duration::from_secs(2), first).await??,
                 batch()
             );
-            let next = race(&history, |i| {
+            let next = race(&history, None, |i| {
                 assert_eq!(i, 1, "only the recent winner should be needed");
                 std::future::ready(Ok(batch()))
             })
@@ -235,7 +399,7 @@ mod trackers {
                     elapsed: Duration::from_millis(25),
                 });
             }
-            let request = race(&history, |i| async move {
+            let request = race(&history, None, |i| async move {
                 match i {
                     2 => std::future::pending().await,
                     0 => anyhow::bail!("mock failure"),
@@ -247,7 +411,7 @@ mod trackers {
                 batch()
             );
             assert!(history.lock().unwrap().samples[2].is_none());
-            let empty = race(&history, |i| async move {
+            let empty = race(&history, None, |i| async move {
                 if i == 1 {
                     Ok(vec![])
                 } else {
@@ -257,7 +421,7 @@ mod trackers {
             .await?;
             assert!(empty.is_empty());
             assert!(
-                race(&history, |_| async { anyhow::bail!("mock failure") })
+                race(&history, None, |_| async { anyhow::bail!("mock failure") })
                     .await
                     .is_err()
             );
@@ -283,22 +447,25 @@ mod trackers {
 
 #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
 mod supplemental {
-    use super::{TrackersUnavailable, trackers::peers};
+    use super::{MAX_PEERS, TrackerTail, TrackersUnavailable, trackers::peers};
     use crate::{
         Transfer, dual_stack,
         manifest::{self, MagnetInput, Video},
         peer_pool, prioritized_peers,
-        recovery::{HttpsLookup, STARTUP_HTTPS_GAP},
+        recovery::HttpsLookup,
     };
     use anyhow::Result;
     use librqbit::{ManagedTorrent, Session, dht::Id20};
     use serde_json::json;
+    use tokio::sync::oneshot;
     use std::{
         net::SocketAddr,
         path::Path,
         sync::{Arc, Mutex},
         time::{Duration, Instant},
     };
+
+    const FAILED_HTTPS_GAP: Duration = Duration::from_secs(2);
 
     impl Transfer {
         pub(crate) async fn discover(
@@ -307,21 +474,29 @@ mod supplemental {
             auto_playback: bool,
             retry_during_metadata: bool,
             timing: &Mutex<HttpsLookup>,
+            tail: Option<oneshot::Sender<TrackerTail>>,
         ) -> Option<Vec<SocketAddr>> {
             let left = {
                 let mut state = self.state.lock().unwrap();
                 state["discovery"] = json!("https");
                 state["bytes"].as_u64().unwrap_or(1)
             };
-            timing.lock().unwrap().first = Some((Instant::now(), peer_pool::generation()));
-            let result = peers(&hash.0, left, auto_playback, auto_playback).await;
-            if result
-                .as_ref()
-                .is_err_and(|error| error.is::<TrackersUnavailable>())
+            let network = peer_pool::generation();
+            timing.lock().unwrap().first = Some((Instant::now(), network));
+            let result = peers(&hash.0, left, auto_playback, auto_playback, tail).await;
+            let changed = network != peer_pool::generation();
+            if changed
+                || result
+                    .as_ref()
+                    .is_err_and(|error| error.is::<TrackersUnavailable>())
             {
                 timing.lock().unwrap().failed = true;
                 if retry_during_metadata {
                     return self.retry_discovery(hash, timing).await;
+                }
+                if changed {
+                    self.state.lock().unwrap()["discovery"] = json!("unavailable");
+                    return None;
                 }
             }
             self.finish_discovery(result, "unavailable")
@@ -334,7 +509,7 @@ mod supplemental {
         ) -> Option<Vec<SocketAddr>> {
             self.retry_discovery_with(timing, async {
                 let left = self.state.lock().unwrap()["bytes"].as_u64().unwrap_or(1);
-                peers(&hash.0, left, true, false).await
+                peers(&hash.0, left, true, false, None).await
             })
             .await
         }
@@ -344,27 +519,27 @@ mod supplemental {
             timing: &Mutex<HttpsLookup>,
             query: impl Future<Output = Result<Vec<SocketAddr>>>,
         ) -> Option<Vec<SocketAddr>> {
-            let (started, generation) = {
+            let (started, initial) = {
                 let timing = timing.lock().unwrap();
                 if !timing.failed || timing.recovery.is_some() {
                     return None;
                 }
                 timing.first.unwrap()
             };
-            if generation != peer_pool::generation() {
-                self.state.lock().unwrap()["discovery"] = json!("unavailable");
-                return None;
-            }
             self.state.lock().unwrap()["discovery"] = json!("retryPending");
-            tokio::select! {
-                biased;
-                _ = self.stop.cancelled() => return None,
-                _ = tokio::time::sleep_until((started + STARTUP_HTTPS_GAP).into()) => {}
+            if initial == peer_pool::generation() {
+                tokio::select! {
+                    biased;
+                    _ = self.stop.cancelled() => return None,
+                    _ = tokio::time::sleep_until((started + FAILED_HTTPS_GAP).into()) => {}
+                }
             }
-            if generation != peer_pool::generation() {
-                self.state.lock().unwrap()["discovery"] = json!("unavailable");
+            if self.stop.is_cancelled() {
                 return None;
             }
+            // A network switch invalidates the old answers, not the one
+            // remaining retry. Re-resolve on the current network only.
+            let generation = peer_pool::generation();
             timing.lock().unwrap().recovery = Some(Instant::now());
             self.state.lock().unwrap()["discovery"] = json!("retrying");
             let result = query.await;
@@ -380,17 +555,22 @@ mod supplemental {
             result: Result<Vec<SocketAddr>>,
             failure: &'static str,
         ) -> Option<Vec<SocketAddr>> {
+            let mut state = self.state.lock().unwrap();
+            state.as_object_mut().unwrap().remove("discoveryIssues");
             match result {
                 Ok(peers) if !peers.is_empty() => {
-                    self.state.lock().unwrap()["discovery"] = json!("peers");
+                    state["discovery"] = json!("peers");
                     Some(peers)
                 }
                 Ok(_) => {
-                    self.state.lock().unwrap()["discovery"] = json!("empty");
+                    state["discovery"] = json!("empty");
                     None
                 }
-                Err(_) => {
-                    self.state.lock().unwrap()["discovery"] = json!(failure);
+                Err(error) => {
+                    if let Some(unavailable) = error.downcast_ref::<TrackersUnavailable>() {
+                        state["discoveryIssues"] = json!(unavailable.0);
+                    }
+                    state["discovery"] = json!(failure);
                     None
                 }
             }
@@ -403,55 +583,54 @@ mod supplemental {
             fetch: impl Future<Output = Result<(Vec<u8>, Vec<SocketAddr>)>>,
             lookup: &mut Option<impl Future<Output = Option<Vec<SocketAddr>>> + Unpin>,
             auto_playback: bool,
+            pending: Option<manifest::PendingDirectory>,
         ) -> Result<(Vec<u8>, Vec<SocketAddr>)> {
-            let Some(extras) = lookup.as_mut() else {
-                return fetch.await;
-            };
-            // Borrow the same lookup across both stages. If metadata arrives
-            // first, the header can still use the in-flight HTTPS response.
-            tokio::pin!(fetch);
-            let (peers, primary_error) = {
-                let fallback = async {
-                    let grace = if auto_playback {
-                        Duration::from_millis(500)
-                    } else {
-                        Duration::from_secs(2)
+            // A directory reply can win even after the HTTPS peer list has
+            // arrived. Keep those addresses for the video in that case.
+            let mut sources = vec![];
+            let peers = async {
+                let Some(extras) = lookup.as_mut() else {
+                    return fetch.await;
+                };
+                tokio::pin!(fetch);
+                let (batch, primary_error) = {
+                    let fallback = async {
+                        if !auto_playback {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                        extras.await
                     };
-                    tokio::time::sleep(grace).await;
-                    extras.await
+                    tokio::pin!(fallback);
+                    tokio::select! {
+                        biased;
+                        result = &mut fetch => match result {
+                            Ok(meta) => return Ok(meta),
+                            Err(error) if auto_playback => (fallback.await, Some(error)),
+                            Err(error) => return Err(error),
+                        },
+                        peers = &mut fallback => (peers, None),
+                    }
                 };
-                tokio::pin!(fallback);
+                *lookup = None;
+                let Some(batch) = batch else {
+                    return match primary_error {
+                        Some(error) => Err(error),
+                        None => fetch.await,
+                    };
+                };
+                sources = batch;
+                let alternate = manifest::fetch(session, input, sources.clone());
+                if primary_error.is_some() {
+                    return alternate.await;
+                }
+                tokio::pin!(alternate);
                 tokio::select! {
-                    result = &mut fetch => match result {
-                        Ok(meta) => return Ok(meta),
-                        Err(error) if auto_playback => (fallback.await, Some(error)),
-                        Err(error) => return Err(error),
-                    },
-                    peers = &mut fallback => (peers, None),
+                    result = &mut alternate => match result { Ok(meta) => Ok(meta), Err(_) => fetch.await },
+                    result = &mut fetch => match result { Ok(meta) => Ok(meta), Err(_) => alternate.await },
                 }
             };
-            *lookup = None;
-            let Some(peers) = peers else {
-                return match primary_error {
-                    Some(error) => Err(error),
-                    None => fetch.await,
-                };
-            };
-            let alternate = manifest::fetch(session, input, peers.clone());
-            if primary_error.is_some() {
-                let (data, seen) = alternate.await?;
-                return Ok((data, prioritized_peers(peers, seen)));
-            }
-            tokio::pin!(alternate);
-            let (data, seen) = tokio::select! {
-                result = &mut alternate => {
-                    match result { Ok(meta) => Ok(meta), Err(_) => fetch.await }
-                }
-                result = &mut fetch => {
-                    match result { Ok(meta) => Ok(meta), Err(_) => alternate.await }
-                }
-            }?;
-            Ok((data, prioritized_peers(peers, seen)))
+            let (data, seen) = manifest::with_directory(pending, peers).await?;
+            Ok((data, prioritized_peers(sources, seen)))
         }
 
         pub(crate) async fn head_with_discovery(
@@ -459,67 +638,88 @@ mod supplemental {
             torrent: &Arc<ManagedTorrent>,
             video: &Video,
             discover: Option<impl Future<Output = Option<Vec<SocketAddr>>>>,
+            tail: Option<oneshot::Receiver<TrackerTail>>,
             folder: &Path,
             auto_playback: bool,
         ) -> Result<Arc<ManagedTorrent>> {
             let read = self.prepare(torrent, video, folder);
-            let Some(discover) = discover else {
+            if discover.is_none() && tail.is_none() {
                 read.await?;
                 return Ok(torrent.clone());
-            };
+            }
             tokio::pin!(read);
-            let stalled = async {
-                let started = {
-                    let state = self.state.lock().unwrap();
-                    let phase = state["discovery"].as_str();
-                    phase == Some("https")
-                        || auto_playback
-                            && matches!(phase, Some("retryPending" | "retrying" | "unavailable"))
-                };
-                if !started {
+            let first = async {
+                let discover = discover?;
+                // Auto may have a cached manifest but zero peers. Start the
+                // same lookup immediately, or resume it from the metadata race.
+                if !auto_playback && self.state.lock().unwrap()["discovery"] != "https" {
                     tokio::time::sleep(Duration::from_secs(2)).await;
-                    // The foreground read wins the race only when the video
-                    // header is ready. Other peer data does not unblock it.
-                    if !auto_playback {
-                        if torrent
-                            .stats()
-                            .live
-                            .is_some_and(|s| s.snapshot.peer_stats.seen != 0)
-                        {
-                            tokio::time::sleep(Duration::from_secs(6)).await;
-                        }
-                        if torrent
-                            .stats()
-                            .live
-                            .is_some_and(|s| s.snapshot.fetched_bytes != 0)
-                        {
-                            return None;
-                        }
+                    if torrent
+                        .stats()
+                        .live
+                        .is_some_and(|s| s.snapshot.peer_stats.seen != 0)
+                    {
+                        tokio::time::sleep(Duration::from_secs(6)).await;
+                    }
+                    if torrent
+                        .stats()
+                        .live
+                        .is_some_and(|s| s.snapshot.fetched_bytes != 0)
+                    {
+                        return None;
                     }
                 }
                 discover.await
             };
+            // Preserve the reader, downloaded blocks and existing peer queue.
+            let append = |peers: Vec<SocketAddr>, limit: usize| {
+                let live = torrent.live()?;
+                let mut added = 0;
+                for address in peers {
+                    if self.stop.is_cancelled() || added == limit {
+                        break;
+                    }
+                    if !dual_stack::public_peer(address)
+                        && !(cfg!(test) && address.ip().is_loopback() && address.port() != 0)
+                    {
+                        continue;
+                    }
+                    match live.add_peer_if_not_seen(address) {
+                        Ok(true) => added += 1,
+                        Ok(false) => continue,
+                        Err(_) => return None,
+                    }
+                }
+                Some(added)
+            };
+            let supply = async {
+                if let Some(peers) = first.await && append(peers, MAX_PEERS).is_none() {
+                    return;
+                }
+                // Metadata may have already consumed the first batch. Only
+                // the verified header ends the grace period early, not bytes
+                // from a slow peer or verification of a different piece.
+                let Some(tail) = tail else { return };
+                if !auto_playback || self.quota.is_some()
+                    || !torrent.live().is_some_and(|live| !live.info().private)
+                {
+                    return;
+                }
+                let Ok(tail) = tail.await else { return };
+                let mut count = 0;
+                tail.deliver(&self.stop, |peers| {
+                    let Some(added) = append(peers, MAX_PEERS - count) else { return false };
+                    if added != 0 {
+                        count += added;
+                        self.state.lock().unwrap()["startupPeers"] = json!(count);
+                    }
+                    count < MAX_PEERS
+                }).await;
+            };
             tokio::select! {
                 biased;
                 result = &mut read => result?,
-                peers = stalled => {
-                    // Append to the same deduplicating queue. The active read,
-                    // verified pieces, connection stats and quota stay intact.
-                    if let Some(peers) = peers && let Some(live) = torrent.live() {
-                        for address in peers {
-                            if !dual_stack::public_peer(address)
-                                && !(cfg!(test) && address.ip().is_loopback() && address.port() != 0)
-                            {
-                                continue;
-                            }
-                            if live.add_peer_if_not_seen(address).is_err() {
-                                // A closing queue must not replace prepare's error.
-                                break;
-                            }
-                        }
-                    }
-                    read.await?;
-                }
+                _ = supply => read.await?,
             }
             Ok(torrent.clone())
         }
@@ -529,11 +729,22 @@ mod supplemental {
     mod tests {
         use super::*;
 
+        #[test]
+        fn failed_lookup_only_exposes_safe_categories_and_success_clears_them() {
+            let transfer = crate::tests::test_transfer();
+            transfer.finish_discovery(
+                Err(TrackersUnavailable(vec!["dns", "http"]).into()), "exhausted",
+            );
+            assert_eq!(transfer.state.lock().unwrap()["discoveryIssues"], json!(["dns", "http"]));
+            transfer.finish_discovery(Ok(vec![]), "unavailable");
+            assert!(transfer.state.lock().unwrap()["discoveryIssues"].is_null());
+        }
+
         #[tokio::test]
         async fn startup_uses_one_recovery_opportunity_only_after_a_failed_lookup() {
             let transfer = crate::tests::test_transfer();
             let timing = Mutex::new(HttpsLookup {
-                first: Some((Instant::now() - STARTUP_HTTPS_GAP, peer_pool::generation())),
+                first: Some((Instant::now() - FAILED_HTTPS_GAP, peer_pool::generation())),
                 ..Default::default()
             });
             let unexpected = || async { panic!("must not send a second lookup") };
@@ -565,6 +776,33 @@ mod supplemental {
         }
 
         #[tokio::test]
+        async fn switched_network_gets_one_fresh_lookup_without_the_old_backoff() {
+            let transfer = crate::tests::test_transfer();
+            let timing = Mutex::new(HttpsLookup {
+                first: Some((Instant::now(), peer_pool::generation().wrapping_sub(1))),
+                failed: true,
+                ..Default::default()
+            });
+            let fresh = vec!["8.8.8.8:443".parse().unwrap()];
+            let result = tokio::time::timeout(
+                Duration::from_millis(250),
+                transfer.retry_discovery_with(&timing, async { Ok(fresh.clone()) }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, Some(fresh));
+            assert_eq!(transfer.state.lock().unwrap()["discovery"], "peers");
+            assert!(
+                transfer
+                    .retry_discovery_with(&timing, async {
+                        panic!("must not reuse the recovery budget")
+                    })
+                    .await
+                    .is_none()
+            );
+        }
+
+        #[tokio::test]
         async fn stopping_before_the_startup_retry_keeps_the_recovery_budget() {
             let transfer = crate::tests::test_transfer();
             let timing = Mutex::new(HttpsLookup {
@@ -587,13 +825,14 @@ mod supplemental {
 
 pub fn compact(data: &[u8], ipv6: bool) -> Result<Vec<SocketAddr>> {
     ensure!(data.len() <= 16 << 10, "BT 节点列表过大");
+    let data = data.trim_ascii_end();
     crate::manifest::validate_encoding(data)?;
     let BencodeValue::Dict(values) = dyn_from_bytes::<ByteBuf>(data)? else {
         anyhow::bail!("BT 节点列表格式异常")
     };
     ensure!(
         !values.contains_key(&ByteBuf(b"failure reason")),
-        "BT 节点查询失败"
+        togata_stream::mobile::TrackerIssue("rejected")
     );
     let mut result = Vec::new();
     let mut found = false;
@@ -602,13 +841,32 @@ pub fn compact(data: &[u8], ipv6: bool) -> Result<Vec<SocketAddr>> {
             continue;
         };
         found = true;
+        // compact=1 is a preference. A tracker may still return the BEP 3
+        // dictionary list. Never resolve a hostname supplied by a tracker.
+        if let BencodeValue::List(entries) = value {
+            for entry in entries {
+                let BencodeValue::Dict(fields) = entry else {
+                    anyhow::bail!("BT 节点条目无效");
+                };
+                let (Some(BencodeValue::Bytes(ip)), Some(BencodeValue::Integer(port))) =
+                    (fields.get(&ByteBuf(b"ip")), fields.get(&ByteBuf(b"port")))
+                else {
+                    anyhow::bail!("BT 节点缺少地址或端口");
+                };
+                let Ok(ip) = std::str::from_utf8(&ip.0).unwrap_or_default().parse::<IpAddr>() else {
+                    continue;
+                };
+                let Ok(port) = u16::try_from(*port) else { continue };
+                if width == 4 || ip.is_ipv6() {
+                    result.push(SocketAddr::new(ip, port));
+                }
+            }
+            continue;
+        }
         let BencodeValue::Bytes(bytes) = value else {
             anyhow::bail!("BT 节点列表格式不支持")
         };
         ensure!(bytes.0.len() % (width + 2) == 0, "BT 节点地址不完整");
-        if width == 16 && !ipv6 {
-            continue;
-        }
         for pair in bytes.0.chunks_exact(width + 2) {
             let ip = match width {
                 4 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&pair[..width])?)),
@@ -619,7 +877,24 @@ pub fn compact(data: &[u8], ipv6: bool) -> Result<Vec<SocketAddr>> {
         }
     }
     ensure!(found, "BT Tracker 没有返回列表");
+    // A private local v6 source must not hide the only public remote peers.
+    if !ipv6 && result.iter().any(|a| a.is_ipv4() && crate::dual_stack::public_peer(*a)) {
+        result.retain(SocketAddr::is_ipv4);
+    }
     Ok(crate::dual_stack::balanced(result, MAX_PEERS))
+}
+
+#[test]
+fn tracker_accepts_dictionary_peers_without_relaxing_address_or_envelope_checks() -> Result<()> {
+    let reply = b"d5:peersld2:ip7:8.8.8.84:porti6881eed2:ip9:127.0.0.14:porti80eed2:ip9:localhost4:porti80eed2:ip7:8.8.8.84:porti99999eeee\r\n";
+    assert_eq!(compact(reply, true)?, ["8.8.8.8:6881".parse()?]);
+    assert!(compact(b"d5:peerslee", true)?.is_empty());
+    assert!(compact(b"d5:peersleeX", true).is_err());
+    assert!(compact(b"d5:peersle5:peers0:e", true).is_err());
+    assert!(compact(b"d5:peersld2:ip7:8.8.8.8eee", true).is_err());
+    assert!(compact(b"d14:failure reason6:deniede", true).unwrap_err()
+        .is::<togata_stream::mobile::TrackerIssue>());
+    Ok(())
 }
 
 #[test]
@@ -645,6 +920,15 @@ fn compact_keeps_ipv6_slots_only_when_the_route_is_usable() -> Result<()> {
     let with_ipv4_only = compact(&reply, false)?;
     assert_eq!(with_ipv4_only.len(), MAX_PEERS);
     assert!(with_ipv4_only.iter().all(SocketAddr::is_ipv4));
+    let mut v6_only = b"d5:peers6:".to_vec();
+    v6_only.extend_from_slice(&[127, 0, 0, 1, 0, 80]);
+    v6_only.extend_from_slice(b"6:peers618:");
+    v6_only.extend_from_slice(&ipv6);
+    v6_only.extend_from_slice(&[0, 80, b'e']);
+    assert_eq!(
+        compact(&v6_only, false)?,
+        ["[2606:4700:4700::1111]:80".parse()?]
+    );
     for route in [true, false] {
         assert!(compact(b"d5:peers0:6:peers61:xe", route).is_err());
     }
