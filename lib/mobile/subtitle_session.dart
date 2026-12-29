@@ -97,8 +97,7 @@ class MobileCaptions extends ChangeNotifier {
   final Map<MobileCue, String> _translated = {};
   final Map<MobileCue, String> _displayed = {};
   Map<String, String> _terms = {};
-  List<MobileCue> _cues = [];
-  List<int> _prefixEnd = [];
+  CaptionTimeline _timeline = CaptionTimeline(const []);
   Caption? selectedTrack;
   List<Caption> get tracks => List.unmodifiable(_tracks);
   TranslationMode _mode = TranslationMode.quick;
@@ -113,7 +112,10 @@ class MobileCaptions extends ChangeNotifier {
   bool get translationEnabled =>
       _translationChoice ?? (library.profile.translateCaptions && _automaticTranslation);
   bool translating = false;
-  String text = '', status = '';
+  CaptionLines _display = (text: '', original: '');
+  String get text => _display.text;
+  String get original => _display.original;
+  String status = '';
   File? get output => _full?.output;
   bool get refining => translating && mode == TranslationMode.full && output == null;
 
@@ -128,7 +130,7 @@ class MobileCaptions extends ChangeNotifier {
   int _position = 0, _epoch = 0, _requestRevision = 0, _delay = 0;
   bool _disposed = false;
   ApiProfile? _api, _override;
-  CaptionService? _active;
+  CaptionService? _client;
   FullCaptionJob? _full;
   List<MobileCue> _pending = const [];
 
@@ -151,8 +153,8 @@ class MobileCaptions extends ChangeNotifier {
 
   void _cancel() {
     _requestRevision++;
-    _active?.close();
-    _active = null;
+    _client?.close();
+    _client = null;
     _full?.cancel();
     _full = null;
     _pending = const [];
@@ -168,13 +170,13 @@ class MobileCaptions extends ChangeNotifier {
     _untimed = '';
     _embeddedEnds.clear();
     _embeddedAhead = const [];
-    _cues = [];
-    _prefixEnd = [];
+    _timeline = CaptionTimeline(const []);
     _translated.clear();
     _displayed.clear();
     _api = null;
     translating = false;
-    text = status = '';
+    _display = (text: '', original: '');
+    status = '';
     _notify();
     return epoch;
   }
@@ -295,9 +297,7 @@ class MobileCaptions extends ChangeNotifier {
       if (!_tracks.contains(track)) throw const FormatException('字幕轨不存在。');
       final cues = await _read(track);
       if (!_current(epoch)) return false;
-      _cues = cues;
-      var latest = 0;
-      _prefixEnd = [for (final cue in cues) latest = cue.end > latest ? cue.end : latest];
+      _timeline = CaptionTimeline(cues);
       return true;
     } catch (_) {
       if (_current(epoch)) {
@@ -352,7 +352,7 @@ class MobileCaptions extends ChangeNotifier {
         paths: library.paths,
         api: api,
         service: _service,
-        cues: _cues,
+        cues: _timeline.cues,
         positionMs: () => _at,
         onChanged: () {
           if (request != _requestRevision) return;
@@ -384,7 +384,7 @@ class MobileCaptions extends ChangeNotifier {
     _start(api);
   }
 
-  bool get _hasTextTrack => _embedded && !_image || _cues.isNotEmpty;
+  bool get _hasTextTrack => _embedded && !_image || _timeline.cues.isNotEmpty;
 
   Future<void> resumeTranslation() async {
     if (_disposed || !translationEnabled || !_hasTextTrack || _api != null) return;
@@ -497,20 +497,7 @@ class MobileCaptions extends ChangeNotifier {
       for (final cue in cues)
         if (cue != _latest || _embeddedAhead.contains(cue)) cue,
     ];
-    if (translating && mode != TranslationMode.full && _active == null) unawaited(_work());
-  }
-
-  int _firstPotential() {
-    var low = 0, high = _prefixEnd.length;
-    while (low < high) {
-      final middle = (low + high) ~/ 2;
-      if (_prefixEnd[middle] <= _at) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return low;
+    unawaited(_work());
   }
 
   Iterable<MobileCue> _window(int ahead, {bool prefetch = false}) sync* {
@@ -524,47 +511,48 @@ class MobileCaptions extends ChangeNotifier {
         yield* _embeddedAhead.where((cue) => cue.end > _at && cue.start <= _at + ahead);
       }
     } else {
-      for (var i = _firstPotential(); i < _cues.length && _cues[i].start <= _at + ahead; i++) {
-        final cue = _cues[i];
-        if (cue.end > _at) yield cue;
-      }
+      yield* _timeline.remaining(_at, ahead: ahead);
     }
   }
 
   String? _translation(MobileCue cue) => _full?.displayText(cue) ?? _translated[cue];
 
   void _paint() {
-    final active = _window(0).toList();
+    final active = _embedded ? _window(0).toList() : _timeline.active(_at);
     _displayed.removeWhere((cue, _) => !active.contains(cue));
     String line(MobileCue cue) {
       final translated = _translation(cue) ?? cue.text;
-      if (_paused) return _displayed[cue] = translated;
+      if (_paused || mode == TranslationMode.smart && _displayed[cue] == cue.text) {
+        return _displayed[cue] = translated;
+      }
       // Without native lookahead the current cue is the first chance to translate it.
       if (_embedded && !_displayed.containsKey(cue) && !_embeddedAhead.contains(cue)) return translated;
       return _displayed.putIfAbsent(cue, () => translated);
     }
 
-    final String next;
+    final CaptionLines next;
     if (_embedded) {
       final cue = active.lastOrNull;
       // Unknown native timestamps are display-only. Do not bill on every poll.
-      next = cue == null ? _untimed : line(cue);
+      next = cue == null
+          ? (text: _untimed, original: '')
+          : captionLines([cue], line, translating: translating);
     } else {
-      next = active.map(line).where((s) => s.isNotEmpty).join('\n');
+      next = captionLines(active, line, translating: translating);
     }
-    if (next != text) {
-      text = next;
+    if (next != _display) {
+      _display = next;
       _notify();
     }
   }
 
   void _refresh(int previous, {bool seeking = false}) {
-    if (_active != null) {
+    if (_pending.isNotEmpty) {
       final expired = !_pending.any((cue) => (_embeddedEnds[cue] ?? cue.end) > _at);
       if (seeking || !_embedded && (_at - previous).abs() > 3000 || expired) _cancel();
     }
     _paint();
-    if (translating && mode != TranslationMode.full && _active == null) unawaited(_work());
+    unawaited(_work());
   }
 
   void cancelTranslation() {
@@ -617,48 +605,42 @@ class MobileCaptions extends ChangeNotifier {
   }
 
   Future<void> _work() async {
-    final api = _api;
-    if (_active != null || _disposed || !translating || api == null) return;
-    final seen = <MobileCue>{};
-    final batch = _window(20000, prefetch: true)
-        .where((cue) => cue.text.length <= 640 && !_translated.containsKey(cue) && seen.add(cue))
-        .take(8)
-        .toList();
+    if (!translating || mode == TranslationMode.full || _pending.isNotEmpty) return;
+    final api = _api!;
+    final smart = mode == TranslationMode.smart;
+    final List<MobileCue> batch;
+    if (smart) {
+      batch = smartCaptionBatch(_window(smartLookaheadMs, prefetch: true), _at, _translated);
+    } else {
+      final seen = <MobileCue>{};
+      batch = _window(20000, prefetch: true)
+          .where((cue) => cue.text.length <= 640 && !_translated.containsKey(cue) && seen.add(cue))
+          .take(8)
+          .toList();
+    }
     if (batch.isEmpty) return;
-    if (mode == TranslationMode.smart && _embedded) batch.sort((a, b) => a.start.compareTo(b.start));
     final epoch = _epoch;
     CaptionService? client;
     try {
-      client = _active = _service(api);
+      client = _client ??= _service(api);
       _pending = batch;
       final List<String> translated;
-      if (mode == TranslationMode.smart) {
+      if (smart) {
         final identity = await captionIdentity(film, episodeRef?.call(), library.torrents);
-        if (!_current(epoch) || client != _active) return;
+        if (!_current(epoch) || client != _client) return;
         translated = await smartTranslate(
           client,
           film: identity.film,
           episode: identity.episode,
           targets: batch,
           translated: _translated,
-          nearby: _embedded ? [..._embeddedEnds.keys, ..._embeddedAhead] : _cues,
+          nearby: _embedded ? [..._embeddedEnds.keys, ..._embeddedAhead] : _timeline.cues,
           terms: _terms,
         );
       } else {
         translated = await client.translate(batch.map((cue) => cue.text).toList());
       }
-      if (!_current(epoch) || client != _active) return;
-      if (translated.length != batch.length ||
-          translated.any(
-            (s) =>
-                s.trim().isEmpty ||
-                s.contains('\x00') ||
-                s.length > 1280 ||
-                s == api.key ||
-                api.key.length >= 8 && s.contains(api.key),
-          )) {
-        throw const FormatException('翻译结果无效。');
-      }
+      if (!_current(epoch) || client != _client) return;
       for (var i = 0; i < batch.length; i++) {
         _translated[batch[i]] = translated[i];
         if (_embedded && _translated.length > 1024) _translated.remove(_translated.keys.first);
@@ -667,11 +649,15 @@ class MobileCaptions extends ChangeNotifier {
       _paint();
       _notify();
     } catch (error) {
-      if (!_current(epoch) || client != _active) return;
+      if (!_current(epoch) || client != _client) return;
       _failTranslation(error);
     } finally {
-      if (_current(epoch) && client == _active) {
-        _cancel();
+      if (_current(epoch) && client == _client) {
+        if (smart && translating) {
+          _pending = const [];
+        } else {
+          _cancel();
+        }
         if (translating) unawaited(_work());
       }
     }
@@ -728,7 +714,7 @@ class MobileCaptions extends ChangeNotifier {
       ),
     );
     if (!_current(epoch) || selected == null) return;
-    _override = options.where((entry) => entry.id == selected).firstOrNull;
+    _override = selected.isEmpty ? null : options.firstWhere((entry) => entry.id == selected);
     final next = _configured;
     final old = _api;
     if (translationEnabled &&

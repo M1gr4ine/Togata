@@ -132,6 +132,8 @@ void main() {
         calls.add(op);
         if (op == 'btOpen') return {'stream': token};
         expect(body['stream'], token);
+        if (op == 'btClose') return {};
+        expect(op, 'btStats');
         return {
           'stream': token,
           'url': root.resolve('video.mp4').toString(),
@@ -151,6 +153,56 @@ void main() {
     expect(saved.single.sources.single.bytes, size);
     expect(saved.single.sources.single.provider, isEmpty);
   });
+
+  for (final (truncated, detail) in const [
+    (false, 'BT 正片大小不符'),
+    (true, '影片传输中断'),
+  ]) {
+    test('BT 下载失败会关闭会话并清理临时文件 · $detail', () async {
+      final calls = <String>[];
+      final size = await sample.length();
+      server.listen((request) async {
+        if (!truncated) {
+          await serveSample(request);
+          return;
+        }
+        request.response.contentLength = size;
+        final socket = await request.response.detachSocket();
+        await socket.addStream(sample.openRead(0, 512));
+        await socket.close();
+      });
+      final job = MovieDownloads(
+        work.path,
+        mobile: false,
+        add: (movie) async => saved.add(movie),
+        createBt: () => RustBt.forTesting((op, body) {
+          calls.add(op);
+          if (op == 'btOpen') return {'stream': token};
+          expect(body['stream'], token);
+          if (op == 'btClose') return {};
+          expect(op, 'btStats');
+          return {
+            'stream': token,
+            'url': root.resolve('video.mp4').toString(),
+            'bytes': truncated ? size : size + 1,
+            'headerReady': true,
+          };
+        }),
+      );
+      final result = await job.start(
+        film,
+        MovieSource(provider: 'BT'),
+        mode: 'system',
+        torrentRequest: () async => {},
+      );
+      expect(result, contains(detail));
+      expect(result, isNot(contains(token)));
+      expect(calls, ['btOpen', 'btStats', 'btClose']);
+      expect(job.active, isFalse);
+      expect(saved, isEmpty);
+      expect(Directory(p.join(work.path, 'downloads')).listSync(), isEmpty);
+    });
+  }
 
   test('取消正在接收的影片不会登记或留下半截文件，同时点击不重开', () async {
     server.listen((request) async {

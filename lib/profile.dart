@@ -16,6 +16,9 @@ const qualityModes = [0, 1080, 720, 1440, 2160];
 
 bool sameFilm(Film a, Film b) => a.id == b.id || a.identity == b.identity;
 
+// Mobile playback converts saved times in seconds to integer milliseconds.
+bool _hasFiniteMilliseconds(double seconds) => (seconds * 1000).isFinite;
+
 /// A local lookup key, never a playable address. Only resolve it against the
 /// current catalogue and enabled sources, including normal BT consent checks.
 final class HistorySource {
@@ -172,6 +175,8 @@ class Frame {
       movieId.isNotEmpty &&
       title.isNotEmpty &&
       identity.isNotEmpty &&
+      _hasFiniteMilliseconds(position) &&
+      _hasFiniteMilliseconds(duration) &&
       position >= 0 &&
       duration >= 0;
 
@@ -211,10 +216,15 @@ Future<void> atomicWrite(String path, List<int> contents) async {
 
 /// Local, opt-in capabilities. Never include a mirror address in a profile.
 final class BtNetwork {
-  const BtNetwork({this.listen = false, bool upnp = false, this.holepunch = false, this.webSeed = false})
-    : upnp = listen && upnp;
+  const BtNetwork({
+    this.listen = false,
+    bool upnp = false,
+    this.holepunch = false,
+    this.webSeed = false,
+    this.autoPlayback = false,
+  }) : upnp = listen && upnp;
 
-  final bool listen, upnp, holepunch, webSeed;
+  final bool listen, upnp, holepunch, webSeed, autoPlayback;
 
   factory BtNetwork.fromJson(Object? value) {
     if (value is! JsonMap) return const BtNetwork();
@@ -223,20 +233,28 @@ final class BtNetwork {
       upnp: value['upnp'] == true,
       holepunch: value['holepunch'] == true,
       webSeed: value['webSeed'] == true,
+      autoPlayback: value['autoPlayback'] == true,
     );
   }
 
-  BtNetwork copyWith({bool? listen, bool? upnp, bool? holepunch, bool? webSeed}) => BtNetwork(
+  BtNetwork copyWith({bool? listen, bool? upnp, bool? holepunch, bool? webSeed, bool? autoPlayback}) => BtNetwork(
     listen: listen ?? this.listen,
     upnp: upnp ?? this.upnp,
     holepunch: holepunch ?? this.holepunch,
     webSeed: webSeed ?? this.webSeed,
+    autoPlayback: autoPlayback ?? this.autoPlayback,
   );
 
-  JsonMap toJson() => {'listen': listen, 'upnp': upnp, 'holepunch': holepunch, 'webSeed': webSeed};
+  JsonMap _peerOptions() => {'listen': listen, 'upnp': upnp, 'holepunch': holepunch, 'webSeed': webSeed};
+
+  JsonMap toJson() => {..._peerOptions(), 'autoPlayback': autoPlayback};
+
+  // Peer metadata omits the outer torrent's WebSeed list.
+  bool canRaceManifest(BtOption option, String input) =>
+      autoPlayback && !webSeed && option.fromDirectory && option.canFetchManifest && option.magnet == input;
 
   JsonMap playback(String input, BtOption? option) => {
-    ...toJson(),
+    ..._peerOptions(),
     ...BtOption.playback(input, option, webSeed: webSeed),
   };
 
@@ -246,10 +264,11 @@ final class BtNetwork {
       listen == other.listen &&
       upnp == other.upnp &&
       holepunch == other.holepunch &&
-      webSeed == other.webSeed;
+      webSeed == other.webSeed &&
+      autoPlayback == other.autoPlayback;
 
   @override
-  int get hashCode => Object.hash(listen, upnp, holepunch, webSeed);
+  int get hashCode => Object.hash(listen, upnp, holepunch, webSeed, autoPlayback);
 }
 
 class Profile {
@@ -260,6 +279,9 @@ class Profile {
   bool qualityPicked = false, directVerifiedBt = false;
   bool translateCaptions = true, warmup = true, showChineseSubtitles = true, online = true, remember = true;
   bool light = false, muted = false;
+  bool betaUpdates = false;
+  // Beta 渠道也会收到正式版，按实际版本分别记住本机跳过的两个版本。
+  final _skippedUpdates = <bool, String>{};
   double volume = 50;
   int tier = 1080;
   bool get locked => qualityPicked && tier != 0;
@@ -272,6 +294,8 @@ class Profile {
   late final watchlist = UnmodifiableListView(_watchlist);
   late final history = UnmodifiableListView(_history);
   final _savedIds = <String>{}, _savedIdentities = <String>{};
+  // 普通片库和 BT 片库共用剧目 ID，只在本机记住从哪个片库加入想看。
+  final _btSeries = <String>{};
   final _viewedIds = <String, int>{}, _viewedIdentities = <String, int>{};
   final frames = <Frame>[];
   final queries = <String>[];
@@ -346,6 +370,10 @@ class Profile {
     volume = (data['volume'] as num? ?? 50).clamp(0, 100).toDouble();
     muted = flag('muted', false);
     light = data['appearance'] == 'editorial-light';
+    betaUpdates = flag('betaUpdates', false);
+    for (final version in jsonStrings(data['skippedUpdates'])) {
+      _skippedUpdates[version.contains('-beta.')] = version;
+    }
     remember = flag('remember', true);
     directVerifiedBt = flag('directVerifiedBt', false);
     btNetwork = BtNetwork.fromJson(data['btNetwork']);
@@ -374,13 +402,17 @@ class Profile {
 
     imports.addAll(rows('imports').map(decode));
     _watchlist.addAll(rows('watchlist').map(decode));
+    _btSeries.addAll(jsonStrings(data['btSeries']));
     _indexSaved();
     for (final row in rows('history').take(300)) {
+      final position = (row['position'] as num).toDouble();
+      final duration = (row['duration'] as num).toDouble();
+      if (!_hasFiniteMilliseconds(position) || !_hasFiniteMilliseconds(duration)) continue;
       _history.add(
         Viewed(
           decode(row['movie'] as JsonMap),
-          (row['position'] as num).toDouble(),
-          (row['duration'] as num).toDouble(),
+          position,
+          duration,
           DateTime.parse(row['updated'] as String),
           row['finished'] == true,
           source: HistorySource.fromJson(row['source']),
@@ -449,6 +481,7 @@ class Profile {
     _savedIds
       ..clear()
       ..addAll(_watchlist.map((m) => m.id));
+    _btSeries.retainAll(_savedIds);
     _savedIdentities
       ..clear()
       ..addAll(_watchlist.map((m) => m.identity));
@@ -477,7 +510,7 @@ class Profile {
   HistorySource? resumeSource(Film film) {
     if (!remember) return null;
     final entry = last(film);
-    if (entry == null || !entry.duration.isFinite) return null;
+    if (entry == null) return null;
     if (entry.source != null) return entry.source;
 
     // Older BT bookmarks stored the title, not the release. A regular library
@@ -553,7 +586,9 @@ class Profile {
 
   bool saved(Film film) => _savedIds.contains(film.id) || _savedIdentities.contains(film.identity);
 
-  bool toggle(Film film) {
+  bool savedFromBt(Film film) => film.isSeries && _btSeries.contains(film.id);
+
+  bool toggle(Film film, {bool btSeries = false}) {
     final had = saved(film);
     if (had) {
       _watchlist.removeWhere((v) => sameFilm(v, film));
@@ -562,6 +597,7 @@ class Profile {
       _watchlist.insert(0, _portable(film));
       _savedIds.add(film.id);
       _savedIdentities.add(film.identity);
+      if (btSeries && film.isSeries) _btSeries.add(film.id);
     }
     return !had;
   }
@@ -571,8 +607,8 @@ class Profile {
         !finished && position < 1 ||
         position < 0 ||
         duration < 0 ||
-        !duration.isFinite ||
-        !position.isFinite)
+        !_hasFiniteMilliseconds(duration) ||
+        !_hasFiniteMilliseconds(position))
       return false;
     removeRecord(film);
     _history.insert(
@@ -610,7 +646,7 @@ class Profile {
   }
 
   Future<void> importSettings(Profile old) {
-    // Opening a port or contacting a mirror needs consent on this device.
+    // BT network capabilities and update preferences are local to this device.
     tier = old.tier;
     qualityPicked = old.qualityPicked;
     directVerifiedBt = old.directVerifiedBt;
@@ -667,6 +703,7 @@ class Profile {
       _watchlist.add(movie);
       _savedIds.add(movie.id);
       _savedIdentities.add(movie.identity);
+      if (old.savedFromBt(movie)) _btSeries.add(movie.id);
     }
     for (final movie in old.imports) {
       if (!imports.any((f) => sameFilm(f, movie))) imports.add(movie);
@@ -698,6 +735,8 @@ class Profile {
     'volume': volume,
     'muted': muted,
     'appearance': light ? 'editorial-light' : 'editorial',
+    'betaUpdates': betaUpdates,
+    if (_skippedUpdates.isNotEmpty) 'skippedUpdates': _skippedUpdates.values.toList(),
     'directVerifiedBt': directVerifiedBt,
     'remember': remember,
     'networkRules': networkRules,
@@ -709,6 +748,7 @@ class Profile {
     'selectedSites': selectedSites?.toList(),
     'custom': custom,
     'watchlist': [for (final movie in watchlist) librarySnapshot(movie)],
+    if (_btSeries.isNotEmpty) 'btSeries': _btSeries.toList(),
     'history': [
       for (final entry in history) {...entry.toJson(), 'movie': librarySnapshot(entry.film)},
     ],
@@ -721,6 +761,37 @@ class Profile {
 
   bool _dirty = false;
   Future<void>? _writer;
+
+  Future<void> setBetaUpdates(bool enabled) async {
+    final previous = betaUpdates;
+    betaUpdates = enabled;
+    try {
+      await save();
+    } catch (_) {
+      betaUpdates = previous;
+      rethrow;
+    }
+  }
+
+  bool isUpdateSkipped(String version) => _skippedUpdates.containsValue(version);
+
+  Future<void> skipUpdate(String version) async {
+    final beta = version.contains('-beta.');
+    final previous = _skippedUpdates[beta];
+    if (previous == version) return;
+    _skippedUpdates[beta] = version;
+    try {
+      await save();
+    } catch (_) {
+      if (previous == null) {
+        _skippedUpdates.remove(beta);
+      } else {
+        _skippedUpdates[beta] = previous;
+      }
+      rethrow;
+    }
+  }
+
   Future<void> save() {
     _dirty = true;
     return _writer ??= _flush();

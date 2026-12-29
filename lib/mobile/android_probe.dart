@@ -161,8 +161,7 @@ final class AndroidMpvProbe {
     if (btStream != null) {
       if (hls) throw const FormatException('BT 核验不支持播放清单。');
       mobileBtProbeUri(uri.toString(), btStream);
-    }
-    if (uri.scheme != 'http' ||
+    } else if (uri.scheme != 'http' ||
         uri.host != InternetAddress.loopbackIPv4.address ||
         !uri.hasPort ||
         uri.port < 1024 ||

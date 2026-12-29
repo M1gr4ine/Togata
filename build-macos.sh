@@ -37,12 +37,14 @@ if library.mpv_client_api_version() >> 16 != 2:
     sys.exit("需要 libmpv 2.x 接口。")
 PY
 
+source tool/apple-version.sh
 bash tool/prepare-apple.sh
 flutter pub get --enforce-lockfile
 mkdir -p macos/Flutter/ephemeral
 cat > macos/Flutter/ephemeral/Togata.xcconfig <<EOF
 TOGATA_MPV_PREFIX = $mpv_prefix
 TOGATA_RUST_TARGET = $target
+TOGATA_VERSION = $version
 EXCLUDED_ARCHS = $excluded
 EOF
 for size in 16 32 64 128 256 512 1024; do
@@ -57,12 +59,15 @@ cargo fetch --locked --manifest-path stream/Cargo.toml
 cargo build --release --locked --manifest-path stream/Cargo.toml --target "$target" --target-dir artifacts/macos-stream
 python3 tool/rust_notices.py artifacts/macos-stream/Rust-THIRD-PARTY-NOTICES.txt "$target"
 
-flags=(--release --no-pub --target lib/main.dart)
+flags=(--release --no-pub --target lib/main.dart "--build-name=${version%%-*}")
 if [[ -n "${TOGATA_SYNC_ORIGIN:-}" ]]; then
   flags+=("--dart-define=TOGATA_SYNC_ORIGIN=$TOGATA_SYNC_ORIGIN")
 fi
 flutter build macos "${flags[@]}"
 app=build/macos/Build/Products/Release/Togata.app
+test "$(/usr/libexec/PlistBuddy -c 'Print :TogataVersion' "$app/Contents/Info.plist")" = "$version"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "${version%%-*}"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = "${release##*+}"
 binary="$app/Contents/MacOS/Togata"
 otool -L "$binary" | grep 'libmpv'
 test -x "$app/Contents/MacOS/togata-stream"
@@ -81,7 +86,7 @@ for symbol in listenWindow windowCommand openWebsite protectSettings cacheBudget
   fi
 done
 codesign --verify --deep --strict "$app"
-mkdir -p outputs/Togata.app
-rsync -a --delete "$app/" outputs/Togata.app/
-codesign --verify --deep --strict outputs/Togata.app
-echo "已构建 outputs/Togata.app（本机架构，依赖本机 libmpv）。"
+mkdir -p "$output/Togata.app"
+rsync -a --delete "$app/" "$output/Togata.app/"
+codesign --verify --deep --strict "$output/Togata.app"
+echo "已构建 $output/Togata.app（本机架构，依赖本机 libmpv）。"

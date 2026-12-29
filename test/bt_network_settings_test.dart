@@ -6,11 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/imports.dart';
 import 'package:togata/mobile/library.dart';
-import 'package:togata/mobile/network_settings.dart';
 import 'package:togata/mobile/playback_session.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/sync/merge.dart';
@@ -19,7 +19,7 @@ import 'package:togata/worker.dart';
 
 import 'support/mobile_bt.dart';
 
-const _on = BtNetwork(listen: true, upnp: true, holepunch: true, webSeed: true);
+const _on = BtNetwork(listen: true, upnp: true, holepunch: true, webSeed: true, autoPlayback: true);
 final _topic = 'magnet:?xt=urn:btih:${'A' * 40}&xt=urn:btmh:1220${'B' * 64}';
 const _base = 'https://files.example.org/movies/';
 const _file = 'http://mirror.example.org/film.mkv';
@@ -70,7 +70,7 @@ Future<Profile> _profile() async {
 }
 
 void main() {
-  test('手机缓冲提示分开显示节点及镜像速率，旧核心无需镜像字段', () {
+  test('手机缓冲提示仅在镜像参与时单列镜像速率', () {
     final data = {'peers': 3, 'rate': 1048576};
     expect(mobileTransferSummary(data), '3 个节点 · 1.00 MiB/s');
     expect(mobileTransferSummary({'peers': 0, 'recovery': 'reconnecting'}), contains('正在重连供片节点'));
@@ -111,9 +111,10 @@ void main() {
   });
 
   test('旧资料默认关闭，非布尔值不授权，关闭监听会撤销端口映射', () {
-    const off = {'listen': false, 'upnp': false, 'holepunch': false, 'webSeed': false};
+    const off = {'listen': false, 'upnp': false, 'holepunch': false, 'webSeed': false, 'autoPlayback': false};
     expect(BtNetwork.fromJson(null).toJson(), off);
-    expect(BtNetwork.fromJson({'upnp': true, 'webSeed': 'true', 'listen': 1}).toJson(), off);
+    expect(BtNetwork.fromJson({'upnp': true, 'webSeed': 'true', 'listen': 1, 'autoPlayback': 1}).toJson(), off);
+    expect(BtNetwork.fromJson({'webSeed': true}).autoPlayback, isFalse);
     final closed = _on.copyWith(listen: false);
     expect(closed.upnp, isFalse);
     expect(closed.copyWith(listen: true).upnp, isFalse);
@@ -145,9 +146,12 @@ void main() {
     final remote = SyncMerge(profile).preview().remoteData;
     expect(remote, isNot(contains('btNetwork')));
     expect(remote, isNot(contains('webSeed')));
+    expect(remote, isNot(contains('autoPlayback')));
     expect(File(profile.paths.library).readAsStringSync(), isNot(contains('example.org')));
-    await MobileNetworkRules(library.net).save(library, bt: const BtNetwork());
-    expect(Profile.read(profile.paths).btNetwork.webSeed, isFalse);
+    await NetworkRuleDraft(library.net).save(library, bt: _on.copyWith(autoPlayback: false));
+    final reopened = Profile.read(profile.paths).btNetwork;
+    expect(reopened.autoPlayback, isFalse);
+    expect(reopened.webSeed, isTrue);
     expect(library.resets, 0);
   });
 
@@ -158,13 +162,14 @@ void main() {
     final library = _Library(profile);
     addTearDown(library.dispose);
     await Directory(profile.paths.library).create();
-    final draft = MobileNetworkRules(library.net)..select('future', 2);
+    final draft = NetworkRuleDraft(library.net)..select('future', 2);
     for (final save in [
       () => desk.saveNetworkRules({'future': 2}, bt: _on),
       () => draft.save(library, bt: _on),
     ]) {
       await expectLater(save(), throwsA(isA<FileSystemException>()));
       expect(profile.btNetwork.listen, isFalse);
+      expect(profile.btNetwork.autoPlayback, isFalse);
       expect(profile.networkRules, isEmpty);
     }
   });
@@ -235,6 +240,7 @@ void main() {
     expect(play['directory'], isTrue);
     expect(play['input'], cleanMagnet(_input, webSeed: true));
     expect(play['webSeedUrls'], [_file, _signed]);
+    expect(play.containsKey('autoPlayback'), isFalse);
     expect((await desk.torrentRequest(option)).containsKey('webSeedUrls'), isFalse);
     final probe = await desk.torrentRequest(picked, probe: true);
     expect(probe['input'], _topic);

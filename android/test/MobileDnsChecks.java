@@ -218,6 +218,29 @@ public class MobileDnsChecks {
         assertFalse(dns.vpnRoutes(InetAddress.getByName("198.18.1.50").getAddress()));
     }
 
+    @Test public void trackerTransportAcceptsOnlyFixedOriginsAndLoopbackProxy() throws Exception {
+        for (String host : Arrays.asList("t1.hloli.org", "tracker.nekomi.cn", "tracker.aburaya.live")) {
+            assertTrue(MobileDns.trackerTarget(URI.create("https://" + host + "/announce?test")));
+        }
+        for (String url : Arrays.asList("https://t1.hloli.org.evil/announce?test",
+                "http://t1.hloli.org/announce?test", "https://user@t1.hloli.org/announce?test",
+                "https://t1.hloli.org/announce?test#bad", "https://t1.hloli.org:443/announce?test",
+                "https://t1.hloli.org/other?test")) {
+            assertFalse(MobileDns.trackerTarget(URI.create(url)));
+        }
+        assertEquals(Proxy.Type.HTTP, MobileDns.trackerProxy("http://127.37.9.42:7890").type());
+        assertEquals(Proxy.Type.HTTP, MobileDns.trackerProxy("http://[::1]:7890").type());
+        assertEquals(MobileDns.trackerProxy("http://[::1]:7890"),
+            MobileDns.trackerProxy("http://[0:0:0:0:0:0:0:1]:7890"));
+        for (String proxy : Arrays.asList("http://10.0.0.1:7890", "http://localhost:7890",
+                "http://127.0.0.1:0", "http://user@127.0.0.1:7890", "http://127.0.0.1:7890/x")) {
+            try {
+                MobileDns.trackerProxy(proxy);
+                fail("Invalid proxy accepted");
+            } catch (IOException expected) {}
+        }
+    }
+
     @Test public void respectsFirstSystemChoiceAndRejectsMalformedProxyDetails() {
         String origin = "https://catalog.example";
         Proxy proxy = new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", 8888));

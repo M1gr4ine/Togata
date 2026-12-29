@@ -50,10 +50,10 @@ import UniformTypeIdentifiers
           result(FlutterError(code: "catalog", message: "无法准备应用片库和资料目录。", details: nil))
         }
       case "updateInfo":
-        result(["version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as! String])
+        result(["version": Bundle.main.object(forInfoDictionaryKey: "TogataVersion") as! String])
       case "openRelease":
         guard let address = call.arguments as? String,
-              address.range(of: #"^https://github\.com/M1gr4ine/Togata/releases/tag/v\d+\.\d+\.\d+$"#,
+              address.range(of: #"^https://github\.com/M1gr4ine/Togata/releases/tag/v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?\z"#,
                             options: .regularExpression) != nil,
               let url = URL(string: address) else {
           result(FlutterError(code: "release", message: "发布地址无效。", details: nil))

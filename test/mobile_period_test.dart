@@ -48,5 +48,20 @@ void main() {
     final now = DateTime.now().year;
     final nearby = bt.titles.where((title) => title.year >= now - 1 && title.year <= now).toList();
     expect(bt.browse(const BtFilter(period: '近两年')), nearby);
+
+    final combined = bt.browse(
+      const BtFilter(genres: {'剧情', '动作'}, periods: {'2010 年代', '2021 年起'}, tiers: {720, 1080}),
+    );
+    expect(
+      combined,
+      bt.titles.where(
+        (title) =>
+            (title.year >= 2010 && title.year < 2020 || title.year >= 2021) &&
+            (genreMatches(title.genres, '剧情') || genreMatches(title.genres, '动作')) &&
+            (title.includes(720) || title.includes(1080)),
+      ),
+    );
+    expect(combined.any((title) => title.year < 2020), isTrue);
+    expect(combined.any((title) => title.year >= 2021), isTrue);
   }, timeout: const Timeout(Duration(minutes: 1)));
 }

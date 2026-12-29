@@ -36,6 +36,8 @@ const _listing = BtListing(
 );
 BtOption _option(String magnet) =>
     BtOption(name: _listing.title, provider: _listing.provider, quality: _listing.quality, magnet: magnet);
+BtOption _yts(String magnet) =>
+    BtOption(name: 'Fixture', provider: 'YTS', quality: '1080p', magnet: magnet, hasManifest: true);
 final _film = Film(id: btMagnetId(_hybrid)!, title: 'Fixture', personal: true, indexed: true);
 final _edition = BtEdition(
   _listing,
@@ -141,17 +143,35 @@ class _Decoder extends Fake implements Engine {
 }
 
 class _BtFixture {
-  final calls = <String>[], requests = <Message>[];
-  bool limited = false, stale = false;
+  final calls = <String>[], requests = <Message>[], metadata = <Message>[];
+  bool limited = false, stale = false, headerTimeout = false;
+  bool waitingForMetadata = false;
   int polls = 0;
   late final transport = RustBt.forTesting((op, body) {
     calls.add(op);
     if (op == 'btOpen') {
       requests.add(body);
+      waitingForMetadata = body['pendingMetadata'] == true;
       return {'stream': _stream};
+    }
+    expect(body['stream'], _stream);
+    if (op == 'btMetadata') {
+      metadata.add(body);
+      waitingForMetadata = false;
+      return {};
     }
     if (op == 'btStats') {
       polls++;
+      if (waitingForMetadata) return {'stage': 'metadata', 'headerReady': false};
+      if (headerTimeout) {
+        return {
+          'stage': 'video',
+          'headerReady': false,
+          'verifiedPieces': 1,
+          'failureCode': 'bt-head-timeout',
+          'failure': '等待 BT 片头超时',
+        };
+      }
       return {
         'stream': stale && polls > 1 ? 'stale' : _stream,
         'url': _video,
@@ -218,7 +238,16 @@ Future<_Desk> _desk({bool macOS = false}) async {
 
 Future<BtCatalog> _catalog(_Desk desk, CatalogFetch fetch) async {
   final root = await Directory(p.join(desk.paths.profile, 'stations')).create();
-  for (final name in ['russia', 'international', 'qhd', 'upgrades', 'features', 'tags', 'verified', 'series']) {
+  for (final name in [
+    'russia',
+    'international',
+    'qhd',
+    'upgrades',
+    'features',
+    'tags',
+    'verified',
+    'series',
+  ]) {
     await File(p.join(root.path, 'bt-$name.json')).writeAsString('[]');
   }
   return BtCatalog.load(desk.paths.profile, fetch: fetch);
@@ -269,6 +298,7 @@ void main() {
     test('${macOS ? 'macOS' : 'Windows'} 续播回退五秒，连续快进沿用待定位目标，同剪辑换线保留速度和暂停', () async {
       final desk = await _desk(macOS: macOS);
       final decoder = _Decoder();
+      desk.profile.btNetwork = const BtNetwork(autoPlayback: true);
       desk.profile.record(_film, 130, 7200);
       final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
       await session.start();
@@ -281,6 +311,7 @@ void main() {
       await session.seekBy(-10);
       expect(session.at, 135);
       decoder.emit('seeked', 135);
+      desk.profile.btNetwork = const BtNetwork();
       await session.play(
         Ticket(
           _film,
@@ -299,6 +330,7 @@ void main() {
       expect(desk.profile.measurements.single.fingerprint, _edition.measurement.fingerprint);
       expect(desk.btFixture.requests.every((request) => request['probe'] == false), isTrue);
       expect(desk.btFixture.requests.every((request) => request['input'] == _hybrid), isTrue);
+      expect(desk.btFixture.requests.map((request) => request['autoPlayback']), [true, false]);
       decoder.emit('ended', 7200);
       expect(session.finished, isTrue);
       expect(jsonEncode(desk.profile.toJson()), isNot(contains('127.0.0.1')));
@@ -342,6 +374,29 @@ void main() {
     expect(desk.profile.last(_film)?.position, 130);
     await session.finish();
     expect(desk.profile.last(_film)?.position, 130);
+  });
+
+  test('BT 片头超时显示分片诊断，保留实测并可返回原直连进度', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final option = _option(_hybrid);
+    final direct = MovieSource(url: 'https://fixture.invalid/video.mp4');
+    final session = _session(desk, decoder, Ticket(_film, route: direct));
+    await session.start();
+    decoder.emit('state', 125);
+    desk.note(_edition.measurement, option);
+    desk.btFixture.headerTimeout = true;
+    await session.play(Ticket(_film, bt: option, edition: _edition));
+    expect(session.ready, isFalse);
+    expect(session.error, contains('已有 1 片通过校验，尚未读到完整正片片头'));
+    expect(session.original?.position, 125);
+    expect(desk.profile.measurements.single, _edition.measurement);
+    expect(desk.profile.blocked, isEmpty);
+    expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btClose']);
+    expect(decoder.loads, 1);
+    await session.play(session.original!);
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.at, 125);
   });
 
   test('BT 播放中断时同线路自动重开一次并保留进度，连续中断保留错误', () async {
@@ -514,26 +569,104 @@ void main() {
     expect(decoder.loads, loads);
   });
 
-  test('仅匹配的 V1 目录请求可附带预取清单，错误格式直接拒绝，网络失败允许核心取清单', () async {
+  test('桌面 YTS 择优先开流，换版本后只补当前会话的清单', () async {
     final desk = await _desk();
+    desk.profile.btNetwork = const BtNetwork(autoPlayback: true);
+    final first = _yts(_hybrid.split('&').first);
+    final next = _yts('magnet:?xt=urn:btih:${'B' * 40}');
+    final started = [Completer<void>(), Completer<void>()];
+    final replies = [Completer<Uint8List>(), Completer<Uint8List>()];
+    var index = 0;
+    desk.bt = await _catalog(desk, (uri, maxBytes) {
+      started[index].complete();
+      return replies[index++].future;
+    });
+    final bt = desk.btFixture;
+    final decoder = _Decoder();
+    final session = _session(desk, decoder, Ticket(_film, bt: first));
+    final opening = session.start();
+    await started.first.future.timeout(const Duration(seconds: 2));
+    expect(bt.requests.single['input'], first.magnet);
+    expect(bt.requests.single['autoPlayback'], isTrue);
+    expect(bt.requests.single['directory'], isTrue);
+    expect(bt.requests.single['pendingMetadata'], isTrue);
+    expect(bt.requests.single.containsKey('metadata'), isFalse);
+    expect(bt.metadata, isEmpty);
+
+    final switching = session.play(Ticket(_film, bt: next));
+    await started.last.future.timeout(const Duration(seconds: 2));
+    await opening.timeout(const Duration(seconds: 2));
+    expect(bt.calls.where((op) => op != 'btStats'), ['btOpen', 'btClose', 'btOpen']);
+    expect(bt.requests.last['input'], next.magnet);
+    expect(bt.requests.last['pendingMetadata'], isTrue);
+    // The fixture reuses its stream token. Only the opening request ID distinguishes these calls.
+    replies.first.complete(ascii.encode('de'));
+    await Future<void>.delayed(Duration.zero);
+    expect(bt.metadata, isEmpty);
+    expect(decoder.loads, 0);
+    final bytes = ascii.encode('d1:ai1ee');
+    replies.last.complete(bytes);
+    await switching.timeout(const Duration(seconds: 2));
+    expect(bt.metadata.single, {'stream': _stream, 'metadata': base64Encode(bytes)});
+    expect(session.ready, isTrue, reason: session.error);
+    expect(decoder.loads, 1);
+    await session.finish();
+    expect(bt.calls.where((op) => op == 'btClose'), hasLength(2));
+  });
+
+  for (final (mode, network) in [
+    ('关闭择优', const BtNetwork()),
+    ('启用 WebSeed', const BtNetwork(autoPlayback: true, webSeed: true)),
+  ]) {
+    test('桌面 YTS ${mode}时先等目录清单再开流', () async {
+      final desk = await _desk();
+      desk.profile.btNetwork = network;
+      final started = Completer<void>();
+      final reply = Completer<Uint8List>();
+      desk.bt = await _catalog(desk, (uri, maxBytes) {
+        started.complete();
+        return reply.future;
+      });
+      final session = _session(desk, _Decoder(), Ticket(_film, bt: _yts(_hybrid.split('&').first)));
+      final opening = session.start();
+      await started.future.timeout(const Duration(seconds: 2));
+      expect(desk.btFixture.requests, isEmpty);
+      final bytes = ascii.encode('de');
+      reply.complete(bytes);
+      await opening.timeout(const Duration(seconds: 2));
+      expect(session.ready, isTrue, reason: session.error);
+      final request = desk.btFixture.requests.single;
+      expect(request['autoPlayback'], network.autoPlayback);
+      expect(request['webSeed'], network.webSeed);
+      expect(request['metadata'], base64Encode(bytes));
+      expect(request.containsKey('pendingMetadata'), isFalse);
+      expect(desk.btFixture.metadata, isEmpty);
+    });
+  }
+
+  test('核验和下载只预取匹配的 V1 清单，错误格式直接拒绝，网络失败允许核心取清单', () async {
+    final desk = await _desk();
+    desk.profile.btNetwork = const BtNetwork(autoPlayback: true);
     var calls = 0;
     desk.bt = await _catalog(desk, (uri, maxBytes) async {
       calls++;
-      if (calls == 2) return Uint8List.fromList([0]);
-      if (calls == 3) throw const SocketException('fixture');
+      if (calls == 3) return Uint8List.fromList([0]);
+      if (calls == 4) throw const SocketException('fixture');
       return Uint8List.fromList(ascii.encode('de'));
     });
-    BtOption input(String magnet) =>
-        BtOption(name: 'Fixture', provider: 'YTS', quality: '1080p', magnet: magnet, hasManifest: true);
-    final v1 = input(_hybrid.split('&').first);
-    final valid = await desk.torrentRequest(v1, probe: true);
-    expect(valid['metadata'], base64Encode(ascii.encode('de')));
-    expect(valid['probe'], isTrue);
+    final v1 = _yts(_hybrid.split('&').first);
+    for (final probe in [true, false]) {
+      final valid = await desk.torrentRequest(v1, probe: probe);
+      expect(valid['metadata'], base64Encode(ascii.encode('de')));
+      expect(valid['probe'], probe);
+      expect(valid['autoPlayback'], isNot(true));
+      expect(valid.containsKey('pendingMetadata'), isFalse);
+    }
     await expectLater(desk.torrentRequest(v1), throwsFormatException);
     expect((await desk.torrentRequest(v1)).containsKey('metadata'), isFalse);
-    expect((await desk.torrentRequest(input(_hybrid))).containsKey('metadata'), isFalse);
-    expect((await desk.torrentRequest(input('magnet:?xt=$_v2'))).containsKey('metadata'), isFalse);
-    expect(calls, 3);
+    expect((await desk.torrentRequest(_yts(_hybrid))).containsKey('metadata'), isFalse);
+    expect((await desk.torrentRequest(_yts('magnet:?xt=$_v2'))).containsKey('metadata'), isFalse);
+    expect(calls, 4);
     expect(desk.btFixture.calls, isEmpty);
   });
 
@@ -558,12 +691,15 @@ void main() {
       final title = BtTitle(title: 'Fixture', originalTitle: 'Fixture', year: 2025, listings: [_listing]);
       final progress = <String>[];
       final batch = ProbeBatch(desk, progress.add, createEngine: () async => _Decoder()..probe = true);
-      await batch.run([BtTarget(title, 1080, false)]).timeout(const Duration(seconds: 5));
+      final target = BtTarget(title, 1080, false);
+      await batch.run([target]).timeout(const Duration(seconds: 5));
+      expect(batch.done, {target.key});
       expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btStats', if (success) 'btKeep', 'btClose']);
       expect(desk.btFixture.requests.single['probe'], isTrue);
       expect(desk.btFixture.requests.single['directory'], isTrue);
       expect(desk.btFixture.requests.single['input'], _hybrid);
       expect(desk.profile.measurements, hasLength(success ? 1 : 0));
+      expect(Profile.read(desk.paths).measurements, hasLength(success ? 1 : 0));
       expect(progress.last, contains(detail));
       if (success) expect((await desk.option(_edition)).magnet, _hybrid);
     });

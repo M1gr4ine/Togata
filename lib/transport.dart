@@ -53,7 +53,7 @@ abstract final class PortableBridge {
 }
 
 interface class RustRelay {
-  RustRelay._(this.uri);
+  RustRelay._(this.uri, this._command, this._prefetchSupported);
 
   static Future<bool> vpnRoutes(InternetAddress address) async {
     try {
@@ -76,19 +76,34 @@ interface class RustRelay {
   static String? probeIssue(Uri uri) =>
       _Core.command('relayProbeIssue', {'url': uri.toString()})['issue'] as String?;
 
-  factory RustRelay.open(String url, {required bool hls, bool vodOnly = false, String? mode}) {
-    final reply = _Core.command('relayOpen', {
+  factory RustRelay.open(
+    String url, {
+    required bool hls,
+    bool vodOnly = false,
+    String? mode,
+    Message Function(String, Message) command = _Core.command,
+  }) {
+    final selected = mode ?? mediaMode?.call(url, hls) ?? 'system';
+    final reply = command('relayOpen', {
       'url': url,
       'hls': hls,
       'vodOnly': vodOnly,
-      'mode': mode ?? mediaMode?.call(url, hls) ?? 'system',
+      'mode': selected,
     });
-    return RustRelay._(Uri.parse(reply['url']));
+    return RustRelay._(Uri.parse(reply['url']), command, hls && !vodOnly && selected == 'auto');
   }
 
   final Uri uri;
+  final Message Function(String, Message) _command;
+  final bool _prefetchSupported;
 
-  void close() => _Core.command('relayClose', {'url': uri.toString()});
+  static void prefetch(RustRelay relay, {required bool enabled}) {
+    if (relay._prefetchSupported) {
+      relay._command('relayPrefetch', {'url': relay.uri.toString(), 'enabled': enabled});
+    }
+  }
+
+  void close() => _command('relayClose', {'url': uri.toString()});
 }
 
 final class RustBt implements MediaTransport {
@@ -119,9 +134,16 @@ final class RustBt implements MediaTransport {
   bool get active => _streams.isNotEmpty;
 
   @override
-  WorkerCall begin(String op, [Message body = const {}]) {
+  WorkerCall begin(String op, [Message body = const {}]) => _begin(op, body);
+
+  /// Begin peer discovery first. Only this opening may receive the directory
+  /// response, even when another version is selected while it is in flight.
+  WorkerCall beginWithMetadata(Message body, Future<List<int>?> Function() read) =>
+      _begin('btOpen', {...body, 'pendingMetadata': true}, read);
+
+  WorkerCall _begin(String op, Message body, [Future<List<int>?> Function()? read]) {
     final id = ++_serial;
-    return WorkerCall(id, _request(id, op, body), () async {
+    return WorkerCall(id, _request(id, op, body, read), () async {
       final stream = _opening.remove(id);
       if (stream != null) _close(stream);
     });
@@ -139,7 +161,19 @@ final class RustBt implements MediaTransport {
     return null;
   }
 
-  Future<Message> _request(int id, String op, Message body) async {
+  Future<void> _supplyMetadata(int id, String stream, Future<List<int>?> Function() read) async {
+    final reply = <String, dynamic>{'stream': stream};
+    try {
+      final bytes = await read();
+      if (_opening[id] != stream) return;
+      if (bytes != null) reply['metadata'] = base64Encode(bytes);
+    } on FormatException {
+      reply['invalid'] = true;
+    }
+    if (_opening[id] == stream) _command('btMetadata', reply);
+  }
+
+  Future<Message> _request(int id, String op, Message body, Future<List<int>?> Function()? read) async {
     if (_progress.isClosed) throw const WorkerProblem('BT 服务已经关闭。');
     if (op == 'btClose') {
       _close(body['stream'] as String);
@@ -152,8 +186,17 @@ final class RustBt implements MediaTransport {
     final opening = Stopwatch()..start();
     var nextProgress = 0;
     Object? lastStage;
+    WorkerProblem? metadataFailure;
     try {
+      if (read != null) {
+        unawaited(
+          _supplyMetadata(id, stream, read).catchError((Object _) {
+            metadataFailure = const WorkerProblem('BT 清单传送失败。');
+          }),
+        );
+      }
       while (_opening.containsKey(id)) {
+        if (metadataFailure case final error?) throw error;
         final state = _command('btStats', {'stream': stream});
         final problem = failure(state);
         if (problem == null && state['url'] != null) {
@@ -183,7 +226,7 @@ final class RustBt implements MediaTransport {
       }
       throw const WorkerProblem('BT 播放已取消。', 'cancelled');
     } catch (_) {
-      _close(stream);
+      if (_opening[id] == stream) _close(stream);
       rethrow;
     } finally {
       _opening.remove(id);
@@ -191,7 +234,9 @@ final class RustBt implements MediaTransport {
   }
 
   void _close(String stream) {
-    if (_streams.remove(stream)) _command('btClose', {'stream': stream});
+    if (!_streams.remove(stream)) return;
+    _opening.removeWhere((_, active) => active == stream);
+    _command('btClose', {'stream': stream});
   }
 
   @override

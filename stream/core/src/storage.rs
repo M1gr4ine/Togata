@@ -1,17 +1,15 @@
-use crate::safety::MediaSafety;
 use anyhow::{Context, Result, ensure};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, HashMap},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, TryLockError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, TryLockError},
 };
 
 const PAGE_BYTES: usize = 16 << 10;
@@ -24,9 +22,6 @@ const VIDEO_BUDGET: u64 = 1 << 30;
 pub struct SelectedStorage {
     pub folder: PathBuf,
     pub video: usize,
-    pub name: String,
-    pub safety: Arc<MediaSafety>,
-    pub declined: Arc<AtomicBool>,
 }
 
 impl StorageFactory for SelectedStorage {
@@ -301,17 +296,6 @@ impl TorrentStorage for PieceFile {
         if bytes.is_empty() {
             return Ok(());
         }
-        // Inspect before writing, without blocking unrelated playback reads or
-        // a scheduler trying to recycle a different, unpinned piece.
-        if id == self.config.video {
-            self.check_range(id, offset, bytes.len() as u64)?;
-            for chunk in bytes.chunks(256 << 10) {
-                if let Err(error) = self.config.safety.inspect(chunk, &self.config.name) {
-                    self.config.declined.store(true, Ordering::Release);
-                    return Err(error);
-                }
-            }
-        }
         self.at(id, offset, bytes.len() as u64, |cache| {
             if id == self.config.video {
                 return cache.video(offset, bytes.len(), true, |file, count| {
@@ -442,14 +426,11 @@ fn disk_reserve_applies_to_every_cache() -> Result<()> {
 }
 
 #[cfg(test)]
-fn selected(folder: &Path) -> Result<SelectedStorage> {
-    Ok(SelectedStorage {
+fn selected(folder: &Path) -> SelectedStorage {
+    SelectedStorage {
         folder: folder.to_owned(),
         video: 0,
-        name: "synthetic.mp4".into(),
-        safety: Arc::new(MediaSafety::new()?),
-        declined: Arc::default(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -458,7 +439,7 @@ fn discard_preserves_neighbours_and_recycled_slots_have_no_readable_holes() -> R
     let folder = tempfile::tempdir()?;
     let size = PAGE_BYTES as u64;
     let length = 1u64 << 40;
-    let file = selected(folder.path())?.create_cache(vec![length, 16])?;
+    let file = selected(folder.path()).create_cache(vec![length, 16])?;
     file.pwrite_all(0, 0, &vec![3; PAGE_BYTES * 3])?;
     file.pwrite_all(1, 0, b"side")?;
     file.discard_video(size - 3, size + 7)?;
@@ -492,33 +473,95 @@ fn discard_preserves_neighbours_and_recycled_slots_have_no_readable_holes() -> R
 #[cfg(test)]
 #[test]
 fn failed_video_writes_invalidate_overwritten_bytes_and_reuse_empty_slots() -> Result<()> {
-    let mut cache = Cache::new(tempfile::tempfile()?, 64, 0);
-    for key in 0..3 {
-        let result = cache.video(key * 64, 4, true, |file, _| {
-            file.write_all(b"xx")?;
-            Err(std::io::Error::other("simulated partial write"))
+    const BLOCK: usize = 4;
+    const LEN: usize = 2 * BLOCK;
+    let read = |cache: &mut Cache, range: Range<usize>| -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        cache.video(range.start as u64, range.len(), false, |file, count| {
+            let start = bytes.len();
+            bytes.resize(start + count, 0);
+            file.read_exact(&mut bytes[start..])
+        })?;
+        Ok(bytes)
+    };
+    let check = |cache: &mut Cache,
+                 shift: usize,
+                 populated: bool,
+                 range: Range<usize>,
+                 failed_byte: usize|
+     -> Result<()> {
+        let case = (shift, populated, &range, failed_byte);
+        if populated {
+            cache.video(0, LEN, true, |file, count| {
+                file.write_all(&[1; LEN][..count])
+            })?;
+        }
+        let mut cursor = range.start;
+        let result = cache.video(range.start as u64, range.len(), true, |file, count| {
+            let written = (failed_byte - cursor).min(count);
+            file.write_all(&[2; LEN][..written])?;
+            cursor += written;
+            if written < count {
+                return Err(std::io::Error::other("simulated partial write"));
+            }
+            Ok(())
         });
-        assert!(result.is_err());
-        assert!(cache.blocks.is_empty());
-        assert_eq!(cache.free.len(), 1);
-    }
-    assert!(cache.file.metadata()?.len() <= 64);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "simulated partial write",
+            "{case:?}"
+        );
 
-    cache.video(0, 16, true, |file, _| file.write_all(b"abcdefghijklmnop"))?;
-    let result = cache.video(4, 4, true, |file, _| {
-        file.write_all(b"XX")?;
-        Err(std::io::Error::other("simulated partial overwrite"))
-    });
-    assert!(result.is_err());
-    let mut bytes = [0; 4];
-    cache.video(0, 4, false, |file, _| file.read_exact(&mut bytes))?;
-    assert_eq!(&bytes, b"abcd");
-    assert!(cache.video(4, 4, false, |_, _| Ok(())).is_err());
-    cache.video(8, 4, false, |file, _| file.read_exact(&mut bytes))?;
-    assert_eq!(&bytes, b"ijkl");
-    cache.video(4, 4, true, |file, _| file.write_all(b"1234"))?;
-    cache.video(4, 4, false, |file, _| file.read_exact(&mut bytes))?;
-    assert_eq!(&bytes, b"1234");
+        // The attempted portion of the failed slot loses readability. Earlier
+        // slots retain the new bytes and later slots retain their old state.
+        let mut expected = [populated.then_some(1); LEN];
+        let in_slot = (failed_byte + shift) % BLOCK;
+        let failed_start = failed_byte.saturating_sub(in_slot).max(range.start);
+        let failed_end = (failed_byte + BLOCK - in_slot).min(range.end);
+        expected[range.start..failed_start].fill(Some(2));
+        expected[failed_start..failed_end].fill(None);
+        let mut occupied = [false; 3];
+        for (offset, value) in expected.iter().enumerate() {
+            occupied[(offset + shift) / BLOCK] |= value.is_some();
+        }
+        assert_eq!(
+            cache.blocks.len(),
+            occupied.into_iter().filter(|used| *used).count(),
+            "{case:?}"
+        );
+
+        for lo in 0..LEN {
+            for hi in lo + 1..=LEN {
+                let want: Option<Vec<u8>> = expected[lo..hi].iter().copied().collect();
+                assert_eq!(read(cache, lo..hi).ok(), want, "{case:?}, read {lo}..{hi}");
+            }
+        }
+        cache.video(range.start as u64, range.len(), true, |file, count| {
+            file.write_all(&[3; LEN][..count])
+        })?;
+        assert_eq!(
+            read(cache, range.clone())?,
+            [3; LEN][..range.len()],
+            "{case:?}"
+        );
+        cache.discard(0, LEN as u64);
+        Ok(())
+    };
+    for shift in 0..BLOCK {
+        let mut cache = Cache::new(tempfile::tempfile()?, BLOCK as u64, shift as u64);
+        for populated in [false, true] {
+            for start in 0..LEN {
+                for end in start + 1..=LEN {
+                    for failed_byte in start..end {
+                        check(&mut cache, shift, populated, start..end, failed_byte)?;
+                    }
+                }
+            }
+        }
+        assert!(
+            cache.file.metadata()?.len() <= (LEN + shift).div_ceil(BLOCK) as u64 * BLOCK as u64
+        );
+    }
     Ok(())
 }
 
@@ -598,7 +641,7 @@ async fn two_piece_session(
             Some(AddTorrentOptions {
                 only_files: Some(vec![0]),
                 disable_trackers: true,
-                storage_factory: Some(TwoPieces(selected(folder)?).boxed()),
+                storage_factory: Some(TwoPieces(selected(folder)).boxed()),
                 ..Default::default()
             }),
         )

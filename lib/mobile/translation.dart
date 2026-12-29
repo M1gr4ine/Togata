@@ -9,7 +9,7 @@ import 'package:path/path.dart' as p;
 import '../catalog/catalog.dart';
 import '../environment.dart';
 import '../player/caption_project.dart';
-import '../player/captions.dart' show automaticText, captionRank;
+import '../player/captions.dart' show CaptionLines, automaticText, captionLines, captionRank;
 import '../player/engine.dart' show MediaTrack;
 import '../player/subtitles.dart';
 import '../player/translation.dart';

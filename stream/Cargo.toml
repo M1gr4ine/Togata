@@ -34,7 +34,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
 ] }
 
-[target.'cfg(target_vendor = "apple")'.dependencies]
+[target.'cfg(any(target_vendor = "apple", target_os = "android"))'.dependencies]
 libc = "0.2"
 
 [profile.release]

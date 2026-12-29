@@ -89,7 +89,7 @@ fn compact(bytes: &[u8]) -> Option<SocketAddr> {
 // Ask the OS to select a source for a documentation address. UDP connect
 // sends no packet. Do not resolve anything or try another interface when
 // the system route is missing or only supplies a non-public v6 source.
-fn has_ipv6_route() -> bool {
+pub(crate) fn has_ipv6_route() -> bool {
     let Ok(socket) = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)) else {
         return false;
     };

@@ -76,6 +76,14 @@ class Screening extends ChangeNotifier {
   Completer<PlaybackSnapshot>? _started;
   final _tried = <String>{};
   bool get bt => ticket.torrent;
+  bool get offerBtRetry =>
+      bt &&
+      _opening != null &&
+      _peer == null &&
+      !ready &&
+      !finished &&
+      error.isEmpty &&
+      BtStats.parse(stats).canRetryDiscovery;
   bool get playing => ready && !state.paused && !finished;
   bool get audible => playing && !state.muted && state.volume > 0;
   bool get canSeek => ready && state.duration > 0;
@@ -131,7 +139,8 @@ class Screening extends ChangeNotifier {
       _retriedBt = false;
     }
     final revision = ++_revision;
-    if (!bt && request.torrent && ready && sameFilm(film, request.film)) {
+    final same = sameFilm(film, request.film);
+    if (!bt && request.torrent && ready && same) {
       original = Ticket(
         film,
         route: source,
@@ -139,10 +148,10 @@ class Screening extends ChangeNotifier {
         previousDuration: state.duration,
         paused: state.paused,
       );
-    } else if (!request.torrent || !sameFilm(film, request.film)) {
+    } else if (!request.torrent || !same) {
       original = null;
     }
-    if (!sameFilm(film, request.film)) speed = 1;
+    if (!same) speed = 1;
     _savePosition();
     ready = finished = seeking = false;
     error = '';
@@ -516,15 +525,16 @@ class Screening extends ChangeNotifier {
       throw const WorkerProblem('BT 标识与已核验版本不符，请重新选择。');
     }
     torrent = option;
-    final request = await desk.torrentRequest(option);
+    final begin = await desk.prepareBtPlayback(option);
     if (!_current(revision)) return;
-    progress = '查找节点 · ${option.provider}';
+    progress = '准备 BT 播放 · ${option.provider}';
     notifyListeners();
+    if (!_current(revision)) return;
     final transport = desk.media;
     _mediaEvents = transport.events.listen(_mediaEvent);
     final Message reply;
     try {
-      reply = await _wait(transport.begin('btOpen', request));
+      reply = await _wait(begin());
     } on WorkerProblem catch (e) {
       if (e.code == 'bt-head-timeout' && stats.isNotEmpty) {
         throw WorkerProblem(BtStats.headerTimeout(stats), e.code);
@@ -539,7 +549,7 @@ class Screening extends ChangeNotifier {
     final peer = _peer = reply['stream'];
     rates = BtStats(reply['bytes']);
     source = version?.route ?? MovieSource(label: option.name, provider: 'BT', bytes: reply['bytes']);
-    progress = '片头已放行，正在解码';
+    progress = '片头已就绪，正在解码';
     if (film.id.startsWith('bt-magnet:') && film.title == '磁力影片') {
       film = film.copyWith(title: reply['name']);
     }
@@ -594,14 +604,6 @@ class Screening extends ChangeNotifier {
       if (latest['payload'] is int)
         rates!.sample(_clock.elapsedMilliseconds, BtStats.parse(latest).incomingBytes);
       if (RustBt.failure(latest) case final problem?) {
-        final measurement =
-            ticket.edition?.measurement ??
-            prefs.measurements.where((m) => torrent != null && m.matches(torrent!)).firstOrNull;
-        if (measurement != null && problem.message.contains('防护')) {
-          desk.revoke(measurement);
-          await prefs.save();
-          if (!_current(revision) || _peer != peer) return;
-        }
         _fail(problem);
       } else {
         notifyListeners();
@@ -847,7 +849,7 @@ class Screening extends ChangeNotifier {
       state.position,
       state.duration,
       finished: end,
-      source: source == null ? null : HistorySource.capture(source!, option: bt ? torrent : null),
+      source: HistorySource.capture(source!, option: bt ? torrent : null),
     );
     if (recorded) _progressRevision++;
     return recorded;

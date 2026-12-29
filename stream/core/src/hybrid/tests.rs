@@ -1,5 +1,5 @@
 use super::*;
-use crate::{add_video, manifest, safety, serve_ranges, storage, tests::test_transfer, webseed};
+use crate::{add_video, manifest, serve_ranges, storage, tests::test_transfer, webseed};
 use anyhow::{Context, Result};
 use axum::{
     Router,
@@ -48,8 +48,7 @@ impl Fixture {
                 Some(Arc::new(librqbit::PeerQuota::new(64 << 20)));
         }
         let cache = tempfile::tempdir()?;
-        let safety = Arc::new(safety::MediaSafety::new()?);
-        let video = manifest::validate_request(&raw, None, vec![], &safety, None)?;
+        let video = manifest::validate_request(&raw, None, vec![], None)?;
         assert_eq!(video.index, 1);
         let session = Session::new_with_opts(
             cache.path().into(),
@@ -65,9 +64,6 @@ impl Fixture {
         let store = storage::SelectedStorage {
             folder: cache.path().into(),
             video: video.index,
-            name: video.name.clone(),
-            safety,
-            declined: transfer.scan_declined.clone(),
         };
         let torrent = add_video(
             &session,

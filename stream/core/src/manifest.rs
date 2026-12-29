@@ -1,4 +1,4 @@
-use crate::{TRACKERS, safety::MediaSafety, v2};
+use crate::{TRACKERS, v2};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use librqbit::{
@@ -176,6 +176,56 @@ pub async fn fetch(
     Ok((list.torrent_bytes.to_vec(), list.seen_peers))
 }
 
+#[derive(Debug)]
+pub(crate) enum DirectoryReply {
+    Data(String),
+    Unavailable,
+    Invalid,
+}
+
+pub(crate) type PendingDirectory = tokio::sync::oneshot::Receiver<DirectoryReply>;
+
+// The catalog and BT both describe the same magnet. Whichever supplies
+// bytes first still passes through validate_request, including its exact
+// identity and selected-file checks. Only a network miss allows fallback.
+pub(crate) async fn with_directory(
+    pending: Option<PendingDirectory>,
+    fetch: impl Future<Output = Result<(Vec<u8>, Vec<SocketAddr>)>>,
+) -> Result<(Vec<u8>, Vec<SocketAddr>)> {
+    use futures_util::FutureExt;
+    let Some(reply) = pending else {
+        return fetch.await;
+    };
+    let catalog = async {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), reply).await {
+            Ok(Ok(DirectoryReply::Data(data))) => decode_prefetched(&data).map(Some),
+            Ok(Ok(DirectoryReply::Invalid)) => anyhow::bail!("目录返回的 BT 清单格式异常"),
+            _ => Ok(None),
+        }
+    };
+    tokio::pin!(fetch, catalog);
+    tokio::select! {
+        biased;
+        result = &mut catalog => match result? {
+            Some(data) => {
+                // If both complete together, retain the already discovered
+                // suppliers without waiting for the peer metadata path.
+                let seen = fetch.now_or_never().and_then(Result::ok)
+                    .map(|(_, peers)| peers).unwrap_or_default();
+                Ok((data, seen))
+            }
+            None => fetch.await,
+        },
+        result = &mut fetch => match result {
+            Ok(meta) => Ok(meta),
+            Err(error) => match catalog.await? {
+                Some(data) => Ok((data, vec![])),
+                None => Err(error),
+            },
+        },
+    }
+}
+
 pub fn decode_prefetched(data: &str) -> Result<Vec<u8>> {
     ensure!(
         data.len() <= MAX_PREFETCHED_METADATA.div_ceil(3) * 4,
@@ -217,27 +267,20 @@ pub async fn read_local(input: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-pub fn validate(
-    data: &[u8],
-    expected: Option<Id20>,
-    peers: Vec<SocketAddr>,
-    safety: &MediaSafety,
-) -> Result<Video> {
-    validate_request(data, expected.map(Identity::V1), peers, safety, None)
+pub fn validate(data: &[u8], expected: Option<Id20>, peers: Vec<SocketAddr>) -> Result<Video> {
+    validate_request(data, expected.map(Identity::V1), peers, None)
 }
 
 pub fn validate_request(
     data: &[u8],
     expected: Option<Identity>,
     peers: Vec<SocketAddr>,
-    safety: &MediaSafety,
     episode_file: Option<&str>,
 ) -> Result<Video> {
     ensure!(
         data.first() == Some(&b'd') && data.len() <= MAX_METADATA,
         "种子清单大小或编码异常"
     );
-    safety.inspect(data, "metadata.torrent")?;
     let (end, raw) = encoding_prefix(data, false)?;
     ensure!(end == data.len(), "种子清单末尾有多余内容");
     let raw = raw.context("种子缺少文件清单")?;

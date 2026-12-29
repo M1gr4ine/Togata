@@ -147,10 +147,40 @@ pub fn init_transport<'local>(
         if NETWORK.set(network).is_ok() {
             mobile::set_vpn_route_check(vpn_routes);
             mobile::set_system_proxy_check(system_proxy);
+            mobile::set_android_tracker(android_tracker);
         }
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+fn android_tracker(url: &str, proxy: &str) -> std::result::Result<Vec<u8>, mobile::TrackerIssue> {
+    use jni::objects::JByteArray;
+    use mobile::TrackerIssue;
+
+    let (vm, dns) = NETWORK.get().ok_or(TrackerIssue("route"))?;
+    let reply = vm.attach_current_thread(|env| -> Result<Vec<u8>> {
+        let target = JString::from_str(env, url)?;
+        let proxy = JString::from_str(env, proxy)?;
+        let result = env.call_method(
+            dns,
+            jni_str!("trackerRequest"),
+            jni_sig!((JString, JString) -> byte[]),
+            &[JValue::Object(target.as_ref()), JValue::Object(proxy.as_ref())],
+        )?.l()?;
+        let bytes = env.cast_local::<JByteArray>(result)?;
+        env.convert_byte_array(bytes)
+    }).map_err(|_| TrackerIssue("connect"))?;
+    match reply.as_slice() {
+        [1] => Err(TrackerIssue("route")),
+        [2] => Err(TrackerIssue("http")),
+        [3] => Err(TrackerIssue("encoding")),
+        [4] => Err(TrackerIssue("body")),
+        [5] => Err(TrackerIssue("tls")),
+        [6] => Err(TrackerIssue("timeout")),
+        [_] => Err(TrackerIssue("connect")),
+        _ => Ok(reply),
+    }
 }
 
 fn system_proxy(origin: &str) -> Option<String> {

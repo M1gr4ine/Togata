@@ -204,12 +204,16 @@ void main() {
     final calls = <(String, Object?)>[];
     await _launchIOS(tester, (call) {
       calls.add((call.method, call.arguments));
+      // Fail the automatic check before any network request. Manual retry is mocked below.
+      if (call.method == 'updateInfo' && calls.length == 1) throw PlatformException(code: 'offline');
       return switch (call.method) {
-        'updateInfo' => {'version': '3.0.0'},
+        'updateInfo' => {'version': '3.0.0-beta.1'},
         'openRelease' => null,
         _ => throw MissingPluginException(call.method),
       };
     });
+    expect(calls, [('updateInfo', null)]);
+    expect(find.byType(AlertDialog), findsNothing);
 
     await tester.tap(find.widgetWithText(InkWell, '我的'));
     await tester.pumpAndSettle();
@@ -225,12 +229,12 @@ void main() {
           await tester.pump(const Duration(milliseconds: 40));
         }
         expect(releaseLink, findsOneWidget, reason: 'Native calls: $calls, HTTP requests: $requests');
-        expect(find.text('3.0.0 → 3.1.0'), findsOneWidget);
+        expect(find.text('3.0.0-beta.1 → 3.1.0'), findsOneWidget);
         expect(find.text(notes), findsOneWidget);
         expect(find.text('下载更新'), findsNothing);
         expect(find.text('安装更新'), findsNothing);
         expect(find.text('去设置'), findsNothing);
-        expect(calls, [('updateInfo', null)]);
+        expect(calls, [('updateInfo', null), ('updateInfo', null)]);
         await tester.tap(releaseLink);
         await tester.pumpAndSettle();
       },
@@ -244,7 +248,7 @@ void main() {
       }),
     );
     expect(requests, [latest, '$download/$manifest']);
-    expect(calls, [('updateInfo', null), ('openRelease', '$releases/tag/$tag')]);
+    expect(calls, [('updateInfo', null), ('updateInfo', null), ('openRelease', '$releases/tag/$tag')]);
     expect(find.byType(MobileUpdateDialog), findsNothing);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));

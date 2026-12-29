@@ -781,7 +781,7 @@ async fn read_part(
 }
 
 async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<Bytes> {
-    let url = &asset.list.parts[index].url;
+    let part = &asset.list.parts[index];
     let first = (index == 0).then_some(&asset.probe);
     let tail = (index == 0).then_some(&asset.tail);
     if let Some(sample) = first
@@ -802,12 +802,13 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
         total = sample.total;
     }
     let started = Instant::now();
+    let mut complete = None;
     for _ in 0..8 {
         let from = data.len() as u64;
         let requested = (from != 0).then_some((from, total.map(|size| size - 1)));
         let mut incoming = origin
             .get(
-                url,
+                &part.url,
                 asset.key.mode,
                 requested,
                 version.as_deref(),
@@ -832,6 +833,7 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
                 total.is_none_or(|size| data.len() as u64 == size),
                 "HLS 分片正文长度不符。"
             );
+            complete = Some(incoming);
             break;
         }
         let supplied = incoming
@@ -869,6 +871,9 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
             "分片续传未完整返回申报范围。"
         );
         if data.len() as u64 == supplied.total {
+            if from == 0 {
+                complete = Some(incoming);
+            }
             break;
         }
     }
@@ -889,8 +894,12 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
         );
     }
     transport::verify(&data, true, false)?;
-    if index != 0 && let Some(first) = asset.first_pts() {
-        let part = &asset.list.parts[index];
+    if let Some(incoming) = complete {
+        incoming.finish_segment(part.length, data.len() as u64);
+    }
+    if index != 0
+        && let Some(first) = asset.first_pts()
+    {
         transport::align_segment(&mut data, first, part.start, part.after_break);
     }
     if let Some(tail) = tail {

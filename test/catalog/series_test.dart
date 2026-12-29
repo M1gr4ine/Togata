@@ -86,6 +86,56 @@ void main() {
     expect(requests, isEmpty);
   });
 
+  test('普通和 BT 片库共用整剧想看，重开保留来源，移除整剧不影响单集收藏和进度', () async {
+    final bt = await catalog.loadBt();
+    final btShow = catalog
+        .browseBtSeries(bt, filter: const CatalogFilter(query: '琅琊榜 2015'), matchedOnly: false)
+        .singleWhere((film) => film.title == show.title);
+    expect(btShow.id, show.id);
+    final episode = catalog.episodesOf(show).first;
+    final folder = await Directory.systemTemp.createTemp('togata-series-');
+    addTearDown(() => folder.delete(recursive: true));
+    final paths = Paths(p.absolute('.'), folder.path);
+    final profile = Profile(paths)
+      ..toggle(episode)
+      ..record(episode, 115, 1090);
+    expect(profile.saved(show), isFalse);
+    expect(profile.toggle(btShow, btSeries: true), isTrue);
+    expect(profile.saved(show), isTrue);
+    expect(profile.savedFromBt(show), isTrue);
+    await profile.save();
+    await profile.close();
+
+    final restored = await Profile.open(paths);
+    addTearDown(restored.close);
+    restored.bind(catalog);
+    final saved = restored.watchlist.singleWhere((film) => film.isSeries);
+    expect(saved.id, show.id);
+    expect(saved.title, show.title);
+    expect(saved.poster, btShow.poster);
+    expect(restored.savedFromBt(saved), isTrue);
+    expect(restored.last(saved), isNull);
+    expect(restored.toggle(show), isFalse);
+    expect(restored.saved(btShow), isFalse);
+    expect(restored.savedFromBt(btShow), isFalse);
+    expect(restored.watchlist.single.id, episode.id);
+    expect(restored.last(catalog.btEpisodesOf(btShow).first)?.resume, 115);
+    expect(restored.toggle(show), isTrue);
+    expect(restored.saved(btShow), isTrue);
+    expect(restored.savedFromBt(btShow), isFalse);
+    expect(requests, isEmpty);
+    expect(probes, isEmpty);
+  });
+
+  test('想看中的剧目已不在目录时，普通和 BT 选集及刷新均返回空列表且不联网', () async {
+    final missing = show.copyWith(id: 'series:removed-1');
+    expect(catalog.episodesOf(missing), isEmpty);
+    expect(catalog.btEpisodesOf(missing), isEmpty);
+    expect(await catalog.refreshEpisodes(missing, enabled: {ff.id}), isEmpty);
+    expect(requests, isEmpty);
+    expect(probes, isEmpty);
+  });
+
   test('只通过已选站内编号核验当前集，刷新保留缺号与合并集', () async {
     final active = {ff.id};
     final refreshed = await catalog.refreshEpisodes(show, enabled: active);

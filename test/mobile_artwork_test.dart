@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -10,6 +11,7 @@ import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/widgets.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/ui/imdb.dart';
 import 'package:togata/ui/theme.dart';
 
 class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
@@ -24,6 +26,8 @@ class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
   late final downloads = real.downloads;
   @override
   Profile get profile => real.profile;
+  @override
+  Catalog get catalog => real.catalog;
   @override
   Paths get paths => real.paths;
   @override
@@ -310,6 +314,58 @@ void main() {
     await tester.runAsync(() => library.setCovers(false));
     await tester.pumpAndSettle();
     expect(find.byType(Image), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('影片详情按明确编号显示 IMDb，缺少匹配时不显示零分', (tester) async {
+    final detail = _DetailLibrary(library);
+    addTearDown(detail.dispose);
+    await tester.runAsync(() async {
+      await File(p.join(library.paths.profile, 'imdb-ratings.json')).writeAsString('{"tt1000001":8.6}');
+      await library.catalog.ratings.open(library.paths.content, library.paths.profile);
+    });
+    for (final (id, label) in [('tt1000001', 'IMDb 8.6 / 10'), ('tt1000002', 'IMDb · 暂无评分')]) {
+      final movie = film(id).copyWith(imdb: id, personal: false, doubanId: '1292052', doubanScore: 9.7);
+      await tester.pumpWidget(
+        MaterialApp(theme: magazineTheme(false), home: MobileDetail(detail, movie, key: ValueKey(id))),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+      expect(find.text('豆瓣 9.7 / 10'), findsOneWidget);
+    }
+  });
+
+  testWidgets('窄屏评分并列展示，后台刷新与切换资料后各自取值', (tester) async {
+    final ratings = library.catalog.ratings;
+    final movie = Film(title: '远帆', imdb: 'tt1000001', year: 2020);
+    Future<void> show(ImdbRatings source) => tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: Scaffold(body: SizedBox(width: 150, child: ImdbScore(source, movie, compact: true))),
+      ),
+    );
+    await tester.runAsync(() async {
+      await File(p.join(library.paths.content, 'stations', 'movie-ids.json'))
+          .writeAsString('[["远帆",2020,"tt1000001"]]');
+      await ratings.open(library.paths.content, library.paths.profile);
+    });
+    await show(ratings);
+    expect(find.text('IMDb · 暂无评分'), findsOneWidget);
+    expect(find.text('豆瓣 · 暂无评分'), findsOneWidget);
+    Future<void> update(String score) async {
+      final tsv = 'tconst\taverageRating\tnumVotes\ntt1000001\t$score\t500\n';
+      await tester.runAsync(() => ratings.importGzip(Uint8List.fromList(gzip.encode(utf8.encode(tsv)))));
+      await tester.pumpAndSettle();
+    }
+
+    await update('7.4');
+    expect(find.text('IMDb 7.4 / 10'), findsOneWidget);
+    await show(ImdbRatings.fromScores({'tt1000001': 8.2}, douban: {'tt1000001': 9.1}));
+    expect(find.text('IMDb 8.2 / 10'), findsOneWidget);
+    expect(find.text('豆瓣 9.1 / 10'), findsOneWidget);
+    await update('7.6');
+    expect(find.text('IMDb 8.2 / 10'), findsOneWidget);
+    expect(find.text('豆瓣 9.1 / 10'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

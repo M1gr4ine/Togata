@@ -61,6 +61,9 @@ storage, and shares the normal publication and request cancellation paths.
 
 Sessions can share a foreground DHT and merge an additional peer stream.
 The outgoing connector prefers TCP and can fall back to librqbit-utp.
+Automatic V1 playback can give outgoing uTP a 250 ms head start on the
+single negotiation retry after TCP closes before any handshake bytes.
+Both transports share the original deadline. Only the winner negotiates.
 Strict peer quotas and proxies disable uTP. Optional inbound TCP, limited
 gateway leases and BEP 55 support are controlled independently by the core.
 Inbound checks and hole punching use the supplied peer address policy.

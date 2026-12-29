@@ -384,12 +384,6 @@ pub(crate) async fn play(
         loop {
             tick.tick().await;
             storage::check_space(&storage.folder)?;
-            ensure!(
-                !transfer
-                    .scan_declined
-                    .load(std::sync::atomic::Ordering::Acquire),
-                "系统防护拒绝了 BT 分片"
-            );
             if sample.0.elapsed() >= Duration::from_secs(1) {
                 let mut state = transfer.state.lock().unwrap();
                 let current = state["payload"].as_u64().unwrap_or(0);
@@ -413,9 +407,6 @@ async fn verified_reader_does_not_queue_or_cross_a_piece() -> Result<()> {
     let file = storage::SelectedStorage {
         folder: folder.path().to_owned(),
         video: 0,
-        name: "fixture.mp4".into(),
-        safety: Arc::new(crate::safety::MediaSafety::new()?),
-        declined: Arc::default(),
     }
     .create_cache(vec![BLOCK as u64 * 2])?;
     let cache = Arc::new(Cache {
@@ -451,9 +442,6 @@ async fn rolling_cache_pins_header_and_focus_then_requires_refetch() -> Result<(
     let file = storage::SelectedStorage {
         folder: folder.path().to_owned(),
         video: 0,
-        name: "fixture.mp4".into(),
-        safety: Arc::new(crate::safety::MediaSafety::new()?),
-        declined: Arc::default(),
     }
     .create_cache(vec![bytes])?;
     let cache = Arc::new(Cache {

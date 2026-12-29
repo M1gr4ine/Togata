@@ -6,7 +6,7 @@ use tokio::io::AsyncWriteExt;
 mod handshake;
 mod v2;
 
-fn ffi(request: Value) -> Value {
+pub(crate) fn ffi(request: Value) -> Value {
     let json = CString::new(request.to_string()).unwrap();
     unsafe {
         let response = togata_core_command(json.as_ptr());
@@ -18,6 +18,7 @@ fn ffi(request: Value) -> Value {
 
 pub(crate) fn test_transfer() -> Arc<Transfer> {
     Arc::new(Transfer {
+        directory_reply: Mutex::default(),
         quota: None,
         stop: CancellationToken::new(),
         handshakes: Arc::default(),
@@ -25,7 +26,6 @@ pub(crate) fn test_transfer() -> Arc<Transfer> {
         read: Mutex::default(),
         keep: AtomicBool::new(false),
         recent: Mutex::default(),
-        scan_declined: Arc::new(AtomicBool::new(false)),
         webseed: OnceLock::new(),
         served: AtomicU64::new(0),
     })
@@ -36,16 +36,19 @@ fn network_permissions_are_opt_in_and_disabled_for_every_probe() -> Result<()> {
     let original: Open = serde_json::from_value(json!({"input":"original"}))?;
     let defaults = original.network.for_open(false)?;
     assert!(!defaults.listen && !defaults.holepunch && !defaults.upnp && !defaults.web_seed);
+    assert!(!defaults.auto_playback);
     let options = json!({
-        "input":"example", "listen":true, "upnp":true,
+        "input":"example", "listen":true, "upnp":true, "autoPlayback":true,
         "holepunch":true, "webSeed":true, "webSeedUrls":["https://cdn.example/movie.mp4"]
     });
     let open: Open = serde_json::from_value(options.clone())?;
     let enabled = open.network.for_open(false)?;
     assert!(enabled.listen && enabled.upnp && enabled.holepunch && enabled.web_seed);
+    assert!(enabled.auto_playback);
     assert_eq!(enabled.web_seed_urls.len(), 1);
     let probe = enabled.for_open(true)?;
     assert!(!probe.listen && !probe.upnp && !probe.holepunch && !probe.web_seed);
+    assert!(!probe.auto_playback);
     assert!(probe.web_seed_urls.is_empty());
 
     let no_listener: Open = serde_json::from_value(json!({"input":"sample","upnp":true}))?;
@@ -58,6 +61,89 @@ fn network_permissions_are_opt_in_and_disabled_for_every_probe() -> Result<()> {
 }
 
 mod webseed_playback;
+
+#[tokio::test]
+async fn directory_and_peer_manifests_race_without_losing_ready_suppliers() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use manifest::{DirectoryReply::*, with_directory};
+    use std::future::{pending, ready};
+    use tokio::sync::oneshot::channel;
+
+    let address = "127.0.0.1:8008".parse()?;
+    let from_peer = || ready(Ok((vec![1], vec![address])));
+    let (send, receive) = channel();
+    let result = timeout(
+        Duration::from_millis(250),
+        with_directory(Some(receive), from_peer()),
+    )
+    .await??;
+    assert_eq!(result, (vec![1], vec![address]));
+    assert!(send.send(Unavailable).is_err(), "late reply was retained");
+
+    let (send, receive) = channel();
+    send.send(Data(STANDARD.encode([2]))).unwrap();
+    let result = with_directory(Some(receive), from_peer()).await?;
+    assert_eq!(result, (vec![2], vec![address]));
+
+    let (send, receive) = channel();
+    send.send(Unavailable).unwrap();
+    assert_eq!(with_directory(Some(receive), from_peer()).await?.0, [1]);
+    for failure in [Invalid, Data("invalid!".to_owned())] {
+        let (send, receive) = channel();
+        send.send(failure).unwrap();
+        assert!(with_directory(Some(receive), from_peer()).await.is_err());
+    }
+    let (send, receive) = channel();
+    let supplied = async {
+        tokio::task::yield_now().await;
+        send.send(Data(STANDARD.encode([3]))).unwrap();
+    };
+    let ((), result) = tokio::join!(supplied, with_directory(Some(receive), pending()));
+    assert_eq!(result?, (vec![3], vec![]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn late_directory_manifest_cannot_replace_the_requested_identity() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("sample-video.mp4");
+    std::fs::write(&path, vec![1; 32768])?;
+    let other = create_torrent(&path, Default::default()).await?;
+    let wrong = Id20::new([7; 20]);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mut request = json!({
+        "op":"btOpen", "input":Magnet::from_id20(wrong, vec![], None).to_string(),
+        "directory":true, "autoPlayback":true, "pendingMetadata":true,
+        "folder":root.path().join("cache"), "peer":listener.local_addr()?,
+        "probe":true,
+    });
+    assert!(ffi(request.clone())["error"].is_string());
+    request["probe"] = json!(false);
+    request["webSeed"] = json!(true);
+    assert!(ffi(request.clone())["error"].is_string());
+    request["webSeed"] = json!(false);
+    let stream = ffi(request)["stream"].clone();
+    assert!(stream.is_string());
+    let reply =
+        json!({"op":"btMetadata","stream":stream,"metadata":STANDARD.encode(other.as_bytes()?)});
+    assert_eq!(ffi(reply.clone()), json!({}));
+    let failed = timeout(Duration::from_secs(3), async {
+        loop {
+            let state = ffi(json!({"op":"btStats","stream":stream}));
+            if state["failure"].is_string() {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert_eq!(failed["failure"], "BT 清单与磁力链接不一致");
+    assert!(failed["url"].is_null());
+    ffi(json!({"op":"btClose","stream":stream}));
+    assert!(ffi(reply)["error"].is_string());
+    Ok(())
+}
 
 #[test]
 fn seek_interrupts_only_the_captured_read() {
@@ -200,7 +286,7 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     timeout(Duration::from_secs(10), handle.wait_until_completed()).await??;
     let peer = format!("127.0.0.1:{}", server.tcp_listen_port().unwrap());
     #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-    verify_stalled_start(&bytes, peer.parse()?).await?;
+    verify_stalled_start(&bytes, torrent.info_hash(), peer.parse()?).await?;
     let input = Magnet::from_id20(torrent.info_hash(), vec![], None).to_string();
     let cache = tempfile::tempdir()?;
     let open = json!({"op":"btOpen", "input":input,"peer":peer,"folder":cache.path()});
@@ -304,7 +390,7 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     .await
     .context("BT cache not removed after close")?;
     let wrong = "0000000000000000000000000000000000000000".parse().unwrap();
-    assert!(manifest::validate(&bytes, Some(wrong), vec![], &safety::MediaSafety::new()?).is_err());
+    assert!(manifest::validate(&bytes, Some(wrong), vec![]).is_err());
     // Exercise the same seed through a raw local v1 .torrent. It must not
     // fetch magnet metadata or consult the recently warmed magnet entry.
     let local = tempfile::tempdir()?;
@@ -334,7 +420,7 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
 }
 
 #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
+async fn verify_stalled_start(bytes: &[u8], hash: Id20, peer: SocketAddr) -> Result<()> {
     let cache = tempfile::tempdir()?;
     let transfer = test_transfer();
     let session = Session::new_with_opts(
@@ -346,8 +432,7 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
         },
     )
     .await?;
-    let safety = Arc::new(safety::MediaSafety::new()?);
-    let video = manifest::validate(bytes, None, vec![], &safety)?;
+    let video = manifest::validate(bytes, None, vec![])?;
     let options = |peers| AddTorrentOptions {
         only_files: Some(vec![video.index]),
         initial_peers: Some(peers),
@@ -355,9 +440,6 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
             storage::SelectedStorage {
                 folder: cache.path().into(),
                 video: video.index,
-                name: video.name.clone(),
-                safety: safety.clone(),
-                declined: transfer.scan_declined.clone(),
             }
             .boxed(),
         ),
@@ -366,13 +448,37 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
     // The primary manifest wins after the supplementary request has started.
     // No trackers or other peers can provide the missing video header.
     let input = manifest::MagnetInput {
-        id: Identity::V1("0000000000000000000000000000000000000000".parse().unwrap()),
+        id: Identity::V1(hash),
         trackers: vec![],
     };
+    // YTS answers while the supplementary peer is still being asked
+    // for metadata. Its address must remain available for piece zero.
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let mut extras = Some(Box::pin(async {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        send.send(manifest::DirectoryReply::Data(STANDARD.encode(bytes)))
+            .unwrap();
+        Some(vec![peer])
+    }));
+    let (catalog, suppliers) = timeout(
+        Duration::from_secs(1),
+        transfer.metadata_with_discovery(
+            &session,
+            &input,
+            std::future::pending(),
+            &mut extras,
+            true,
+            Some(receive),
+        ),
+    )
+    .await??;
+    assert_eq!(catalog, bytes);
+    assert_eq!(suppliers, [peer]);
+    assert!(extras.is_none());
     let (started, pending) = tokio::sync::oneshot::channel();
     let (response, wait) = tokio::sync::oneshot::channel();
     let mut lookup = Some(Box::pin(async {
-        transfer.state.lock().unwrap()["discovery"] = json!("https");
+        transfer.state.lock().unwrap()["discovery"] = json!("retryPending");
         started.send(()).unwrap();
         wait.await.ok()
     }));
@@ -381,8 +487,8 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
         Ok((bytes.to_vec(), vec![]))
     };
     let (data, seen) = timeout(
-        Duration::from_secs(5),
-        transfer.metadata_with_discovery(&session, &input, fetch, &mut lookup),
+        Duration::from_millis(400),
+        transfer.metadata_with_discovery(&session, &input, fetch, &mut lookup, true, None),
     )
     .await??;
     assert_eq!(data, bytes);
@@ -408,7 +514,7 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
     assert_eq!(transfer.handshakes.video().handshakes, 1);
     let ready = timeout(
         Duration::from_secs(15),
-        transfer.head_with_discovery(&stalled, &video, lookup, cache.path()),
+        transfer.head_with_discovery(&stalled, &video, lookup, None, cache.path(), true),
     )
     .await??;
     assert!(Arc::ptr_eq(&stalled, &ready));
@@ -421,6 +527,29 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
     assert_eq!(transfer.state.lock().unwrap()["observedHandshake"], true);
     assert_eq!(transfer.state.lock().unwrap()["observedTcp"], true);
     session.stop().await;
+
+    let client = Session::new_with_opts(
+        cache.path().into(),
+        SessionOptions {
+            disable_dht: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let mut lookup = Some(std::future::ready(Some(vec![peer])));
+    let initial_error = std::future::ready(Err(anyhow::anyhow!("mock primary lookup failure")));
+    let (metadata, sources) = timeout(
+        Duration::from_secs(5),
+        transfer.metadata_with_discovery(&client, &input, initial_error, &mut lookup, true, None),
+    )
+    .await??;
+    assert!(lookup.is_none());
+    assert!(sources.contains(&peer));
+    assert_eq!(
+        manifest::validate(&metadata, Some(hash), vec![])?.name,
+        video.name
+    );
+    client.stop().await;
     Ok(())
 }
 
@@ -450,13 +579,7 @@ async fn selects_real_movie_over_larger_excerpts_and_disguised_files() -> Result
     std::fs::write(seed.path().join("movie.exe.mp4"), [4; 32768])?;
     std::fs::write(seed.path().join("extras/behind-scenes.mp4"), [5; 65536])?;
     let created = create_torrent(seed.path(), CreateTorrentOptions::default()).await?;
-    let safety = safety::MediaSafety::new()?;
-    let video = manifest::validate(
-        &created.as_bytes()?,
-        Some(created.info_hash()),
-        vec![],
-        &safety,
-    )?;
+    let video = manifest::validate(&created.as_bytes()?, Some(created.info_hash()), vec![])?;
     assert_eq!((video.name.as_str(), video.bytes), ("feature.mp4", 16384));
     assert!(manifest::validate_encoding(b"d1:ai1e1:ai2ee").is_err());
     Ok(())
@@ -474,10 +597,8 @@ async fn episode_selection_v1_matches_an_exact_safe_basename() -> Result<()> {
     std::fs::write(seed.path().join("preview.sample.mp4"), [5; 131072])?;
     let created = create_torrent(seed.path(), CreateTorrentOptions::default()).await?;
     let bytes = created.as_bytes()?;
-    let safety = safety::MediaSafety::new()?;
     let expected = Some(Identity::V1(created.info_hash()));
-    let open =
-        |data: &[u8], file| manifest::validate_request(data, expected, vec![], &safety, file);
+    let open = |data: &[u8], file| manifest::validate_request(data, expected, vec![], file);
 
     let first = open(&bytes, Some("第01集.mp4"))?;
     assert_eq!((first.name.as_str(), first.bytes), ("第01集.mp4", 16384));
@@ -525,8 +646,7 @@ async fn rejects_unsafe_unicode_aliases_and_malformed_v2_identity() -> Result<()
     std::fs::write(seed.path().join("notes.txt"), [4; 1])?;
     let created = create_torrent(seed.path(), CreateTorrentOptions::default()).await?;
     let bytes = created.as_bytes()?;
-    let safety = safety::MediaSafety::new()?;
-    assert!(manifest::validate(&bytes, None, vec![], &safety).is_ok());
+    assert!(manifest::validate(&bytes, None, vec![]).is_ok());
     let mut meta = dyn_from_bytes::<ByteBuf>(&bytes)?;
     let BencodeValue::Dict(ref mut top) = meta else {
         panic!("invalid torrent fixture")
@@ -551,7 +671,7 @@ async fn rejects_unsafe_unicode_aliases_and_malformed_v2_identity() -> Result<()
     }
     let mut invalid = Vec::new();
     bencode_serialize_to_writer(&meta, &mut invalid)?;
-    let bad = manifest::validate(&invalid, None, vec![], &safety)
+    let bad = manifest::validate(&invalid, None, vec![])
         .err()
         .expect("duplicate Unicode path accepted");
     assert!(bad.to_string().contains("碰撞"));
@@ -568,7 +688,7 @@ async fn rejects_unsafe_unicode_aliases_and_malformed_v2_identity() -> Result<()
     );
     invalid.clear();
     bencode_serialize_to_writer(&meta, &mut invalid)?;
-    let bad = manifest::validate(&invalid, None, vec![], &safety)
+    let bad = manifest::validate(&invalid, None, vec![])
         .err()
         .expect("reserved Unicode name accepted");
     assert!(bad.to_string().contains("不安全"));
@@ -654,7 +774,10 @@ fn only_public_compact_tracker_peers_are_accepted() -> Result<()> {
         127, 0, 0, 1, 0x1a, 0xe1, 198, 18, 0, 1, 0x1a, 0xe1, 8, 8, 8, 8, 0x1a, 0xe1,
     ]);
     reply.push(b'e');
-    assert_eq!(discovery::compact(&reply)?, vec!["8.8.8.8:6881".parse()?]);
-    assert!(discovery::compact(b"d5:peers1:xe").is_err());
+    assert_eq!(
+        discovery::compact(&reply, true)?,
+        vec!["8.8.8.8:6881".parse()?]
+    );
+    assert!(discovery::compact(b"d5:peers1:xe", true).is_err());
     Ok(())
 }

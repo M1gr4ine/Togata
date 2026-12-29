@@ -52,33 +52,30 @@ async fn inspect(origin: &Origin, url: &Url, mode: Mode) -> Result<Info> {
             Use::Probe,
         )
         .await?;
-    let total = if response.status == StatusCode::PARTIAL_CONTENT {
+    let length = response.length();
+    let range = if response.status == StatusCode::PARTIAL_CONTENT {
         let range = response
             .content_range()
             .context("片源探测响应缺少有效的字节范围。")?;
         ensure!(
             range.from == 0
                 && range.to < HEAD as u64
-                && response.length().is_none_or(|length| length == range.len()),
+                && length.is_none_or(|length| length == range.len()),
             "片源没有返回请求的视频头范围。"
         );
-        Some(range.total)
+        Some(range)
     } else {
-        response.length()
+        None
     };
+    let total = range.map_or(length, |range| Some(range.total));
     ensure!(
         total.is_none_or(|length| length >= 512_000),
         "文件太短，不是有效正片。"
     );
     let tag = response.etag();
     let head = response.read(HEAD, true).await?;
-    if response.status == StatusCode::PARTIAL_CONTENT {
-        ensure!(
-            response
-                .content_range()
-                .is_some_and(|range| range.len() == head.len() as u64),
-            "视频头响应长度不符。"
-        );
+    if let Some(range) = range {
+        ensure!(range.len() == head.len() as u64, "视频头响应长度不符。");
     }
     ensure!(head.len() >= 48, "片源返回的视频头不完整。");
     let mp4 = head.get(4..8) == Some(b"ftyp") && !matches!(&head[8..11], b"M4A" | b"M4B" | b"M4P");
@@ -215,10 +212,11 @@ impl Reader<'_> {
     }
 
     async fn atom(&mut self, at: u64, end: u64) -> std::result::Result<Option<Atom>, SampleError> {
-        if at == end {
+        let available = end - at;
+        if available == 0 {
             return Ok(None);
         }
-        if end.saturating_sub(at) < 8 || self.boxes == 0 {
+        if available < 8 || self.boxes == 0 {
             return Err(SampleError::Invalid);
         }
         self.boxes -= 1;
@@ -226,15 +224,15 @@ impl Reader<'_> {
         let name = header[4..8].try_into().unwrap();
         let first = u32::from_be_bytes(header[..4].try_into().unwrap());
         let (size, prefix) = match first {
-            0 => (end - at, 8),
-            1 if end - at >= 16 => (
+            0 => (available, 8),
+            1 if available >= 16 => (
                 u64::from_be_bytes(self.read(at + 8, 8).await?[..].try_into().unwrap()),
                 16,
             ),
             1 => return Err(SampleError::Invalid),
             length => (u64::from(length), 8),
         };
-        if size < prefix || size > end - at {
+        if size < prefix || size > available {
             return Err(SampleError::Invalid);
         }
         Ok(Some(Atom {

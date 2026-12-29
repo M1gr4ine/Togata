@@ -19,8 +19,10 @@ import '../update.dart';
 import 'artwork.dart';
 import 'download.dart';
 import 'episodes.dart';
+import 'imdb.dart';
 import 'player.dart';
 import 'settings.dart';
+import 'startup_update.dart';
 import 'theme.dart';
 import 'versions.dart';
 
@@ -39,6 +41,7 @@ class Studio extends StatefulWidget {
     this.initial = const [],
     this.direct,
     this.previousName,
+    this.startupUpdate,
     this.homeSeed,
     super.key,
   });
@@ -48,6 +51,7 @@ class Studio extends StatefulWidget {
   final List<String> initial;
   final Film? direct;
   final String? previousName;
+  final StartupUpdate? startupUpdate;
   final int? homeSeed;
   @override
   State<Studio> createState() => StudioState();
@@ -104,6 +108,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     profileSyncChanges(prefs).addListener(_syncChanged);
+    if (desk.loaded) desk.catalog.ratings.addListener(_ratingsChanged);
     _railMotion = _TabMotion(this, Axis.vertical);
     _libraryMotion = _TabMotion(this, Axis.horizontal);
     _heroClock = AnimationController(vsync: this, duration: _travelTime, value: 1);
@@ -147,6 +152,18 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         await _sites();
       } else {
         _prepareHero();
+      }
+      final startup = widget.startupUpdate;
+      if (startup != null && mounted && !quitting && watching == null) {
+        unawaited(
+          startup.run(
+            context,
+            prefs,
+            create: () => desktopUpdater(desk, request: startup.request),
+            canShow: () => !quitting && watching == null,
+            onUpdate: (update) => _settings(readyUpdate: update),
+          ),
+        );
       }
     });
   }
@@ -227,6 +244,10 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     return result;
   }
 
+  void _ratingsChanged() {
+    if (watching == null && browsing) change(_refresh);
+  }
+
   void _syncChanged() {
     if (!mounted || quitting) return;
     widget.appearance.value = prefs.light;
@@ -236,6 +257,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   Future<void> quit() async {
     if (quitting) return;
     quitting = true;
+    widget.startupUpdate?.cancel();
     try {
       _cancelBrowsing();
       await playerKey.currentState?.finish();
@@ -250,7 +272,9 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    widget.startupUpdate?.cancel();
     profileSyncChanges(prefs).removeListener(_syncChanged);
+    if (desk.loaded) desk.catalog.ratings.removeListener(_ratingsChanged);
     stopProfileSync(prefs);
     HardwareKeyboard.instance.removeHandler(_keyboard);
     _cancelBrowsing();
@@ -316,10 +340,12 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         final filters = _ordinaryFilters;
         torrents = _Filters()
           ..scope = filters.series ? '电视剧' : _defaultChannel
-          ..genre = filters.genre
-          ..area = filters.area
-          ..period = filters.period
-          ..tier = filters.series ? 0 : prefs.filterTier
+          ..genres = filters.genres
+          ..regions = filters.regions
+          ..periods = filters.periods
+          ..ratings = filters.ratings
+          ..doubanRatings = filters.doubanRatings
+          ..grades = filters.series ? const {} : filters.qualityLabels(prefs.filterTier)
           ..sort = filters.sort;
       }
       mode = to;
@@ -348,7 +374,11 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         term = '';
         submittedEpoch = null;
       }
-      search.text = inBt ? torrents!.query : _browsingSeries ? normal.query : term;
+      search.text = inBt
+          ? torrents!.query
+          : _browsingSeries
+          ? normal.query
+          : term;
       _refresh();
     });
     _position(positions[_positionKey] ?? 0);
@@ -473,6 +503,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     }
     await playerKey.currentState?.finish();
     if (!mounted || quitting) return;
+    desk.catalog.ratings.addListener(_ratingsChanged);
     if (desktop.full) desktop.fullscreen();
     change(() {
       watching = null;
@@ -562,9 +593,30 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     );
   }
 
+  static const _topHeight = 70.0;
+
+  Widget _wordmark() {
+    const size = Size(96, 31);
+    final logo = InkWell(
+      onTap: () => _move(PageMode.home, reset: true),
+      child: CustomPaint(painter: Wordmark(context.ink), size: size),
+    );
+    if (mode != PageMode.home) return logo;
+    // 字标随首页滚动，但仍在窗口拖动区域上层接收点击。
+    return ListenableBuilder(
+      listenable: _frontScroll,
+      child: logo,
+      builder: (context, child) {
+        final offset = _frontScroll.hasClients ? _frontScroll.offset : positions[PageMode.home] ?? 0.0;
+        if (offset >= (_topHeight + size.height) / 2) return const SizedBox.shrink();
+        return Transform.translate(offset: Offset(0, -offset), child: child);
+      },
+    );
+  }
+
   Widget _top() => SizedBox(
     width: double.infinity,
-    height: 70,
+    height: _topHeight,
     child: Stack(
       alignment: Alignment.center,
       children: [
@@ -575,13 +627,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
             onDoubleTap: desktop.maximize,
           ),
         ),
-        Positioned(
-          left: 25,
-          child: InkWell(
-            onTap: () => _move(PageMode.home, reset: true),
-            child: CustomPaint(painter: Wordmark(context.ink), size: const Size(96, 31)),
-          ),
-        ),
+        Positioned(left: 25, child: _wordmark()),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 155),
           child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: _searchBox()),
@@ -621,7 +667,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
                     PageStorage(
                       bucket: scrollKey,
                       child: Padding(
-                        padding: EdgeInsets.only(top: cover ? 0 : 70),
+                        padding: EdgeInsets.only(top: cover ? 0 : _topHeight),
                         child: cover ? _home() : _grid(),
                       ),
                     ),

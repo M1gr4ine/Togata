@@ -21,6 +21,9 @@ final class _Arrival {
     'description': film.description,
     'poster': film.poster,
     'durationSeconds': film.durationSeconds,
+    if (film.imdb.isNotEmpty) 'imdb': film.imdb,
+    if (film.doubanId.isNotEmpty) 'doubanId': film.doubanId,
+    if (film.doubanScore != null) 'doubanScore': film.doubanScore,
   };
 
   static _Arrival? read(JsonMap data, SourceRule rule) {
@@ -36,6 +39,7 @@ final class _Arrival {
         seconds != 0 && seconds < rule.minimumSeconds ||
         seconds > 86400)
       return null;
+    final douban = doubanIdentifier(jsonText(data['doubanId']));
     final image = jsonText(data['poster']);
     final poster = publicWeb(image);
     final safePoster =
@@ -54,6 +58,9 @@ final class _Arrival {
         id: 'online:${stableId('${displayKey(title)}$year')}',
         title: title,
         year: year,
+        imdb: imdbIdentifier(jsonText(data['imdb'])),
+        doubanId: douban,
+        doubanScore: readDoubanScore(douban, data['doubanScore']),
         originalTitle: text(jsonText(data['originalTitle']), 180),
         director: text(jsonText(data['director']), 180),
         region: text(jsonText(data['region']), 60),
@@ -133,7 +140,9 @@ Future<({List<_Arrival> rows, bool more, String head})> _readUpdates(
 });
 
 final class CatalogArrivals {
-  CatalogArrivals(this._fetch, this._select, this._featured);
+  CatalogArrivals(this._fetch, this._select, this._featured, {this.onRefresh, this.onStop});
+  final Future<void> Function(List<Film>)? onRefresh;
+  final void Function()? onStop;
   final CatalogFetch? _fetch;
   final List<SourceRule> Function(Set<String>?, {List<SourceRule> custom}) _select;
   final List<Film> _featured;
@@ -172,6 +181,7 @@ final class CatalogArrivals {
       return;
     }
     _generation++;
+    onStop?.call();
     _timer?.cancel();
     _running = null;
     final retained = rules.map((rule) => rule.id).toSet();
@@ -245,6 +255,11 @@ final class CatalogArrivals {
           await _save(rule, data, generation);
         }),
     ]);
+    // One check per completed round, including a day when the same titles are
+    // still on the front page but have since received their first votes.
+    if (generation == _generation && _films.isNotEmpty) {
+      unawaited(onRefresh?.call(_films));
+    }
   }
 
   Iterable<_Arrival> _ordered(Iterable<_Arrival> rows) {
@@ -287,6 +302,7 @@ final class CatalogArrivals {
   void dispose() {
     _disposed = true;
     _generation++;
+    onStop?.call();
     _timer?.cancel();
     _onChanged = null;
   }

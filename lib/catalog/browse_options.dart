@@ -26,6 +26,7 @@ const genres = ['全部类型', ..._filmGenres];
 const seriesGenres = ['古装', '家庭', '武侠', ..._filmGenres];
 final seriesRegions = List<String>.unmodifiable(['不限地区', ...seriesCategories.values, '美国', '英国', '法国', '其他']);
 const years = ['不限年代', '近两年', '2020 年代', '2010 年代', '2000 年代', '90 年代', '更早'];
+const ratings = imdbRatingBands;
 const tiers = ['不限画质', '4K', '2K', '1080p', '720p'];
 const order = {
   CatalogSort.recommended: '默认顺序',
@@ -35,6 +36,8 @@ const order = {
   CatalogSort.longest: '片长由长到短',
   CatalogSort.title: '片名排序',
   CatalogSort.quality: '画质优先',
+  CatalogSort.imdb: 'IMDb 评分从高到低',
+  CatalogSort.douban: '豆瓣评分从高到低',
 };
 const btScopes = ['全部', '原片升级', '只看俄站', '俄站升级'];
 const btSeriesScopes = ['已匹配编号', '全部剧集'];
@@ -43,4 +46,20 @@ const seriesOrder = {
   CatalogSort.newest: '较新开播',
   CatalogSort.oldest: '较早开播',
   CatalogSort.title: '剧名排序',
+  CatalogSort.imdb: 'IMDb 评分从高到低',
+  CatalogSort.douban: '豆瓣评分从高到低',
+};
+
+Set<String> toggleSelection(Set<String> selected, String pick, String all) {
+  if (pick == all) return const {};
+  final next = {...selected}..remove(all);
+  if (!next.add(pick)) next.remove(pick);
+  return next;
+}
+
+String selectionLabel(Set<String> selected, String fallback) => switch (selected.length) {
+  0 => fallback,
+  1 => selected.first,
+  2 => selected.join('、'),
+  _ => '${selected.first} +${selected.length - 1}',
 };

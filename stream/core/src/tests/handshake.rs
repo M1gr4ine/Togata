@@ -163,7 +163,7 @@ async fn probe(case: &str) -> Result<()> {
     ).await?;
     ensure!(session.tcp_listen_port().is_none());
     let (_, torrent, hash) = fixture(true).await?;
-    let video = manifest::validate(&torrent, Some(hash), vec![], &safety::MediaSafety::new()?)?;
+    let video = manifest::validate(&torrent, Some(hash), vec![])?;
     let handle = add_video(&session, &video, AddTorrentOptions {
         initial_peers: Some(vec![listener.local_addr()?]),
         disable_trackers: true,

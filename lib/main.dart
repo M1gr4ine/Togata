@@ -11,6 +11,7 @@ import 'desk.dart';
 import 'desktop.dart';
 import 'environment.dart';
 import 'profile.dart';
+import 'ui/startup_update.dart';
 import 'ui/studio.dart';
 import 'ui/theme.dart';
 
@@ -67,6 +68,7 @@ Future<void> main(List<String> args) async {
       initial: initial,
       direct: direct,
       previousName: previousName,
+      startupUpdate: StartupUpdate(),
     );
     runApp(
       ValueListenableBuilder<bool>(

@@ -132,13 +132,25 @@ void main() {
     final movie = Film(id: 'online:one', origin: 'Community', imdb: 'tt1234567');
     expect(library.coverCandidates(movie), isEmpty);
     await library.setCovers(true);
-    expect(library.coverCandidates(movie), ['https://images.metahub.space/poster/medium/tt1234567/img']);
-    const image = 'images/discover/tmdb.png';
-    expect(library.coverCandidates(movie.copyWith(poster: image)), [image]);
-    expect(library.coverCandidates(movie.copyWith(backdrop: image)), [image]);
-    expect(library.coverCandidates(movie.copyWith(imdb: 'tt12/bad')), isEmpty);
-    expect(library.coverCandidates(movie.copyWith(imdb: '')), isEmpty);
-    expect(library.coverCandidates(movie.copyWith(personal: true)), isEmpty);
+    for (final (imdb, valid) in [
+      ('', false),
+      ('tt123/567', false),
+      ('tt123456a', false),
+      for (var n = 6; n <= 11; n++) ('tt${'1' * n}', n >= 7 && n <= 10),
+    ]) {
+      for (final personal in [true, false]) {
+        for (final poster in ['', 'images/discover/cover.png']) {
+          for (final backdrop in ['', 'images/discover/still.png']) {
+            final film = movie.copyWith(imdb: imdb, personal: personal, poster: poster, backdrop: backdrop);
+            final images = [poster, backdrop].where((s) => s.isNotEmpty).toList();
+            if (!personal && images.isEmpty && valid) {
+              images.add('https://images.metahub.space/poster/medium/$imdb/img');
+            }
+            expect(library.coverCandidates(film), images, reason: '$imdb, $personal, $poster, $backdrop');
+          }
+        }
+      }
+    }
   });
 
   test('海报线路持久化，保留其他分组并清除海报域名覆盖', () async {
@@ -170,6 +182,22 @@ void main() {
     await expectLater(library.setCoverRoute(3), throwsRangeError);
     expect(library.coverRoute, 0);
     expect(calls, isEmpty);
+  });
+
+  test('海报线路保存失败时还原原分组和单站覆盖，重试后才应用新线路', () async {
+    const saved = {'group:海报': 1, 'image.tmdb.org': 0, 'group:普通片源': 2};
+    library.profile.networkRules.addAll(saved);
+    final obstruction = await Directory(library.paths.library).create();
+
+    await expectLater(library.setCoverRoute(2), throwsA(isA<FileSystemException>()));
+    expect(library.profile.networkRules, saved);
+    expect(library.coverRoute, 1);
+    expect(library.net.mode('image.tmdb.org'), 'system');
+
+    await obstruction.delete();
+    await library.setCoverRoute(2);
+    expect(library.net.mode('image.tmdb.org'), 'direct');
+    expect(library.profile.networkRules, {'group:海报': 2, 'group:普通片源': 2});
   });
 
   testWidgets('手机页面可进入片库并显示真实目录', (tester) async {

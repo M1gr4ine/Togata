@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
+import '../catalog/network_rules.dart';
 import '../desk.dart';
 import '../desktop.dart';
 import '../grade_index.dart';
@@ -143,10 +144,15 @@ class _SitesState extends State<_Sites> {
   }
 }
 
+PackageUpdate desktopUpdater(FilmDesk desk, {UpdateRequest? request}) => desk.paths.macOS
+    ? AppleUpdate('Togata-macOS.zip', currentVersion: desktopVersion, request: request)
+    : WindowsUpdate(desk.paths, request: request);
+
 class Settings extends StatefulWidget {
-  const Settings(this.desk, this.desktop, {required this.quit, super.key});
+  const Settings(this.desk, this.desktop, {required this.quit, this.readyUpdate, super.key});
   final FilmDesk desk;
   final Desktop desktop;
+  final PackageUpdate? readyUpdate;
   final Future<void> Function() quit;
   @override
   State<Settings> createState() => _SettingsState();
@@ -155,14 +161,22 @@ class Settings extends StatefulWidget {
 class _SettingsState extends State<Settings> {
   FilmDesk get desk => widget.desk;
   Profile get prefs => desk.profile;
-  late final update = desk.paths.macOS
-      ? AppleUpdate('Togata-macOS.zip', currentVersion: desktopVersion)
-      : WindowsUpdate(desk.paths);
+  late PackageUpdate update = widget.readyUpdate ?? desktopUpdater(desk);
   int tab = 0;
-  bool busy = false, ok = false;
+  bool busy = false, ok = false, savingChannel = false;
   double? download;
   String result = '';
   String? version;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.readyUpdate != null) {
+      tab = 3;
+      version = update.version;
+      unawaited(_act(_update));
+    }
+  }
 
   @override
   void dispose() {
@@ -245,12 +259,15 @@ class _SettingsState extends State<Settings> {
       return;
     }
     if (version == null) {
-      version = await update.check();
-      result = version == null ? '没有更高的稳定版本。' : '找到 $version · ${readableBytes(update.downloadSize)}';
+      version = await updater.check(includeBeta: prefs.betaUpdates);
+      result = version == null
+          ? (prefs.betaUpdates ? '没有更高的版本。' : '没有更高的稳定版本。')
+          : '找到 $version · ${readableBytes(updater.downloadSize)}';
     } else if (updater is AppleUpdate) {
       Desktop.openWebsite(updater.releasePage.toString());
     } else if (updater is WindowsUpdate) {
       try {
+        download = 0;
         final folder = await updater.download((received, total) {
           if (mounted) setState(() => download = received / total);
         });
@@ -260,6 +277,17 @@ class _SettingsState extends State<Settings> {
       }
     }
   }
+
+  Future<void> _changeUpdateChannel(bool beta) => _act(() async {
+    setState(() => savingChannel = true);
+    try {
+      await prefs.setBetaUpdates(beta);
+      version = null;
+      update = desktopUpdater(desk);
+    } finally {
+      savingChannel = false;
+    }
+  });
 
   List<Widget> _projection() => [
     ActionRow(
@@ -393,6 +421,7 @@ class _SettingsState extends State<Settings> {
   ];
 
   String get _updateLabel {
+    if (savingChannel) return '正在保存更新渠道';
     if (busy) return '取消';
     if (version == null) return '检查更新';
     final updater = update;
@@ -408,9 +437,22 @@ class _SettingsState extends State<Settings> {
           ? 'macOS    /    Flutter、Rust、libmpv 与 VideoToolbox'
           : 'Windows x64    /    Flutter、Rust、libmpv 与 D3D11',
     ),
+    const Section('更新渠道'),
+    SegmentedButton<bool>(
+      segments: const [
+        ButtonSegment(value: false, label: Text('稳定版')),
+        ButtonSegment(value: true, label: Text('Beta')),
+      ],
+      selected: {prefs.betaUpdates},
+      onSelectionChanged: busy ? null : (values) => _changeUpdateChannel(values.single),
+    ),
+    const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
     if (download != null) LinearProgressIndicator(value: download),
+    FilledButton(
+      onPressed: savingChannel ? null : (busy ? update.cancel : () => _act(_update)),
+      child: Text(_updateLabel),
+    ),
     if (update.notes.isNotEmpty) Hint(update.notes),
-    FilledButton(onPressed: busy ? update.cancel : () => _act(_update), child: Text(_updateLabel)),
     const Section('电影按键'),
     Hint(
       '${desktopModifier}K 或 / 搜索 · ${desktopModifier}B BT 片库 · ${desktopModifier}O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',
@@ -433,7 +475,7 @@ class _SettingsState extends State<Settings> {
   @override
   Widget build(BuildContext context) {
     const tabs = ['放映', '片源', '存储与隐私', '关于'];
-    return Panel.list('片源与设置', [
+    final panel = Panel.list('片源与设置', [
       Row(
         children: [
           for (final (i, label) in tabs.indexed)
@@ -457,7 +499,10 @@ class _SettingsState extends State<Settings> {
         2 => _privacy(),
         _ => _about(),
       },
-    ]);
+    ], onBack: () {
+      if (!savingChannel) Navigator.pop(context);
+    });
+    return PopScope(canPop: !savingChannel, child: panel);
   }
 }
 
@@ -469,10 +514,9 @@ class _NetworkPanel extends StatefulWidget {
 }
 
 class _NetworkPanelState extends State<_NetworkPanel> {
-  late final rules = {...widget.desk.profile.networkRules};
+  late final draft = NetworkRuleDraft(widget.desk.net);
   late BtNetwork bt = widget.desk.profile.btNetwork;
   final expanded = <String>{};
-  static const names = ['跟随系统', '自动择优', '直连'];
   final failures = <String, String>{};
   String? testing;
   bool saving = false;
@@ -497,7 +541,7 @@ class _NetworkPanelState extends State<_NetworkPanel> {
   Future<void> _save() async {
     setState(() => saving = true);
     try {
-      await widget.desk.saveNetworkRules({...rules}, bt: bt);
+      await widget.desk.saveNetworkRules({...draft.values}, bt: bt);
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted)
@@ -509,7 +553,7 @@ class _NetworkPanelState extends State<_NetworkPanel> {
   }
 
   Widget _row(String key, String label, {String? group}) {
-    final current = rules[key] ?? (group == null ? 0 : rules['group:$group'] ?? 0);
+    final current = draft.mode(key, group: group);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -524,19 +568,10 @@ class _NetworkPanelState extends State<_NetworkPanel> {
           spacing: 6,
           runSpacing: 6,
           children: [
-            for (final (i, value) in names.indexed)
-              Pill(
-                value,
-                current == i,
-                () => setState(() {
-                  rules[key] = i;
-                  if (group == null && key != CatalogWeb.hlsRule) {
-                    for (final host in widget.desk.net.groups[label]!) rules.remove(host);
-                  }
-                }),
-              ),
-            if (group != null && rules.containsKey(key))
-              TextButton(onPressed: () => setState(() => rules.remove(key)), child: const Text('用分组')),
+            for (final (i, value) in networkModeLabels.indexed)
+              Pill(value, current == i, () => setState(() => draft.select(key, i))),
+            if (group != null && draft.values.containsKey(key))
+              TextButton(onPressed: () => setState(() => draft.values.remove(key)), child: const Text('用分组')),
             if (group != null && current != 0 && widget.desk.net.canTestDirect(key))
               TextButton(
                 onPressed: testing == null && !saving ? () => _test(key) : null,
@@ -555,25 +590,22 @@ class _NetworkPanelState extends State<_NetworkPanel> {
     '网络加速',
     [
       networkModeHint,
+      networkGroupHint,
       Wrap(
         spacing: 6,
         children: [
           TextButton.icon(
-            onPressed: () => setState(() {
-              for (final group in widget.desk.net.groups.keys) {
-                rules['group:$group'] = 1;
-              }
+            onPressed: saving ? null : () => setState(() {
+              draft.automatic();
+              bt = bt.copyWith(autoPlayback: true);
             }),
             icon: const Icon(Icons.bolt_rounded),
-            label: const Text('内置分组自动择优'),
+            label: const Text('全部自动择优'),
           ),
           TextButton(
-            onPressed: () => setState(() {
-              for (final group in widget.desk.net.groups.entries) {
-                rules.remove('group:${group.key}');
-                for (final host in group.value) rules.remove(host);
-              }
-              rules.remove(CatalogWeb.hlsRule);
+            onPressed: saving ? null : () => setState(() {
+              draft.restore();
+              bt = bt.copyWith(autoPlayback: false);
             }),
             child: const Text('恢复系统线路'),
           ),
@@ -584,7 +616,12 @@ class _NetworkPanelState extends State<_NetworkPanel> {
           ),
         ],
       ),
-      networkGroupHint,
+      _row(CatalogWeb.hlsRule, '普通 HLS 播放'),
+      networkHlsHint,
+      BtPlaybackAutoControl(
+        bt.autoPlayback,
+        saving ? null : (value) => setState(() => bt = bt.copyWith(autoPlayback: value)),
+      ),
       for (final group in widget.desk.net.groups.entries) ...[
         _row('group:${group.key}', group.key),
         TextButton(
@@ -598,8 +635,6 @@ class _NetworkPanelState extends State<_NetworkPanel> {
           for (final host in group.value) _row(host, host, group: group.key),
         ],
       ],
-      _row(CatalogWeb.hlsRule, '其他 HLS'),
-      networkHlsHint,
       const SizedBox(height: 12),
       BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
     ],

@@ -25,8 +25,6 @@ class MobileQuality extends ChangeNotifier {
   Profile get profile => library.profile;
   BtCatalog? catalog;
   BtVerifiedIndex? _index;
-  final _byListing = <String, List<BtMeasurement>>{};
-  DateTime? _expiry;
   late final _ordinary = GradeIndex(
     activeSources: (film) => library.catalog.activeSources(film, enabled: library.enabled),
     rememberEnabled: () => profile.remember,
@@ -45,7 +43,10 @@ class MobileQuality extends ChangeNotifier {
     notifyListeners();
   }
 
-  Iterable<Film> get recent => _ordinary.recent();
+  Iterable<Film> verifiedFilms({bool btOnly = false}) sync* {
+    if (!btOnly) yield* _ordinary.recent();
+    if (checked case final index?) yield* index.activeFilms(withRoutes: true);
+  }
 
   Future<BtCatalog> load() async {
     final data = catalog ?? await library.torrents();
@@ -62,16 +63,11 @@ class MobileQuality extends ChangeNotifier {
   }
 
   void _rebuild() {
-    _byListing.clear();
     _index = catalog?.verifiedIndex(additional: profile.measurements, blocked: profile.blocked);
-    _expiry = _index?.nextExpiry;
-    for (final row in _index?.records ?? const <BtMeasurement>[]) {
-      _byListing.putIfAbsent(row.url, () => []).add(row);
-    }
   }
 
   BtVerifiedIndex? get checked {
-    if (_expiry?.isAfter(DateTime.now()) == false) _rebuild();
+    if (_index?.currentAt(DateTime.now()) == false) _rebuild();
     return _index;
   }
 
@@ -79,15 +75,9 @@ class MobileQuality extends ChangeNotifier {
     final index = checked;
     if (index == null || film.personal) return const [];
     final bookmark = title ?? catalog?.titleForBookmark(film);
-    final now = DateTime.now();
     final rows = bookmark == null
-        ? index.forFilm(film, now: now)
-        : [
-            for (final listing in bookmark.listings)
-              for (final row in _byListing[listing.url] ?? const <BtMeasurement>[])
-                if (row.valid(listing, now) && sameCut(row.seconds, film.durationSeconds))
-                  BtEdition(listing, row),
-          ];
+        ? index.forFilm(film)
+        : index.forTitle(bookmark).where((e) => sameCut(e.measurement.seconds, film.durationSeconds));
     final result = rows.where((e) => !profile.blocked.contains(e.measurement.fingerprint)).toList();
     result.sort((a, b) {
       final x = a.measurement.tier, y = b.measurement.tier;
@@ -101,18 +91,10 @@ class MobileQuality extends ChangeNotifier {
     return result;
   }
 
-  List<int> btGrades(BtTitle title, {bool russian = false, bool upgrades = false}) {
-    final now = DateTime.now();
-    return {
-      for (final listing in title.listings)
-        if (!russian || listing.provider != 'YTS')
-          for (final row in _byListing[listing.url] ?? const <BtMeasurement>[])
-            if (row.fresh(now) &&
-                !profile.blocked.contains(row.fingerprint) &&
-                (!upgrades || title.upgrade(row.tier, russian: russian)))
-              row.tier,
-    }.toList()..sort((x, y) => y - x);
-  }
+  List<int> btGrades(BtTitle title) => {
+    for (final e in checked?.forTitle(title) ?? const <BtEdition>[])
+      if (!profile.blocked.contains(e.measurement.fingerprint)) e.measurement.tier,
+  }.toList()..sort((x, y) => y - x);
 
   List<int> grades(Film film) {
     final direct = film.sources.any((s) => s.provider == 'BT')
@@ -129,7 +111,6 @@ class MobileQuality extends ChangeNotifier {
     final data = await load();
     final row = edition.measurement;
     bool valid() =>
-        !profile.blocked.contains(row.fingerprint) &&
         row.valid(edition.listing, DateTime.now()) &&
         data.verifiedIndex(additional: profile.measurements, blocked: profile.blocked).records.contains(row);
     if (!valid()) return null;
@@ -247,8 +228,6 @@ bool allowsWarmup(MobileLibrary library, Film film, MovieSource? source) {
       source.provider == 'BT' ||
       film.personal ||
       film.id.startsWith('bt-film:') ||
-      !library.profile.online ||
-      library.enabled.isEmpty ||
       !library.profile.warmup ||
       publicWeb(source.url)?.scheme != 'https' ||
       (!source.verified && !source.knownSize) ||

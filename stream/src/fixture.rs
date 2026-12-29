@@ -212,6 +212,7 @@ impl Fixture {
             url: url.clone(),
             status,
             headers,
+            transfer: None,
             body: Body::Fixture(FixtureBody {
                 input,
                 remaining,

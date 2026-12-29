@@ -564,7 +564,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
     final grades = <int>{if (grade > 0) grade};
     final List<Widget> rows;
     if (btTab) {
-      final current = session.bt ? session.source : null;
+      final current = session.bt && session.ready ? session.source : null;
       final seen = <String>{};
       if (current != null) {
         if (!movie.isEpisode) grades.add(current.tier);

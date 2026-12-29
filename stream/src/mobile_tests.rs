@@ -1,16 +1,21 @@
-use reqwest::ResponseBuilderExt;
+use reqwest::{Client, ResponseBuilderExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::*;
 
+static NETWORK_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "Contacts only the three built-in HTTPS endpoints, without torrent identifiers"]
 async fn tracker_tls_check_without_announce() {
-    let client = playback_client().unwrap();
     for endpoint in HTTPS_TRACKERS {
         assert!(!endpoint.contains('?'));
+        let url = Url::parse(&format!("{endpoint}?")).unwrap();
+        let clients = tracker_clients().unwrap();
+        let route = clients.resolve(&url, true).await.unwrap();
+        let client = clients.client(&url, route).unwrap();
         let response = client.head(endpoint).timeout(Duration::from_secs(6)).send().await;
         let host = Url::parse(endpoint).unwrap();
         println!("{} {:?}", host.host_str().unwrap(), response.as_ref().map(|r| r.status()).ok());
@@ -34,25 +39,18 @@ fn response(url: Url, status: StatusCode, mime: &str, body: impl Into<Bytes>) ->
 
 async fn playlist_fixture(url: Url, method: Method, range: Option<String>) -> Result<Incoming> {
     assert_eq!(method, Method::GET);
-    if url.path() == "/start" {
-        return follow_redirects(url, |target| async move {
-            match target.path() {
-                "/start" => Ok(redirect(target, "https://cdn.example/hls/master?ticket=master-secret")),
-                "/hls/master" => {
-                    assert_eq!(target.query(), Some("ticket=master-secret"));
-                    Ok(response(
-            target,
-            StatusCode::OK,
-            "application/vnd.apple.mpegurl",
-            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"audio, original\",URI=\"tracks/audio\"\n\
-             #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=10000,AUDIO=\"sound\"\ntracks/video?ticket=source-secret\n",
-        ))
-                }
-                _ => panic!("unexpected redirect target"),
-            }
-        }).await;
-    }
     let result = match url.path() {
+        "/start" => redirect(url, "https://cdn.example/hls/master?ticket=master-secret"),
+        "/hls/master" => {
+            assert_eq!(url.query(), Some("ticket=master-secret"));
+            response(
+                url,
+                StatusCode::OK,
+                "application/vnd.apple.mpegurl",
+                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"audio, original\",URI=\"tracks/audio\"\n\
+                 #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=10000,AUDIO=\"sound\"\ntracks/video?ticket=source-secret\n",
+            )
+        }
         "/hls/tracks/video" => {
             assert_eq!(url.query(), Some("ticket=source-secret"));
             response(
@@ -108,16 +106,45 @@ fn legacy_program_id_is_only_a_numeric_variant_attribute() {
         "#EXT-X-MEDIA:TYPE=AUDIO,PROGRAM-ID=1",
     ] {
         let input = format!("#EXTM3U\n{tag}\nvideo.m3u8\n");
-        assert!(hls::rewrite(input.as_bytes(), false, |_, _| Ok("local".into())).is_err());
+        assert!(hls::rewrite(input.as_bytes(), false, |_, _, _| Ok("local".into())).is_err());
     }
 }
 
 #[test]
 fn movie_probe_rejects_live_windows_without_disabling_live_playback() {
     let live = b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nsegment.ts\n";
-    let rewrite = |probe| hls::rewrite(live, probe, |_, _| Ok("local.ts".into()));
+    let rewrite = |probe| hls::rewrite(live, probe, |_, _, _| Ok("local.ts".into()));
     assert!(rewrite(true).is_err());
-    assert!(rewrite(false).is_ok());
+    assert!(!rewrite(false).unwrap().1);
+}
+
+#[test]
+fn media_durations_skip_initialization_keys_and_byte_ranges() -> Result<()> {
+    let manifest = b"#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n\
+        #EXT-X-KEY:METHOD=AES-128,URI=\"movie.key\"\n\
+        #EXTINF:3.625,\npart.m4s\n\
+        #EXTINF:4,\n#EXT-X-BYTERANGE:4@0\nnext.m4s\n\
+        #EXTINF:2,\nlast.m4s\n#EXT-X-ENDLIST\n";
+    let mut durations = Vec::new();
+    let (_, regular) = hls::rewrite(manifest, false, |reference, _, duration| {
+        durations.push((
+            reference.to_owned(),
+            duration.map(|value| value.as_secs_f64()),
+        ));
+        Ok("local".to_owned())
+    })?;
+    assert_eq!(
+        durations,
+        vec![
+            ("init.mp4".to_owned(), None),
+            ("movie.key".to_owned(), None),
+            ("part.m4s".to_owned(), Some(3.625)),
+            ("next.m4s".to_owned(), None),
+            ("last.m4s".to_owned(), Some(2.0)),
+        ]
+    );
+    assert!(!regular);
+    Ok(())
 }
 
 fn redirect(url: Url, target: &str) -> Incoming {
@@ -137,6 +164,254 @@ fn urls(playlist: &str) -> Vec<&str> {
         .split(['\n', '"'])
         .filter(|field| field.starts_with("http://"))
         .collect()
+}
+
+#[tokio::test]
+async fn automatic_vod_looks_ahead_without_holding_the_current_body_or_repeating_a_request()
+-> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _network = NETWORK_TEST.lock().await;
+    static NEXT: Notify = Notify::const_new();
+    static NEXT_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    static REDIRECT_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = origin.local_addr()?;
+    let (complete, tail) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = origin.accept().await?;
+        let mut request = [0u8; 1024];
+        let mut len = 0;
+        while !request[..len].ends_with(b"\r\n\r\n") {
+            let read = socket.read(&mut request[len..]).await?;
+            ensure!(read != 0, "incomplete first segment request");
+            len += read;
+        }
+        assert!(
+            String::from_utf8_lossy(&request[..len])
+                .to_ascii_lowercase()
+                .contains("range: bytes=0-")
+        );
+        socket
+            .write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp2t\r\n\
+            Content-Length: 24\r\nContent-Range: bytes 0-23/24\r\nConnection: close\r\n\r\n\
+            first-chunk!",
+            )
+            .await?;
+        tail.await?;
+        socket.write_all(b"second-chunk").await?;
+        Ok::<_, anyhow::Error>(())
+    });
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()?;
+    let relay = open_relay(
+        "https://entry.example/movie",
+        true,
+        false,
+        Mode::Auto,
+        move |url, method, range, _| async move {
+            assert_eq!(method, Method::GET);
+            Ok(match url.path() {
+                "/movie" => response(
+                    url,
+                    StatusCode::OK,
+                    "application/vnd.apple.mpegurl",
+                    "#EXTM3U\n#EXTINF:2,\none.ts\n#EXTINF:2,\ntwo.ts\n#EXTINF:2,\nthree.ts\n#EXT-X-ENDLIST\n",
+                ),
+                "/one.ts" => {
+                    let mut received: Incoming = Client::builder()
+                        .no_proxy()
+                        .build()?
+                        .get(format!("http://{address}/first"))
+                        .header(header::RANGE, range.context("missing Range")?)
+                        .send()
+                        .await?
+                        .into();
+                    received.url = url;
+                    received
+                }
+                "/two.ts" => {
+                    assert_eq!(range.as_deref(), Some("bytes=0-"));
+                    NEXT_REQUESTS.fetch_add(1, Ordering::Relaxed);
+                    NEXT.notify_one();
+                    redirect(url, "https://cdn.example/segment.ts")
+                }
+                "/segment.ts" => {
+                    assert_eq!(url.host_str(), Some("cdn.example"));
+                    REDIRECT_REQUESTS.fetch_add(1, Ordering::Relaxed);
+                    response(
+                        url,
+                        StatusCode::OK,
+                        "video/mp2t",
+                        "next complete TS payload",
+                    )
+                }
+                _ => panic!("unexpected fixture path"),
+            })
+        },
+    )?;
+    relay.set_prefetch(true);
+    let manifest = client
+        .get(&relay.url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let links = urls(&manifest);
+    let mut first = client
+        .get(links[0])
+        .header(header::RANGE, "bytes=0-")
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(first.chunk().await?.unwrap(), "first-chunk!");
+    tokio::time::timeout(Duration::from_secs(2), NEXT.notified()).await?;
+    assert_eq!(REDIRECT_REQUESTS.load(Ordering::Relaxed), 0);
+    assert!(complete.send(()).is_ok());
+    assert_eq!(first.bytes().await?, "second-chunk");
+    assert_eq!(
+        client
+            .get(links[1])
+            .header(header::RANGE, "bytes=0-")
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?,
+        "next complete TS payload"
+    );
+    assert_eq!(NEXT_REQUESTS.load(Ordering::Relaxed), 1);
+    assert_eq!(REDIRECT_REQUESTS.load(Ordering::Relaxed), 1);
+    assert!(relay.prefetch.lock().unwrap().pending.is_none());
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn foreground_requests_bypass_cancelled_and_failed_prefetches() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _network = NETWORK_TEST.lock().await;
+    static STARTED: Notify = Notify::const_new();
+    static CANCELLED: Notify = Notify::const_new();
+    static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+
+    struct TrackCancel;
+    impl Drop for TrackCancel {
+        fn drop(&mut self) {
+            CANCELLED.notify_one();
+        }
+    }
+
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()?;
+    let relay = open_relay(
+        "https://entry.example/movie",
+        true,
+        false,
+        Mode::Auto,
+        |url, method, range, _| async move {
+            assert_eq!(method, Method::GET);
+            Ok(match (url.path(), range.as_deref()) {
+                ("/movie", None) => response(
+                    url,
+                    StatusCode::OK,
+                    "application/vnd.apple.mpegurl",
+                    "#EXTM3U\n#EXTINF:2,\none.ts\n#EXTINF:2,\ntwo.ts\n#EXT-X-ENDLIST\n",
+                ),
+                ("/one.ts", None) => response(
+                    url,
+                    StatusCode::OK,
+                    "video/mp2t",
+                    "first complete TS payload",
+                ),
+                ("/two.ts", None) => {
+                    STARTED.notify_one();
+                    match ATTEMPTS.fetch_add(1, Ordering::Relaxed) {
+                        0 | 1 | 4 => {
+                            let _cancelled = TrackCancel;
+                            return std::future::pending().await;
+                        }
+                        2 => response(url, StatusCode::SERVICE_UNAVAILABLE, "text/plain", "busy"),
+                        3 | 5 => response(url, StatusCode::OK, "video/mp2t", "second complete TS payload"),
+                        _ => panic!("unexpected duplicate request"),
+                    }
+                }
+                ("/two.ts", Some("bytes=4-")) => response(
+                    url,
+                    StatusCode::OK,
+                    "video/mp2t",
+                    "second complete TS payload",
+                ),
+                _ => panic!("unexpected fixture request"),
+            })
+        },
+    )?;
+    let manifest = client
+        .get(&relay.url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let links = urls(&manifest);
+    let first = || client.get(links[0]).send();
+    let second = || {
+        client
+            .get(links[1])
+            .header(header::RANGE, "bytes=4-")
+            .send()
+    };
+    first().await?.error_for_status()?.bytes().await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), STARTED.notified())
+            .await
+            .is_err()
+    );
+
+    relay.set_prefetch(true);
+    first().await?.error_for_status()?.bytes().await?;
+    tokio::time::timeout(Duration::from_secs(2), STARTED.notified()).await?;
+    relay.set_prefetch(true);
+    tokio::time::timeout(Duration::from_secs(2), CANCELLED.notified()).await?;
+
+    first().await?.error_for_status()?.bytes().await?;
+    tokio::time::timeout(Duration::from_secs(2), STARTED.notified()).await?;
+    assert_eq!(
+        second().await?.error_for_status()?.bytes().await?,
+        "second complete TS payload"
+    );
+    tokio::time::timeout(Duration::from_secs(2), CANCELLED.notified()).await?;
+
+    first().await?.error_for_status()?.bytes().await?;
+    tokio::time::timeout(Duration::from_secs(2), STARTED.notified()).await?;
+    let ordinary = || client.get(links[1]).send();
+    assert_eq!(ordinary().await?.error_for_status()?.bytes().await?, "second complete TS payload");
+    tokio::time::timeout(Duration::from_secs(2), STARTED.notified()).await?;
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 4);
+
+    first().await?.error_for_status()?.bytes().await?;
+    tokio::time::timeout(Duration::from_secs(2), STARTED.notified()).await?;
+    let mut consuming = Box::pin(ordinary());
+    tokio::select! {
+        result = &mut consuming => panic!("request completed before the network change: {result:?}"),
+        claimed = tokio::time::timeout(Duration::from_secs(2), async {
+            while relay.prefetch.lock().unwrap().pending.is_some() {
+                tokio::task::yield_now().await;
+            }
+        }) => claimed?,
+    }
+    network_changed();
+    tokio::time::timeout(Duration::from_secs(2), CANCELLED.notified()).await?;
+    assert_eq!(consuming.await?.error_for_status()?.bytes().await?, "second complete TS payload");
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 6);
+    Ok(())
 }
 
 #[tokio::test]
@@ -224,11 +499,8 @@ async fn rejects_unsafe_manifest_references_and_unrewritten_manifests_disguised_
 -> Result<()> {
     async fn unsafe_source(url: Url, _: Method, _: Option<String>) -> Result<Incoming> {
         if url.path() == "/private-redirect" {
-            return follow_redirects(url, |target| async move {
-                assert_eq!(target.host_str(), Some("entry.example"));
-                Ok(redirect(target, "https://127.0.0.1/private"))
-            })
-            .await;
+            assert_eq!(url.host_str(), Some("entry.example"));
+            return Ok(redirect(url, "https://127.0.0.1/private"));
         }
         let (mime, data) = match url.path() {
             "/private" => (
@@ -414,6 +686,7 @@ async fn drop_stops_the_listener_and_an_inflight_request() -> Result<()> {
 
 #[tokio::test]
 async fn network_change_retires_connections_used_by_the_mobile_client() -> Result<()> {
+    let _network = NETWORK_TEST.lock().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move {
@@ -433,16 +706,20 @@ async fn network_change_retires_connections_used_by_the_mobile_client() -> Resul
             });
         }
     });
-    let target = format!("http://{address}/");
-    let read_socket = || async {
-        Ok::<_, anyhow::Error>(playback_client()?.get(&target).send().await?.text().await?)
+    let read_socket = |host: &'static str| async move {
+        let client = tracker_clients()?.pinned(host, vec![address])?;
+        Ok::<_, anyhow::Error>(client.get(format!("http://{address}/")).send().await?.text().await?)
     };
     let media = media_origin()?;
     assert!(std::sync::Arc::ptr_eq(&media, &media_origin()?));
-    let first = read_socket().await?;
-    assert_eq!(read_socket().await?, first);
+    let first = read_socket("first.test").await?;
+    let second = read_socket("second.test").await?;
+    assert_ne!(first, second);
+    assert_eq!(read_socket("first.test").await?, first);
+    assert_eq!(read_socket("second.test").await?, second);
     network_changed();
-    assert_ne!(read_socket().await?, first);
+    assert_ne!(read_socket("first.test").await?, first);
+    assert_ne!(read_socket("second.test").await?, second);
     assert!(!std::sync::Arc::ptr_eq(&media, &media_origin()?));
     network_changed();
     server.abort();
@@ -457,10 +734,12 @@ async fn tracker_rejects_nonconfigured_endpoints_before_fetching() {
         "https://tracker.nekomi.cn/account?info_hash=%00",
         "https://tracker.nekomi.cn/announce?info_hash=%00#fragment",
     ] {
-        assert_eq!(
-            tracker_announce(address).await.unwrap_err().to_string(),
-            "BT tracker 地址无效。"
-        );
+        for prefer_system_proxy in [false, true] {
+            assert_eq!(
+                tracker_announce(address, prefer_system_proxy).await.unwrap_err().to_string(),
+                "BT tracker 地址无效。"
+            );
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/catalog/web.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
@@ -89,6 +90,51 @@ void main() {
     expect(publicAddress(InternetAddress('2606:4700::1')), isTrue);
   });
 
+  test('对各组和全部档位组合，保留单站覆盖，手动选组仅清该组，恢复系统保留未知键', () {
+    final applied = <String, int>{};
+    final web = CatalogWeb(applied, 'offline');
+    addTearDown(web.dispose);
+    const modes = [null, 0, 1, 2];
+    for (final group in web.groups.entries) {
+      final key = 'group:${group.key}';
+      final host = group.value.first;
+      final other = web.groups.entries.firstWhere((entry) => entry.key != group.key).value.first;
+      for (final inherited in modes) {
+        for (final hostMode in modes) {
+          final saved = {
+            if (inherited != null) key: inherited,
+            if (hostMode != null) host: hostMode,
+            other: 0,
+            CatalogWeb.hlsRule: 2,
+            'group:future': 2,
+          };
+          applied
+            ..clear()
+            ..addAll(saved);
+          final draft = NetworkRuleDraft(web);
+          final reason = '$key 分组=$inherited 单站=$hostMode';
+          expect(draft.mode(host, group: group.key), hostMode ?? inherited ?? 0, reason: reason);
+          draft.automatic();
+          expect(draft.mode(host, group: group.key), hostMode ?? (inherited == 2 ? 2 : 1), reason: reason);
+          expect(draft.values[other], 0, reason: reason);
+          expect(draft.values[CatalogWeb.hlsRule], 2, reason: reason);
+          for (final mode in modes.whereType<int>()) {
+            final selected = NetworkRuleDraft(web)..select(key, mode);
+            for (final member in group.value) {
+              expect(selected.values, isNot(contains(member)), reason: '$reason 选组=$mode');
+              expect(selected.mode(member, group: group.key), mode, reason: '$reason 选组=$mode');
+            }
+            expect(selected.values[other], 0, reason: reason);
+            expect(selected.values[CatalogWeb.hlsRule], 2, reason: reason);
+            selected.restore();
+            expect(selected.values, {'group:future': 2}, reason: reason);
+          }
+          expect(applied, saved, reason: reason);
+        }
+      }
+    }
+  });
+
   test('手机分组、单站、媒体和 HLS 规则通过同一份 profile 保存', () async {
     final root = Directory(p.absolute('_work', 'ultra-net'))..createSync(recursive: true);
     final temp = await root.createTemp('profile-');
@@ -100,11 +146,12 @@ void main() {
       await profile.close();
       if (p.isWithin(root.path, temp.path)) await temp.delete(recursive: true);
     });
-    profile.networkRules.addAll({'future': 2, 'image.tmdb.org': 0, 'group:普通片源': 2});
-    final draft = MobileNetworkRules(library.net)..automatic();
+    profile.networkRules.addAll({'future': 2, 'image.tmdb.org': 0, 'group:普通片源': 0});
+    final draft = NetworkRuleDraft(library.net)..automatic();
     expect(draft.mode('image.tmdb.org', group: '海报'), 0);
     expect(draft.mode('api.ffzyapi.com', group: '普通片源'), 1);
-    expect(library.net.mode('api.ffzyapi.com'), 'direct');
+    expect(library.net.mode('api.ffzyapi.com'), 'system');
+    expect(draft.mode(CatalogWeb.hlsRule), 1);
     draft.select('group:海报', 1);
     expect(draft.values.containsKey('image.tmdb.org'), isFalse);
     draft.select('suoniapi.com', 2);
@@ -134,7 +181,7 @@ void main() {
     final profile = _Profile()..refuse = true;
     final library = _Library(profile);
     addTearDown(library.dispose);
-    final draft = MobileNetworkRules(library.net)..select('group:海报', 2);
+    final draft = NetworkRuleDraft(library.net)..select('group:海报', 2);
     await expectLater(draft.save(library), throwsA(isA<FileSystemException>()));
     expect(library.net.rules, isEmpty);
     expect(draft.changed, isTrue);
@@ -166,8 +213,10 @@ void main() {
       expect(sockets, ['127.0.0.1']);
       await expectLater(web.fetch(Uri.https('other.example', 'hidden'), 8), throwsA(isA<HttpException>()));
       choice = 'PROXY 127.0.0.2:8080';
+      await expectLater(web.fetch(url, 8), throwsA(isA<SocketException>()));
+      choice = 'PROXY 192.168.0.2:8080';
       await expectLater(web.fetch(url, 8), throwsA(isA<HttpException>()));
-      choice = 'PROXY 127.0.0.1:8080';
+      choice = 'PROXY 127.0.0.2:8080';
       for (final mixed in [
         ['198.18.2.1', '10.0.0.1'],
         ['198.18.2.1', '8.8.8.8'],
@@ -180,7 +229,7 @@ void main() {
         choice = value;
         await expectLater(web.fetch(url, 8), throwsA(isA<HttpException>()));
       }
-      expect(sockets, ['127.0.0.1']);
+      expect(sockets, ['127.0.0.1', '127.0.0.2']);
     });
   });
 
@@ -300,8 +349,10 @@ void main() {
       await refused();
       proxy = 'DIRECT';
       for (final extra in ['10.0.0.4', '::ffff:127.0.0.1', 'fdfe:dcba:9876:1::1', 'fd00::1', '::1']) {
-        answers = [...mixed, InternetAddress(extra)];
-        await refused();
+        for (var i = 0; i <= mixed.length; i++) {
+          answers = [...mixed]..insert(i, InternetAddress(extra));
+          await refused();
+        }
       }
       expect(confirms, before);
       expect(verified, [v4.address, v4.address]);
@@ -422,12 +473,14 @@ void main() {
     );
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('内置分组自动择优'));
+    await tester.tap(find.text('全部自动择优'));
     await tester.pumpAndSettle();
     expect(find.textContaining('尚未保存'), findsOneWidget);
     expect(profile.networkRules, isEmpty);
+    expect(profile.btNetwork.autoPlayback, isFalse);
     final expand = find.text('逐个域名设置 · 11');
     await tester.ensureVisible(expand);
+    await tester.pumpAndSettle();
     await tester.tap(expand);
     await tester.pumpAndSettle();
     expect(find.textContaining('TLS 握手'), findsOneWidget);
@@ -447,6 +500,8 @@ void main() {
     expect(profile.saves, 1);
     expect(library.net.mode('api.ffzyapi.com'), 'direct');
     expect(library.net.mode('www.mdzyapi.com'), 'auto');
+    expect(library.net.mediaRoute('https://cdn.example/movie.m3u8', true), 'auto');
+    expect(profile.btNetwork.autoPlayback, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

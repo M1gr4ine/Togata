@@ -18,6 +18,18 @@ Togata 对影片资料做了筛选、校对和排序，并为部分影片撰写�
 
 片单只提供检索线索，不含电影文件或播放链接。数据集的许可不授予影片或图片的发行权。
 
+## IMDb 与豆瓣评分
+
+[普通电影编号对照](stations/movie-ids.json)使用上述 TMDB 资料与 Wikidata 的 [IMDb 编号](https://www.wikidata.org/wiki/Property:P345)、[豆瓣电影编号](https://www.wikidata.org/wiki/Property:P4529)、片名、别名、发行年份和制片地交叉匹配。BT 电影使用目录中的 IMDb 编号，电视剧使用已有的剧目编号。匹配可能有误，无法确定的条目留空。
+
+评分来自 [IMDb 非商业数据集](https://data.imdb.com/non-commercial-datasets/) 的 `title.ratings.tsv.gz`。应用在接收片库上新或手动更新时，将评分压缩表及相关编号、加权平均分缓存到个人资料目录。近期电影编号从 Wikidata 的公开电影数据按年份批量更新。安装包不包含 IMDb 评分。仅供个人非商业使用，须遵守 [IMDb 使用条款](https://www.imdb.com/conditions)。
+
+IMDb 数据版权归 IMDb.com, Inc. 及其关联方所有。
+
+[豆瓣电影编号对照](stations/douban-ids.json)取自 Wikidata 的 P4529 和 P345、公开片源给出的电影编号及片库的片名与年份。[内置豆瓣评分](stations/douban-scores.json)来自上文所列 Deng Fuping 的 CC0 电影资料。站点上新时只读取与豆瓣编号配套的专用评分字段，忽略站内评分。
+
+另在用户设备上下载 [punk2898 整理的豆瓣电影和剧集快照](https://github.com/punk2898/netflix-douban-ratings-extension/blob/main/data/douban-ratings.json)，原始资料为 [qundao/data-douban-movies](https://huggingface.co/datasets/qundao/data-douban-movies)，约 2025 年 8 月，标注 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。本机仅保留匹配的片名、年份、编号和评分，按剧名和年份区分季次。补充快照仅供个人非商业使用，不随软件发行。豆瓣分数可能滞后。
+
 ## 可选片源目录
 
 [电视剧 BT 编号对照](stations/bt-series.json)根据站点别名、年份、[IMDb 非商业数据集](https://data.imdb.com/non-commercial-datasets/)与 [Wikidata](https://www.wikidata.org/) 的剧名和编号匹配，保存站内键、IMDb 编号和季号。自动匹配可能有误，可在选集后修正。版本信息按集从 [Torrentio](https://torrentio.strem.fun/configure) 查询，目录不含种子、磁力或视频。IMDb 数据的使用须遵守其非商业使用条款。

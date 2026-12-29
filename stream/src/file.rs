@@ -385,7 +385,6 @@ async fn fill(origin: &Origin, source: &Source) -> Result<()> {
         .progress
         .send_modify(|state| state.head = Some(head.clone()));
     let mut index = BytesMut::new();
-    let mut published = 0;
     let mut received = 0;
     let mut compatible = false;
     while let Some(data) = response.next().await? {
@@ -407,7 +406,6 @@ async fn fill(origin: &Origin, source: &Source) -> Result<()> {
             let mut complete = Vec::new();
             while index.len() >= BLOCK || received == head.prefix && !index.is_empty() {
                 complete.push(index.split_to(index.len().min(BLOCK)).freeze());
-                published += complete.last().unwrap().len() as u64;
             }
             if !complete.is_empty() {
                 source
@@ -420,10 +418,7 @@ async fn fill(origin: &Origin, source: &Source) -> Result<()> {
         compatible,
         not_applicable("文件片头没有完整的前置视频索引。")
     );
-    ensure!(
-        received == head.prefix && published == head.prefix,
-        "文件片头范围没有完整接收。"
-    );
+    ensure!(received == head.prefix, "文件片头范围没有完整接收。");
     source
         .progress
         .send_modify(|state| state.expires = Some(Instant::now() + Duration::from_secs(180)));

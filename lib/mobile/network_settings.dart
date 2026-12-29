@@ -1,8 +1,8 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 
+import '../catalog/network_rules.dart';
 import '../catalog/web.dart';
 import '../profile.dart';
 import '../transport.dart';
@@ -13,69 +13,6 @@ import 'library.dart';
 Future<void> showMobileNetworkSettings(BuildContext context, MobileLibrary library) =>
     Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => _NetworkSettings(library)));
 
-/// Keep edits local until Save. Do not discard unknown keys from a newer profile.
-final class MobileNetworkRules {
-  MobileNetworkRules(this.net) : values = {...net.rules};
-
-  final CatalogWeb net;
-  final Map<String, int> values;
-
-  bool get changed => !mapEquals(values, net.rules);
-
-  int mode(String key, {String? group}) => values[key] ?? (group == null ? 0 : values['group:$group'] ?? 0);
-
-  void select(String key, int value) {
-    if (value < 0 || value > 2) throw RangeError.range(value, 0, 2);
-    values[key] = value;
-    if (key.startsWith('group:')) {
-      for (final host in net.groups[key.substring(6)] ?? const <String>[]) {
-        values.remove(host);
-      }
-    }
-  }
-
-  void automatic() {
-    for (final group in net.groups.keys) {
-      values['group:$group'] = 1;
-    }
-  }
-
-  void restore() {
-    for (final group in net.groups.entries) {
-      values.remove('group:${group.key}');
-      for (final host in group.value) {
-        values.remove(host);
-      }
-    }
-    values.remove(CatalogWeb.hlsRule);
-  }
-
-  Future<void> save(MobileLibrary library, {BtNetwork? bt}) async {
-    final profile = library.profile;
-    final routesChanged = changed;
-    final beforeBt = profile.btNetwork;
-    if (!routesChanged && (bt == null || bt == beforeBt)) return;
-    final before = {...profile.networkRules};
-    profile.btNetwork = bt ?? beforeBt;
-    profile.networkRules
-      ..clear()
-      ..addAll(values);
-    try {
-      await profile.save();
-    } catch (_) {
-      profile.btNetwork = beforeBt;
-      profile.networkRules
-        ..clear()
-        ..addAll(before);
-      if (routesChanged) library.resetNetwork();
-      rethrow;
-    }
-    if (!routesChanged) return;
-    library.resetNetwork();
-    if (Platform.isAndroid || Platform.isIOS) RustRelay.networkChanged();
-  }
-}
-
 class _NetworkSettings extends StatefulWidget {
   const _NetworkSettings(this.library);
   final MobileLibrary library;
@@ -85,9 +22,8 @@ class _NetworkSettings extends StatefulWidget {
 }
 
 class _NetworkSettingsState extends State<_NetworkSettings> {
-  static const labels = ['跟随系统', '自动择优', '直连'];
   CatalogWeb get net => widget.library.net;
-  late final draft = MobileNetworkRules(net);
+  late final draft = NetworkRuleDraft(net);
   late BtNetwork bt = widget.library.profile.btNetwork;
   final expanded = <String>{};
   final failures = <String, String>{};
@@ -100,7 +36,9 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
       saveError = null;
     });
     try {
-      await draft.save(widget.library, bt: bt);
+      if (await draft.save(widget.library, bt: bt) && (Platform.isAndroid || Platform.isIOS)) {
+        RustRelay.networkChanged();
+      }
       if (mounted) Navigator.of(context).pop();
     } catch (_) {
       if (!mounted) return;
@@ -134,7 +72,7 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        for (final (i, name) in labels.indexed)
+        for (final (i, name) in networkModeLabels.indexed)
           ChoiceChip(
             key: ValueKey('$key/$i'),
             showCheckmark: false,
@@ -228,27 +166,37 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
                 children: [
                   networkModeHint,
+                  networkGroupHint,
                   Wrap(
                     spacing: 8,
                     children: [
                       TextButton.icon(
-                        onPressed: saving ? null : () => setState(draft.automatic),
+                        onPressed: saving ? null : () => setState(() {
+                          draft.automatic();
+                          bt = bt.copyWith(autoPlayback: true);
+                        }),
                         icon: const Icon(Icons.bolt_rounded),
-                        label: const Text('内置分组自动择优'),
+                        label: const Text('全部自动择优'),
                       ),
                       TextButton(
-                        onPressed: saving ? null : () => setState(draft.restore),
+                        onPressed: saving ? null : () => setState(() {
+                          draft.restore();
+                          bt = bt.copyWith(autoPlayback: false);
+                        }),
                         child: const Text('恢复系统线路'),
                       ),
                     ],
                   ),
-                  networkGroupHint,
-                  for (final entry in net.groups.entries) _group(entry.key, entry.value),
                   const Divider(height: 28),
-                  Text('其他 HLS', style: headline(20)),
+                  Text('普通 HLS 播放', style: headline(20)),
                   const SizedBox(height: 8),
                   _options(CatalogWeb.hlsRule),
                   networkHlsHint,
+                  BtPlaybackAutoControl(
+                    bt.autoPlayback,
+                    saving ? null : (value) => setState(() => bt = bt.copyWith(autoPlayback: value)),
+                  ),
+                  for (final entry in net.groups.entries) _group(entry.key, entry.value),
                   const SizedBox(height: 12),
                   BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
                 ],

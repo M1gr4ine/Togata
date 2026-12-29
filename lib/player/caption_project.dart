@@ -16,7 +16,7 @@ export 'subtitle_parser.dart';
 enum TranslationMode {
   quick('快速翻译', '只发送进度附近的短字幕，按需预译。'),
   smart('智能翻译', '发送前后对白、已有译文和影片资料（含可用的 IMDb 编号），可能增加费用。'),
-  full('精译整片', '发送整轨字幕和影片资料（含可用的 IMDb 编号），通读、分段翻译并校对。费用较高，完成后生成 SRT。');
+  full('精译整片', '发送整轨字幕和影片资料（含可用的 IMDb 编号），通读分句、翻译并校对。费用较高，完成后生成 SRT。');
 
   const TranslationMode(this.label, this.detail);
   final String label, detail;
@@ -80,6 +80,61 @@ JsonMap _context(
   'after': [for (final cue in after) cue.text],
 };
 
+const smartLookaheadMs = 35000;
+
+final _speaker = RegExp(r'^[-–—]|^[^:：\n]{1,20}[:：]');
+final _sentenceEnd = RegExp(r'[.!?。！？…]["”’」』)]*$');
+
+bool _adjacentSpeech(TimedCaption left, TimedCaption right) {
+  final gap = right.start - left.end;
+  return gap >= 0 && gap <= 800 && !_speaker.hasMatch(right.text);
+}
+
+bool _continues(TimedCaption left, TimedCaption right) =>
+    _adjacentSpeech(left, right) && !_sentenceEnd.hasMatch(left.text);
+
+// A continuation belongs in the same request as its lead-in. A sentence
+// longer than the whole batch still has to respect the request limit.
+int _batchEnd(int start, int limit, bool Function(int) continues) {
+  var end = limit;
+  while (end > start && continues(end)) {
+    end--;
+  }
+  return end == start ? limit : end;
+}
+
+JsonMap _timing(List<TimedCaption> cues, bool Function(int) continues) => {
+  'durationMs': [for (final cue in cues) cue.end - cue.start],
+  'joins': [
+    for (var i = 1; i < cues.length; i++)
+      if (continues(i)) i,
+  ],
+};
+
+List<TimedCaption> smartCaptionBatch(
+  Iterable<TimedCaption> cues,
+  int at,
+  Map<TimedCaption, String> translated,
+) {
+  final pending = {
+    for (final cue in cues)
+      if (cue.end > at &&
+          cue.start <= at + smartLookaheadMs &&
+          cue.text.length <= 640 &&
+          cue.text.trim().isNotEmpty &&
+          !translated.containsKey(cue))
+        cue,
+  }.toList()..sort((a, b) => a.start.compareTo(b.start));
+  // Refill in batches instead of sending a new context for each line entering the window.
+  if (pending.isEmpty || pending.first.start > at + 20000) return const [];
+  final urgent = pending.first.start <= at + 2500;
+  final limit = urgent
+      ? pending.take(3).takeWhile((c) => c.start <= at + 8000).length
+      : min(8, pending.length);
+  final end = _batchEnd(0, limit, (i) => i < pending.length && _continues(pending[i - 1], pending[i]));
+  return pending.sublist(0, end);
+}
+
 Future<List<String>> smartTranslate(
   CaptionService service, {
   required Film film,
@@ -100,6 +155,7 @@ Future<List<String>> smartTranslate(
   return service.translateCaptions(
     {
       'film': _filmInfo(film, episode),
+      ..._timing(targets, (i) => _continues(targets[i - 1], targets[i])),
       ..._context(
         before.skip(max(0, before.length - 12)),
         around.where((c) => c.start > end).take(6),
@@ -172,6 +228,7 @@ class FullCaptionJob {
     await directory.create(recursive: true);
     var read = 0;
     var guide = '';
+    final joins = <int>{};
     final checked = List<String?>.filled(cues.length, null);
     if (await cache.exists()) {
       final saved = jsonDecode(await cache.readAsString());
@@ -191,6 +248,7 @@ class FullCaptionJob {
           rows.length != cues.length) {
         throw invalid;
       }
+      joins.addAll(captionJoins(saved, 1, read));
       for (final (i, text) in rows.indexed) {
         if (text == null) continue;
         if (text is! String || text.isEmpty || text.length > 1280 || text.contains('\x00')) throw invalid;
@@ -198,34 +256,42 @@ class FullCaptionJob {
       }
     }
     if (_cancelled) return;
-    Future<void> save() =>
-        atomicWrite(cache.path, utf8.encode(jsonEncode({'read': read, 'guide': guide, 'checked': checked})));
+    Future<void> save() => atomicWrite(
+      cache.path,
+      utf8.encode(jsonEncode({'read': read, 'guide': guide, 'joins': joins.toList(), 'checked': checked})),
+    );
 
     // The guide is carried forward between pages. Every line has been read
     // before a batch is translated, even when playback starts mid-film.
     try {
       while (read < cues.length) {
+        final start = read;
         final page = <String>[];
         var size = 0;
-        while (read < cues.length && size + cues[read].text.length <= 24000) {
+        while (read < cues.length && page.length < 512 && size + cues[read].text.length <= 24000) {
           final line = cues[read++].text;
           size += line.length + 1;
           page.add(line);
         }
-        _progress('正在通读字幕 · $read / ${cues.length}');
+        _progress('正在通读分句 · $read / ${cues.length}');
         if (_cancelled) return;
         final client = _client ??= service(api);
-        guide = await client.analyzeCaptions({
+        final analysis = await client.analyzeCaptions({
           'film': _film,
           if (guide.isNotEmpty) 'guide': guide,
-          'dialogue': page,
-        });
+          if (start > 0) 'previous': cues[start - 1].text,
+        }, page);
         if (_cancelled) return;
+        guide = analysis.guide;
+        for (final id in analysis.joins) {
+          final i = start + id;
+          if (_adjacentSpeech(cues[i - 1], cues[i])) joins.add(i);
+        }
         await save();
         if (_cancelled) return;
       }
 
-      final pending = <({int start, int end})>[];
+      final pending = <({int start, int end, int until})>[];
       for (var i = 0; i < cues.length;) {
         if (checked[i] != null) {
           i++;
@@ -239,19 +305,23 @@ class FullCaptionJob {
             size + cues[i].text.length <= 2400) {
           size += cues[i++].text.length;
         }
-        pending.add((start: start, end: i));
+        if (i < cues.length && checked[i] == null) i = _batchEnd(start, i, joins.contains);
+        final until = cues.getRange(start, i).map((cue) => cue.end).reduce(max);
+        pending.add((start: start, end: i, until: until));
       }
       var done = checked.whereType<String>().length;
       while (pending.isNotEmpty) {
         final at = positionMs();
-        final next = pending.indexWhere((batch) => cues[batch.end - 1].end > at);
-        final (:start, :end) = pending.removeAt(next == -1 ? 0 : next);
+        final next = pending.indexWhere((batch) => batch.until > at);
+        final (:start, :end, until: _) = pending.removeAt(next == -1 ? 0 : next);
+        final batch = cues.sublist(start, end);
         final context = {
           'film': _film,
           'guide': guide,
+          ..._timing(batch, (i) => joins.contains(start + i)),
           ..._context(cues.sublist(max(0, start - 12), start), cues.skip(end).take(6), translated),
         };
-        final lines = [for (var i = start; i < end; i++) cues[i].text];
+        final lines = [for (final cue in batch) cue.text];
         _progress('正在翻译 · 已校对 $done / ${cues.length}');
         if (_cancelled) return;
         final client = _client ??= service(api);

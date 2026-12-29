@@ -17,7 +17,6 @@ typedef MobileBtDecoder = Future<MpvProbeInfo> Function(Uri uri, String stream, 
 
 /// This job owns a silent decoder, never the player's Surface or its audio focus.
 Future<MpvProbeInfo> decodeMobileBt(Uri uri, String stream, Future<void> stop) async {
-  mobileBtProbeUri(uri.toString(), stream);
   var finished = false;
   if (Platform.isAndroid) {
     final job = AndroidMpvProbe(uri, hls: false, btStream: stream);
@@ -32,6 +31,7 @@ Future<MpvProbeInfo> decodeMobileBt(Uri uri, String stream, Future<void> stop) a
       finished = true;
     }
   }
+  mobileBtProbeUri(uri.toString(), stream);
   Future<void> cancel() async {
     if (finished) return;
     try {

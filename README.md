@@ -22,7 +22,7 @@
 
 一款安静的电影播放器，支持 Windows、Android、iOS 和 macOS。翻开片库，挑好版本，剩下的时间留给银幕。
 
-你可以直接打开电脑里的电影，也可以翻着海报挑片，比较同一部电影的普通片源和 BT 版本。在 Windows 上，一张「留影」还能带你回到片中的那一秒。
+你可以直接打开电脑里的电影，也可以翻着海报挑片，比较同一部电影的普通片源和 BT 版本。
 
 **正式版下载**　[Windows x64](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-Windows-x64.zip)　·　[Android](https://github.com/M1gr4ine/Togata/releases/latest)　·　[iOS 未签名 IPA](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa)　·　[macOS Apple 芯片](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip)
 
@@ -51,16 +51,14 @@
 
 <sub>《搏击俱乐部》（1999） · 导演 大卫·芬奇 · <a href="https://stillslab.com/gallery/fight-club">片帧来源 StillsLab</a>。播放器界面与进度仅作演示，影片未随软件分发。</sub>
 
-看到上图里泰勒穿着红皮衣站在车厢里的那一幕，按 `S` 留一帧。下次去「历史 → 我的留影」点这张图，就能回到这个镜头。
-
 一次拖进多部电影，或按 `Ctrl+O` 选「添加到片库」，Togata 只记下文件位置，不移动原片。`Ctrl+O` 也能打开链接、种子和 M3U、JSON、TXT 片单。
 
-macOS 用 `⌘O` 打开影片。Android 和 iOS 从「我的 → 打开与导入」选择视频、种子、片单或粘贴网址和磁力链接。手机会把本机视频复制到应用内，移除时保留原文件。播放时点「留影」，可在「我的 → 我的留影」查看原画。详见[手机操作](使用说明.md#手机端操作)。
+macOS 用 `⌘O` 打开影片。Android 和 iOS 从「我的 → 打开与导入」选择视频、种子、片单或粘贴网址和磁力链接。手机会把本机视频复制到应用内，移除时保留原文件。详见[手机操作](使用说明.md#手机端操作)。
 
 <details>
 <summary>Windows 的资料存在哪儿？</summary>
 
-片库、设置、截图和缓存默认放在 `Togata.exe` 旁的 `userdata` 目录。可以在「片源与设置 → 存储与隐私」查看实际位置。
+片库、设置和缓存默认放在 `Togata.exe` 旁的 `userdata` 目录。可以在「片源与设置 → 存储与隐私」查看实际位置。
 
 </details>
 

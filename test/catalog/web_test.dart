@@ -95,10 +95,28 @@ void main() {
     final origin = Uri.parse('https://image.tmdb.org/t/p/w342/cover.jpg');
     const proxy = '127.0.0.1';
     expect(fake.any(publicAddress), isFalse);
-    expect(CatalogWeb.canTunnelFakeIp(origin, proxy, fake), isTrue);
     expect(CatalogWeb.canTunnelFakeIp(Uri.parse('https://api.ffzyapi.com/api'), '::1', fake), isTrue);
-    for (final host in [null, 'proxy.example.org', '192.168.0.1', '127.0.0.2']) {
-      expect(CatalogWeb.canTunnelFakeIp(origin, host, fake), isFalse);
+    for (final (host, allowed) in [
+      (proxy, true),
+      ('::1', true),
+      ('127.0.0.2', true),
+      ('127.42.9.255', true),
+      ('127.1', false),
+      ('proxy.example.org', false),
+      ('192.168.0.1', false),
+      (null, false),
+    ]) {
+      for (var mask = 0; mask < 1 << fake.length; mask++) {
+        final answers = [
+          for (final (i, ip) in fake.indexed)
+            if (mask & (1 << i) != 0) ip,
+        ];
+        expect(
+          CatalogWeb.canTunnelFakeIp(origin, host, answers),
+          allowed && answers.isNotEmpty,
+          reason: 'host=$host mask=$mask',
+        );
+      }
     }
     for (final other in [
       'https://unknown.example.org/a',
@@ -109,9 +127,11 @@ void main() {
     ]) {
       expect(CatalogWeb.canTunnelFakeIp(Uri.parse(other), proxy, fake), isFalse);
     }
-    expect(CatalogWeb.canTunnelFakeIp(origin, proxy, []), isFalse);
     for (final other in ['127.0.0.1', '10.0.1.2', '169.254.169.254', '::1', '2001:2:1::1', '8.8.8.8']) {
-      expect(CatalogWeb.canTunnelFakeIp(origin, proxy, [...fake, InternetAddress(other)]), isFalse);
+      for (var i = 0; i <= fake.length; i++) {
+        final mixed = [...fake]..insert(i, InternetAddress(other));
+        expect(CatalogWeb.canTunnelFakeIp(origin, proxy, mixed), isFalse, reason: '$other at $i');
+      }
     }
   });
 
@@ -134,6 +154,14 @@ void main() {
       expect(CatalogWeb.canTunnelFakeIp(uri, '127.0.0.1', fake), isTrue);
       expect(CatalogWeb.canTunnelFakeIp(uri, '127.0.0.1', [...fake, InternetAddress('10.0.0.1')]), isFalse);
       expect(client.mediaRoute('https://${uri.host}/play.m3u8', true), 'system');
+      for (final invalid in [
+        uri.replace(scheme: 'http'),
+        uri.replace(host: '${uri.host}.example.org'),
+        uri.replace(query: 'param=fixture'),
+        uri.replace(path: '${uri.path}.m3u8'),
+      ]) {
+        expect(CatalogWeb.canTunnelFakeIp(invalid, '127.0.0.1', fake), isFalse, reason: '$invalid');
+      }
       await client.cover(url);
     }
     rules['www.mdzypic.com'] = 0;
@@ -255,12 +283,18 @@ void main() {
     );
   });
 
-  for (final (group, uri) in [
-    ('普通片源', Uri.https('api.yyzy-tv.vip', 'search', {'q': 'fixture'})),
-    ('BT 目录', Uri.https('movies-api.accel.li', '/api/v2/list_movies.json', {'query_term': 'tt1234567'})),
+  for (final (group, uri, proxy) in [
+    ('普通片源', Uri.https('api.yyzy-tv.vip', 'search', {'q': 'fixture'}), '127.42.17.8'),
+    (
+      'BT 目录',
+      Uri.https('movies-api.accel.li', '/api/v2/list_movies.json', {'query_term': 'tt1234567'}),
+      '127.42.17.8',
+    ),
+    ('海报', Uri.parse(_approved), '127.42.17.8'),
+    ('海报', Uri.parse(_approved), '::1'),
   ]) {
-    test('Android $group 经 Clash Meta 随机回环地址向原域名发起 CONNECT', () async {
-      const proxy = '127.42.17.8';
+    test('$group 经系统选定的回环代理 $proxy 向原域名发起 CONNECT', () async {
+      final authority = proxy == '::1' ? '[$proxy]' : proxy;
       final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(listener.close);
       final socket = await Socket.startConnect(listener.address, listener.port);
@@ -269,11 +303,10 @@ void main() {
       final client = CatalogWeb(
         {},
         cache,
-        android: true,
         lookup: (_) async => [InternetAddress('198.18.2.1')],
         systemProxy: (origin) async {
           expect(origin, uri.origin);
-          return 'PROXY $proxy:43123';
+          return 'PROXY $authority:43123';
         },
       );
       clients.add(client);
@@ -293,15 +326,13 @@ void main() {
     });
   }
 
-  test('Android 随机回环代理仅接受已收录的 HTTPS 与纯虚拟解析', () {
+  test('随机回环代理仅接受已收录的 HTTPS 与纯虚拟解析', () {
     final fake = [InternetAddress('198.18.2.1')];
     final api = Uri.https('www.mdzyapi.com', 'api');
     final bt = Uri.https('movies-api.accel.li', '/api/v2/list_movies.json');
     const proxy = '127.42.17.8';
-    expect(CatalogWeb.canTunnelFakeIp(api, proxy, fake, android: true), isTrue);
-    expect(CatalogWeb.canTunnelFakeIp(api, proxy, fake), isFalse);
-    expect(CatalogWeb.canTunnelFakeIp(bt, proxy, fake, android: true), isTrue);
-    expect(CatalogWeb.canTunnelFakeIp(bt, proxy, fake), isFalse);
+    expect(CatalogWeb.canTunnelFakeIp(api, proxy, fake), isTrue);
+    expect(CatalogWeb.canTunnelFakeIp(bt, proxy, fake), isTrue);
     for (final invalid in [
       '127.42.17.8.example',
       '127.42.8',
@@ -309,7 +340,7 @@ void main() {
       '192.168.1.1',
       '::ffff:127.42.17.8',
     ]) {
-      expect(CatalogWeb.canTunnelFakeIp(api, invalid, fake, android: true), isFalse);
+      expect(CatalogWeb.canTunnelFakeIp(api, invalid, fake), isFalse);
     }
     for (final url in [
       _approved,
@@ -318,7 +349,7 @@ void main() {
       'https://www.mdzypic.com/upload/vod/20261227-1/0123456789abcdef0123456789abcdef.webp',
       'https://torrentio.strem.fun/stream/series/tt1234567:1:1.json',
     ]) {
-      expect(CatalogWeb.canTunnelFakeIp(Uri.parse(url), proxy, fake, android: true), isTrue);
+      expect(CatalogWeb.canTunnelFakeIp(Uri.parse(url), proxy, fake), isTrue);
     }
     for (final url in [
       'http://www.mdzyapi.com',
@@ -328,16 +359,16 @@ void main() {
       'https://movies-api.accel.li:8443',
       'https://movies-api.accel.li.example',
     ]) {
-      expect(CatalogWeb.canTunnelFakeIp(Uri.parse(url), proxy, fake, android: true), isFalse);
+      expect(CatalogWeb.canTunnelFakeIp(Uri.parse(url), proxy, fake), isFalse);
     }
     for (final other in ['10.0.0.1', '8.8.8.8']) {
       expect(
-        CatalogWeb.canTunnelFakeIp(api, proxy, [...fake, InternetAddress(other)], android: true),
+        CatalogWeb.canTunnelFakeIp(api, proxy, [...fake, InternetAddress(other)]),
         isFalse,
       );
     }
     expect(
-      CatalogWeb.canTunnelFakeIp(bt, proxy, [...fake, InternetAddress('fdfe:dcba:9876::9')], android: true),
+      CatalogWeb.canTunnelFakeIp(bt, proxy, [...fake, InternetAddress('fdfe:dcba:9876::9')]),
       isFalse,
     );
   });

@@ -293,4 +293,36 @@ void main() {
     );
     expect(sites.requests.every((uri) => !uri.queryParameters.containsKey('wd')), isTrue);
   });
+
+  test('上新识别 IMDb 编号和豆瓣专用分，拒绝站内分或缺失编号，重启后保留', () async {
+    sites.pages['one.example.org'] = [
+      {
+        ..._movie(301, '片源明确给分'),
+        'vod_imdb_id': 'tt1234567',
+        'vod_douban_id': 1292052,
+        'vod_douban_score': '8.9',
+        'vod_score': 9.9,
+      },
+      {
+        ..._movie(302, '只有站内给分'),
+        'vod_douban_id': '1234567',
+        'vod_score': '9.5',
+        'vod_imdb': 'https://bad.example.org/',
+      },
+      {..._movie(303, '缺失豆瓣编号'), 'vod_douban_score': 7.6},
+      {..._movie(304, '无效豆瓣分值'), 'vod_douban_id': 1234590, 'vod_douban_score': '0.0'},
+    ];
+    for (var round = 0; round < 2; round++) {
+      final catalog = await open();
+      await configure(catalog, {one.id});
+      final films = catalog.arrivals.films;
+      expect(films, hasLength(4));
+      expect(films.first.imdb, 'tt1234567');
+      expect(films.first.doubanId, '1292052');
+      expect(catalog.ratings.doubanScore(films.first), 8.9);
+      expect(films.skip(1).every((f) => f.doubanScore == null && f.imdb.isEmpty), isTrue);
+      catalog.arrivals.dispose();
+      sites.failing.add('one.example.org');
+    }
+  });
 }

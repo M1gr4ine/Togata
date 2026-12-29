@@ -9,7 +9,6 @@ mod hybrid;
 mod manifest;
 mod peer_pool;
 mod recovery;
-mod safety;
 mod storage;
 mod v2;
 mod webseed;
@@ -80,6 +79,8 @@ struct Open {
     #[serde(rename = "episodeFile")]
     episode_file: Option<String>,
     metadata: Option<String>,
+    #[serde(default, rename = "pendingMetadata")]
+    pending_metadata: bool,
     folder: Option<PathBuf>,
     #[serde(default, rename = "initialPeers")]
     initial_peers: Vec<SocketAddr>,
@@ -100,6 +101,7 @@ struct Open {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct BtNetwork {
+    auto_playback: bool,
     listen: bool,
     upnp: bool,
     holepunch: bool,
@@ -125,6 +127,7 @@ impl BtNetwork {
 }
 
 struct Transfer {
+    directory_reply: Mutex<Option<tokio::sync::oneshot::Sender<manifest::DirectoryReply>>>,
     quota: Option<Arc<librqbit::PeerQuota>>,
     stop: CancellationToken,
     handshakes: Arc<HandshakeStats>,
@@ -132,7 +135,6 @@ struct Transfer {
     read: Mutex<ReadState>,
     keep: AtomicBool,
     recent: Mutex<Option<(Identity, RecentSource)>>,
-    scan_declined: Arc<AtomicBool>,
     webseed: OnceLock<Arc<webseed::WebSeeds>>,
     served: AtomicU64,
 }
@@ -220,6 +222,19 @@ impl Transfer {
             manifest::segment(name).context("剧集文件名须为有效的单个文件名")?;
         }
         request.network = request.network.for_open(request.probe)?;
+        let (directory_reply, pending) = if request.pending_metadata {
+            ensure!(
+                request.directory
+                    && request.network.auto_playback
+                    && !request.network.web_seed
+                    && request.metadata.is_none(),
+                "不能为本次 BT 请求追加目录清单"
+            );
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            (Some(sender), Some(receiver))
+        } else {
+            (None, None)
+        };
         let mut random = [0; 24];
         getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("无法生成播放标识"))?;
         let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -227,6 +242,7 @@ impl Transfer {
         #[cfg(test)]
         let limit = request.probe_bytes.unwrap_or(limit).min(limit);
         let transfer = Arc::new(Transfer {
+            directory_reply: Mutex::new(directory_reply),
             quota: request
                 .probe
                 .then(|| Arc::new(librqbit::PeerQuota::new(limit))),
@@ -241,7 +257,6 @@ impl Transfer {
             read: Mutex::default(),
             keep: AtomicBool::new(false),
             recent: Mutex::default(),
-            scan_declined: Arc::new(AtomicBool::new(false)),
             webseed: OnceLock::new(),
             served: AtomicU64::new(0),
         });
@@ -263,32 +278,40 @@ impl Transfer {
                 _ = transfer.stop.cancelled() => return,
                 _ = exhausted => Err(anyhow::anyhow!("本项已达到 64 MiB 核验限额")),
                 _ = tokio::time::sleep(Duration::from_secs(60)), if probe => Err(anyhow::anyhow!("BT 探测已到时间上限")),
-                result = transfer.run(request) => result,
+                result = transfer.run(request, pending) => result,
             };
             // The session may notice the exhausted budget before this task.
             // Preserve the real reason even when cancellation won that race.
             let limit_hit = transfer.quota.as_ref().is_some_and(|q| q.exhausted());
-            let result = if limit_hit { Err(anyhow::anyhow!("本项已达到 64 MiB 核验限额")) } else { result };
+            let result = if limit_hit {
+                Err(anyhow::anyhow!("本项已达到 64 MiB 核验限额"))
+            } else {
+                result
+            };
             if let Err(error) = result {
                 transfer.stop.cancel();
                 let mut state = transfer.state.lock().unwrap();
                 transfer.connection_stats(&mut state);
+                state["peers"] = json!(0);
+                state["connecting"] = json!(0);
+                state["rate"] = json!(0);
+                state["url"] = Value::Null;
                 if limit_hit {
                     state["probeLimit"] = json!(true);
                     state["failureCode"] = json!("bt-probe-limit");
                 }
-                state["peers"] = json!(0);
-                state["connecting"] = json!(0);
-                state["rate"] = json!(0);
                 state["failure"] = json!(error.to_string());
-                state["url"] = Value::Null;
             }
             transfer.stop.cancel();
         });
         Ok(key)
     }
 
-    async fn run(self: &Arc<Self>, request: Open) -> Result<()> {
+    async fn run(
+        self: &Arc<Self>,
+        request: Open,
+        pending: Option<manifest::PendingDirectory>,
+    ) -> Result<()> {
         #[cfg(test)]
         let peer = request.peer;
         #[cfg(not(test))]
@@ -303,11 +326,14 @@ impl Transfer {
             .context("无法准备 BT 缓存目录")?;
         storage::check_space(&folder)?;
 
-        let safety = Arc::new(safety::MediaSafety::new()?);
         let mut magnet = manifest::MagnetInput::parse(
             &request.input,
             request.directory || cfg!(any(target_vendor = "apple", target_os = "android")),
         )?;
+        ensure!(
+            pending.is_none() || matches!(magnet.as_ref().map(|m| m.id), Some(Identity::V1(_))),
+            "追加目录清单只适用于 V1 磁力"
+        );
         if peer.is_some()
             && let Some(input) = &mut magnet
         {
@@ -325,6 +351,8 @@ impl Transfer {
             });
         let dht = peer_pool::acquire(peer.is_none()).await?;
         let network = &request.network;
+        let startup = self.stop.child_token();
+        let _end_startup = startup.clone().drop_guard();
         // Only a validated, public V1 video may opt into inbound connections.
         // A magnet may resolve to a hybrid torrent even if it only had a btih.
         let make_options = |v1_video: bool| {
@@ -343,6 +371,9 @@ impl Transfer {
                 #[cfg(target_os = "android")]
                 default_gateway: Some(android::default_gateway),
                 enable_holepunch: v1_video && network.holepunch && peer.is_none(),
+                // Sessions without inbound options are reused for V1 playback.
+                // The connector applies this only to outgoing video handshakes.
+                prefer_utp_after_tcp_eof: network.auto_playback && !request.probe && peer.is_none(),
                 peer_allowed: peer.is_none().then_some(dual_stack::public_ip),
                 ratelimits: LimitsConfig {
                     download_bps: if request.probe {
@@ -362,8 +393,22 @@ impl Transfer {
             };
             if peer.is_none() {
                 let allowed = trackers.clone();
+                let renew = dht
+                    .handle()
+                    .filter(|_| {
+                        network.auto_playback
+                            && matches!(magnet.as_ref().map(|m| m.id), Some(Identity::V1(_)))
+                    })
+                    .map(|worker| worker.cancellation_token().clone());
+                let ready = startup.clone();
                 opts.extra_peers = Some(Arc::new(move |wire| {
-                    dual_stack::discover(wire, &allowed, stop.clone())
+                    use futures_util::{StreamExt, stream};
+                    let ordinary = dual_stack::discover(wire, &allowed, stop.clone());
+                    let Some(changed) = &renew else {
+                        return ordinary;
+                    };
+                    let fresh = peer_pool::startup_peers(wire, changed.clone(), ready.clone());
+                    stream::select(ordinary, fresh).boxed()
                 }));
             }
             opts
@@ -387,6 +432,12 @@ impl Transfer {
             peers
         };
         let mut pool = None;
+        let https_lookup = Mutex::new(recovery::HttpsLookup::default());
+        let allow_https = peer.is_none()
+            && magnet.is_some()
+            && (cfg!(target_os = "android") || request.directory);
+        #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+        let mut tracker_tail = None;
         // On desktop and iOS only directory playback opts into the additional
         // trackers. Never announce offline fixtures.
         #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
@@ -396,20 +447,34 @@ impl Transfer {
                 peer.is_none()
                     && (cfg!(target_os = "android") || request.directory && !request.probe)
             })
-            .map(|input| Box::pin(self.discover(input.id.wire())));
+            .map(|input| {
+                // Retain the rest of this same lookup only for V1 playback.
+                // No additional endpoint is polled before manifest validation.
+                let tail = (network.auto_playback
+                    && !request.probe
+                    && matches!(input.id, Identity::V1(_)))
+                .then(|| {
+                    let (send, receive) = tokio::sync::oneshot::channel();
+                    tracker_tail = Some(receive);
+                    send
+                });
+                Box::pin(self.discover(
+                    input.id.wire(),
+                    network.auto_playback,
+                    network.auto_playback
+                        && request.directory
+                        && matches!(input.id, Identity::V1(_)),
+                    &https_lookup,
+                    tail,
+                ))
+            });
         let (data, peers) = if let Some(input) = &magnet {
-            let warmed = RECENT
-                .lock()
-                .unwrap()
-                .get(&input.id)
-                .filter(|entry| {
-                    entry.expires > Instant::now() && entry.source.network == dht.generation()
-                })
-                .map(|entry| entry.source.clone());
+            let warmed = peer_pool::recent(input.id, dht.generation());
             if let Some(data) = request.metadata {
                 let peers = warmed.map(|entry| entry.peers).unwrap_or_default();
                 (manifest::decode_prefetched(&data)?, peers)
             } else if let Some(warmed) = warmed {
+                drop(pending);
                 (warmed.metadata, warmed.peers)
             } else if let Identity::V2 { .. } = input.id {
                 let mut peers =
@@ -422,8 +487,19 @@ impl Transfer {
                 (bytes, vec![source])
             } else {
                 let fetch = manifest::fetch(&session, input, initial_peers.clone());
+                #[cfg(not(any(windows, target_os = "android", target_vendor = "apple")))]
+                let fetch = manifest::with_directory(pending, fetch);
                 #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-                let fetch = self.metadata_with_discovery(&session, input, fetch, &mut lookup);
+                let fetch = self.metadata_with_discovery(
+                    &session,
+                    input,
+                    fetch,
+                    &mut lookup,
+                    network.auto_playback
+                        && request.directory
+                        && matches!(input.id, Identity::V1(_)),
+                    pending,
+                );
                 timeout(Duration::from_secs(70), fetch)
                     .await
                     .context("等待 BT 清单超时")?
@@ -439,7 +515,6 @@ impl Transfer {
             &data,
             magnet.as_ref().map(|m| m.id),
             peers,
-            &safety,
             request.episode_file.as_deref(),
         )?;
         if let Some(magnet) = &magnet
@@ -470,11 +545,9 @@ impl Transfer {
         let storage = storage::SelectedStorage {
             folder: folder.clone(),
             video: video.index,
-            name: video.name.clone(),
-            safety,
-            declined: self.scan_declined.clone(),
         };
         if let Some(layout) = video.v2.take() {
+            startup.cancel();
             let pool = match pool {
                 Some(pool) => pool,
                 None => v2::Pool::new(self, &session, layout.wire, &trackers, &video.peers).await?,
@@ -504,7 +577,34 @@ impl Transfer {
             state["bytes"] = json!(video.bytes);
         }
         #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-        let read = self.head_with_discovery(&torrent, &video, lookup, &folder);
+        let lookup = {
+            let retry_hash = magnet
+                .as_ref()
+                .filter(|_| network.auto_playback && allow_https)
+                .map(|input| input.id.wire());
+            let timing = &https_lookup;
+            let failed = timing.lock().unwrap().failed;
+            (lookup.is_some() || retry_hash.is_some() && failed).then_some(async move {
+                if let Some(first) = lookup
+                    && let Some(peers) = first.await
+                {
+                    return Some(peers);
+                }
+                if let Some(hash) = retry_hash {
+                    return self.retry_discovery(hash, timing).await;
+                }
+                None
+            })
+        };
+        #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+        let read = self.head_with_discovery(
+            &torrent,
+            &video,
+            lookup,
+            tracker_tail,
+            &folder,
+            network.auto_playback,
+        );
         #[cfg(not(any(windows, target_os = "android", target_vendor = "apple")))]
         let read = async {
             self.prepare(&torrent, &video, &folder).await?;
@@ -516,6 +616,7 @@ impl Transfer {
                 self.state.lock().unwrap()["failureCode"] = json!("bt-head-timeout");
                 "等待 BT 片头超时"
             })??;
+        startup.cancel();
 
         let media = self.expose(&video, Source::V1(torrent.clone(), video.index));
         let _final_stats = FinalStats(self, &torrent);
@@ -539,7 +640,9 @@ impl Transfer {
                 &session,
                 &torrent,
                 dht.generation(),
-                peer.is_none() && magnet.is_some() && (cfg!(target_os = "android") || request.directory),
+                allow_https,
+                network.auto_playback,
+                https_lookup.into_inner().unwrap(),
             ), if !request.probe => Ok(()),
         }
     }
@@ -621,10 +724,6 @@ impl Transfer {
 
     fn update_stats(&self, torrent: &Arc<ManagedTorrent>, capture: bool) -> Result<()> {
         let stats = torrent.stats();
-        ensure!(
-            !self.scan_declined.load(Ordering::Acquire),
-            "系统防护拒绝了 BT 分片"
-        );
         ensure!(stats.error.is_none(), "BT 缓存读写失败，请检查设备空间");
         let Some(live) = stats.live else {
             return Ok(());
@@ -834,7 +933,7 @@ async fn read_range(
 }
 
 pub fn command(input: &[u8]) -> Result<Value> {
-    let data: Value = serde_json::from_slice(input)?;
+    let mut data: Value = serde_json::from_slice(input)?;
     if let Some(result) = bridge::command(&data) {
         return result;
     }
@@ -858,6 +957,20 @@ pub fn command(input: &[u8]) -> Result<Value> {
     }
     let transfer = active.get(stream).context("BT 会话已结束")?;
     match data["op"].as_str() {
+        Some("btMetadata") => {
+            use manifest::DirectoryReply;
+            // A late reply belongs only to the original open, never to a
+            // replacement stream. Decoding and validation run on the worker.
+            if let Some(sender) = transfer.directory_reply.lock().unwrap().take() {
+                let result = match (data["metadata"].take(), data["invalid"] == true) {
+                    (Value::String(text), false) => DirectoryReply::Data(text),
+                    (Value::Null, false) => DirectoryReply::Unavailable,
+                    _ => DirectoryReply::Invalid,
+                };
+                let _ = sender.send(result);
+            }
+            Ok(json!({}))
+        }
         Some("btStats") => {
             let mut state = transfer.state.lock().unwrap().clone();
             transfer.connection_stats(&mut state);
@@ -884,10 +997,8 @@ pub fn command(input: &[u8]) -> Result<Value> {
             Ok(json!({"interrupted":interrupt}))
         }
         Some("btKeep") => {
-            ensure!(
-                transfer.state.lock().unwrap()["url"].is_string(),
-                "BT 正片还未就绪"
-            );
+            let state = transfer.state.lock().unwrap();
+            ensure!(state["url"].is_string(), "BT 正片还未就绪");
             transfer.keep.store(true, Ordering::Relaxed);
             Ok(json!({}))
         }

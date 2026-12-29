@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app=outputs/Togata.app/Contents/MacOS/Togata
+source tool/apple-version.sh
+app="$output/Togata.app/Contents/MacOS/Togata"
 test -x "$app"
 mkdir -p _work/macos-port
 work=$(mktemp -d "$PWD/_work/macos-port/smoke.XXXXXX")

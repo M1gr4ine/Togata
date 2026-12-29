@@ -10,6 +10,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($ClientOnly -and $SkipClient) { throw 'Select at least one component.' }
 $root = $PSScriptRoot
+$release = python "$root/tool/version.py"
+if ($LASTEXITCODE) { throw 'Inconsistent Togata version.' }
+if ($release.Contains('-beta.') -and !$PSBoundParameters.ContainsKey('Folder')) { $Folder = 'Togata-Beta' }
 . "$root/windows/bundle.ps1"
 $stage = Join-Path $root 'artifacts/win3-runner'
 $destination = Join-Path $root "outputs/$Folder"

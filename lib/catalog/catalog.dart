@@ -6,12 +6,14 @@ import 'dart:math' as math;
 import 'package:path/path.dart' as p;
 
 import 'bt.dart';
+import 'imdb_ratings.dart';
 import 'imports.dart';
 import 'models.dart';
 import 'online.dart';
 import 'quality.dart';
 
 export 'bt.dart';
+export 'imdb_ratings.dart';
 export 'imports.dart';
 export 'models.dart';
 export 'online.dart' show CatalogArrivals, CatalogFetch, MediaProbe, OnlineUpdate, FeedPage;
@@ -32,9 +34,15 @@ enum CatalogSort {
   title,
   quality,
   shortest,
-  longest;
+  longest,
+  imdb,
+  douban;
 
-  List<T> order<T extends CatalogItem>(List<T> items, {required int Function(T) qualityOf}) {
+  List<T> order<T extends CatalogItem>(
+    List<T> items, {
+    required int Function(T) qualityOf,
+    ImdbRatings? ratings,
+  }) {
     // Compute each key once. Equal keys keep the catalogue's recommendation order.
     List<T> by<K extends Comparable<K>>(K Function(T) key) {
       final ranked = items.indexed.map((row) => (row.$1, key(row.$2))).toList()
@@ -53,25 +61,98 @@ enum CatalogSort {
       quality => by((item) => -qualityOf(item)),
       shortest => by<num>((item) => item.durationSeconds > 0 ? item.durationSeconds : double.infinity),
       longest => by((item) => -item.durationSeconds),
+      imdb => by((item) => -(ratings?.score(item) ?? -1.0)),
+      douban => by((item) => -(ratings?.doubanScore(item) ?? -1.0)),
     };
   }
 }
 
-final class CatalogFilter {
-  const CatalogFilter({
+const imdbRatingBands = ['不限评分', '9 分及以上', '8–9 分', '7–8 分', '6–7 分', '低于 6 分', '暂无评分'];
+
+String _ratingBand(double? rating) => switch (rating) {
+  null => imdbRatingBands.last,
+  >= 9 => imdbRatingBands[1],
+  >= 8 => imdbRatingBands[2],
+  >= 7 => imdbRatingBands[3],
+  >= 6 => imdbRatingBands[4],
+  _ => imdbRatingBands[5],
+};
+
+/// Movie, series and BT catalogues share the same facets. A single selection
+/// from an existing caller and a set of selections form one group.
+abstract base class BrowseFilter {
+  const BrowseFilter({
     this.query = '',
-    this.scope = '',
     this.genre = '',
     this.region = '',
     this.year = 0,
     this.tier = 0,
     this.sort = CatalogSort.recommended,
     this.period = '',
+    this.genres = const {},
+    this.regions = const {},
+    this.periods = const {},
+    this.ratings = const {},
+    this.doubanRatings = const {},
+    this.tiers = const {},
   });
 
-  final String query, scope, genre, region, period;
+  final String query, genre, region, period;
+  final Set<String> genres, regions, periods, ratings, doubanRatings;
+  final Set<int> tiers;
   final int year, tier;
   final CatalogSort sort;
+
+  bool get hasTier => (tier != 0 || tiers.isNotEmpty) && !tiers.contains(0);
+
+  bool acceptsTier(int candidate) => !hasTier || tier != 0 && tier == candidate || tiers.contains(candidate);
+
+  bool Function(CatalogItem) metadataPredicate(ImdbRatings scores, {bool requireKnownRegion = false}) {
+    Set<String> choices(String single, Set<String> many) {
+      if (many.any(_allLabels.contains)) return const {};
+      return _allLabels.contains(single) ? many : {...many, single};
+    }
+
+    final types = choices(genre, genres);
+    final areas = choices(region, regions);
+    final shows = areas.where(seriesCategories.containsValue).toSet();
+    final countries = areas.difference(shows);
+    final dates = choices(period, periods);
+    final currentYear = dates.contains('近两年') ? DateTime.now().year : null;
+    final anyScore = ratings.isEmpty || ratings.contains(imdbRatingBands.first);
+    final anyDouban = doubanRatings.isEmpty || doubanRatings.contains(imdbRatingBands.first);
+    return (item) =>
+        (year == 0 || item.year == year) &&
+        (dates.isEmpty || dates.any((value) => periodMatches(item.year, value, currentYear: currentYear))) &&
+        (types.isEmpty || types.any((value) => genreMatches(item.genres, value))) &&
+        (areas.isEmpty ||
+            item is Film && item.isSeries && shows.contains(item.genres.firstOrNull) ||
+            (!requireKnownRegion || item.region.isNotEmpty) &&
+                countries.any((value) => regionMatches(item.region, value))) &&
+        (anyScore || ratings.contains(_ratingBand(scores.score(item)))) &&
+        (anyDouban || doubanRatings.contains(_ratingBand(scores.doubanScore(item))));
+  }
+}
+
+final class CatalogFilter extends BrowseFilter {
+  const CatalogFilter({
+    this.scope = '',
+    super.query,
+    super.genre,
+    super.region,
+    super.year,
+    super.tier,
+    super.sort,
+    super.period,
+    super.genres,
+    super.regions,
+    super.periods,
+    super.ratings,
+    super.doubanRatings,
+    super.tiers,
+  });
+
+  final String scope;
 }
 
 const _allLabels = {'', '全部', '全部类型', '不限地区', '不限年代'};
@@ -139,6 +220,7 @@ final class Catalog {
   }
 
   final String contentRoot;
+  final ratings = ImdbRatings();
   final List<SourceRule> rules;
   late final _directoryOnly = {
     for (final rule in rules.where((rule) => rule.directoryOnly)) ...[rule.id, rule.url],
@@ -150,7 +232,13 @@ final class Catalog {
   final List<JsonMap> _samples;
   final CatalogFetch? _fetch;
   final MediaProbe? _probe;
-  late final arrivals = CatalogArrivals(_fetch, enabledRules, featured);
+  late final arrivals = CatalogArrivals(
+    _fetch,
+    enabledRules,
+    featured,
+    onRefresh: ratings.onArrivals,
+    onStop: ratings.stopAutomatic,
+  );
   late OnlineCatalog _online;
   bool _rememberOnline;
   int _rememberEpoch = 0;
@@ -221,7 +309,7 @@ final class Catalog {
 
   Future<BtCatalog> loadBt() async {
     await _hydrateSites(null);
-    return _bt ??= BtCatalog.load(contentRoot, library: featured, fetch: _fetch).onError((
+    return _bt ??= BtCatalog.load(contentRoot, library: featured, fetch: _fetch, ratings: ratings).onError((
       Object error,
       StackTrace stack,
     ) {
@@ -475,7 +563,7 @@ final class Catalog {
       '典藏' => [
         ...recent,
         ...additions.where((film) => !film.personal && availableGrades(film).isNotEmpty),
-        if (filter.tier != 0) ...featured,
+        if (filter.hasTier) ...featured,
       ],
       _ =>
         search
@@ -489,8 +577,7 @@ final class Catalog {
               ]
             : [...arrivals.forSelection(enabled), ...featured, ...recent, ...additions],
     };
-    final currentYear = filter.period == '近两年' ? DateTime.now().year : null;
-    final seriesRegion = seriesCategories.containsValue(filter.region);
+    final matches = filter.metadataPredicate(ratings);
     final selected = base.where(
       (film) =>
           (search && query.isNotEmpty || film.browseable) &&
@@ -500,13 +587,8 @@ final class Catalog {
                   (film.searchKey.contains(key) ||
                       '${film.titleKey}${film.year}'.contains(key) ||
                       film.imdb == key)) &&
-          genreMatches(film.genres, filter.genre) &&
-          (seriesRegion
-              ? film.isSeries && film.genres.first == filter.region
-              : regionMatches(film.region, filter.region)) &&
-          (filter.year == 0 || film.year == filter.year) &&
-          periodMatches(film.year, filter.period, currentYear: currentYear) &&
-          (filter.tier == 0 || film.isSeries || availableGrades(film).contains(filter.tier)),
+          matches(film) &&
+          (!filter.hasTier || film.isSeries || availableGrades(film).any(filter.acceptsTier)),
     );
     final available = selected.map((film) {
       if (film.sources.isEmpty) return film;
@@ -518,6 +600,7 @@ final class Catalog {
           ? available.toList()
           : mergeFilms(available, query: query),
       qualityOf: (film) => availableGrades(film).firstOrNull ?? 0,
+      ratings: ratings,
     );
   }
 
@@ -556,6 +639,13 @@ final class Catalog {
 
   Stream<FeedPage> feed(String genre, int page, {Set<String>? enabled, List<SourceRule> custom = const []}) =>
       _online.feed(genre, page, enabledRules(enabled, custom: custom));
+
+  Stream<FeedPage> feedGenres(
+    Set<String> genres,
+    int page, {
+    Set<String>? enabled,
+    List<SourceRule> custom = const [],
+  }) => _online.feedGenres(genres, page, enabledRules(enabled, custom: custom));
 }
 
 typedef _Ordinary = ({

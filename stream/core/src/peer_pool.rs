@@ -2,16 +2,19 @@
 //! keep a short-lived routing table, never the socket, tasks or peer store.
 use crate::{Identity, RECENT, RECENT_AGE, RUNTIME, Recent, RecentSource, Transfer, dual_stack};
 use anyhow::{Context, Result};
+use futures_util::{StreamExt, stream::BoxStream};
 use librqbit::{
     ManagedTorrent,
-    dht::{Dht, DhtBuilder, DhtConfig},
+    dht::{Dht, DhtBuilder, DhtConfig, Id20},
 };
 use std::{
     cmp::Reverse,
     collections::HashMap,
+    net::SocketAddr,
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 
 const ROUTE_AGE: Duration = Duration::from_secs(90);
 const MAX_SOURCES: usize = 8;
@@ -159,6 +162,54 @@ pub(crate) async fn acquire(enabled: bool) -> Result<Lease> {
     DHT.acquire(enabled, DhtBuilder::with_config).await
 }
 
+// The session owns its original DHT. If Android changes the default
+// network before a foreground read exists, feed the replacement DHT
+// into the same peer queue, without reopening the torrent or its storage.
+pub(crate) fn startup_peers(
+    wire: Id20,
+    changed: CancellationToken,
+    ready: CancellationToken,
+) -> BoxStream<'static, SocketAddr> {
+    renewed_peers(wire, changed, ready, || acquire(true))
+}
+
+fn renewed_peers<F, Fut>(
+    wire: Id20,
+    mut changed: CancellationToken,
+    ready: CancellationToken,
+    renew: F,
+) -> BoxStream<'static, SocketAddr>
+where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Lease>> + Send + 'static,
+{
+    async_stream::stream! {
+        // A disconnect and the ensuing reconnect may arrive separately.
+        for _ in 0..2 {
+            changed.cancelled().await;
+            let Ok(lease) = renew().await else { return };
+            let Some(handle) = lease.handle() else { return };
+            changed = handle.cancellation_token().clone();
+            let mut peers = handle.get_peers(wire, None);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = changed.cancelled() => break,
+                    peer = peers.next() => match peer {
+                        Some(address) if lease.generation() == lease.pool.generation()
+                            && dual_stack::public_peer(address) => yield address,
+                        Some(_) => continue,
+                        None => break,
+                    }
+                }
+            }
+        }
+    }
+    .take_until(ready.cancelled_owned())
+    .take(128)
+    .boxed()
+}
+
 pub(crate) fn generation() -> u64 {
     DHT.generation()
 }
@@ -169,6 +220,29 @@ pub(crate) fn network_changed() {
     for entry in recent.values_mut() {
         entry.source.peers.clear();
     }
+}
+
+impl Recent {
+    fn for_network(&self, network: u64, now: Instant) -> Option<RecentSource> {
+        if self.expires <= now {
+            return None;
+        }
+        // The manifest is revalidated against the complete identity on
+        // every open. Only its verified suppliers depend on the network.
+        let mut source = self.source.clone();
+        if source.network != network {
+            source.peers.clear();
+        }
+        Some(source)
+    }
+}
+
+pub(crate) fn recent(id: Identity, network: u64) -> Option<RecentSource> {
+    RECENT
+        .lock()
+        .unwrap()
+        .get(&id)?
+        .for_network(network, Instant::now())
 }
 
 // Keep only endpoints that accepted an outbound connection and delivered
@@ -265,7 +339,6 @@ pub(crate) fn remember(id: Identity, source: RecentSource) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use librqbit::dht::Id20;
 
     // No external interfaces, DNS lookups or bootstrap hosts in tests.
     async fn local(mut config: DhtConfig) -> Result<Dht> {
@@ -336,6 +409,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_rebinds_after_switch_and_releases_the_worker_at_header_ready() -> Result<()> {
+        static POOL: LazyLock<Pool> = LazyLock::new(Pool::default);
+        let initial = POOL.acquire(true, local).await?;
+        let changed = initial.handle().unwrap().cancellation_token().clone();
+        let ready = CancellationToken::new();
+        let mut peers = renewed_peers(Id20::new([2; 20]), changed, ready.clone(), || {
+            POOL.acquire(true, local)
+        });
+        let watch = async {
+            let mut generation = initial.generation();
+            for _ in 0..2 {
+                POOL.invalidate();
+                generation += 1;
+                loop {
+                    if POOL.state.lock().unwrap().running.is_some() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(POOL.generation(), generation);
+            }
+            ready.cancel();
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(watch, peers.next())
+        })
+        .await?;
+        assert!(result.is_none());
+        drop(peers);
+        assert!(POOL.state.lock().unwrap().running.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn changing_network_while_binding_discards_the_first_worker() -> Result<()> {
         static POOL: LazyLock<Pool> = LazyLock::new(Pool::default);
         let old = std::sync::OnceLock::new();
@@ -375,6 +482,12 @@ mod tests {
         insert(&mut cache, v2, source(1, vec![b]), 1, start);
         assert_eq!(cache[&v1].source.peers, [a]);
         assert_eq!(cache[&v2].source.peers, [b]);
+        cache.get_mut(&v1).unwrap().source.metadata = vec![1, 2, 3];
+        let moved = cache[&v1].for_network(2, start).unwrap();
+        assert_eq!(moved.metadata, [1, 2, 3]);
+        assert!(moved.peers.is_empty());
+        assert_eq!(cache[&v1].for_network(1, start).unwrap().peers, [a]);
+        assert!(cache[&v1].for_network(2, start + RECENT_AGE).is_none());
         let later = start + Duration::from_secs(1);
         insert(&mut cache, v1, source(1, vec![b]), 1, later);
         assert_eq!(cache[&v1].source.peers, [b, a]);

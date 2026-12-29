@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
@@ -189,7 +190,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final wasForeground = foreground;
     foreground = state == AppLifecycleState.resumed;
+    if (relay case final active? when wasForeground != foreground) {
+      RustRelay.prefetch(active, enabled: foreground);
+    }
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _stopHold();
       if (texture != null) unawaited(_call('pause'));
@@ -313,6 +318,26 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         );
   }
 
+  Future<Uint8List?> _manifest(BtOption version, int revision) async {
+    final library = widget.library;
+    try {
+      final catalog = await library.torrents();
+      if (!mounted || epoch != revision) return null;
+      return await catalog.manifest(version).timeout(const Duration(seconds: 4));
+    } on IOException catch (e) {
+      library.paths.log('bt manifest ${e.runtimeType}; using peer metadata');
+    } on TimeoutException {
+      library.paths.log('bt manifest timeout; using peer metadata');
+    }
+    return null;
+  }
+
+  void _showBtStartup(Message state) {
+    btInfo = {...state}..removeWhere((key, _) => key == 'url' || key == 'audioUrl' || key == 'stream');
+    details.value = mobileTransferDetails(btInfo, duration, speed);
+    setState(() => stats = BtStats.mobileStartup(btInfo));
+  }
+
   Future<void> _open(
     int next, {
     int? seekTo,
@@ -399,42 +424,51 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     try {
       if (old != null) await closing;
       if (!mounted || revision != epoch) return;
-      Uint8List? metadata;
-      if (version != null && version.hasManifest && !recentBt.contains(version.fingerprint)) {
-        final catalog = await widget.library.torrents();
-        if (!mounted || epoch != revision) return;
-        try {
-          metadata = await catalog.manifest(version).timeout(const Duration(seconds: 4));
-        } on IOException catch (e) {
-          widget.library.paths.log('bt manifest ${e.runtimeType}; using peer metadata');
-        } on TimeoutException {
-          widget.library.paths.log('bt manifest timeout; using peer metadata');
-        }
-        if (!mounted || epoch != revision) return;
-      }
       var address = url;
       var torrentBytes = 0;
       if (route.provider == 'BT') {
+        final network = widget.library.profile.btNetwork;
         final bt = transfer = widget.library.createBtTransfer();
         bt.events.listen((event) {
-          if (!mounted || revision != epoch || transfer != bt) return;
-          btInfo = event;
-          details.value = mobileTransferDetails(event, duration, speed);
-          setState(() => stats = BtStats.mobileStartup(event));
+          if (!mounted || revision != epoch || transfer != bt || stream != null) return;
+          _showBtStartup(event);
         });
-        final opened = await bt.call('btOpen', {
-          ...widget.library.profile.btNetwork.playback(url, version),
+        final request = <String, dynamic>{
+          ...network.playback(url, version),
+          'autoPlayback': network.autoPlayback,
           'folder': widget.library.btCache,
           'directory': version?.fromDirectory ?? false,
-          if (metadata != null) 'metadata': base64Encode(metadata),
-        });
-        if (!mounted || epoch != revision) return;
+        };
+        final manifest =
+            version != null &&
+                version.canFetchManifest &&
+                !recentBt.canSkipManifest(version.fingerprint, webSeed: network.webSeed)
+            ? version
+            : null;
+        final Message opened;
+        if (manifest != null && bt is RustBt && network.canRaceManifest(manifest, url)) {
+          opened = await bt.beginWithMetadata(request, () => _manifest(manifest, revision)).result;
+        } else {
+          if (manifest != null) {
+            final metadata = await _manifest(manifest, revision);
+            if (!mounted || epoch != revision) return;
+            if (metadata != null) request['metadata'] = base64Encode(metadata);
+          }
+          opened = await bt.call('btOpen', request);
+        }
+        if (!mounted || epoch != revision || transfer != bt) return;
         stream = opened['stream'];
         address = opened['url'];
         torrentBytes = opened['bytes'] as int? ?? 0;
-        btInfo = {'bytes': torrentBytes};
+        // Rust may return the verified header before its next progress event.
+        if (opened['headerReady'] == true) {
+          _showBtStartup(opened);
+        } else {
+          btInfo = {'bytes': torrentBytes};
+        }
       } else if ((Platform.isAndroid || Platform.isIOS) && publicWeb(url)?.scheme == 'https') {
         final nextRelay = relay = RustRelay.open(url, hls: route.hls);
+        if (foreground) RustRelay.prefetch(nextRelay, enabled: true);
         address = nextRelay.uri.toString();
       }
       preparingCaptions = !initializedCaptions && !paused && foreground && captions.canPreload;
@@ -513,23 +547,20 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       if (seek != seekRevision) return;
       final length = state['durationMs'] as int? ?? 0;
       final endDuration = length > 0 ? length : duration;
-      final rawEndedAt = state.containsKey('actualPositionMs')
-          ? state['actualPositionMs'] as int?
-          : state['positionMs'] as int?;
-      final endedAt = length > 0 && rawEndedAt != null && rawEndedAt > 0 ? rawEndedAt : position;
-      if (started && transfer != null && state['ended'] == true && endDuration > 60000 && endedAt <= 0) {
-        _failPlayback('无法确认结束时的播放位置，请重试。');
-        return;
-      }
-      if (started &&
-          transfer != null &&
-          state['ended'] == true &&
-          endDuration > 60000 &&
-          endedAt >= 0 &&
-          endedAt < endDuration - 30000) {
-        position = endedAt;
-        _failPlayback('视频流提前结束。', retryable: true);
-        return;
+      if (started && transfer != null && state['ended'] == true && endDuration > 60000) {
+        final rawEndedAt = state.containsKey('actualPositionMs')
+            ? state['actualPositionMs'] as int?
+            : state['positionMs'] as int?;
+        final endedAt = length > 0 && rawEndedAt != null && rawEndedAt > 0 ? rawEndedAt : position;
+        if (endedAt <= 0) {
+          _failPlayback('无法确认结束时的播放位置，请重试。');
+          return;
+        }
+        if (endedAt < endDuration - 30000) {
+          position = endedAt;
+          _failPlayback('视频流提前结束。', retryable: true);
+          return;
+        }
       }
       final target = pendingStart;
       if (target != null && (state['buffering'] == true || state['frameReady'] == false)) {
@@ -713,11 +744,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   Future<void> _control(int id, String name, [Map<String, Object> args = const {}]) async {
-    if (name == 'seek' && Platform.isIOS && transfer != null) {
-      final revision = seekRevision, generation = epoch;
-      final arm = await transfer!.call('btSeekArm', {'stream': stream});
-      if (!mounted || id != texture || revision != seekRevision || generation != epoch) return;
-      if (arm['ticket'] case final int ticket) args = {...args, 'ticket': ticket};
+    if (name == 'seek') {
+      if (relay case final active?) RustRelay.prefetch(active, enabled: foreground);
+      if (Platform.isIOS && transfer != null) {
+        final revision = seekRevision, generation = epoch;
+        final arm = await transfer!.call('btSeekArm', {'stream': stream});
+        if (!mounted || id != texture || revision != seekRevision || generation != epoch) return;
+        if (arm['ticket'] case final int ticket) args = {...args, 'ticket': ticket};
+      }
     }
     if (android case final player?) {
       await player.control(id, name, args);
@@ -1533,7 +1567,12 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     );
   }
 
-  Widget _status() {
+  bool get _offerBtRetry {
+    if (started || stream != null || transfer == null || error.isNotEmpty) return false;
+    return BtStats.parse(btInfo).canRetryDiscovery;
+  }
+
+  Widget _status(bool offerRetry) {
     final failed = error.isNotEmpty;
     final notice = preview != null
         ? '${mobileTime(preview!)}  /  ${mobileTime(duration)}'
@@ -1558,7 +1597,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if ((buffering || preparingCaptions) && !failed) ...[
+              if ((buffering || preparingCaptions) && !failed && !offerRetry) ...[
                 const SizedBox.square(
                   dimension: 20,
                   child: CircularProgressIndicator(color: flame, strokeWidth: 2),
@@ -1576,6 +1615,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                     ? '正在准备字幕'
                     : started
                     ? '正在缓冲'
+                    : offerRetry
+                    ? '暂未找到节点'
                     : '准备放映',
                 textAlign: TextAlign.center,
                 style: headline(19, color: paper),
@@ -1592,7 +1633,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                   textAlign: TextAlign.center,
                 ),
               ],
-              if (failed) ...[
+              if (failed || offerRetry) ...[
                 const SizedBox(height: 15),
                 Wrap(
                   alignment: WrapAlignment.center,
@@ -1626,6 +1667,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final toolbarInset = show ? 80.0 : 16.0;
     return SafeArea(
       top: false,
+      minimum: EdgeInsets.symmetric(horizontal: max(media.padding.left, media.padding.right)),
       child: Align(
         alignment: Alignment.bottomCenter,
         child: Padding(
@@ -1642,6 +1684,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               final line = captions.text;
               if (line.isEmpty || error.isNotEmpty || preview != null || seekingTo != null || !started) {
                 return const SizedBox.shrink();
+              }
+              if (captions.original.isNotEmpty) {
+                return TranslatedCaption(text: line, original: captions.original, landscape: landscape);
               }
               return Text(
                 line,
@@ -1722,6 +1767,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final media = MediaQuery.of(context);
     final compact = media.size.width - media.padding.horizontal < 370;
     final show = !menu && (controls || !started || error.isNotEmpty);
+    // Keep listening for late peers while the user decides whether to retry.
+    final offerRetry = _offerBtRetry;
     return PopScope<void>(
       canPop: !forcedLandscape,
       onPopInvokedWithResult: (didPop, _) {
@@ -1751,7 +1798,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                   if (show) _header(compact),
                   Expanded(
                     child: Center(
-                      child: IgnorePointer(ignoring: error.isEmpty, child: _status()),
+                      child: IgnorePointer(ignoring: error.isEmpty && !offerRetry, child: _status(offerRetry)),
                     ),
                   ),
                   if (show) _bar(compact),
@@ -1760,6 +1807,60 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class TranslatedCaption extends StatelessWidget {
+  const TranslatedCaption({super.key, required this.text, required this.original, required this.landscape});
+
+  final String text, original;
+  final bool landscape;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextStyle(
+      inherit: false,
+      fontSize: landscape ? 17 : 16,
+      fontWeight: FontWeight.w600,
+      height: 1.2,
+      color: const Color(0xfffffaf4),
+      shadows: const [
+        Shadow(color: Colors.black87, offset: Offset(-.6, -.6), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(.6, -.6), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(-.6, .6), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(.6, .6), blurRadius: 1),
+        Shadow(color: Colors.black, offset: Offset(0, 1), blurRadius: 3),
+      ],
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 480),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 2,
+        children: [
+          Flexible(
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
+          Text(
+            original,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: style.copyWith(
+              fontSize: landscape ? 12 : 11.5,
+              fontWeight: FontWeight.w400,
+              color: const Color(0xffe0e7ed),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -69,11 +69,12 @@ void main() {
           '&tr=$_tracker.evil&tr=$_tracker?key=discard&tr=udp://open.stealth.si:80/else'
           '&tr=${allowed.first.toUpperCase()}&TR=${Uri.encodeComponent(_tracker)}&tr=$_tracker&tr=${allowed.last}';
       final clean = cleanMagnet(link)!;
-      expect(Uri.parse(clean).queryParametersAll['tr'], allowed);
+      expect(Uri.parse(clean).queryParametersAll, {
+        'xt': ['urn:btih:$_hex', 'urn:btmh:$_multi'],
+        'tr': allowed,
+      });
       expect(cleanMagnet(clean), clean);
       expect(btFingerprint(clean), btFingerprint(_hybrid));
-      expect(clean.contains('discard'), isFalse);
-      expect(clean.contains('127.0.0.1'), isFalse);
     });
 
     test('拒绝缺失、伪造、编码损坏、附带片段及冲突的身份，禁止回退到首个合法主题', () {

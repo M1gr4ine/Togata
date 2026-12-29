@@ -26,10 +26,10 @@ final class UpdateCancelled implements Exception {
   String toString() => '更新操作已取消。';
 }
 
-const desktopVersion = '3.2.3';
+const desktopVersion = '3.2.4-beta.8';
 
-sealed class _PackageUpdate {
-  _PackageUpdate(this._assetName, this._maxSize, this.currentVersion, this._requestOverride);
+sealed class PackageUpdate {
+  PackageUpdate(this._assetName, this._maxSize, this.currentVersion, this._requestOverride);
 
   final String _assetName;
   final int _maxSize;
@@ -39,25 +39,19 @@ sealed class _PackageUpdate {
   _Operation? _active;
 
   String get notes => _release?.notes ?? '';
+  String get version => _checked.version;
   int get downloadSize => _release?.size ?? 0;
   _Release get _checked => _release ?? (throw StateError('请先检查更新。'));
 
-  Future<String?> check() async {
+  Future<String?> check({bool includeBeta = false, bool Function(String)? isSkipped}) async {
     final job = _begin(const Duration(seconds: 30));
     _release = null;
     try {
-      final body = await _read(job, _latest, 1024 * 1024, api: true);
-      final value = jsonDecode(utf8.decode(body));
-      if (value is! Map<String, dynamic> || value['draft'] is! bool || value['prerelease'] is! bool) {
-        throw const FormatException('发布信息格式无效。');
-      }
-      if (value['draft'] == true || value['prerelease'] == true) return null;
-      final tag = value['tag_name'];
-      if (tag is! String || !_stableTag.hasMatch(tag)) throw const FormatException('发布版本号无效。');
+      final candidate = await _candidate(job, includeBeta);
+      if (candidate == null) return null;
+      final (tag, assets, notes) = candidate;
       final version = tag.substring(1);
-      if (!_isNewer(version, currentVersion)) return null;
-      final assets = value['assets'];
-      if (assets is! List) throw const FormatException('缺少发布文件。');
+      if (isSkipped?.call(version) == true) return null;
       Map<String, dynamic> asset(String name) {
         final matches = assets
             .whereType<Map<String, dynamic>>()
@@ -99,16 +93,66 @@ sealed class _PackageUpdate {
       }
       job.guard();
       _release = _Release(
+        tag,
         version,
         size,
         checksum,
         _assetUri(tag, _assetName),
-        value['body'] is String ? value['body'] as String : '',
+        notes,
       );
       return version;
     } finally {
       _end(job);
     }
+  }
+
+  Future<(String, List<Object?>, String)?> _candidate(_Operation job, bool includeBeta) async {
+    final current = currentVersion.split('+').first;
+    final currentTag = _releaseTag.firstMatch('v$current');
+    final currentBase = currentTag ?? _releaseTag.firstMatch('v${current.split('-').first}');
+    if (currentBase == null) throw const FormatException('当前版本号无效。');
+    final installed = _versionOrder(currentBase, local: currentTag == null);
+    var newest = installed;
+    (String, List<Object?>, String)? selected;
+    for (final endpoint in includeBeta ? _releasePages : [_latest]) {
+      final bytes = await _read(job, endpoint, (includeBeta ? 8 : 1) * 1024 * 1024, api: true);
+      final response = jsonDecode(utf8.decode(bytes));
+      final rows = switch ((includeBeta, response)) {
+        (false, final Object? value) => [value],
+        (true, final List<Object?> values) when values.length <= _releasePageSize => values,
+        _ => throw const FormatException('发布列表格式无效。'),
+      };
+      for (final value in rows) {
+        if (value is! Map<String, dynamic> || value['draft'] is! bool || value['prerelease'] is! bool) {
+          throw const FormatException('发布信息格式无效。');
+        }
+        final prerelease = value['prerelease'] == true;
+        if (value['draft'] == true || (!includeBeta && prerelease)) continue;
+        final tag = value['tag_name'];
+        if (tag is! String || tag.isEmpty) throw const FormatException('发布版本号无效。');
+        final match = _releaseTag.firstMatch(tag);
+        if (match == null) {
+          if (includeBeta) continue;
+          throw const FormatException('发布版本号无效。');
+        }
+        if ((match[4] != null) != prerelease) {
+          throw const FormatException('发布版本号与渠道不符。');
+        }
+        final order = _versionOrder(match);
+        if (!_isNewer(order, installed)) continue;
+        final assets = value['assets'];
+        if (assets is! List<Object?>) throw const FormatException('缺少发布文件。');
+        if (prerelease && !assets.whereType<Map<String, dynamic>>().any((row) => row['name'] == _assetName)) {
+          continue;
+        }
+        if (!_isNewer(order, newest)) continue;
+        newest = order;
+        final notes = value['body'];
+        selected = (tag, assets, notes is String ? notes : '');
+      }
+      if (!includeBeta || rows.length < _releasePageSize) return selected;
+    }
+    throw const FormatException('发布列表超过检查范围。');
   }
 
   Future<void> _receive(
@@ -201,14 +245,14 @@ sealed class _PackageUpdate {
 
 /// Apple builds use the same release metadata and checksum manifest. Installation
 /// is handled outside the application, never by the Android or Windows installer.
-final class AppleUpdate extends _PackageUpdate {
+final class AppleUpdate extends PackageUpdate {
   AppleUpdate(String asset, {required String currentVersion, UpdateRequest? request})
     : super(asset, _maxTotal, currentVersion, request);
 
-  Uri get releasePage => Uri.https('github.com', '/$_repository/releases/tag/v${_checked.version}');
+  Uri get releasePage => Uri.https('github.com', '/$_repository/releases/tag/${_checked.tag}');
 }
 
-final class AndroidUpdate extends _PackageUpdate {
+final class AndroidUpdate extends PackageUpdate {
   AndroidUpdate(this.apk, {required String currentVersion, UpdateRequest? request})
     : super(p.basename(apk.path), _maxFile, currentVersion, request);
 
@@ -219,8 +263,11 @@ final class AndroidUpdate extends _PackageUpdate {
     final release = _checked;
     final job = _begin(const Duration(minutes: 2));
     try {
-      if ((await apk.stat()).size != release.size) return false;
+      final stat = await apk.stat();
+      job.guard();
+      if (stat.size != release.size) return false;
       final digest = await sha256.bind(job.stream(apk.openRead())).single;
+      job.guard();
       return digest.toString() == release.checksum;
     } finally {
       _end(job);
@@ -244,7 +291,7 @@ final class AndroidUpdate extends _PackageUpdate {
   }
 }
 
-final class WindowsUpdate extends _PackageUpdate {
+final class WindowsUpdate extends PackageUpdate {
   WindowsUpdate(
     this.paths, {
     String currentVersion = desktopVersion,
@@ -401,11 +448,23 @@ const _repository = 'M1gr4ine/Togata';
 const _maxTotal = 2 * 1024 * 1024 * 1024;
 const _maxFile = 512 * 1024 * 1024;
 final _latest = Uri.parse('https://api.github.com/repos/$_repository/releases/latest');
-final _stableTag = RegExp(r'^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$');
+const _releasePageSize = 100;
+final _releasePages = [
+  for (var page = 1; page <= 3; page++)
+    Uri.https('api.github.com', '/repos/$_repository/releases', {
+      'per_page': '$_releasePageSize',
+      if (page > 1) 'page': '$page',
+    }),
+];
+final _releaseTag = RegExp(
+  r'^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-beta\.([1-9][0-9]{0,8}))?$',
+);
 final _sumLine = RegExp(r'^([a-fA-F0-9]{64})  ([^\r\n]+)$');
 
 Uri _assetUri(String tag, String name) =>
     Uri.parse('https://github.com/$_repository/releases/download/$tag/$name');
+
+bool _releaseApi(Uri uri) => uri == _latest || _releasePages.contains(uri);
 
 bool _trusted(Uri uri, bool api) =>
     uri.scheme == 'https' &&
@@ -413,20 +472,26 @@ bool _trusted(Uri uri, bool api) =>
     uri.userInfo.isEmpty &&
     !uri.hasFragment &&
     (api
-        ? uri == _latest
+        ? _releaseApi(uri)
         : const {
             'github.com',
             'release-assets.githubusercontent.com',
             'objects.githubusercontent.com',
           }.contains(uri.host));
 
-bool _isNewer(String next, String current) {
-  final incoming = next.split('.').map(int.parse).toList();
-  final installed = current.split(RegExp(r'[-+]')).first.split('.').map(int.parse).toList();
-  for (var i = 0; i < 3; i++) {
-    if (incoming[i] != installed[i]) return incoming[i] > installed[i];
+List<int> _versionOrder(RegExpMatch tag, {bool local = false}) => [
+  int.parse(tag[1]!),
+  int.parse(tag[2]!),
+  int.parse(tag[3]!),
+  // Existing local prereleases precede Betas, and the formal release follows all nine-digit Beta numbers.
+  if (local) -1 else if (tag[4] case final beta?) int.parse(beta) else 1000000000,
+];
+
+bool _isNewer(List<int> next, List<int> current) {
+  for (var i = 0; i < next.length; i++) {
+    if (next[i] != current[i]) return next[i] > current[i];
   }
-  return current.split('+').first.contains('-');
+  return false;
 }
 
 final class _LastDigest implements Sink<Digest> {
@@ -441,8 +506,8 @@ final class _LastDigest implements Sink<Digest> {
 }
 
 final class _Release {
-  const _Release(this.version, this.size, this.checksum, this.url, this.notes);
-  final String version, checksum, notes;
+  const _Release(this.tag, this.version, this.size, this.checksum, this.url, this.notes);
+  final String tag, version, checksum, notes;
   final int size;
   final Uri url;
 }
@@ -486,7 +551,7 @@ final class _Operation {
     request.followRedirects = false;
     request.headers.set(
       HttpHeaders.acceptHeader,
-      uri == _latest ? 'application/vnd.github+json' : 'application/octet-stream',
+      _releaseApi(uri) ? 'application/vnd.github+json' : 'application/octet-stream',
     );
     request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
     final response = await request.close();

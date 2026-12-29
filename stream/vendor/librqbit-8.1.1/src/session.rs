@@ -423,6 +423,9 @@ pub struct SessionOptions {
     /// Platform default gateway lookup (Android ConnectivityManager).
     pub default_gateway: Option<fn() -> Option<std::net::Ipv4Addr>>,
     pub enable_holepunch: bool,
+    /// Prefer outgoing uTP for the existing video negotiation retry only
+    /// when TCP closed before the first handshake byte.
+    pub prefer_utp_after_tcp_eof: bool,
     pub peer_allowed: Option<fn(std::net::IpAddr) -> bool>,
 
     // If you set this to something, all writes to disk will happen in background and be
@@ -623,6 +626,7 @@ impl Session {
                 utp: Default::default(),
                 loopback_only: opts.listen_loopback_only,
                 enable_holepunch: direct && opts.enable_holepunch,
+                prefer_utp_after_tcp_eof: direct && opts.prefer_utp_after_tcp_eof,
                 peer_allowed: opts.peer_allowed,
                 proxy_config,
                 stats: opts.handshake_stats.clone(),

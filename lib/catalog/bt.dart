@@ -8,7 +8,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
-import 'catalog.dart' show CatalogSort, genreMatches, periodMatches, regionMatches;
+import 'catalog.dart' show BrowseFilter, CatalogSort;
+import 'imdb_ratings.dart';
 import 'imports.dart';
 import 'models.dart';
 import 'online.dart' show CatalogFetch, decodeHtml, plainText, readLimited;
@@ -366,31 +367,37 @@ final class BtTitle implements CatalogItem {
   }
 }
 
-final class BtFilter {
+final class BtFilter extends BrowseFilter {
   const BtFilter({
-    this.query = '',
-    this.tier = 0,
-    this.genre = '',
-    this.region = '',
-    this.year = 0,
-    this.period = '',
-    this.sort = CatalogSort.recommended,
+    super.query,
+    super.tier,
+    super.genre,
+    super.region,
+    super.year,
+    super.period,
+    super.sort,
+    super.genres,
+    super.regions,
+    super.periods,
+    super.ratings,
+    super.doubanRatings,
+    super.tiers,
     this.russian = false,
     this.upgrades = false,
     this.recent = false,
   });
 
-  final String query, genre, region, period;
-  final int tier, year;
-  final CatalogSort sort;
   final bool russian, upgrades, recent;
 
+  bool _advertised(BtTitle title, int grade) =>
+      upgrades ? title.upgrade(grade, russian: russian) : title.includes(grade, russian: russian);
+
   bool allows(BtTitle title, int candidate) =>
-      (tier == 0 || tier == candidate) && (!upgrades || title.upgrade(candidate, russian: russian));
+      acceptsTier(candidate) && (!upgrades || title.upgrade(candidate, russian: russian));
+
   bool includes(BtTitle title, BtListing listing) =>
       (!russian || listing.provider != 'YTS') &&
-      listing.has(tier) &&
-      (!upgrades || _tiers.any((grade) => listing.has(grade) && allows(title, grade)));
+      (!hasTier && !upgrades || _tiers.any((grade) => listing.has(grade) && allows(title, grade)));
 }
 
 enum BtVersionSource {
@@ -424,6 +431,8 @@ final class BtOption {
   final int? seeds;
   final String? size;
   final bool hasManifest;
+  String? get _directoryManifest => hasManifest && provider == 'YTS' ? _manifestAddress(magnet) : null;
+  bool get canFetchManifest => _directoryManifest != null;
   final List<String> webSeedUrls;
   final String episodeFile;
   final EpisodeRef? episodeRef;
@@ -569,8 +578,9 @@ final class BtMeasurement {
   bool fresh(DateTime now) =>
       !checkedAt.isAfter(now) && checkedAt.isAfter(now.subtract(const Duration(days: 30)));
 
-  bool valid(BtListing listing, DateTime now) =>
-      fresh(now) &&
+  bool valid(BtListing listing, DateTime now) => fresh(now) && _matchesListing(listing);
+
+  bool _matchesListing(BtListing listing) =>
       width >= 320 &&
       width <= 16384 &&
       height >= 240 &&
@@ -628,10 +638,9 @@ final class BtTarget {
 }
 
 final class _VerifiedRoute {
-  const _VerifiedRoute(this.card, this.title, this.edition, this.names);
+  const _VerifiedRoute(this.card, this.edition, this.names);
 
   final Film card;
-  final BtTitle title;
   final BtEdition edition;
   final Set<String> names;
 }
@@ -705,7 +714,7 @@ final class BtVerifiedIndex {
             return age != 0 ? age : a.$1.compareTo(b.$1);
           });
         for (final (_, row) in newest) {
-          if (!row.valid(listing, now) ||
+          if (!row._matchesListing(listing) ||
               !sameCut(title.minutes * 60, row.seconds) ||
               !seen.add(row.fingerprint))
             continue;
@@ -722,8 +731,9 @@ final class BtVerifiedIndex {
           final card = conflicting || possible.isEmpty
               ? _standalone(title, listing, row, differentCut: candidates.isNotEmpty)
               : possible.first;
-          final route = _VerifiedRoute(card, title, BtEdition(listing, row), {...names, ..._filmNames(card)});
+          final route = _VerifiedRoute(card, BtEdition(listing, row), {...names, ..._filmNames(card)});
           _routes.putIfAbsent((card.year, card.identity), () => []).add(route);
+          _byTitle.putIfAbsent(title, () => []).add(route.edition);
           _bookmarks.putIfAbsent(card.id, () => title);
           accepted.add(row);
         }
@@ -737,12 +747,17 @@ final class BtVerifiedIndex {
   final DateTime _builtAt;
   DateTime? _nextObservation;
   final _routes = <(int, String), List<_VerifiedRoute>>{};
+  // Built in recommendation order, even when the newest checks arrived first.
+  final _byTitle = <BtTitle, List<BtEdition>>{};
   final _bookmarks = <String, BtTitle>{};
 
   /// Accepted at construction. Use [forFilm] or [activeFilms] for live visibility.
   late final List<BtMeasurement> records;
 
-  DateTime? get nextExpiry => nextExpiryAt(now: _builtAt);
+  late final _expiry = nextExpiryAt(now: _builtAt);
+
+  bool currentAt(DateTime now) =>
+      !now.isBefore(_builtAt) && _nextObservation?.isAfter(now) != false && _expiry?.isAfter(now) != false;
 
   DateTime? nextExpiryAt({DateTime? now}) {
     final time = now ?? DateTime.now();
@@ -757,6 +772,11 @@ final class BtVerifiedIndex {
   BtTitle? titleFor(Film card) {
     final title = _bookmarks[card.id];
     return title != null && title.year == card.year ? title : null;
+  }
+
+  Iterable<BtEdition> forTitle(BtTitle title, {DateTime? now}) {
+    final time = now ?? DateTime.now();
+    return (_byTitle[title] ?? const <BtEdition>[]).where((e) => e.measurement.fresh(time));
   }
 
   List<BtEdition> forFilm(Film film, {DateTime? now}) {
@@ -860,11 +880,7 @@ Map<(String, int), List<Film>> _libraryAliases(List<Film> library) {
   return names;
 }
 
-bool _fitsVerified(Film film, int seconds) =>
-    !film.personal &&
-    film.durationSeconds >= 3600 &&
-    seconds >= 3600 &&
-    (film.durationSeconds - seconds).abs() <= 90;
+bool _fitsVerified(Film film, int seconds) => (film.durationSeconds - seconds).abs() <= 90;
 
 const _differentBtCut = ' · BT 不同片长';
 
@@ -884,17 +900,14 @@ Film _standalone(BtTitle title, BtListing listing, BtMeasurement row, {required 
 );
 
 final class _OverlayCache {
-  _OverlayCache(this.index, this.additional, this.blocked) : expiry = index.nextExpiry;
+  _OverlayCache(this.index, this.additional, this.blocked);
 
   final BtVerifiedIndex index;
   final List<BtMeasurement> additional;
   final Set<String> blocked;
-  final DateTime? expiry;
 
   bool reusable(List<BtMeasurement> rows, Set<String> revoked, DateTime now) =>
-      !now.isBefore(index._builtAt) &&
-      index._nextObservation?.isAfter(now) != false &&
-      expiry?.isAfter(now) != false &&
+      index.currentAt(now) &&
       rows.length == additional.length &&
       rows.indexed.every((entry) => identical(additional[entry.$1], entry.$2)) &&
       revoked.length == blocked.length &&
@@ -911,6 +924,7 @@ final class BtCatalog {
     this._postings,
     this._library,
     this._fetch,
+    this.ratings,
   );
 
   final List<BtTitle> titles;
@@ -920,6 +934,7 @@ final class BtCatalog {
   final Map<String, BtTitle> _byUrl;
   final TitlePostings<BtTitle> _postings;
   final List<Film> _library;
+  final ImdbRatings ratings;
   final CatalogFetch? _fetch;
   final _searches = <(String, int, String), (DateTime, Future<List<BtOption>>)>{};
   final _pages = <String, Future<Uint8List>>{};
@@ -930,6 +945,7 @@ final class BtCatalog {
     String contentRoot, {
     List<Film> library = const [],
     CatalogFetch? fetch,
+    ImdbRatings? ratings,
   }) async {
     final data = await Isolate.run(() => _loadBt(contentRoot, library));
     return BtCatalog._(
@@ -941,12 +957,46 @@ final class BtCatalog {
       data.postings,
       library,
       fetch,
+      ratings ?? ImdbRatings(),
     );
   }
 
-  List<BtTitle> browse([BtFilter filter = const BtFilter()]) {
-    if (filter.query.isEmpty &&
-        filter.tier == 0 &&
+  List<BtTitle> browse([BtFilter filter = const BtFilter()]) => _browse(filter, null);
+
+  /// Empty measured tiers mean any verified grade. Advertised grades in
+  /// [filter] are alternatives, and must not influence a measured-only tie.
+  List<BtTitle> browseMeasured(
+    BtFilter filter,
+    BtVerifiedIndex verified, {
+    required Set<int> measuredTiers,
+    required Set<String> blocked,
+    DateTime? now,
+  }) {
+    final time = now ?? DateTime.now();
+    final best = <BtTitle, int>{};
+    for (final title in verified._byTitle.keys) {
+      for (final edition in verified.forTitle(title, now: time)) {
+        final row = edition.measurement;
+        if (blocked.contains(row.fingerprint) ||
+            filter.russian && row.provider == 'YTS' ||
+            filter.upgrades && !title.upgrade(row.tier, russian: filter.russian) ||
+            measuredTiers.isNotEmpty && !measuredTiers.contains(row.tier))
+          continue;
+        best[title] = math.max(best[title] ?? 0, row.tier);
+      }
+    }
+    return _browse(filter, best);
+  }
+
+  List<BtTitle> _browse(BtFilter filter, Map<BtTitle, int>? measured) {
+    if (measured == null &&
+        filter.query.isEmpty &&
+        !filter.hasTier &&
+        filter.genres.isEmpty &&
+        filter.regions.isEmpty &&
+        filter.periods.isEmpty &&
+        filter.ratings.isEmpty &&
+        filter.doubanRatings.isEmpty &&
         filter.genre.isEmpty &&
         filter.region.isEmpty &&
         filter.year == 0 &&
@@ -959,10 +1009,26 @@ final class BtCatalog {
     final query = splitTitle(filter.query);
     final key = displayKey(query.title);
     final yearOnly = RegExp(r'^[1-9][0-9]{3}$').hasMatch(key) ? int.parse(key) : null;
-    final candidates = yearOnly != null || key == '阿凡达2' || key == '阿凡达3'
+    final advertised = filter.hasTier ? _tiers.where(filter.acceptsTier).toList() : null;
+    final candidates = measured != null && advertised == null
+        ? measured.keys
+        : yearOnly != null || key == '阿凡达2' || key == '阿凡达3'
         ? titles
         : _postings.candidates(key);
-    final currentYear = filter.period == '近两年' ? DateTime.now().year : null;
+    final matches = filter.metadataPredicate(ratings, requireKnownRegion: true);
+    bool matchesGrade(BtTitle title) {
+      if (advertised == null) return measured != null || filter._advertised(title, 0);
+      for (final grade in advertised) {
+        if (filter._advertised(title, grade)) {
+          if (measured != null && filter.sort == CatalogSort.quality) {
+            measured[title] = math.max(measured[title] ?? 0, grade);
+          }
+          return true;
+        }
+      }
+      return measured?.containsKey(title) == true;
+    }
+
     final filtered = candidates
         .where(
           (title) =>
@@ -974,18 +1040,15 @@ final class BtCatalog {
                           (key == '阿凡达2' && title.year == 2022 || key == '阿凡达3' && title.year == 2025) &&
                               title.title.startsWith('阿凡达'))) &&
               (!filter.recent || title.year >= 2021) &&
-              (filter.year == 0 || filter.year == title.year) &&
-              periodMatches(title.year, filter.period, currentYear: currentYear) &&
-              genreMatches(title.genres, filter.genre) &&
-              (filter.region.isEmpty ||
-                  const {'不限地区', '全部'}.contains(filter.region) ||
-                  title.region.isNotEmpty && regionMatches(title.region, filter.region)) &&
-              (filter.upgrades
-                  ? title.upgrade(filter.tier, russian: filter.russian)
-                  : title.includes(filter.tier, russian: filter.russian)),
+              matches(title) &&
+              matchesGrade(title),
         )
         .toList();
-    return filter.sort.order(filtered, qualityOf: (title) => title.grades);
+    return filter.sort.order(
+      filtered,
+      qualityOf: (title) => measured?[title] ?? title.grades,
+      ratings: ratings,
+    );
   }
 
   BtTitle? match(Film film, {bool upgrade = false}) {
@@ -1178,8 +1241,8 @@ final class BtCatalog {
   }
 
   Future<Uint8List?> manifest(BtOption option) async {
-    final address = _manifestAddress(option.magnet);
-    if (!option.hasManifest || option.provider != 'YTS' || address == null) return null;
+    final address = option._directoryManifest;
+    if (address == null) return null;
     final data = await _read(address);
     if (data.isEmpty || data.first != 0x64) throw const FormatException('返回的种子清单格式异常。');
     return data;

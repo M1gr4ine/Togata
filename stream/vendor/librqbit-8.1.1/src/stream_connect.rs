@@ -65,6 +65,7 @@ pub(crate) struct StreamConnector {
     pub proxy_config: Option<SocksProxyConfig>,
     pub utp: utp::Sockets,
     pub enable_holepunch: bool,
+    pub prefer_utp_after_tcp_eof: bool,
     pub loopback_only: bool,
     pub peer_allowed: Option<fn(std::net::IpAddr) -> bool>,
     pub stats: std::sync::Arc<crate::HandshakeStats>,
@@ -181,43 +182,64 @@ impl StreamConnector {
         Ok((read, write, false))
     }
 
-    async fn dial(&self, addr: SocketAddr) -> anyhow::Result<Connection> {
+    async fn dial(&self, addr: SocketAddr, retry_video_tcp_eof: bool) -> anyhow::Result<Connection> {
         anyhow::ensure!(self.allowed(addr), "peer address not allowed");
         let tcp = self.dial_tcp(addr);
         if !self.utp_available(addr) {
             return tcp.await;
         }
-        // Keep the original TCP dial alive when its head start expires.
-        // Dropping the losing future cancels the pending socket request.
-        tokio::pin!(tcp);
-        tokio::select! {
-            biased;
-            result = &mut tcp => return match result {
-                Ok(connection) => Ok(connection),
-                Err(_) => self.dial_utp(addr, None).await,
-            },
-            _ = tokio::time::sleep(Duration::from_millis(350)) => {}
-        }
         let utp = self.dial_utp(addr, None);
-        tokio::pin!(utp);
+        if retry_video_tcp_eof && self.prefer_utp_after_tcp_eof {
+            // A fast TCP accept followed by EOF can otherwise win both dials.
+            Self::race(utp, tcp, Duration::from_millis(250)).await
+        } else {
+            Self::race(tcp, utp, Duration::from_millis(350)).await
+        }
+    }
+
+    // Keep the first dial alive when its head start expires. Only the
+    // winning transport receives a handshake. Drop the other pending dial.
+    async fn race(
+        first: impl std::future::Future<Output = anyhow::Result<Connection>>,
+        second: impl std::future::Future<Output = anyhow::Result<Connection>>,
+        head_start: Duration,
+    ) -> anyhow::Result<Connection> {
+        tokio::pin!(first);
         tokio::select! {
             biased;
-            result = &mut tcp => match result {
+            result = &mut first => return match result {
                 Ok(connection) => Ok(connection),
-                Err(_) => utp.await,
+                Err(_) => second.await,
             },
-            result = &mut utp => match result {
+            _ = tokio::time::sleep(head_start) => {}
+        }
+        tokio::pin!(second);
+        tokio::select! {
+            biased;
+            result = &mut first => match result {
                 Ok(connection) => Ok(connection),
-                Err(_) => tcp.await,
+                Err(_) => second.await,
+            },
+            result = &mut second => match result {
+                Ok(connection) => Ok(connection),
+                Err(_) => first.await,
             },
         }
     }
 
     pub async fn connect(&self, addr: SocketAddr) -> anyhow::Result<Connection> {
+        self.connect_for_handshake(addr, false).await
+    }
+
+    pub(crate) async fn connect_for_handshake(
+        &self,
+        addr: SocketAddr,
+        retry_video_tcp_eof: bool,
+    ) -> anyhow::Result<Connection> {
         tokio::select! {
             biased;
             _ = self.stop.cancelled() => anyhow::bail!("cancelled"),
-            result = self.until_quota(self.dial(addr)) => result,
+            result = self.until_quota(self.dial(addr, retry_video_tcp_eof)) => result,
         }
     }
 }

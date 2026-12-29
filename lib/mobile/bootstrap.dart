@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../transport.dart';
+import '../ui/startup_update.dart';
 import '../ui/theme.dart';
 import 'app.dart';
 import 'library.dart';
@@ -21,6 +22,8 @@ class _Start extends StatefulWidget {
 
 class _StartState extends State<_Start> {
   late final Future<MobileLibrary> library = _open();
+  final startupUpdate = StartupUpdate();
+
   Future<MobileLibrary> _open() async {
     const channel = MethodChannel('app.togata/mobile');
     final paths = await channel.invokeMapMethod<String, dynamic>('paths');
@@ -53,7 +56,7 @@ class _StartState extends State<_Start> {
   Widget build(BuildContext context) => FutureBuilder<MobileLibrary>(
     future: library,
     builder: (context, result) {
-      if (result.hasData) return MobileApp(library: result.requireData);
+      if (result.hasData) return MobileApp(library: result.requireData, startupUpdate: startupUpdate);
       return MaterialApp(
         theme: magazineTheme(false),
         home: Scaffold(

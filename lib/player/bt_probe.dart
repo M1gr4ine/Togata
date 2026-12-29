@@ -76,11 +76,7 @@ class ProbeBatch {
         problem = e;
         continue;
       }
-      final choices =
-          releases
-              .where((o) => o.provider == listing.provider && o.tier == target.tier && o.fingerprint != null)
-              .toList()
-            ..sort(compareBtOptions);
+      final choices = releases.where((o) => o.tier == target.tier).toList()..sort(compareBtOptions);
       if (choices.isEmpty) continue;
       final option = choices.first;
       if (stopped) return;
@@ -96,6 +92,7 @@ class ProbeBatch {
       }
       final key = {'stream': stream['stream']};
       Engine? player;
+      late final BtMeasurement accepted;
       try {
         if (stopped) return;
         player = await (createEngine?.call() ?? Engine.create(desk.dll, 0, headlessGpu: true));
@@ -114,8 +111,10 @@ class ProbeBatch {
             budgetMiB: 64,
           ),
         ], eagerError: true);
-        final result = await Future.any([decoded, _stop.future.then((_) => null)])
-            .timeout(const Duration(seconds: 60));
+        final result = await Future.any([
+          decoded,
+          _stop.future.then((_) => null),
+        ]).timeout(const Duration(seconds: 60));
         if (result == null || stopped) return;
         final sample = result.first as PlaybackSnapshot;
         final stats = await transport.call('btStats', key);
@@ -138,9 +137,7 @@ class ProbeBatch {
         }
         if (stopped) return;
         await transport.call('btKeep', key);
-        if (stopped) return;
-        desk.note(measurement, option);
-        await desk.profile.save();
+        accepted = measurement;
       } finally {
         try {
           await player?.dispose();
@@ -148,6 +145,9 @@ class ProbeBatch {
           await transport.call('btClose', key);
         }
       }
+      if (stopped) return;
+      desk.note(accepted, option);
+      await desk.profile.save();
       return;
     }
     throw problem ?? const WorkerProblem('没有可用的匹配版本。');

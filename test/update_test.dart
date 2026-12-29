@@ -6,15 +6,27 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show AlertDialog, AppLifecycleState, MaterialApp, Scaffold;
 import 'package:path/path.dart' as p;
 import 'package:togata/environment.dart';
+import 'package:togata/profile.dart';
+import 'package:togata/ui/startup_update.dart';
 import 'package:togata/update.dart';
 
 import '../tool/package_check.dart' show verifyWindowsBundleFiles;
 
 const _repo = 'https://github.com/M1gr4ine/Togata/releases/download';
+const _api = 'https://api.github.com/repos/M1gr4ine/Togata/releases';
+const _list = '$_api?per_page=100';
 const _zip = 'Togata-Windows-x64.zip';
 const _version = '3.5.2';
+const _windowsX64Images = [
+  'Togata.exe',
+  'flutter_windows.dll',
+  'libmpv-2.dll',
+  'media/togata_core.dll',
+  'togata-stream.exe',
+];
 
 void main() {
   late Directory sandbox, installations;
@@ -35,6 +47,133 @@ void main() {
 
   tearDown(() async {
     await sandbox.delete(recursive: true);
+  });
+
+  testWidgets('跳过仅作用于启动提醒，重开不下载清单，手动仍能检查，同版本转正再提醒', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final bytes = _package(), requests = <Uri>[];
+    const beta = '$_version-beta.2';
+    WindowsUpdate release(String version) => WindowsUpdate(
+      paths,
+      currentVersion: '3.5.1',
+      request: _fixture(
+        bytes,
+        seen: requests,
+        listing: [_releaseInfo(bytes, version: version, prerelease: version == beta)],
+      ),
+    );
+    final prefs = Profile(paths)..betaUpdates = true;
+    Future<void> launch(Profile local, WindowsUpdate update, {required bool shouldPrompt, bool skip = false}) async {
+      final check = StartupUpdate();
+      Future<void> start() => check.run(
+        context,
+        local,
+        create: () => update,
+        onUpdate: (_) async => fail('不应开始下载'),
+      );
+      var finished = false;
+      final pending = start().whenComplete(() => finished = true);
+      await start();
+      final dialog = find.byType(AlertDialog);
+      for (var i = 0; i < 100 && !finished && dialog.evaluate().isEmpty; i++) {
+        await tester.runAsync(() => Future<void>(() {}));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pumpAndSettle();
+      expect(dialog, shouldPrompt ? findsOneWidget : findsNothing);
+      if (shouldPrompt) {
+        expect(find.textContaining(update.version), findsOneWidget);
+        if (skip) {
+          await tester.tap(find.text('跳过此版本'));
+        } else {
+          await tester.binding.handlePopRoute();
+        }
+        await tester.pumpAndSettle();
+        for (var i = 0; i < 100 && !finished; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump();
+        }
+      }
+      expect(finished, isTrue);
+      await pending;
+      expect(dialog, findsNothing);
+    }
+
+    await launch(prefs, release(beta), shouldPrompt: true, skip: true);
+    expect(requests.map((u) => u.toString()), [_list, '$_repo/v$beta/SHA256SUMS.txt']);
+    final reopened = Profile.read(paths);
+    expect(reopened.isUpdateSkipped(beta), isTrue);
+    requests.clear();
+    final manual = release(beta);
+    await launch(reopened, manual, shouldPrompt: false);
+    expect(requests.map((u) => u.toString()), [_list]);
+    expect(await tester.runAsync(() => manual.check(includeBeta: reopened.betaUpdates)), beta);
+    requests.clear();
+    await launch(reopened, release(_version), shouldPrompt: true);
+    expect(requests.map((u) => u.toString()), [_list, '$_repo/v$_version/SHA256SUMS.txt']);
+    expect(reopened.isUpdateSkipped(_version), isFalse);
+  });
+
+  testWidgets('启动检查返回时若已切换渠道、进入放映或切到后台，不再打断用户', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    for (final reason in ['channel', 'playing', 'inactive']) {
+      final prefs = Profile(paths);
+      var playing = false;
+      final fixture = _fixture(_package());
+      final update = WindowsUpdate(
+        paths,
+        currentVersion: '3.5.1',
+        request: (uri) {
+          if (reason == 'channel') prefs.betaUpdates = true;
+          if (reason == 'playing') playing = true;
+          return fixture(uri);
+        },
+      );
+      tester.binding.handleAppLifecycleStateChanged(
+        reason == 'inactive' ? AppLifecycleState.inactive : AppLifecycleState.resumed,
+      );
+      await tester.runAsync(
+        () => StartupUpdate().run(
+          context,
+          prefs,
+          create: () => update,
+          canShow: () => !playing,
+          onUpdate: (_) async => fail('不应开始下载'),
+        ),
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(update.version, _version);
+      expect(find.byType(AlertDialog), findsNothing, reason: reason);
+      expect(prefs.isUpdateSkipped(_version), isFalse);
+    }
+  });
+
+  testWidgets('启动时断网、没有更高版本或校验不通过均不弹窗', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final bytes = _package();
+    for (final request in <UpdateRequest>[
+      (_) async => throw const SocketException('offline'),
+      _fixture(bytes, version: '3.0.0'),
+      _fixture(bytes, advertisedDigest: 'sha256:${'0' * 64}'),
+    ]) {
+      await tester.runAsync(
+        () => StartupUpdate().run(
+          context,
+          Profile(paths),
+          create: () => WindowsUpdate(paths, currentVersion: '3.5.1', request: request),
+          onUpdate: (_) async => fail('不应开始下载'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   test('official Windows x64 release installs into a fresh sibling, launching only on request', () async {
@@ -68,11 +207,9 @@ void main() {
     expect(p.dirname(installation), installations.path);
     expect(installation, isNot(occupied.path));
     expect(await existing.readAsString(), 'unrelated');
-    expect(await original.readAsString(), 'old executable');
     expect(await previous.readAsString(), 'legacy');
     final media = Directory(p.join(installation, 'media'));
     expect(await media.list().map((entry) => p.basename(entry.path)).toList(), ['togata_core.dll']);
-    expect(await profile.readAsString(), '{"theme":"light","progress":172}');
     expect(progress.last, (bytes.length, bytes.length));
     expect(await File(p.join(installation, 'data', 'app.so')).exists(), isTrue);
     expect(history.map((uri) => uri.host), [
@@ -92,31 +229,30 @@ void main() {
     await expectLater(update.launch(), throwsA(isA<FileSystemException>()));
     expect(commands, isEmpty);
     await stale.delete();
+
+    for (final name in [..._windowsX64Images, 'data/app.so', Paths.profileLinkName]) {
+      final file = File(p.join(installation, name));
+      final contents = await file.readAsBytes();
+      await file.delete();
+      await expectLater(update.launch(), throwsA(isA<FileSystemException>()), reason: 'missing $name');
+      final wrongType = await Directory(file.path).create();
+      await expectLater(update.launch(), throwsA(isA<FileSystemException>()), reason: 'directory at $name');
+      await wrongType.delete();
+      await file.writeAsBytes(contents);
+    }
+    expect(commands, isEmpty);
     await update.launch();
     expect(commands.single.$1, p.join(installation, 'Togata.exe'));
     expect(commands.single.$2, ['--updated-from', p.basename(paths.installation)]);
     expect(commands.single.$3, installation);
     expect(Paths.fromArgs(commands.single.$2, executable: commands.single.$1).profile, paths.profile);
     expect(Paths.fromArgs([], executable: commands.single.$1).profile, paths.profile);
+    expect(await original.readAsString(), 'old executable');
+    expect(await profile.readAsString(), '{"theme":"light","progress":172}');
     expect(
       await WindowsUpdate.redirectShortcut(paths, 'other-sibling', desktop: sandbox.path, confirmed: false),
       isFalse,
     );
-  });
-
-  test('restarting the update requires the Rust core and relay to still be present', () async {
-    for (final name in ['media/togata_core.dll', 'togata-stream.exe']) {
-      final update = WindowsUpdate(
-        paths,
-        request: _fixture(_package()),
-        readVersion: (_) => _version,
-        start: (_, _, _) async => fail('Cannot launch an incomplete installation'),
-      );
-      await update.check();
-      final target = await update.download((_, _) {});
-      await File(p.join(target, name)).delete();
-      await expectLater(update.launch(), throwsA(isA<FileSystemException>()), reason: name);
-    }
   });
 
   test('extraction refuses to merge new files into an existing installation', () async {
@@ -196,8 +332,131 @@ void main() {
       request: _fixture(bytes, version: '3.0.0'),
     );
     expect(await stableOverDev.check(), '3.0.0');
-    final sameStable = WindowsUpdate(paths, request: _fixture(bytes, version: desktopVersion));
+    final sameStable = WindowsUpdate(paths, currentVersion: _version, request: _fixture(bytes));
     expect(await sameStable.check(), isNull);
+  });
+
+  test('Beta opt-in selects by version and skips drafts and Betas without this platform', () async {
+    const current = '3.6.0-beta.2', beta = '3.6.0-beta.10';
+    final bytes = _package(), history = <Uri>[];
+    final update = WindowsUpdate(
+      paths,
+      currentVersion: current,
+      request: _fixture(
+        bytes,
+        version: '3.5.9',
+        seen: history,
+        listing: [
+          _releaseInfo(bytes, version: beta, prerelease: true),
+          _releaseInfo(bytes, version: '3.6.0-beta.9', prerelease: true),
+          _releaseInfo(bytes, version: current, prerelease: true),
+          _releaseInfo(bytes, version: '3.5.10'),
+          {'draft': true, 'prerelease': true, 'tag_name': 'v9.0.0-beta.1'},
+          {'draft': false, 'prerelease': true, 'tag_name': 'v8.0.0-beta.1', 'assets': []},
+          _releaseInfo(bytes, version: '7.0.0-rc.1', prerelease: true),
+          _releaseInfo(bytes, version: '7.0.0-beta.0', prerelease: true),
+        ],
+      ),
+      readVersion: (_) => beta,
+    );
+    expect(await update.check(), isNull);
+    expect(history.map((uri) => uri.toString()), ['$_api/latest']);
+    expect(await update.check(includeBeta: true), beta);
+    final installed = await update.download((_, _) {});
+    expect(p.basename(installed), 'Togata-$beta');
+    expect(history.map((uri) => uri.toString()), [
+      '$_api/latest',
+      _list,
+      '$_repo/v$beta/SHA256SUMS.txt',
+      '$_repo/v$beta/$_zip',
+    ]);
+    expect(await update.check(), isNull);
+    await expectLater(update.download((_, _) {}), throwsStateError);
+  });
+
+  test('the formal release upgrades the same Beta with either channel', () async {
+    final bytes = _package();
+    final update = WindowsUpdate(
+      paths,
+      currentVersion: '$_version-beta.10',
+      request: _fixture(
+        bytes,
+        listing: [
+          _releaseInfo(bytes, version: '$_version-beta.11', prerelease: true),
+          _releaseInfo(bytes, version: _version),
+        ],
+      ),
+      readVersion: (_) => _version,
+    );
+    expect(await update.check(includeBeta: true), _version);
+    expect(await update.check(), _version);
+    expect(p.basename(await update.download((_, _) {})), 'Togata-$_version');
+  });
+
+  test('Beta list errors and invalid update metadata prevent checking or downloading an update', () async {
+    const beta = '3.8.0-beta.10';
+    final bytes = _package();
+    final release = _releaseInfo(bytes, version: beta, prerelease: true);
+    final assets = release['assets'] as List<Map<String, Object?>>;
+    for (final listing in <Object>[
+      release,
+      [null],
+      [{...release, 'tag_name': 'v3.8.0'}],
+      [{...release, 'prerelease': false}],
+      [{...release, 'assets': [...assets, assets.first]}],
+      [{...release, 'assets': [assets.first]}],
+      [
+        {
+          ...release,
+          'assets': [{...assets.first, 'state': 'new'}, assets.last],
+        },
+      ],
+      [_releaseInfo(bytes, version: beta, prerelease: true, assetUrl: 'https://other.example/$_zip')],
+      [_releaseInfo(bytes, version: beta, prerelease: true, advertisedDigest: 'sha256:${'0' * 64}')],
+    ]) {
+      final update = WindowsUpdate(
+        paths,
+        request: _fixture(bytes, listing: listing),
+      );
+      await expectLater(update.check(includeBeta: true), throwsFormatException);
+      await expectLater(update.download((_, _) {}), throwsStateError);
+    }
+
+    final redirect = WindowsUpdate(
+      paths,
+      request: (uri) async {
+        expect(uri.toString(), _list);
+        return (
+          status: 302,
+          length: 0,
+          location: 'https://other.example/releases',
+          body: const Stream<List<int>>.empty(),
+        );
+      },
+    );
+    await expectLater(redirect.check(includeBeta: true), throwsFormatException);
+  });
+
+  test('a full release page checks the next page instead of relying on list order', () async {
+    final bytes = _package(), history = <Uri>[];
+    final update = WindowsUpdate(
+      paths,
+      request: _fixture(
+        bytes,
+        listing: List.generate(
+          100,
+          (index) => _releaseInfo(bytes, version: '3.5.$index-beta.1', prerelease: true),
+        ),
+        nextPage: [_releaseInfo(bytes, version: '3.6.0')],
+        seen: history,
+      ),
+    );
+    expect(await update.check(includeBeta: true), '3.6.0');
+    expect(history.map((uri) => uri.toString()), [
+      _list,
+      '$_list&page=2',
+      '$_repo/v3.6.0/SHA256SUMS.txt',
+    ]);
   });
 
   test(
@@ -261,14 +520,7 @@ void main() {
       (_package(missing: 'licenses/libmpv/NOTICE.txt'), _version),
       (_package(missing: 'licenses/libmpv/FFmpeg-COPYING.LGPLv3.txt'), _version),
       (_package(), '3.5.1'),
-      for (final name in [
-        'Togata.exe',
-        'flutter_windows.dll',
-        'libmpv-2.dll',
-        'media/togata_core.dll',
-        'togata-stream.exe',
-      ])
-        (_package(wrongArchitecture: name), _version),
+      for (final name in _windowsX64Images) (_package(wrongArchitecture: name), _version),
     ]) {
       final update = WindowsUpdate(paths, request: _fixture(archive), readVersion: (_) => version);
       await update.check();
@@ -338,43 +590,68 @@ UpdateRequest _fixture(
   String? redirect,
   List<Uri>? seen,
   Stream<List<int>> Function()? slow,
+  Object? listing,
+  List<Object?>? nextPage,
 }) {
   final hash = sha256.convert(good).toString();
   final checksum = utf8.encode('$hash  $_zip\n');
-  final tag = 'v$version';
   final updates = utf8.encode(
-    jsonEncode({
-      'tag_name': tag,
-      'prerelease': prerelease,
-      'draft': false,
-      'body': '发行说明',
-      'assets': [
-        {
-          'name': _zip,
-          'state': 'uploaded',
-          'size': good.length,
-          'digest': advertisedDigest ?? 'sha256:$hash',
-          'browser_download_url': assetUrl ?? '$_repo/$tag/$_zip',
-        },
-        {
-          'name': 'SHA256SUMS.txt',
-          'state': 'uploaded',
-          'size': checksum.length,
-          'browser_download_url': '$_repo/$tag/SHA256SUMS.txt',
-        },
-      ],
-    }),
+    jsonEncode(
+      _releaseInfo(
+        good,
+        version: version,
+        prerelease: prerelease,
+        assetUrl: assetUrl,
+        advertisedDigest: advertisedDigest,
+      ),
+    ),
   );
   UpdateResponse response(List<int> body) =>
       (status: 200, length: body.length, location: null, body: Stream.value(body));
   return (uri) async {
     seen?.add(uri);
-    if (uri.host == 'api.github.com') return response(updates);
+    if (uri.toString() == '$_api/latest') return response(updates);
+    if (uri.toString() == _list && listing != null) return response(utf8.encode(jsonEncode(listing)));
+    if (uri.toString() == '$_list&page=2' && nextPage != null) return response(utf8.encode(jsonEncode(nextPage)));
+    if (uri.host == 'api.github.com') fail('Unexpected release API request: $uri');
     if (uri.path.endsWith('SHA256SUMS.txt')) return response(checksum);
     if (uri.host == 'github.com' && redirect != null)
       return (status: 302, length: 0, location: redirect, body: const Stream<List<int>>.empty());
     return slow == null
         ? response(downloadBytes ?? good)
         : (status: 200, length: good.length, location: null, body: slow());
+  };
+}
+
+Map<String, Object?> _releaseInfo(
+  Uint8List good, {
+  required String version,
+  bool prerelease = false,
+  String? assetUrl,
+  String? advertisedDigest,
+}) {
+  final hash = sha256.convert(good).toString();
+  final checksum = '$hash  $_zip\n';
+  final tag = 'v$version';
+  return {
+    'tag_name': tag,
+    'prerelease': prerelease,
+    'draft': false,
+    'body': '发行说明',
+    'assets': [
+      {
+        'name': _zip,
+        'state': 'uploaded',
+        'size': good.length,
+        'digest': advertisedDigest ?? 'sha256:$hash',
+        'browser_download_url': assetUrl ?? '$_repo/$tag/$_zip',
+      },
+      {
+        'name': 'SHA256SUMS.txt',
+        'state': 'uploaded',
+        'size': checksum.length,
+        'browser_download_url': '$_repo/$tag/SHA256SUMS.txt',
+      },
+    ],
   };
 }

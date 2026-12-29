@@ -247,7 +247,11 @@ class _MovieParser {
     if (series) {
       // Titles, aliases and genre tags describe the show. Use access fields and release status for availability.
       return seriesCategories.containsKey(_str(row, 'type_name')) &&
-          !const ['vod_remarks', 'vod_version', 'vod_state'].any((field) => _restrictedSeries(_str(row, field)));
+          !const [
+            'vod_remarks',
+            'vod_version',
+            'vod_state',
+          ].any((field) => _restrictedSeries(_str(row, field)));
     }
     return (const {'爱的成人式', '预告犯'}.contains(name) || !_excluded(name)) &&
         !checks.any((field) => _excluded(_str(row, field))) &&
@@ -285,7 +289,11 @@ class _MovieParser {
     final uri = Uri.tryParse(image);
     final poster = image.isEmpty || uri == null ? '' : endpoint.resolveUri(uri).toString();
     final id = _str(row, 'vod_id');
+    final douban = doubanIdentifier(field(['vod_douban_id']));
     return Film(
+      imdb: imdbIdentifier(field(['vod_imdb_id', 'vod_imdb', 'imdb_id', 'imdb'])),
+      doubanId: douban,
+      doubanScore: readDoubanScore(douban, field(['vod_douban_score'])),
       id: 'maccms:${rule.id}:$id',
       title: title,
       year: year,
@@ -765,9 +773,12 @@ final class OnlineCatalog {
     return film.copyWith(indexed: false, durationSeconds: seconds, sources: [validated]);
   }
 
-  Stream<FeedPage> feed(String genre, int page, List<SourceRule> rules) {
+  Stream<FeedPage> feed(String genre, int page, List<SourceRule> rules) => feedGenres({genre}, page, rules);
+
+  Stream<FeedPage> feedGenres(Set<String> genres, int page, List<SourceRule> rules) {
     if (page < 1 || page > 100000) throw RangeError.range(page, 1, 100000, 'page');
     const mix = ['科幻', '剧情', '动作', '动画', '喜剧', '爱情', '悬疑', '犯罪', '纪录', '惊悚', '战争', '恐怖', '历史', '灾难'];
+    final selected = genres.isEmpty || genres.contains('全部类型') ? const ['综合'] : genres.toList();
     return _combine([
       for (final (index, rule) in rules.where((rule) => !rule.directoryOnly).take(12).indexed)
         (emit, live) async {
@@ -775,25 +786,40 @@ final class OnlineCatalog {
             final fetch = _fetch;
             if (fetch == null) throw const HttpException('未配置在线连接');
             final mac = _MacCms(fetch, rule);
-            final result = await _pages.get((rule.id, genre, page, index), () async {
-              final categories = await _categories.get(
-                rule.id,
-                mac.categories,
-                keep: (categories) => categories.isNotEmpty,
-              );
-              if (!live()) return FeedPage(rule.name, genre, page, 0, 0, []);
-              final available = mix.where(categories.containsKey).toList();
-              final cycle = genre == '综合' && available.isNotEmpty ? available.length : 1;
-              final group = genre == '综合' && available.isNotEmpty
-                  ? available[(index + page - 1) % cycle]
-                  : genre;
+            final categories = await _categories.get(
+              rule.id,
+              mac.categories,
+              keep: (categories) => categories.isNotEmpty,
+            );
+            final available = mix.where(categories.containsKey).toList();
+            // Limit concurrency to one request per site. A cancelled listener
+            // must not replace a shared in-flight page with an empty result.
+            var reported = false;
+            for (final genre in selected) {
+              if (!live()) return;
+              final mixed = genre == '综合' && available.isNotEmpty;
+              final cycle = mixed ? available.length : 1;
+              final group = mixed ? available[(index + page - 1) % cycle] : genre;
               final id = categories[group];
-              if (id == null) return FeedPage(rule.name, genre, page, 0, 0, []);
-              return mac.page(id, group, (page - 1) ~/ cycle + 1, page, cycle);
-            }, keep: (_) => live());
-            emit(result);
+              if (id == null) {
+                emit(FeedPage(rule.name, genre, page, 0, 0, []));
+                continue;
+              }
+              try {
+                final result = await _pages.get((
+                  rule.id,
+                  genre,
+                  page,
+                  index,
+                ), () => mac.page(id, group, (page - 1) ~/ cycle + 1, page, cycle));
+                emit(result);
+              } on Exception catch (error) {
+                if (!reported) emit(FeedPage(rule.name, genre, page, 0, 0, [], issue: _reason(error)));
+                reported = true;
+              }
+            }
           } on Exception catch (error) {
-            emit(FeedPage(rule.name, genre, page, 0, 0, [], issue: _reason(error)));
+            emit(FeedPage(rule.name, selected.first, page, 0, 0, [], issue: _reason(error)));
           }
         },
     ]);
