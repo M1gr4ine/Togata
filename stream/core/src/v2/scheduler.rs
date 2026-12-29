@@ -48,16 +48,19 @@ impl Playback {
             return index..index + 1;
         }
         let offset = request.offset;
-        if self.sample.is_none() || offset < self.last || offset - self.last > 128 << 10 {
-            self.ahead = 2 << 20;
-            self.sample = Some((now, offset));
-        } else if let Some((start, base)) = self.sample {
+        if let Some((start, base)) = self.sample
+            && offset >= self.last
+            && offset - self.last <= 128 << 10
+        {
             let elapsed = now.duration_since(start);
             if elapsed >= Duration::from_millis(300) {
                 let target = ((offset - base) as f64 * 4.0 / elapsed.as_secs_f64()) as u64;
                 self.ahead = (self.ahead + target.clamp(1 << 20, 16 << 20)) / 2;
                 self.sample = Some((now, offset));
             }
+        } else {
+            self.ahead = 2 << 20;
+            self.sample = Some((now, offset));
         }
         self.last = offset;
         let pieces = self.ahead.div_ceil(u64::from(layout.piece)).min(128) as u32;

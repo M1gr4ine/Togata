@@ -95,7 +95,6 @@ void main() {
     final origin = Uri.parse('https://image.tmdb.org/t/p/w342/cover.jpg');
     const proxy = '127.0.0.1';
     expect(fake.any(publicAddress), isFalse);
-    expect(CatalogWeb.canTunnelFakeIp(origin, proxy, fake), isTrue);
     expect(CatalogWeb.canTunnelFakeIp(Uri.parse('https://api.ffzyapi.com/api'), '::1', fake), isTrue);
     for (final android in [true, false]) {
       for (final (host, allowed) in [

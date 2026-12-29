@@ -82,11 +82,7 @@ class ProbeBatch {
         problem = e;
         continue;
       }
-      final choices =
-          releases
-              .where((o) => o.provider == listing.provider && o.tier == target.tier && o.fingerprint != null)
-              .toList()
-            ..sort(compareBtOptions);
+      final choices = releases.where((o) => o.tier == target.tier).toList()..sort(compareBtOptions);
       if (choices.isEmpty) continue;
       final option = choices.first;
       if (stopped) return;

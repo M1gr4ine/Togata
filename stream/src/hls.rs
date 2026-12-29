@@ -781,7 +781,7 @@ async fn read_part(
 }
 
 async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<Bytes> {
-    let url = &asset.list.parts[index].url;
+    let part = &asset.list.parts[index];
     let first = (index == 0).then_some(&asset.probe);
     let tail = (index == 0).then_some(&asset.tail);
     if let Some(sample) = first
@@ -807,7 +807,7 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
         let requested = (from != 0).then_some((from, total.map(|size| size - 1)));
         let mut incoming = origin
             .get(
-                url,
+                &part.url,
                 asset.key.mode,
                 requested,
                 version.as_deref(),
@@ -889,8 +889,9 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
         );
     }
     transport::verify(&data, true, false)?;
-    if index != 0 && let Some(first) = asset.first_pts() {
-        let part = &asset.list.parts[index];
+    if index != 0
+        && let Some(first) = asset.first_pts()
+    {
         transport::align_segment(&mut data, first, part.start, part.after_break);
     }
     if let Some(tail) = tail {

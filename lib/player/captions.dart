@@ -339,21 +339,18 @@ class CaptionSession {
       }
       if (track == null || current != _choice) return;
       final translate = autoText(caption.language, caption.label);
-      if (translate && useApi) api ??= vault.current;
+      if (translate) api ??= vault.current;
       await select(track, translate: translate, manual: false);
-      if (!translate &&
-          profile.translateCaptions &&
-          !useApi &&
-          automaticText(caption.language, caption.label)) {
+      if (profile.translateCaptions && !useApi && automaticText(caption.language, caption.label)) {
         notice('未启用字幕翻译 API，已保留原字幕。');
       }
       return;
     }
     if (best != null && localRank > 0) {
       final translate = translateTrack(best);
-      if (translate && useApi) api ??= vault.current;
+      if (translate) api ??= vault.current;
       await select(best, translate: translate, manual: false);
-      if (!translate && profile.translateCaptions && !useApi && automaticText(best.language, best.title)) {
+      if (profile.translateCaptions && !useApi && automaticText(best.language, best.title)) {
         notice('未启用字幕翻译 API，已保留原字幕。');
       }
     } else {

@@ -697,8 +697,9 @@ class _DetailsState extends State<_Details> {
       ]),
     );
     if (!mounted || chosen == null) return;
-    if (chosen.torrent && !await confirm(context, '下载 BT 版本', btDownloadNotice, '开始下载')) return;
-    if (mounted) await _startDownload(chosen);
+    if (chosen.torrent &&
+        (!await confirm(context, '下载 BT 版本', btDownloadNotice, '开始下载') || !mounted)) return;
+    await _startDownload(chosen);
   }
 
   @override

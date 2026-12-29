@@ -186,9 +186,7 @@ void main() {
           (snapshot['history'] as List<JsonMap>).first[field] = 'nonfinite';
           await File(data.library).writeAsString(jsonEncode(snapshot).replaceFirst('"nonfinite"', value));
           final restored = Profile.read(data);
-          final view = restored.last(film);
-          expect(resumeAt(view?.resume ?? 0, view?.duration ?? 0, 5400, saved: true), 0, reason: reason);
-          expect(view, isNull, reason: reason);
+          expect(restored.last(film), isNull, reason: reason);
           expect(restored.resumeSource(film), isNull, reason: reason);
           final invalid = double.parse(value);
           expect(

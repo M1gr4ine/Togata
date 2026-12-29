@@ -24,7 +24,7 @@ String episodeLabel(String raw) {
 
 String? numberedLabel(String raw, Map<String, int> seen) {
   final text = episodeLabel(raw);
-  if (text.isEmpty || _blockedSeriesText(text) || !isSearchTerm(text)) return null;
+  if (!isSearchTerm(text) || _blockedSeriesText(text)) return null;
   final occurrence = seen.update(text, (v) => v + 1, ifAbsent: () => 1);
   return occurrence == 1 ? text : '$text（$occurrence）';
 }

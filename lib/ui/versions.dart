@@ -230,14 +230,12 @@ class _VersionsState extends State<_Versions> {
         next = await catalog.findVersions(parsed.title, parsed.year, russian: filter.russian);
       }
       if (!mounted || id != request) return;
+      final upgrade = match == null && filter.upgrades && movie != null ? widget.title : null;
       results[source] = next.where((option) {
-        if (!source.includes(option.provider)) return false;
-        if (!filter.acceptsTier(option.tier)) return false;
-        if (filter.upgrades &&
-            movie != null &&
-            widget.title != null &&
-            !filter.allows(widget.title!, option.tier))
+        if (match == null &&
+            (upgrade == null ? !filter.acceptsTier(option.tier) : !filter.allows(upgrade, option.tier))) {
           return false;
+        }
         return widget.exclude == null || option.fingerprint != widget.exclude;
       }).toList();
     } catch (e) {

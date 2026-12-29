@@ -549,10 +549,8 @@ class _MobileDetailState extends State<MobileDetail> {
         setState(() => btStatus = '记录已过期或版本已改变，请重新选择。');
         return;
       }
-      final catalog = quality.catalog;
-      final historyEdition = catalog == null ? null : library.profile.resolveBtHistory(film, catalog);
       if (!quality.editions(film, title: torrent).any((row) => row.matches(option)) &&
-          historyEdition?.matches(option) != true) {
+          library.profile.resolveBtHistory(film, quality.catalog!)?.matches(option) != true) {
         setState(() => btStatus = '没有匹配的实测记录，请重新选择。');
         return;
       }
@@ -814,9 +812,11 @@ class _MobileDetailState extends State<MobileDetail> {
         final preferred = editions
             .where((e) => !library.profile.locked || e.measurement.tier == library.profile.tier)
             .firstOrNull;
-        final continuing = widget.frame == null && (library.profile.last(film)?.resume ?? 0) > 0;
+        final history = library.profile.last(film);
+        final hasResume = history != null && history.resume > 0;
+        final continuing = widget.frame == null && hasResume;
         final historySource = continuing ? library.profile.resumeSource(film) : null;
-        final historyBt = continuing && library.profile.last(film)?.film.id.startsWith('bt-film:') == true;
+        final historyBt = history?.film.id.startsWith('bt-film:') == true;
         final saved = library.profile.saved(film);
         final minutes = film.durationSeconds > 0 ? (film.durationSeconds / 60).round() : 0;
         return CustomScrollView(
@@ -920,13 +920,13 @@ class _MobileDetailState extends State<MobileDetail> {
                           FilledButton.icon(
                             onPressed: btLooking ? null : _openBt,
                             icon: const Icon(Icons.play_arrow_rounded),
-                            label: Text((library.profile.last(film)?.resume ?? 0) > 0 ? '继续播放' : '播放'),
+                            label: Text(hasResume ? '继续播放' : '播放'),
                           ),
                         if (routes.isNotEmpty && !bt && !(continuing && (historySource != null || historyBt)))
                           FilledButton.icon(
                             onPressed: () => _startPlayer(routes),
                             icon: const Icon(Icons.play_arrow_rounded),
-                            label: Text((library.profile.last(film)?.resume ?? 0) > 0 ? '继续播放' : '播放'),
+                            label: Text(hasResume ? '继续播放' : '播放'),
                           ),
                         if (routes.isEmpty && !bt)
                           FilledButton.icon(

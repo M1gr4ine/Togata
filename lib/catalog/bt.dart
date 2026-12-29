@@ -576,8 +576,9 @@ final class BtMeasurement {
   bool fresh(DateTime now) =>
       !checkedAt.isAfter(now) && checkedAt.isAfter(now.subtract(const Duration(days: 30)));
 
-  bool valid(BtListing listing, DateTime now) =>
-      fresh(now) &&
+  bool valid(BtListing listing, DateTime now) => fresh(now) && _matchesListing(listing);
+
+  bool _matchesListing(BtListing listing) =>
       width >= 320 &&
       width <= 16384 &&
       height >= 240 &&
@@ -635,10 +636,9 @@ final class BtTarget {
 }
 
 final class _VerifiedRoute {
-  const _VerifiedRoute(this.card, this.title, this.edition, this.names);
+  const _VerifiedRoute(this.card, this.edition, this.names);
 
   final Film card;
-  final BtTitle title;
   final BtEdition edition;
   final Set<String> names;
 }
@@ -712,7 +712,7 @@ final class BtVerifiedIndex {
             return age != 0 ? age : a.$1.compareTo(b.$1);
           });
         for (final (_, row) in newest) {
-          if (!row.valid(listing, now) ||
+          if (!row._matchesListing(listing) ||
               !sameCut(title.minutes * 60, row.seconds) ||
               !seen.add(row.fingerprint))
             continue;
@@ -729,7 +729,7 @@ final class BtVerifiedIndex {
           final card = conflicting || possible.isEmpty
               ? _standalone(title, listing, row, differentCut: candidates.isNotEmpty)
               : possible.first;
-          final route = _VerifiedRoute(card, title, BtEdition(listing, row), {...names, ..._filmNames(card)});
+          final route = _VerifiedRoute(card, BtEdition(listing, row), {...names, ..._filmNames(card)});
           _routes.putIfAbsent((card.year, card.identity), () => []).add(route);
           _byTitle.putIfAbsent(title, () => []).add(route.edition);
           _bookmarks.putIfAbsent(card.id, () => title);
@@ -878,11 +878,7 @@ Map<(String, int), List<Film>> _libraryAliases(List<Film> library) {
   return names;
 }
 
-bool _fitsVerified(Film film, int seconds) =>
-    !film.personal &&
-    film.durationSeconds >= 3600 &&
-    seconds >= 3600 &&
-    (film.durationSeconds - seconds).abs() <= 90;
+bool _fitsVerified(Film film, int seconds) => (film.durationSeconds - seconds).abs() <= 90;
 
 const _differentBtCut = ' · BT 不同片长';
 

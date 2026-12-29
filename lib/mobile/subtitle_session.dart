@@ -708,7 +708,7 @@ class MobileCaptions extends ChangeNotifier {
       ),
     );
     if (!_current(epoch) || selected == null) return;
-    _override = options.where((entry) => entry.id == selected).firstOrNull;
+    _override = selected.isEmpty ? null : options.firstWhere((entry) => entry.id == selected);
     final next = _configured;
     final old = _api;
     if (translationEnabled &&

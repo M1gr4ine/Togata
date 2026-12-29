@@ -135,7 +135,8 @@ class Screening extends ChangeNotifier {
       _retriedBt = false;
     }
     final revision = ++_revision;
-    if (!bt && request.torrent && ready && sameFilm(film, request.film)) {
+    final same = sameFilm(film, request.film);
+    if (!bt && request.torrent && ready && same) {
       original = Ticket(
         film,
         route: source,
@@ -143,10 +144,10 @@ class Screening extends ChangeNotifier {
         previousDuration: state.duration,
         paused: state.paused,
       );
-    } else if (!request.torrent || !sameFilm(film, request.film)) {
+    } else if (!request.torrent || !same) {
       original = null;
     }
-    if (!sameFilm(film, request.film)) speed = 1;
+    if (!same) speed = 1;
     _savePosition();
     ready = finished = seeking = false;
     error = '';
@@ -851,7 +852,7 @@ class Screening extends ChangeNotifier {
       state.position,
       state.duration,
       finished: end,
-      source: source == null ? null : HistorySource.capture(source!, option: bt ? torrent : null),
+      source: HistorySource.capture(source!, option: bt ? torrent : null),
     );
     if (recorded) _progressRevision++;
     return recorded;

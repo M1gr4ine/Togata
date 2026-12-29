@@ -194,7 +194,7 @@ final class GradeIndex {
     if (observed.isEmpty) return;
     _saveSnapshot(_session, movie, observed, now);
     if (_rememberEnabled() && !movie.personal) {
-      final graded = observed.where((route) => route.verified && route.knownSize).toList();
+      final graded = observed.where((route) => route.knownSize).toList();
       if (graded.isNotEmpty) {
         _saveSnapshot(_recent, movie, graded, now);
         if (movie.durationSeconds <= 0 || movie.durationSeconds >= 900) _sample(movie, graded, now);
@@ -217,23 +217,19 @@ final class GradeIndex {
 
   void _sample(Film movie, List<MovieSource> routes, DateTime now) {
     if (!_online(movie)) return;
-    final existing = _samples[movie.identity];
-    if (existing == null && _samples.length >= 4096 || existing != null && !_matches(movie, existing.film))
+    var entry = _samples[movie.identity];
+    if (entry == null) {
+      if (_samples.length >= 4096) return;
+      entry = _samples[movie.identity] = _SampleCard(librarySnapshot(movie));
+    } else if (!_matches(movie, entry.film)) {
       return;
-    final entry = existing ?? _newSample(movie);
+    }
     for (final route in routes) {
-      final check = _fresh(route, now)!;
-      final measured = check.source;
+      final measured = _fresh(route, now)!.source;
       entry.tiers
           .putIfAbsent(route.provider, () => {})
           .addAll({measured.tier, if (measured.hls) ...measured.measuredTiers}.where((tier) => tier > 0));
     }
-  }
-
-  _SampleCard _newSample(Film movie) {
-    final card = _SampleCard(librarySnapshot(movie).copyWith(indexed: true, sources: [], subtitles: []));
-    _samples[movie.identity] = card;
-    return card;
   }
 
   static bool _online(Film film) => film.origin == 'Community';
@@ -332,7 +328,6 @@ final class GradeIndex {
 
   static bool _matches(Film row, Film checked) =>
       row.year == checked.year &&
-      row.identity == checked.identity &&
       (row.id.isNotEmpty && row.id == checked.id || row.durationSeconds > 0 && checked.durationSeconds > 0) &&
       sameCut(row.durationSeconds, checked.durationSeconds);
 }

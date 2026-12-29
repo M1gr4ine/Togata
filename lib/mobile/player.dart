@@ -513,23 +513,20 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       if (seek != seekRevision) return;
       final length = state['durationMs'] as int? ?? 0;
       final endDuration = length > 0 ? length : duration;
-      final rawEndedAt = state.containsKey('actualPositionMs')
-          ? state['actualPositionMs'] as int?
-          : state['positionMs'] as int?;
-      final endedAt = length > 0 && rawEndedAt != null && rawEndedAt > 0 ? rawEndedAt : position;
-      if (started && transfer != null && state['ended'] == true && endDuration > 60000 && endedAt <= 0) {
-        _failPlayback('无法确认结束时的播放位置，请重试。');
-        return;
-      }
-      if (started &&
-          transfer != null &&
-          state['ended'] == true &&
-          endDuration > 60000 &&
-          endedAt >= 0 &&
-          endedAt < endDuration - 30000) {
-        position = endedAt;
-        _failPlayback('视频流提前结束。', retryable: true);
-        return;
+      if (started && transfer != null && state['ended'] == true && endDuration > 60000) {
+        final rawEndedAt = state.containsKey('actualPositionMs')
+            ? state['actualPositionMs'] as int?
+            : state['positionMs'] as int?;
+        final endedAt = length > 0 && rawEndedAt != null && rawEndedAt > 0 ? rawEndedAt : position;
+        if (endedAt <= 0) {
+          _failPlayback('无法确认结束时的播放位置，请重试。');
+          return;
+        }
+        if (endedAt < endDuration - 30000) {
+          position = endedAt;
+          _failPlayback('视频流提前结束。', retryable: true);
+          return;
+        }
       }
       final target = pendingStart;
       if (target != null && (state['buffering'] == true || state['frameReady'] == false)) {

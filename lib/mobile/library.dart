@@ -382,7 +382,7 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   String? playableUrl(Film film, MovieSource source) {
-    if (film.origin == 'Community' || source.hls || source.url.isEmpty) return null;
+    if (film.origin == 'Community' || source.hls) return null;
     final url = source.url;
     final uri = publicWeb(url);
     if (uri == null || uri.scheme != 'https') return null;

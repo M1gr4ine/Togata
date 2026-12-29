@@ -111,7 +111,6 @@ class MobileQuality extends ChangeNotifier {
     final data = await load();
     final row = edition.measurement;
     bool valid() =>
-        !profile.blocked.contains(row.fingerprint) &&
         row.valid(edition.listing, DateTime.now()) &&
         data.verifiedIndex(additional: profile.measurements, blocked: profile.blocked).records.contains(row);
     if (!valid()) return null;
@@ -229,8 +228,6 @@ bool allowsWarmup(MobileLibrary library, Film film, MovieSource? source) {
       source.provider == 'BT' ||
       film.personal ||
       film.id.startsWith('bt-film:') ||
-      !library.profile.online ||
-      library.enabled.isEmpty ||
       !library.profile.warmup ||
       publicWeb(source.url)?.scheme != 'https' ||
       (!source.verified && !source.knownSize) ||

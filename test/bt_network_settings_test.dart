@@ -70,7 +70,7 @@ Future<Profile> _profile() async {
 }
 
 void main() {
-  test('手机缓冲提示分开显示节点及镜像速率，旧核心无需镜像字段', () {
+  test('手机缓冲提示仅在镜像参与时单列镜像速率', () {
     final data = {'peers': 3, 'rate': 1048576};
     expect(mobileTransferSummary(data), '3 个节点 · 1.00 MiB/s');
     expect(mobileTransferSummary({'peers': 0, 'recovery': 'reconnecting'}), contains('正在重连供片节点'));
