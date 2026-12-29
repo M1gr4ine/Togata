@@ -9,7 +9,6 @@ mod hybrid;
 mod manifest;
 mod peer_pool;
 mod recovery;
-mod safety;
 mod storage;
 mod v2;
 mod webseed;
@@ -132,7 +131,6 @@ struct Transfer {
     read: Mutex<ReadState>,
     keep: AtomicBool,
     recent: Mutex<Option<(Identity, RecentSource)>>,
-    scan_declined: Arc<safety::ScanBlock>,
     webseed: OnceLock<Arc<webseed::WebSeeds>>,
     served: AtomicU64,
 }
@@ -233,7 +231,7 @@ impl Transfer {
             stop: CancellationToken::new(),
             handshakes: Arc::default(),
             state: Mutex::new(json!({
-                "stream":key, "stage":if cfg!(windows) { "safety" } else { "metadata" }, "peers":0, "payload":0,
+                "stream":key, "stage":"metadata", "peers":0, "payload":0,
                 "headerReady":false,
                 "discovered":0, "handshakes":0, "connecting":0, "received":0, "rate":0, "uploaded":0,
                 "verifiedPieces":0, "pieceBytes":0, "probeLimit":false, "waitSeconds":0
@@ -241,7 +239,6 @@ impl Transfer {
             read: Mutex::default(),
             keep: AtomicBool::new(false),
             recent: Mutex::default(),
-            scan_declined: Arc::default(),
             webseed: OnceLock::new(),
             served: AtomicU64::new(0),
         });
@@ -260,7 +257,6 @@ impl Transfer {
             };
             let result = tokio::select! {
                 biased;
-                error = transfer.scan_declined.wait() => Err(error.into()),
                 _ = transfer.stop.cancelled() => return,
                 _ = exhausted => Err(anyhow::anyhow!("本项已达到 64 MiB 核验限额")),
                 _ = tokio::time::sleep(Duration::from_secs(60)), if probe => Err(anyhow::anyhow!("BT 探测已到时间上限")),
@@ -269,10 +265,7 @@ impl Transfer {
             // The session may notice the exhausted budget before this task.
             // Preserve the real reason even when cancellation won that race.
             let limit_hit = transfer.quota.as_ref().is_some_and(|q| q.exhausted());
-            let scan = transfer.scan_declined.get().cloned();
-            let result = if let Some(error) = scan {
-                Err(error.into())
-            } else if limit_hit {
+            let result = if limit_hit {
                 Err(anyhow::anyhow!("本项已达到 64 MiB 核验限额"))
             } else {
                 result
@@ -281,7 +274,15 @@ impl Transfer {
                 transfer.stop.cancel();
                 let mut state = transfer.state.lock().unwrap();
                 transfer.connection_stats(&mut state);
-                record_failure(&mut state, &error, limit_hit);
+                state["peers"] = json!(0);
+                state["connecting"] = json!(0);
+                state["rate"] = json!(0);
+                state["url"] = Value::Null;
+                if limit_hit {
+                    state["probeLimit"] = json!(true);
+                    state["failureCode"] = json!("bt-probe-limit");
+                }
+                state["failure"] = json!(error.to_string());
             }
             transfer.stop.cancel();
         });
@@ -303,11 +304,6 @@ impl Transfer {
             .context("无法准备 BT 缓存目录")?;
         storage::check_space(&folder)?;
 
-        let safety = Arc::new(safety::MediaSafety::new()?);
-        #[cfg(windows)]
-        {
-            self.state.lock().unwrap()["stage"] = json!("metadata");
-        }
         let mut magnet = manifest::MagnetInput::parse(
             &request.input,
             request.directory || cfg!(any(target_vendor = "apple", target_os = "android")),
@@ -443,7 +439,6 @@ impl Transfer {
             &data,
             magnet.as_ref().map(|m| m.id),
             peers,
-            &safety,
             request.episode_file.as_deref(),
         )?;
         if let Some(magnet) = &magnet
@@ -474,9 +469,6 @@ impl Transfer {
         let storage = storage::SelectedStorage {
             folder: folder.clone(),
             video: video.index,
-            name: video.name.clone(),
-            safety,
-            declined: self.scan_declined.clone(),
         };
         if let Some(layout) = video.v2.take() {
             let pool = match pool {
@@ -644,22 +636,6 @@ impl Transfer {
             peer_pool::capture(self, torrent);
         }
         Ok(())
-    }
-}
-
-fn record_failure(state: &mut Value, error: &anyhow::Error, limit_hit: bool) {
-    state["peers"] = json!(0);
-    state["connecting"] = json!(0);
-    state["rate"] = json!(0);
-    state["url"] = Value::Null;
-    if let Some(scan) = error.downcast_ref::<safety::ScanFailure>() {
-        scan.report(state);
-    } else {
-        if limit_hit {
-            state["probeLimit"] = json!(true);
-            state["failureCode"] = json!("bt-probe-limit");
-        }
-        state["failure"] = json!(error.to_string());
     }
 }
 
@@ -854,16 +830,6 @@ pub fn command(input: &[u8]) -> Result<Value> {
     if let Some(result) = bridge::command(&data) {
         return result;
     }
-    #[cfg(windows)]
-    if data["op"] == "btCheckSafety" {
-        // A fresh scanner, with no torrent, profile, temporary file or network lookup.
-        let check = safety::MediaSafety::new();
-        let mut response = json!({"ready": check.is_ok()});
-        if let Err(error) = check {
-            error.report(&mut response);
-        }
-        return Ok(response);
-    }
     if data["op"] == "btOpen" {
         let key = Transfer::start(serde_json::from_value(data)?)?;
         return Ok(json!({"stream":key}));
@@ -873,12 +839,6 @@ pub fn command(input: &[u8]) -> Result<Value> {
     if data["op"] == "btClose" {
         if let Some(transfer) = active.remove(stream) {
             transfer.stop.cancel();
-            if let Some(scan) = transfer.scan_declined.get() {
-                // Closing succeeds, but a probe must not persist a rejected sample.
-                let mut reply = json!({});
-                scan.report(&mut reply);
-                return Ok(reply);
-            }
             if transfer.keep.load(Ordering::Relaxed)
                 && transfer.state.lock().unwrap()["failure"].is_null()
                 && let Some((id, source)) = transfer.recent.lock().unwrap().take()
@@ -899,10 +859,6 @@ pub fn command(input: &[u8]) -> Result<Value> {
             {
                 state.as_object_mut().unwrap().extend(fields);
             }
-            // The decoder may notice a closed HTTP connection before the task unwinds.
-            if let Some(error) = transfer.scan_declined.get() {
-                record_failure(&mut state, &error.clone().into(), false);
-            }
             let waiting = transfer.read.lock().unwrap().waiting;
             state["waitSeconds"] = json!(waiting.map_or(0., |at| at.elapsed().as_secs_f64()));
             Ok(state)
@@ -920,11 +876,7 @@ pub fn command(input: &[u8]) -> Result<Value> {
             Ok(json!({"interrupted":interrupt}))
         }
         Some("btKeep") => {
-            // The final sample and this request straddle a possible scan failure.
             let state = transfer.state.lock().unwrap();
-            if let Some(scan) = transfer.scan_declined.get() {
-                return Err(scan.clone().into());
-            }
             ensure!(state["url"].is_string(), "BT 正片还未就绪");
             transfer.keep.store(true, Ordering::Relaxed);
             Ok(json!({}))
@@ -940,10 +892,7 @@ pub unsafe extern "C" fn togata_core_command(message: *const c_char) -> *mut c_c
     let reply = std::panic::catch_unwind(|| command(unsafe { CStr::from_ptr(message) }.to_bytes()));
     let value = match reply {
         Ok(Ok(value)) => value,
-        Ok(Err(error)) => match error.downcast_ref::<safety::ScanFailure>() {
-            Some(scan) => scan.command_error(),
-            None => json!({"error":error.to_string()}),
-        },
+        Ok(Err(error)) => json!({"error":error.to_string()}),
         Err(_) => json!({"error":"媒体传输内部错误"}),
     };
     CString::new(value.to_string()).unwrap().into_raw()

@@ -132,6 +132,8 @@ void main() {
         calls.add(op);
         if (op == 'btOpen') return {'stream': token};
         expect(body['stream'], token);
+        if (op == 'btClose') return {};
+        expect(op, 'btStats');
         return {
           'stream': token,
           'url': root.resolve('video.mp4').toString(),
@@ -152,21 +154,21 @@ void main() {
     expect(saved.single.sources.single.provider, isEmpty);
   });
 
-  for (final (code, detail) in const [
-    ('bt-scan-unavailable', '无法初始化系统防护扫描（HRESULT 0x80070005）'),
-    ('bt-scan-threat', '系统防护发现威胁（AMSI_RESULT 0x00008000）'),
-    ('bt-scan-blocked', '系统防护策略阻止了此内容（AMSI_RESULT 0x00004000）'),
+  for (final (truncated, detail) in const [
+    (false, 'BT 正片大小不符'),
+    (true, '影片传输中断'),
   ]) {
-    test('BT 下载在打开或接收时保留系统防护错误，清理临时文件 · $code', () async {
+    test('BT 下载失败会关闭会话并清理临时文件 · $detail', () async {
       final calls = <String>[];
-      final opening = code == 'bt-scan-unavailable';
       final size = await sample.length();
-      var interrupted = false;
       server.listen((request) async {
+        if (!truncated) {
+          await serveSample(request);
+          return;
+        }
         request.response.contentLength = size;
         final socket = await request.response.detachSocket();
         await socket.addStream(sample.openRead(0, 512));
-        interrupted = true;
         await socket.close();
       });
       final job = MovieDownloads(
@@ -178,11 +180,11 @@ void main() {
           if (op == 'btOpen') return {'stream': token};
           expect(body['stream'], token);
           if (op == 'btClose') return {};
-          if (opening || interrupted) return {'failureCode': code, 'failure': detail};
+          expect(op, 'btStats');
           return {
             'stream': token,
             'url': root.resolve('video.mp4').toString(),
-            'bytes': size,
+            'bytes': truncated ? size : size + 1,
             'headerReady': true,
           };
         }),
@@ -195,8 +197,7 @@ void main() {
       );
       expect(result, contains(detail));
       expect(result, isNot(contains(token)));
-      expect(calls, ['btOpen', 'btStats', if (!opening) 'btStats', 'btClose']);
-      expect(interrupted, !opening);
+      expect(calls, ['btOpen', 'btStats', 'btClose']);
       expect(job.active, isFalse);
       expect(saved, isEmpty);
       expect(Directory(p.join(work.path, 'downloads')).listSync(), isEmpty);

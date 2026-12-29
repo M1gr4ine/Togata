@@ -1,4 +1,4 @@
-use crate::{TRACKERS, safety::MediaSafety, v2};
+use crate::{TRACKERS, v2};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use librqbit::{
@@ -217,27 +217,20 @@ pub async fn read_local(input: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-pub fn validate(
-    data: &[u8],
-    expected: Option<Id20>,
-    peers: Vec<SocketAddr>,
-    safety: &MediaSafety,
-) -> Result<Video> {
-    validate_request(data, expected.map(Identity::V1), peers, safety, None)
+pub fn validate(data: &[u8], expected: Option<Id20>, peers: Vec<SocketAddr>) -> Result<Video> {
+    validate_request(data, expected.map(Identity::V1), peers, None)
 }
 
 pub fn validate_request(
     data: &[u8],
     expected: Option<Identity>,
     peers: Vec<SocketAddr>,
-    safety: &MediaSafety,
     episode_file: Option<&str>,
 ) -> Result<Video> {
     ensure!(
         data.first() == Some(&b'd') && data.len() <= MAX_METADATA,
         "种子清单大小或编码异常"
     );
-    safety.inspect_manifest(data)?;
     let (end, raw) = encoding_prefix(data, false)?;
     ensure!(end == data.len(), "种子清单末尾有多余内容");
     let raw = raw.context("种子缺少文件清单")?;

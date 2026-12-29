@@ -1,5 +1,5 @@
 //! Optional HTTP suppliers for BT pieces. The caller gates opt-in and probe
-//! mode, verifies the returned bytes and retains the normal media safety path.
+//! mode and verifies the returned bytes against the torrent's piece hashes.
 mod http;
 mod sources;
 

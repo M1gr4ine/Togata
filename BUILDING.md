@@ -35,7 +35,7 @@ python tool/version.py --set 3.2.4
 | [桌面入口](lib/main.dart)、[片库与放映](lib/ui/) | Windows 和 macOS 共用桌面界面。`lib/desk.dart` 管理中继进程和 BT 传输，`lib/player/` 负责播放、换线和字幕。Windows 在 `windows/runner.cpp` 管理 D3D 子窗口，macOS 在 `macos/Runner/Desktop.m` 使用 Flutter 纹理。 |
 | [手机端](lib/mobile/) | [Android](lib/main_android.dart) 与 [iOS](lib/main_ios.dart) 都通过 `mobile/bootstrap.dart` 启动。导入、画质、网络、留影和字幕分别见 `imports.dart`、`quality.dart`、`network_settings.dart`、`frames.dart` 和 `subtitle_session.dart`。 |
 | [Android 原生通道](android/src/main/java/app/togata/next/)、[iOS 原生通道](ios/Runner/) | Android 从 `android_mpv.dart` 调用 libmpv，`android_probe.dart` 负责静音核验。iOS 由 `MobilePlayer.swift` 和 `MediaProbe.swift` 处理播放及核验。 |
-| [共享传输](stream/core/)、[Dart FFI](lib/transport.dart) | 四端的 V1、V2 和混合磁力、本地种子、BT 核验与按需读取都走 Rust。Windows 加载 `media/togata_core.dll`，Android 加载 `libtogata_core.so`，苹果两端静态链接 `libtogata_core.a`。Windows 的种子与媒体数据仍需经过 AMSI 检查。 |
+| [共享传输](stream/core/)、[Dart FFI](lib/transport.dart) | 四端的 V1、V2 和混合磁力、本地种子、BT 核验与按需读取都走 Rust。Windows 加载 `media/togata_core.dll`，Android 加载 `libtogata_core.so`，苹果两端静态链接 `libtogata_core.a`。 |
 | [中继](stream/README.md) | 桌面运行随包的 `togata-stream.exe` 或 `togata-stream`，处理普通媒体探测、Range、HLS、字幕与预读。手机在共享库中调用进程内中继，播放器读取带会话令牌的回环地址。 |
 | [片库](lib/catalog/)、[迁移](lib/portable/)、[同步](lib/sync/)、[字幕翻译](lib/player/caption_project.dart) | 四端共用片库、搜索和字幕面板。迁移翻译配置与同步观看资料分开。字幕 API 只发送文字。 |
 | `lib/profile.dart`、`lib/update.dart` | 独立资料目录、观看记录、更新校验与并排解包。 |

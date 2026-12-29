@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/desk.dart';
@@ -16,8 +16,6 @@ import 'package:togata/player/screening.dart';
 import 'package:togata/player/ticket.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/transport.dart';
-import 'package:togata/ui/player.dart';
-import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
 
 final _stream = 'a' * 48;
@@ -142,33 +140,28 @@ class _Decoder extends Fake implements Engine {
   Future<void> dispose() => _events.close();
 }
 
-const _unavailable = {
-  'failureCode': 'bt-scan-unavailable',
-  'failure': '无法初始化系统防护扫描（HRESULT 0x80070005）。请检查 Windows 安全中心。',
-  'stage': 'safety',
-  'scanHresult': '0x80070005',
-};
-
 class _BtFixture {
   final calls = <String>[], requests = <Message>[];
-  bool limited = false, stale = false;
+  bool limited = false, stale = false, headerTimeout = false;
   int polls = 0;
-  Message? scanIssue;
-  String? lateScan;
-  Message checkResult = {'ready': true};
   late final transport = RustBt.forTesting((op, body) {
     calls.add(op);
     if (op == 'btOpen') {
       requests.add(body);
       return {'stream': _stream};
     }
-    if (op == 'btCheckSafety') {
-      expect(body, isEmpty);
-      return checkResult;
-    }
+    expect(body['stream'], _stream);
     if (op == 'btStats') {
       polls++;
-      if (scanIssue != null) return scanIssue!;
+      if (headerTimeout) {
+        return {
+          'stage': 'video',
+          'headerReady': false,
+          'verifiedPieces': 1,
+          'failureCode': 'bt-head-timeout',
+          'failure': '等待 BT 片头超时',
+        };
+      }
       return {
         'stream': stale && polls > 1 ? 'stale' : _stream,
         'url': _video,
@@ -180,10 +173,6 @@ class _BtFixture {
         'headerReady': true,
         'probeLimit': limited && polls > 1,
       };
-    }
-    if (op == lateScan) {
-      if (op == 'btKeep') throw WorkerProblem(_unavailable['failure']!, _unavailable['failureCode']);
-      return _unavailable;
     }
     if (op != 'btKeep' && op != 'btClose') throw StateError(op);
     return {};
@@ -374,7 +363,7 @@ void main() {
     expect(desk.profile.last(_film)?.position, 130);
   });
 
-  test('系统防护不可用保留实测和原直连，自检单次执行且不自动重播，过期结果不覆盖新线路', () async {
+  test('BT 片头超时显示分片诊断，保留实测并可返回原直连进度', () async {
     final desk = await _desk();
     final decoder = _Decoder();
     final option = _option(_hybrid);
@@ -383,118 +372,18 @@ void main() {
     await session.start();
     decoder.emit('state', 125);
     desk.note(_edition.measurement, option);
-    desk.btFixture.scanIssue = _unavailable;
+    desk.btFixture.headerTimeout = true;
     await session.play(Ticket(_film, bt: option, edition: _edition));
     expect(session.ready, isFalse);
-    expect(session.error, _unavailable['failure']);
-    expect(session.scanFailure, BtScanFailure.unavailable);
-    expect(session.showBtStats, isFalse);
+    expect(session.error, contains('已有 1 片通过校验，尚未读到完整正片片头'));
     expect(session.original?.position, 125);
     expect(desk.profile.measurements.single, _edition.measurement);
     expect(desk.profile.blocked, isEmpty);
-    final check = session.checkSafety();
-    expect(session.checkingSafety, isTrue);
-    await Future.wait([check, session.checkSafety()]);
-    expect(session.safetyStatus, contains('自检通过'));
-    expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btClose', 'btCheckSafety']);
-    expect(session.error, _unavailable['failure']);
+    expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btClose']);
     expect(decoder.loads, 1);
-    desk.btFixture.checkResult = {..._unavailable, 'failure': '自检失败（HRESULT 0x80004005）'};
-    await session.checkSafety();
-    expect(session.safetyStatus, contains('0x80004005'));
-    expect(session.error, contains('0x80070005'));
-    final lateCheck = session.checkSafety();
     await session.play(session.original!);
-    await lateCheck;
     expect(session.ready, isTrue, reason: session.error);
-    expect(session.safetyStatus, isEmpty);
-    expect(session.scanFailure, isNull);
     expect(session.at, 125);
-  });
-
-  for (final (code, kind) in [
-    ('bt-scan-threat', BtScanFailure.threat),
-    ('bt-scan-blocked', BtScanFailure.blocked),
-    ('bt-scan-unavailable', BtScanFailure.unavailable),
-  ]) {
-    test('BT 分片防护失败优先于解码断流且不重开 · $code', () async {
-      final desk = await _desk();
-      final decoder = _Decoder();
-      final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid), edition: _edition));
-      await session.start();
-      expect(session.ready, isTrue, reason: session.error);
-      desk.btFixture.scanIssue = {'failureCode': code, 'failure': '原始诊断 0x00008000'};
-      decoder.emit('error', 100);
-      expect(session.ready, isFalse);
-      expect(session.error, '原始诊断 0x00008000');
-      expect(session.scanFailure, kind);
-      expect(session.showBtStats, isFalse);
-      expect(
-        desk.profile.blocked.contains(_edition.measurement.fingerprint),
-        kind != BtScanFailure.unavailable,
-      );
-      expect(desk.btFixture.requests, hasLength(1));
-      expect(decoder.loads, 1);
-    });
-  }
-
-  testWidgets('防护失败页显示可复制的原始码，自检不重放，普通片源不自动选线', (tester) async {
-    final film = Film(id: 'fixture:safety', title: 'Fixture', indexed: true);
-    final ticket = Ticket(film, bt: _option(_hybrid));
-    late final _Desk desk;
-    late final _Decoder decoder;
-    late final Screening session;
-    await tester.runAsync(() async {
-      desk = await _desk()
-        ..playbackRoutes = [];
-      desk.btFixture.scanIssue = _unavailable;
-      decoder = _Decoder();
-      session = _session(desk, decoder, ticket);
-      await session.start();
-    });
-    var open = false;
-    await tester.binding.setSurfaceSize(const Size(390, 485));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: magazineTheme(false),
-        home: Scaffold(
-          body: AnimatedBuilder(
-            animation: session,
-            builder: (context, child) => session.scanFailure == null
-                ? const SizedBox()
-                : BtScanNotice(session, openRoutes: () => open = true, leave: () {}),
-          ),
-        ),
-      ),
-    );
-    expect(find.text('系统防护扫描暂不可用'), findsOneWidget);
-    expect(find.textContaining('0x80070005'), findsOneWidget);
-    expect(find.text('返回原直连'), findsNothing);
-    await tester.tap(find.text('检查系统防护'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('自检通过'), findsOneWidget);
-    expect(find.textContaining('0x80070005'), findsOneWidget);
-    await tester.ensureVisible(find.text('选择普通片源'));
-    await tester.tap(find.text('选择普通片源'));
-    expect(open, isTrue);
-    expect(decoder.loads, 0);
-    expect(desk.btFixture.requests, hasLength(1));
-    for (final (code, label) in [('bt-scan-threat', '系统防护检测到威胁'), ('bt-scan-blocked', '系统防护未放行此内容')]) {
-      desk.btFixture.scanIssue = {'failureCode': code, 'failure': '内容未放行'};
-      await tester.runAsync(() => session.play(ticket));
-      await tester.pump();
-      expect(find.text(label), findsOneWidget);
-      expect(find.text('重试 BT'), findsNothing);
-      expect(find.text('检查系统防护'), findsNothing);
-      expect(find.text('选择普通片源'), findsOneWidget);
-    }
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: PlaybackRoutes(session, () async {}))));
-    await tester.pump();
-    expect(find.textContaining('启用普通片源'), findsOneWidget);
-    expect(decoder.loads, 0);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('BT 播放中断时同线路自动重开一次并保留进度，连续中断保留错误', () async {
@@ -690,19 +579,15 @@ void main() {
     expect(desk.btFixture.calls, isEmpty);
   });
 
-  for (final (limit, stale, scanAt, detail) in [
-    (false, false, null, '通过 1 项'),
-    (true, false, null, '64 MiB'),
-    (false, true, null, '会话已改变'),
-    for (final stage in ['btOpen', 'btKeep', 'btClose']) (false, false, stage, '0x80070005'),
+  for (final (limit, stale, detail) in [
+    (false, false, '通过 1 项'),
+    (true, false, '64 MiB'),
+    (false, true, '会话已改变'),
   ]) {
-    test('批量静音核验 · ${scanAt ?? detail} · 仅通过后才允许短时缓存，最后关闭同一会话', () async {
-      final unavailable = scanAt != null;
-      final success = !limit && !stale && !unavailable;
+    test('批量静音核验 · $detail · 仅通过后才允许短时缓存，最后关闭同一会话', () async {
+      final success = !limit && !stale;
       final desk = await _desk();
       desk.btFixture
-        ..scanIssue = scanAt == 'btOpen' ? _unavailable : null
-        ..lateScan = scanAt == 'btOpen' ? null : scanAt
         ..limited = limit
         ..stale = stale;
       desk.bt = await _catalog(desk, (uri, maxBytes) async {
@@ -716,22 +601,14 @@ void main() {
       final progress = <String>[];
       final batch = ProbeBatch(desk, progress.add, createEngine: () async => _Decoder()..probe = true);
       final target = BtTarget(title, 1080, false);
-      await batch.run([target, if (unavailable) target]).timeout(const Duration(seconds: 5));
-      if (unavailable) {
-        expect(batch.done, isEmpty);
-        expect(progress.last, contains('已暂停核验'));
-      }
-      expect(desk.btFixture.calls, [
-        'btOpen',
-        'btStats',
-        if (scanAt != 'btOpen') 'btStats',
-        if (success || scanAt == 'btKeep' || scanAt == 'btClose') 'btKeep',
-        'btClose',
-      ]);
+      await batch.run([target]).timeout(const Duration(seconds: 5));
+      expect(batch.done, {target.key});
+      expect(desk.btFixture.calls, ['btOpen', 'btStats', 'btStats', if (success) 'btKeep', 'btClose']);
       expect(desk.btFixture.requests.single['probe'], isTrue);
       expect(desk.btFixture.requests.single['directory'], isTrue);
       expect(desk.btFixture.requests.single['input'], _hybrid);
       expect(desk.profile.measurements, hasLength(success ? 1 : 0));
+      expect(Profile.read(desk.paths).measurements, hasLength(success ? 1 : 0));
       expect(progress.last, contains(detail));
       if (success) expect((await desk.option(_edition)).magnet, _hybrid);
     });

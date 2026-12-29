@@ -1,5 +1,5 @@
 use super::*;
-use crate::{manifest, safety::MediaSafety};
+use crate::manifest;
 use std::net::SocketAddr;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -32,7 +32,7 @@ fn torrent(url_list: &str, multi: bool) -> Vec<u8> {
 }
 
 fn video(raw: &[u8]) -> manifest::Video {
-    manifest::validate(raw, None, vec![], &MediaSafety::new().unwrap()).unwrap()
+    manifest::validate(raw, None, vec![]).unwrap()
 }
 
 fn build(raw: &[u8], extra: &[String]) -> Arc<WebSeeds> {

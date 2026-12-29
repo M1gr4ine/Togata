@@ -71,7 +71,7 @@ python -B bench/invariants.py
 | 新增或扩展 | `956e5ad`、`a90631d` | 缓存故障区间不可读，[重连额度](../stream/core/src/recovery.rs) 仅在实际供片后恢复 |
 | 新增或扩展 | `2191a8c` | [更新器](../test/update_test.dart) 逐一移除或以目录替代 7 个组件，14 种情况均拒绝启动，旧程序与资料保留 |
 | 新增或扩展 | `e036695` | HLS 平移、回绕和截断 |
-| 复用已有 | `6881b50`、`6b8fcc6` | [防护扫描](../stream/core/src/safety/windows/tests.rs) 状态分组，BT 核验与播放连接空闲行为。未实测扫描器故障恢复 |
+| 复用已有 | `6881b50`、`6b8fcc6` | [当时的防护扫描测试](https://github.com/M1gr4ine/Togata/blob/6881b5080a718032336e121acd7ce55377824e7d/stream/core/src/safety/windows/tests.rs)覆盖扫描结果分类，另查 BT 核验与播放连接空闲行为。未实测扫描器故障恢复 |
 | 复用已有 | `ada0893`、`3ecd7dd`、`1619da0` | [切库与清筛选](../test/mobile_navigation_test.dart)、[深浅下拉和连续帧](../test/mobile_discovery_test.dart)、[桌面多缩放像素](../test/studio_test.dart) |
 | 复用已有 | `ace0b03` | [手机](../test/mobile_player_test.dart)和[桌面](../test/ultra_desktop_playback_test.dart)的中断、原位重试与片尾场景 |
 | 仍有缺口 | `b3331b4`、`69d34f2`、`d3954d1` | iOS 编码就绪、Android 原生切网、来源状态锁的并发时序缺少直接属性测试 |

@@ -45,10 +45,6 @@ class Screening extends ChangeNotifier {
   BtOption? torrent;
   PlaybackSnapshot state = const PlaybackSnapshot();
   String progress = '', error = '';
-  BtScanFailure? scanFailure;
-  bool checkingSafety = false;
-  String safetyStatus = '';
-  bool get showBtStats => bt && stats.isNotEmpty && stats['stage'] != 'safety' && scanFailure == null;
   bool ready = false, finished = false, seeking = false;
   bool hadFrame = false, _retriedBt = false;
   double? destination;
@@ -151,9 +147,6 @@ class Screening extends ChangeNotifier {
     _savePosition();
     ready = finished = seeking = false;
     error = '';
-    scanFailure = null;
-    checkingSafety = false;
-    safetyStatus = '';
     progress = automaticRetry
         ? '连接中断，正在恢复播放'
         : request.torrent
@@ -367,11 +360,6 @@ class Screening extends ChangeNotifier {
       return;
     }
     if (ready && !finished && bt && !_retriedBt && torrent != null) {
-      final problem = RustBt.scanProblem(desk.media, _peer);
-      if (problem != null) {
-        _fail(problem);
-        return;
-      }
       _retriedBt = true;
       final retry = Ticket(
         film,
@@ -552,7 +540,7 @@ class Screening extends ChangeNotifier {
     final peer = _peer = reply['stream'];
     rates = BtStats(reply['bytes']);
     source = version?.route ?? MovieSource(label: option.name, provider: 'BT', bytes: reply['bytes']);
-    progress = '片头已放行，正在解码';
+    progress = '片头已就绪，正在解码';
     if (film.id.startsWith('bt-magnet:') && film.title == '磁力影片') {
       film = film.copyWith(title: reply['name']);
     }
@@ -758,7 +746,7 @@ class Screening extends ChangeNotifier {
       _fail(WorkerProblem(event['error']));
     } else if (event['event'] == 'btProgress' && _opening?.id == event['request']) {
       stats = _btStats(event);
-      progress = event['stage'] == 'safety' ? '正在检查 Windows 系统防护' : BtStats.startup(event);
+      progress = BtStats.startup(event);
       notifyListeners();
     }
   }
@@ -869,44 +857,8 @@ class Screening extends ChangeNotifier {
     await sync(prefs);
   }
 
-  Future<void> checkSafety() async {
-    if (_closed || checkingSafety || scanFailure != BtScanFailure.unavailable) return;
-    final revision = _revision;
-    checkingSafety = true;
-    safetyStatus = '';
-    notifyListeners();
-    try {
-      final result = await desk.media.call('btCheckSafety');
-      if (!_current(revision)) return;
-      final problem = RustBt.failure(result);
-      safetyStatus = problem?.message == error
-          ? '自检仍未通过，错误与上方相同。'
-          : problem?.message ?? (result['ready'] == true ? '系统防护自检通过，可重试 BT 播放。' : '系统防护自检未通过。');
-    } catch (e) {
-      if (_current(revision)) safetyStatus = '无法完成系统防护自检。$e';
-    } finally {
-      if (_current(revision)) {
-        checkingSafety = false;
-        notifyListeners();
-      }
-    }
-  }
-
   void _fail(Object reason) {
     if (_closed || error.isNotEmpty) return;
-    if (bt) {
-      if (BtScanFailure.from(reason) == null) reason = RustBt.scanProblem(desk.media, _peer) ?? reason;
-      scanFailure = BtScanFailure.from(reason);
-      if (scanFailure == BtScanFailure.threat || scanFailure == BtScanFailure.blocked) {
-        final measurement =
-            ticket.edition?.measurement ??
-            prefs.measurements.where((m) => torrent != null && m.matches(torrent!)).firstOrNull;
-        if (measurement != null) {
-          desk.revoke(measurement);
-          unawaited(prefs.save().catchError((Object e) => message('未能保存核验状态：$e')));
-        }
-      }
-    }
     _savePosition();
     final failed = source;
     if (failed != null && !bt && !failed.local) desk.forget(failed.url);

@@ -43,7 +43,7 @@ jni = "0.22"
 rustls-platform-verifier = "0.7"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Antimalware", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [profile.release]
 debug = false

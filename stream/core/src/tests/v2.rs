@@ -68,7 +68,6 @@ fn episode_selection_v2_and_hybrid_reopen_the_correct_file() -> Result<()> {
     let second_data = [2; 8192];
     let first_root = sha256(&first_data);
     let second_root = sha256(&second_data);
-    let safety = safety::MediaSafety::new()?;
     for hybrid in [false, true] {
         let mut fields = vec![
             (
@@ -104,8 +103,7 @@ fn episode_selection_v2_and_hybrid_reopen_the_correct_file() -> Result<()> {
             hash: sha256(&info),
             v1: hybrid.then(|| Id20::new(sha1(&info))),
         });
-        let open =
-            |data: &[u8], file| manifest::validate_request(data, expected, vec![], &safety, file);
+        let open = |data: &[u8], file| manifest::validate_request(data, expected, vec![], file);
 
         let first = open(&bytes, Some("episode1.mp4"))?;
         let first_layout = first.v2.context("missing first V2 layout")?;
@@ -506,8 +504,7 @@ async fn hybrid_magnet_dual_hash_padding_range_and_decode() -> Result<()> {
 #[test]
 fn full_identity_tree_and_merkle_validation() -> Result<()> {
     let fixture = Fixture::new(true, false, 5)?;
-    let safety = safety::MediaSafety::new()?;
-    let check = |data: &[u8], id| manifest::validate_request(data, id, vec![], &safety, None);
+    let check = |data: &[u8], id| manifest::validate_request(data, id, vec![], None);
     let video = check(&fixture.torrent, Some(fixture.identity()))?;
     assert_eq!(video.name, "movie.mp4");
     assert_eq!(video.v2.as_ref().unwrap().first, 1);
@@ -721,8 +718,7 @@ fn v2_short_file_minimal_tree_and_invalid_versions() -> Result<()> {
             ]),
         )])
     };
-    let safety = safety::MediaSafety::new()?;
-    let check = |data: &[u8]| manifest::validate_request(data, None, vec![], &safety, None);
+    let check = |data: &[u8]| manifest::validate_request(data, None, vec![], None);
     let video = check(&build(2, PIECE, 0))?;
     let layout = video.v2.unwrap();
     assert!(layout.layer.is_none());
@@ -816,14 +812,8 @@ async fn local_driver(
     mirrors: &[String],
 ) -> Result<()> {
     let folder = tempfile::tempdir()?;
-    let safety = Arc::new(safety::MediaSafety::new()?);
-    let mut video = manifest::validate_request(
-        &fixture.torrent,
-        Some(fixture.identity()),
-        vec![],
-        &safety,
-        None,
-    )?;
+    let mut video =
+        manifest::validate_request(&fixture.torrent, Some(fixture.identity()), vec![], None)?;
     if !mirrors.is_empty() {
         let seeds = webseed::from_sources(
             &fixture.torrent,
@@ -852,9 +842,6 @@ async fn local_driver(
     let storage = storage::SelectedStorage {
         folder: folder.path().into(),
         video: 0,
-        name: video.name.clone(),
-        safety,
-        declined: transfer.scan_declined.clone(),
     };
     crate::v2::play(transfer, &video, layout, pool, storage).await
 }

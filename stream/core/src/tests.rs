@@ -25,18 +25,9 @@ pub(crate) fn test_transfer() -> Arc<Transfer> {
         read: Mutex::default(),
         keep: AtomicBool::new(false),
         recent: Mutex::default(),
-        scan_declined: Arc::default(),
         webseed: OnceLock::new(),
         served: AtomicU64::new(0),
     })
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_safety_check_uses_a_fresh_scanner_without_a_bt_stream() {
-    for _ in 0..2 {
-        assert_eq!(ffi(json!({"op":"btCheckSafety"})), json!({"ready":true}));
-    }
 }
 
 #[test]
@@ -312,7 +303,7 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     .await
     .context("BT cache not removed after close")?;
     let wrong = "0000000000000000000000000000000000000000".parse().unwrap();
-    assert!(manifest::validate(&bytes, Some(wrong), vec![], &safety::MediaSafety::new()?).is_err());
+    assert!(manifest::validate(&bytes, Some(wrong), vec![]).is_err());
     // Exercise the same seed through a raw local v1 .torrent. It must not
     // fetch magnet metadata or consult the recently warmed magnet entry.
     let local = tempfile::tempdir()?;
@@ -354,8 +345,7 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
         },
     )
     .await?;
-    let safety = Arc::new(safety::MediaSafety::new()?);
-    let video = manifest::validate(bytes, None, vec![], &safety)?;
+    let video = manifest::validate(bytes, None, vec![])?;
     let options = |peers| AddTorrentOptions {
         only_files: Some(vec![video.index]),
         initial_peers: Some(peers),
@@ -363,9 +353,6 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
             storage::SelectedStorage {
                 folder: cache.path().into(),
                 video: video.index,
-                name: video.name.clone(),
-                safety: safety.clone(),
-                declined: transfer.scan_declined.clone(),
             }
             .boxed(),
         ),
@@ -458,13 +445,7 @@ async fn selects_real_movie_over_larger_excerpts_and_disguised_files() -> Result
     std::fs::write(seed.path().join("movie.exe.mp4"), [4; 32768])?;
     std::fs::write(seed.path().join("extras/behind-scenes.mp4"), [5; 65536])?;
     let created = create_torrent(seed.path(), CreateTorrentOptions::default()).await?;
-    let safety = safety::MediaSafety::new()?;
-    let video = manifest::validate(
-        &created.as_bytes()?,
-        Some(created.info_hash()),
-        vec![],
-        &safety,
-    )?;
+    let video = manifest::validate(&created.as_bytes()?, Some(created.info_hash()), vec![])?;
     assert_eq!((video.name.as_str(), video.bytes), ("feature.mp4", 16384));
     assert!(manifest::validate_encoding(b"d1:ai1e1:ai2ee").is_err());
     Ok(())
@@ -482,10 +463,8 @@ async fn episode_selection_v1_matches_an_exact_safe_basename() -> Result<()> {
     std::fs::write(seed.path().join("preview.sample.mp4"), [5; 131072])?;
     let created = create_torrent(seed.path(), CreateTorrentOptions::default()).await?;
     let bytes = created.as_bytes()?;
-    let safety = safety::MediaSafety::new()?;
     let expected = Some(Identity::V1(created.info_hash()));
-    let open =
-        |data: &[u8], file| manifest::validate_request(data, expected, vec![], &safety, file);
+    let open = |data: &[u8], file| manifest::validate_request(data, expected, vec![], file);
 
     let first = open(&bytes, Some("第01集.mp4"))?;
     assert_eq!((first.name.as_str(), first.bytes), ("第01集.mp4", 16384));
@@ -533,8 +512,7 @@ async fn rejects_unsafe_unicode_aliases_and_malformed_v2_identity() -> Result<()
     std::fs::write(seed.path().join("notes.txt"), [4; 1])?;
     let created = create_torrent(seed.path(), CreateTorrentOptions::default()).await?;
     let bytes = created.as_bytes()?;
-    let safety = safety::MediaSafety::new()?;
-    assert!(manifest::validate(&bytes, None, vec![], &safety).is_ok());
+    assert!(manifest::validate(&bytes, None, vec![]).is_ok());
     let mut meta = dyn_from_bytes::<ByteBuf>(&bytes)?;
     let BencodeValue::Dict(ref mut top) = meta else {
         panic!("invalid torrent fixture")
@@ -559,7 +537,7 @@ async fn rejects_unsafe_unicode_aliases_and_malformed_v2_identity() -> Result<()
     }
     let mut invalid = Vec::new();
     bencode_serialize_to_writer(&meta, &mut invalid)?;
-    let bad = manifest::validate(&invalid, None, vec![], &safety)
+    let bad = manifest::validate(&invalid, None, vec![])
         .err()
         .expect("duplicate Unicode path accepted");
     assert!(bad.to_string().contains("碰撞"));
@@ -576,7 +554,7 @@ async fn rejects_unsafe_unicode_aliases_and_malformed_v2_identity() -> Result<()
     );
     invalid.clear();
     bencode_serialize_to_writer(&meta, &mut invalid)?;
-    let bad = manifest::validate(&invalid, None, vec![], &safety)
+    let bad = manifest::validate(&invalid, None, vec![])
         .err()
         .expect("reserved Unicode name accepted");
     assert!(bad.to_string().contains("不安全"));

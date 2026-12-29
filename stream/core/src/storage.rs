@@ -1,14 +1,15 @@
-use crate::safety::{MediaSafety, ScanBlock};
 use anyhow::{Context, Result, ensure};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, HashMap},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, TryLockError},
+    sync::{Mutex, TryLockError},
 };
 
 const PAGE_BYTES: usize = 16 << 10;
@@ -21,9 +22,6 @@ const VIDEO_BUDGET: u64 = 1 << 30;
 pub struct SelectedStorage {
     pub folder: PathBuf,
     pub video: usize,
-    pub name: String,
-    pub safety: Arc<MediaSafety>,
-    pub declined: Arc<ScanBlock>,
 }
 
 impl StorageFactory for SelectedStorage {
@@ -298,20 +296,6 @@ impl TorrentStorage for PieceFile {
         if bytes.is_empty() {
             return Ok(());
         }
-        if let Some(error) = self.config.declined.get() {
-            return Err(error.clone().into());
-        }
-        // Inspect before writing, without blocking unrelated playback reads or
-        // a scheduler trying to recycle a different, unpinned piece.
-        if id == self.config.video {
-            self.check_range(id, offset, bytes.len() as u64)?;
-            for chunk in bytes.chunks(256 << 10) {
-                if let Err(error) = self.config.safety.inspect(chunk, &self.config.name) {
-                    self.config.declined.record(error.clone());
-                    return Err(error.into());
-                }
-            }
-        }
         self.at(id, offset, bytes.len() as u64, |cache| {
             if id == self.config.video {
                 return cache.video(offset, bytes.len(), true, |file, count| {
@@ -442,14 +426,11 @@ fn disk_reserve_applies_to_every_cache() -> Result<()> {
 }
 
 #[cfg(test)]
-fn selected(folder: &Path) -> Result<SelectedStorage> {
-    Ok(SelectedStorage {
+fn selected(folder: &Path) -> SelectedStorage {
+    SelectedStorage {
         folder: folder.to_owned(),
         video: 0,
-        name: "synthetic.mp4".into(),
-        safety: Arc::new(MediaSafety::new()?),
-        declined: Arc::default(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -458,7 +439,7 @@ fn discard_preserves_neighbours_and_recycled_slots_have_no_readable_holes() -> R
     let folder = tempfile::tempdir()?;
     let size = PAGE_BYTES as u64;
     let length = 1u64 << 40;
-    let file = selected(folder.path())?.create_cache(vec![length, 16])?;
+    let file = selected(folder.path()).create_cache(vec![length, 16])?;
     file.pwrite_all(0, 0, &vec![3; PAGE_BYTES * 3])?;
     file.pwrite_all(1, 0, b"side")?;
     file.discard_video(size - 3, size + 7)?;
@@ -660,7 +641,7 @@ async fn two_piece_session(
             Some(AddTorrentOptions {
                 only_files: Some(vec![0]),
                 disable_trackers: true,
-                storage_factory: Some(TwoPieces(selected(folder)?).boxed()),
+                storage_factory: Some(TwoPieces(selected(folder)).boxed()),
                 ..Default::default()
             }),
         )
