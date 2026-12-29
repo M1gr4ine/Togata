@@ -28,8 +28,6 @@
 
 [使用说明](使用说明.md)　·　[版本与校验值](https://github.com/M1gr4ine/Togata/releases/latest)
 
-> **Windows 旧版用户**　从带随附片库的版本升级，请[手动解压到新目录并关联原资料](使用说明.md#首次迁移)，不要覆盖旧程序。
-
 <p align="center">
   <a href="docs/images/home-desktop.webp"><img src="docs/images/home-desktop.webp" width="68.5%" alt="Togata 桌面首页，《星际穿越》推荐和本期片单"></a>&emsp;&ensp;<a href="docs/images/home-mobile.webp"><img src="docs/images/home-mobile.webp" width="21%" alt="Togata 手机发现页，《星际穿越》推荐和三列精选电影海报"></a>
   <br>
@@ -47,7 +45,7 @@
 | [iOS 15 及以上](使用说明.md#ios) | [Togata-iOS.ipa](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa) 未签名，需要自行签名后安装。 |
 | [macOS · Apple 芯片](使用说明.md#macos) | 先用 Homebrew 安装 `mpv`，再解压 [Togata-macOS.zip](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip) 打开应用。 |
 
-第一次打开 Windows 版，可以选「不启用在线片源」。把你自己的《搏击俱乐部》视频文件拖进窗口，电影就开始了。
+第一次打开 Windows 版，选好片源后点「开始使用」。在普通片库里搜《搏击俱乐部》，点击海报就能播放。想先挑个版本，可以右键点击海报。
 
 [![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
 
@@ -60,11 +58,9 @@
 macOS 用 `⌘O` 打开影片。Android 和 iOS 从「我的 → 打开与导入」选择视频、种子、片单或粘贴网址和磁力链接。手机会把本机视频复制到应用内，移除时保留原文件。播放时点「留影」，可在「我的 → 我的留影」查看原画。详见[手机操作](使用说明.md#手机端操作)。
 
 <details>
-<summary>Windows 的资料存在哪儿？旧版怎么迁移？</summary>
+<summary>Windows 的资料存在哪儿？</summary>
 
-片库、设置、截图和缓存默认放在 `Togata.exe` 旁的 `userdata` 目录。用过 `userdata.path` 或内置更新时，先到「片源与设置 → 存储与隐私」看一眼实际位置，清理旧程序时别把资料一起删了。
-
-旧版更新器会检查随附片单或旧组件。从这些版本升级时，退出旧程序，把完整 ZIP 解压到新目录，用新版旁的 `userdata.path` 引用旧资料目录。[迁移与更新说明](使用说明.md#首次迁移)
+片库、设置、截图和缓存默认放在 `Togata.exe` 旁的 `userdata` 目录。可以在「片源与设置 → 存储与隐私」查看实际位置。
 
 </details>
 
