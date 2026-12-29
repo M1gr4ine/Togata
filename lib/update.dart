@@ -26,7 +26,7 @@ final class UpdateCancelled implements Exception {
   String toString() => '更新操作已取消。';
 }
 
-const desktopVersion = '3.2.4-beta.8';
+const desktopVersion = '3.2.4';
 
 sealed class PackageUpdate {
   PackageUpdate(this._assetName, this._maxSize, this.currentVersion, this._requestOverride);
