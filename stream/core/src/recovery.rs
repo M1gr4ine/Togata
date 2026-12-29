@@ -11,6 +11,15 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 
 const RETRY_GAPS: [Duration; 2] = [Duration::from_secs(8), Duration::from_secs(20)];
 const SEARCH_LIMIT: Duration = Duration::from_secs(6);
+pub(crate) const STARTUP_HTTPS_GAP: Duration = Duration::from_secs(10);
+const HTTPS_RETRY_GAP: Duration = Duration::from_secs(600);
+
+#[derive(Default)]
+pub(crate) struct HttpsLookup {
+    pub first: Option<(Instant, u64)>,
+    pub recovery: Option<Instant>,
+    pub failed: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Progress {
@@ -39,6 +48,7 @@ fn pending(transfer: &Transfer) -> Option<Progress> {
 
 #[derive(Default)]
 struct Retry {
+    auto_playback: bool,
     last: Option<Progress>,
     since: Option<Instant>,
     served: u64,
@@ -72,7 +82,7 @@ impl Retry {
             return Step::Clear;
         };
         let grace = Duration::from_secs(if live == 0 { 3 } else { 8 });
-        if self.served == 0
+        if (!self.auto_playback && self.served == 0)
             || now.duration_since(since) < grace
             || self.attempts > RETRY_GAPS.len()
             || self.next.is_some_and(|t| t > now)
@@ -112,23 +122,40 @@ impl Drop for Status<'_> {
     }
 }
 
+fn https_deadline(auto_playback: bool, lookup: HttpsLookup, ready: Instant) -> Instant {
+    if let Some(started) = lookup.recovery {
+        started + HTTPS_RETRY_GAP
+    } else if auto_playback {
+        lookup
+            .first
+            .map_or(ready, |(started, _)| started + STARTUP_HTTPS_GAP)
+    } else {
+        ready + Duration::from_secs(60)
+    }
+}
+
 pub(crate) async fn watch(
     transfer: &Transfer,
     session: &Arc<Session>,
     torrent: &Arc<ManagedTorrent>,
     initial_network: u64,
     allow_https: bool,
+    auto_playback: bool,
+    https_lookup: HttpsLookup,
 ) {
     if transfer.quota.is_some() {
         transfer.stop.cancelled().await;
         return;
     }
     let mut status = Status(transfer, None);
-    let mut retry = Retry::default();
+    let mut retry = Retry {
+        auto_playback,
+        ..Default::default()
+    };
     let mut search: Option<BoxFuture<'_, ()>> = None;
-    // Allow the initial discovery to settle. HTTP retries never inherit a
-    // fresh budget merely because the player abandoned a range or sought.
-    let mut https_after = Instant::now() + Duration::from_secs(60);
+    // A recent startup lookup gets time to settle. Abandoning a range or
+    // seeking does not replenish this session's HTTPS budget.
+    let mut https_after = https_deadline(auto_playback, https_lookup, Instant::now());
     let mut tick = interval(Duration::from_millis(300));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -172,11 +199,14 @@ pub(crate) async fn watch(
                 {
                     let https = allow_https && now >= https_after;
                     if https {
-                        https_after = now + Duration::from_secs(600);
+                        https_after = now + HTTPS_RETRY_GAP;
                     }
                     search = Some(Box::pin(async move {
-                        let _ =
-                            timeout(SEARCH_LIMIT, find(transfer, torrent, progress, https)).await;
+                        let _ = timeout(
+                            SEARCH_LIMIT,
+                            find(transfer, torrent, progress, https, auto_playback),
+                        )
+                        .await;
                     }));
                 }
             }
@@ -191,7 +221,13 @@ pub(crate) async fn watch(
     }
 }
 
-async fn find(transfer: &Transfer, torrent: &Arc<ManagedTorrent>, progress: Progress, https: bool) {
+async fn find(
+    transfer: &Transfer,
+    torrent: &Arc<ManagedTorrent>,
+    progress: Progress,
+    https: bool,
+    auto_playback: bool,
+) {
     if transfer.stop.is_cancelled() || pending(transfer) != Some(progress) {
         return;
     }
@@ -219,7 +255,7 @@ async fn find(transfer: &Transfer, torrent: &Arc<ManagedTorrent>, progress: Prog
                 let size = transfer.state.lock().unwrap()["bytes"].as_u64().unwrap_or(1);
                 let verified = torrent.live().map_or(0, |live| live.get_downloaded_bytes());
                 if let Ok(peers) = crate::discovery::supplemental_peers(
-                    &hash.0, size.saturating_sub(verified)
+                    &hash.0, size.saturating_sub(verified), auto_playback, false,
                 ).await {
                     for peer in peers {
                         yield peer;
@@ -229,7 +265,7 @@ async fn find(transfer: &Transfer, torrent: &Arc<ManagedTorrent>, progress: Prog
         },
     );
     #[cfg(not(any(windows, target_os = "android", target_vendor = "apple")))]
-    let _ = https;
+    let _ = (https, auto_playback);
     let mut peers = ordinary.take(128).boxed();
     let mut added = 0;
     while let Some(addr) = peers.next().await {
@@ -262,6 +298,53 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
     };
+
+    #[test]
+    fn recovery_can_use_https_on_the_second_round_after_startup_lookup() {
+        let start = Instant::now();
+        let mut retry = Retry::default();
+        let progress = Progress {
+            ticket: 1,
+            served: 8192,
+            network: 1,
+        };
+        assert_eq!(retry.observe(start, Some(progress), 0), Step::Clear);
+        let recent = https_deadline(
+            true,
+            HttpsLookup {
+                first: Some((start, 1)),
+                ..Default::default()
+            },
+            start,
+        );
+        let nobody_looked = https_deadline(true, HttpsLookup::default(), start);
+        let normal = https_deadline(
+            false,
+            HttpsLookup {
+                first: Some((start, 1)),
+                ..Default::default()
+            },
+            start,
+        );
+        let first = start + Duration::from_secs(3);
+        let second = start + Duration::from_secs(11);
+        let last = start + Duration::from_secs(31);
+        assert_eq!(retry.observe(first, Some(progress), 0), Step::Try);
+        assert!(nobody_looked <= first && first < recent);
+        assert_eq!(retry.observe(second, Some(progress), 0), Step::Try);
+        assert!(recent <= second);
+        assert_eq!(retry.observe(last, Some(progress), 0), Step::Try);
+        assert!(last < normal);
+        let startup_retry = HttpsLookup {
+            first: Some((start, 1)),
+            recovery: Some(second),
+            failed: true,
+        };
+        assert_eq!(
+            https_deadline(true, startup_retry, last),
+            second + HTTPS_RETRY_GAP
+        );
+    }
 
     #[test]
     fn retry_budget_is_replenished_only_by_serving_playback_data() {
@@ -401,8 +484,121 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supplementary_supplier_unblocks_header_while_other_pieces_are_ready() -> Result<()> {
+        use crate::{AddTorrentOptions, SessionOptions, Source, manifest, storage};
+        use librqbit::storage::StorageFactoryExt;
+        use std::io::SeekFrom;
+        use tokio::io::AsyncSeekExt;
+
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("startup.mp4");
+        let mut head = vec![27; 16 * 1024];
+        head[..16].copy_from_slice(b"\0\0\0\x10ftypisom\0\0\0\0");
+        let tail = vec![63; 8192];
+        std::fs::write(&path, [&head[..], &tail[..]].concat())?;
+        let created = create_torrent(
+            &path,
+            CreateTorrentOptions {
+                piece_length: Some(head.len() as u32),
+                ..Default::default()
+            },
+        )
+        .await?;
+        let transfer = crate::tests::test_transfer();
+        transfer.state.lock().unwrap()["stream"] = json!("startup");
+        let video = manifest::validate(&created.as_bytes()?, None, vec![])?;
+        let tail_peer = TcpListener::bind("127.0.0.1:0").await?;
+        let head_peer = TcpListener::bind("127.0.0.1:0").await?;
+        let session = Session::new_with_opts(
+            root.path().into(),
+            SessionOptions {
+                disable_dht: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let torrent = crate::add_video(
+            &session,
+            &video,
+            AddTorrentOptions {
+                only_files: Some(vec![video.index]),
+                initial_peers: Some(vec![tail_peer.local_addr()?]),
+                storage_factory: Some(
+                    storage::SelectedStorage {
+                        folder: root.path().into(),
+                        video: video.index,
+                    }
+                    .boxed(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await?;
+        let _tail = timeout(Duration::from_secs(5), async {
+            let mut reader = torrent.clone().stream(video.index)?;
+            reader.seek(SeekFrom::Start(head.len() as u64)).await?;
+            let prime = async {
+                let mut received = vec![0; tail.len()];
+                reader.read_exact(&mut received).await?;
+                ensure!(received == tail);
+                Ok(())
+            };
+            let (socket, ()) = tokio::try_join!(
+                async { send_piece(tail_peer.accept().await?.0, 1, &tail).await },
+                prime,
+            )?;
+            Ok::<_, anyhow::Error>(socket)
+        })
+        .await??;
+        let head_addr = head_peer.local_addr()?;
+        let lookup = Some(async {
+            let snapshot = torrent.live().unwrap().stats_snapshot();
+            assert_eq!(snapshot.downloaded_and_checked_pieces, 1);
+            assert!(snapshot.fetched_bytes > 0);
+            assert!(transfer.state.lock().unwrap()["headerReady"].is_null());
+            Some(vec![head_addr])
+        });
+        let (ready, _head) = timeout(Duration::from_secs(7), async {
+            tokio::try_join!(
+                transfer.head_with_discovery(&torrent, &video, lookup, root.path(), true),
+                async { send_piece(head_peer.accept().await?.0, 0, &head).await }
+            )
+        })
+        .await??;
+        assert!(Arc::ptr_eq(&ready, &torrent));
+        assert_eq!(transfer.state.lock().unwrap()["headerReady"], true);
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let player = async {
+            let url = loop {
+                if let Some(url) = transfer.state.lock().unwrap()["url"].as_str() {
+                    break url.to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            read(&client, &url, 0, &head).await?;
+            read(&client, &url, head.len(), &tail).await
+        };
+        tokio::select! {
+            result = timeout(Duration::from_secs(4), player) => result??,
+            result = transfer.expose(&video, Source::V1(ready, video.index)) => result?,
+        }
+        session.stop().await;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn verified_supplier_returns_without_reopening_or_losing_the_first_piece() -> Result<()> {
+        verified_supplier_returns(false).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn automatic_playback_recovers_before_the_first_range_delivers_any_bytes() -> Result<()> {
+        verified_supplier_returns(true).await
+    }
+
+    async fn verified_supplier_returns(auto_playback: bool) -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("recovery.mp4");
         let mut head = vec![27; 16 * 1024];
@@ -425,6 +621,7 @@ mod tests {
             "metadata":STANDARD.encode(torrent.as_bytes()?),
             "peer": listener.local_addr()?,
             "folder":root.path().join("cache"),
+            "autoPlayback":auto_playback,
         }))?;
         let id = open["stream"].as_str().context("missing stream")?;
         let stats = || call(json!({"op":"btStats","stream":id}));
@@ -439,14 +636,23 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             };
             let client = reqwest::Client::builder().no_proxy().build()?;
-            read(&client, &url, 0, &head).await?;
+            if !auto_playback {
+                read(&client, &url, 0, &head).await?;
+            }
             drop(first);
             let return_to_swarm = async {
                 let (second, _) = listener.accept().await?;
-                let before = stats()?;
+                let before = loop {
+                    let state = stats()?;
+                    if state["recovery"].is_string() {
+                        break state;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                };
                 ensure!(before["url"] == url && before["verifiedPieces"] == 1);
                 ensure!(
-                    before["recovery"].is_string() && before["waitSeconds"].as_f64().unwrap() >= 3.
+                    before["waitSeconds"].as_f64().unwrap() >= 3.
+                        && before["videoServedBytes"] == if auto_playback { 0 } else { head.len() }
                 );
                 send_piece(second, 1, &tail).await
             };

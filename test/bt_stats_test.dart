@@ -262,6 +262,19 @@ void main() {
       expect(BtStats.desktopSummary(state, readableBytes), isNot(contains('private-url')));
     });
 
+    test('清单和片头都显示 HTTPS 恢复进度，实际供片后不再显示旧失败', () {
+      for (final stage in ['metadata', 'video']) {
+        final event = <String, dynamic>{'stage': stage, 'discovered': 0};
+        for (final status in [BtStats.startup, BtStats.mobileStartup]) {
+          expect(status({...event, 'discovery': 'retryPending'}), contains('稍后自动重查'));
+          expect(status({...event, 'discovery': 'retrying'}), contains('重新查找'));
+          expect(status({...event, 'discovery': 'exhausted'}), contains('可切换版本'));
+          expect(status({...event, 'discovery': 'exhausted', 'peers': 1}), isNot(contains('失败')));
+        }
+        expect(BtStats.headerTimeout({...event, 'discovery': 'exhausted'}), contains('补充查找也失败了'));
+      }
+    });
+
     test('清单阶段单独计数，不把仅清单握手或连接计作正片成功', () {
       final metadataOnly = <String, dynamic>{
         'stage': 'metadata',

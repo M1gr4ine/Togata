@@ -4,10 +4,25 @@ import '../catalog/bt.dart';
 import '../profile.dart';
 import 'theme.dart';
 
-const networkModeHint = Hint('默认跟随系统。自动择优根据请求的响应时间选线，直连会跳过系统代理。两种模式都可能让站点看到你的直连出口 IP。');
-const networkGroupHint = Hint('快捷择优会保留单独设置的域名。手动选择分组线路会覆盖组内的单站设置。保存后对新请求生效。');
+const networkModeHint = Hint('默认跟随系统。自动择优在系统线路和可用直连间选线。自动择优和直连均可能让站点看到你的直连出口 IP。');
+const networkGroupHint = Hint('全部自动择优涵盖普通 HLS 和 BT 播放，保留单站设置和固定直连。手动改分组线路会覆盖组内的单站设置。');
 const networkReadingHint = Hint('「刷新读数」只更新已有的连接耗时。保存自动择优或直连后，可用「测试直连」检查域名解析、建连和 TLS 握手，不下载影片。');
-const networkHlsHint = Hint('未单列域名的 HTTPS 播放清单和相关分片使用这条线路。BT 节点和翻译 API 不受影响。');
+const networkHlsHint = Hint('未列出的 HTTPS 播放域名用本规则，已列出的用下方规则。自动择优按分片下载速度选线，手机可预取下一段。');
+
+class BtPlaybackAutoControl extends StatelessWidget {
+  const BtPlaybackAutoControl(this.value, this.onChanged, {super.key});
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => ActionRow(
+    'BT 播放择优',
+    detail: '符合条件的 V1 磁力在等待片头时提早补找节点，卡住时优先重连曾供片的节点。保存后对下次播放生效。',
+    onTap: onChanged == null ? null : () => onChanged!(!value),
+    trailing: Switch(value: value, onChanged: onChanged),
+  );
+}
 
 /// Both settings pages edit a draft. Nothing here changes a running transfer.
 class BtNetworkControls extends StatelessWidget {
@@ -19,7 +34,7 @@ class BtNetworkControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = value.toJson().values.where((v) => v == true).length;
+    final active = [value.listen, value.upnp, value.holepunch, value.webSeed].where((v) => v).length;
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
       title: Text('BT 播放', style: headline(19)),

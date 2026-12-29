@@ -2,8 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -12,7 +11,8 @@ use http::{Method, StatusCode, Uri, header};
 use reqwest::Client;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -25,11 +25,13 @@ pub use crate::net::{WebSeedRoute, public_webseed_answers, trusted_webseed, webs
 #[path = "mobile_hls.rs"]
 mod hls;
 
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(25);
+
 type VpnCheck = fn(IpAddr) -> bool;
 type ProxyCheck = fn(&str) -> Option<String>;
 static VPN_CHECK: Mutex<Option<VpnCheck>> = Mutex::new(None);
-static NETWORK_GENERATION: AtomicU64 = AtomicU64::new(0);
-static TRACKER_CLIENT: Mutex<Option<Client>> = Mutex::new(None);
+static NETWORK_GENERATION: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+static TRACKER_CLIENTS: Mutex<[Option<Client>; 2]> = Mutex::new([None, None]);
 static MEDIA_ORIGIN: Mutex<Option<Arc<Origin>>> = Mutex::new(None);
 static PROXY_CHECK: Mutex<Option<ProxyCheck>> = Mutex::new(None);
 
@@ -128,10 +130,9 @@ pub fn is_public_peer(address: IpAddr) -> bool {
 
 pub fn network_changed() {
     // New requests use a fresh pool and resolve again on the new active network.
-    let mut client = TRACKER_CLIENT.lock().unwrap();
-    client.take();
+    *TRACKER_CLIENTS.lock().unwrap() = [None, None];
     MEDIA_ORIGIN.lock().unwrap().take();
-    NETWORK_GENERATION.fetch_add(1, Ordering::Release);
+    NETWORK_GENERATION.send_modify(|generation| *generation = generation.wrapping_add(1));
 }
 
 fn media_origin() -> Result<Arc<Origin>> {
@@ -146,13 +147,14 @@ fn media_origin() -> Result<Arc<Origin>> {
 
 // This client is reserved for the three fixed HTTPS trackers. Media
 // origins always use Origin, including direct DNS and the HLS allowlist.
-fn playback_client() -> Result<Client> {
-    let mut client = TRACKER_CLIENT.lock().unwrap();
-    if let Some(client) = client.as_ref() {
+fn tracker_client(tunnel: bool) -> Result<Client> {
+    let mut clients = TRACKER_CLIENTS.lock().unwrap();
+    let slot = &mut clients[usize::from(tunnel)];
+    if let Some(client) = slot.as_ref() {
         return Ok(client.clone());
     }
-    let next = net::guarded_client(true, true)?;
-    *client = Some(next.clone());
+    let next = net::guarded_client(true, tunnel)?;
+    *slot = Some(next.clone());
     Ok(next)
 }
 
@@ -161,16 +163,25 @@ pub struct Relay {
     pub url: String,
     cancel: CancellationToken,
     issue: Arc<OnceLock<String>>,
+    prefetch: Arc<Mutex<Prefetch>>,
 }
 
 impl Relay {
     pub fn probe_issue(&self) -> Option<&str> {
         self.issue.get().map(String::as_str)
     }
+
+    pub fn set_prefetch(&self, enabled: bool) {
+        let mut prefetch = self.prefetch.lock().unwrap();
+        prefetch.enabled = enabled;
+        prefetch.serial = prefetch.serial.wrapping_add(1);
+        prefetch.pending = None;
+    }
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
+        self.set_prefetch(false);
         self.cancel.cancel();
     }
 }
@@ -187,6 +198,7 @@ enum Kind {
 struct Resource {
     kind: Kind,
     url: Url,
+    duration: Option<Duration>,
 }
 
 impl Resource {
@@ -230,6 +242,7 @@ impl Resource {
 struct Resources {
     names: HashMap<Resource, String>,
     entries: HashMap<String, Resource>,
+    next: HashMap<String, Option<String>>,
     url_chars: usize,
 }
 
@@ -238,14 +251,106 @@ struct Playlist {
     body: Bytes,
 }
 
+#[derive(Default)]
+struct Prefetch {
+    enabled: bool,
+    serial: u64,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    url: Url,
+    range: Option<String>,
+    generation: u64,
+    claim: oneshot::Sender<()>,
+    response: oneshot::Receiver<Incoming>,
+}
+
+struct SegmentRequest<'a> {
+    prefetch: &'a Mutex<Prefetch>,
+    serial: u64,
+    complete: bool,
+}
+
+impl Drop for SegmentRequest<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            let mut prefetch = self.prefetch.lock().unwrap();
+            if prefetch.serial == self.serial {
+                prefetch.pending = None;
+            }
+        }
+    }
+}
+
+impl SegmentRequest<'_> {
+    fn start_next<F, T>(&self, url: Url, range: Option<String>, generation: u64, upstream: F)
+    where
+        F: Fn(Url, Method, Option<String>, Kind) -> T + Send + 'static,
+        T: Future<Output = Result<Incoming>> + Send + 'static,
+    {
+        let mut network = NETWORK_GENERATION.subscribe();
+        let mut prefetch = self.prefetch.lock().unwrap();
+        if prefetch.serial != self.serial || *network.borrow_and_update() != generation {
+            return;
+        }
+        let (claim, claimed) = oneshot::channel();
+        let (mut deliver, response) = oneshot::channel();
+        prefetch.pending = Some(Pending {
+            url: url.clone(),
+            range: range.clone(),
+            generation,
+            claim,
+            response,
+        });
+        tokio::spawn(async move {
+            let claimed = async {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep(Duration::from_secs(8)) => Err(()),
+                    result = claimed => result.map_err(|_| ()),
+                }
+            };
+            // Keep the unread response in the worker. The decoder validates it
+            // and follows any redirects only after claiming this exact request.
+            let fetched = async move {
+                tokio::time::timeout(
+                    UPSTREAM_TIMEOUT,
+                    upstream(url, Method::GET, range, Kind::Segment),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                // A failed speculative request leaves the player's request to the normal path.
+                .filter(|response| {
+                    matches!(response.status, StatusCode::OK | StatusCode::PARTIAL_CONTENT)
+                        || is_redirect(response.status)
+                })
+                .ok_or(())
+            };
+            let result = tokio::select! {
+                biased;
+                _ = deliver.closed() => return,
+                _ = network.changed() => return,
+                result = async { tokio::try_join!(biased; claimed, fetched) } => result,
+            };
+            if let Ok(((), response)) = result {
+                let _ = deliver.send(response);
+            }
+        });
+    }
+}
+
 struct Session {
     vod_only: bool,
+    auto: bool,
     issue: Arc<OnceLock<String>>,
     address: SocketAddr,
     prefix: String,
     cancel: CancellationToken,
     slots: Semaphore,
     resources: Mutex<Resources>,
+    prefetch: Arc<Mutex<Prefetch>>,
     playlists: Arc<Cache<(Url, u64), Playlist>>,
 }
 
@@ -263,7 +368,7 @@ pub fn open_with_mode(url: &str, hls: bool, vod_only: bool, mode: &str) -> Resul
         "direct" => Mode::Direct,
         _ => return Err(anyhow!("未知媒体线路。")),
     };
-    open_relay(url, hls, vod_only, move |url, method, range, kind| {
+    open_relay(url, hls, vod_only, mode, move |url, method, range, kind| {
         fetch(url, method, range, mode, kind)
     })
 }
@@ -274,10 +379,16 @@ where
     F: Fn(Url, Method, Option<String>) -> T + Copy + Send + 'static,
     T: Future<Output = Result<Incoming>> + Send + 'static,
 {
-    open_relay(url, hls, vod_only, move |url, method, range, _| upstream(url, method, range))
+    open_relay(
+        url,
+        hls,
+        vod_only,
+        Mode::System,
+        move |url, method, range, _| upstream(url, method, range),
+    )
 }
 
-fn open_relay<F, T>(url: &str, hls: bool, vod_only: bool, upstream: F) -> Result<Relay>
+fn open_relay<F, T>(url: &str, hls: bool, vod_only: bool, mode: Mode, upstream: F) -> Result<Relay>
 where
     F: Fn(Url, Method, Option<String>, Kind) -> T + Copy + Send + 'static,
     T: Future<Output = Result<Incoming>> + Send + 'static,
@@ -285,6 +396,7 @@ where
     let root = Resource {
         kind: if hls { Kind::Playlist } else { Kind::File },
         url: net::resolve_mobile(url, None)?,
+        duration: None,
     };
     let (listener, address, token) = relay::bind()?;
     let prefix = format!("/{token}/");
@@ -292,17 +404,21 @@ where
     let url = format!("http://{address}{prefix}{name}");
     let cancel = CancellationToken::new();
     let issue = Arc::new(OnceLock::new());
+    let prefetch = Arc::new(Mutex::default());
     let session = Arc::new(Session {
         vod_only,
+        auto: mode == Mode::Auto && !vod_only && hls,
         issue: issue.clone(),
         address,
         prefix,
         cancel: cancel.clone(),
         slots: Semaphore::new(16),
+        prefetch: prefetch.clone(),
         resources: Mutex::new(Resources {
             url_chars: root.url.as_str().len(),
             names: HashMap::from([(root.clone(), name.clone())]),
             entries: HashMap::from([(name, root)]),
+            next: HashMap::new(),
         }),
         // Simultaneous probes share the fetch, but a live manifest reload must reach its origin.
         playlists: Cache::new(4, 0, 0, Duration::ZERO, |entry: &Playlist| entry.body.len()),
@@ -341,7 +457,12 @@ where
             });
         }
     });
-    Ok(Relay { url, cancel, issue })
+    Ok(Relay {
+        url,
+        cancel,
+        issue,
+        prefetch,
+    })
 }
 
 impl Session {
@@ -352,16 +473,20 @@ impl Session {
         upstream: F,
     ) -> Result<()>
     where
-        F: Fn(Url, Method, Option<String>, Kind) -> T + Send + 'static,
+        F: Fn(Url, Method, Option<String>, Kind) -> T + Copy + Send + 'static,
         T: Future<Output = Result<Incoming>> + Send + 'static,
     {
-        let entry = self
-            .resources
-            .lock()
-            .unwrap()
-            .entries
-            .get(request.path.strip_prefix(&self.prefix).unwrap_or_default())
-            .cloned();
+        let name = request.path.strip_prefix(&self.prefix).unwrap_or_default();
+        let (entry, next) = {
+            let resources = self.resources.lock().unwrap();
+            let entry = resources.entries.get(name).cloned();
+            let next = resources
+                .next
+                .get(name)
+                .and_then(Option::as_ref)
+                .map(|name| resources.entries[name].url.clone());
+            (entry, next)
+        };
         let Some(entry) = entry else {
             return reply::empty(write, "404 Not Found").await;
         };
@@ -383,8 +508,29 @@ impl Session {
             Kind::File => "视频文件",
         };
         let kind = entry.kind;
-        let request_upstream = move |url, method, range| async move {
-            let result = upstream(url, method, range, kind).await;
+        let request_upstream = move |url,
+                                     method: Method,
+                                     range: Option<String>,
+                                     pending: Option<Pending>| async move {
+            let deadline = Instant::now() + UPSTREAM_TIMEOUT;
+            let first = match pending {
+                Some(pending) => {
+                    if pending.claim.send(()).is_ok() {
+                        tokio::time::timeout_at(deadline, pending.response)
+                            .await
+                            .context("媒体来源未响应。")?
+                            .ok()
+                            .filter(|_| *NETWORK_GENERATION.borrow() == pending.generation)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let result = follow_redirects(url, first, deadline, move |url| {
+                upstream(url, method.clone(), range.clone(), kind)
+            })
+            .await;
             if vod_only {
                 match &result {
                     Err(error) if error.is::<net::FakeIpError>() => {
@@ -403,13 +549,11 @@ impl Session {
             }
             result
         };
+        let generation = *NETWORK_GENERATION.borrow();
         if entry.kind == Kind::Playlist {
-            let key = (
-                entry.url.clone(),
-                NETWORK_GENERATION.load(Ordering::Acquire),
-            );
+            let key = (entry.url.clone(), generation);
             let fetched = self.playlists.load(key, async move || {
-                let mut received = request_upstream(entry.url, Method::GET, None).await?;
+                let mut received = request_upstream(entry.url, Method::GET, None, None).await?;
                 ensure!(
                     received.status == StatusCode::OK,
                     "播放源返回 HTTP {}。",
@@ -449,21 +593,69 @@ impl Session {
         } else {
             Method::GET
         };
-        let received = request_upstream(entry.url, method, request.range).await;
+        let (mut segment, pending) = {
+            let mut prefetch = self.prefetch.lock().unwrap();
+            if self.auto && prefetch.enabled && kind == Kind::Segment && !request.head {
+                prefetch.serial = prefetch.serial.wrapping_add(1);
+                let pending = prefetch.pending.take().filter(|pending| {
+                    pending.generation == generation
+                        && pending.url == entry.url
+                        && pending.range == request.range
+                });
+                (
+                    Some(SegmentRequest {
+                        prefetch: &self.prefetch,
+                        serial: prefetch.serial,
+                        complete: false,
+                    }),
+                    pending,
+                )
+            } else {
+                (None, None)
+            }
+        };
+        let range_header = request.range.clone();
+        let origin = entry.url.origin();
+        let received = request_upstream(entry.url, method, request.range, pending).await;
         let Ok(received) = received else {
             return reply::empty(write, "502 Bad Gateway").await;
         };
-        send_media(write, received, entry.kind, request.head, range).await
+        let duration = entry.duration.filter(|_| {
+            self.auto && !request.head && range_header.as_deref().is_none_or(|r| r == "bytes=0-")
+        });
+        let segment_request = &segment;
+        let result = send_media(
+            write,
+            received,
+            entry.kind,
+            request.head,
+            range,
+            duration,
+            move |received| {
+                if let (Some(segment), Some(next)) = (segment_request, next)
+                    && received.url.origin() == origin
+                {
+                    segment.start_next(next, range_header, generation, upstream);
+                }
+            },
+        )
+        .await;
+        if let Some(segment) = &mut segment {
+            segment.complete = result.is_ok();
+        }
+        result
     }
 
     fn rewrite_playlist(&self, body: &[u8], base: &Url) -> Result<String> {
         let mut resources = self.resources.lock().unwrap();
         let mut staged = HashMap::new();
+        let mut sequence = Vec::new();
         let mut total = resources.url_chars;
-        let mut local = |reference: &str, kind| {
+        let mut local = |reference: &str, kind, duration| {
             let key = Resource {
                 kind,
                 url: net::resolve_mobile(reference, Some(base))?,
+                duration,
             };
             let name =
                 if let Some(existing) = resources.names.get(&key).or_else(|| staged.get(&key)) {
@@ -476,14 +668,38 @@ impl Session {
                     staged.insert(key, name.clone());
                     name
                 };
+            if self.auto && kind == Kind::Segment {
+                sequence.push(name.clone());
+            }
             Ok(format!("http://{}{}{name}", self.address, self.prefix))
         };
-        let rewritten = hls::rewrite(body, self.vod_only, &mut local)?;
+        let (rewritten, regular) = hls::rewrite(body, self.vod_only, &mut local)?;
         for (resource, name) in staged {
             resources.entries.insert(name.clone(), resource.clone());
             resources.names.insert(resource, name);
         }
         resources.url_chars = total;
+        for (index, name) in sequence.iter().enumerate() {
+            let next = sequence.get(index + 1).filter(|next| {
+                let current = &resources.entries[name];
+                let following = &resources.entries[*next];
+                regular
+                    && current.duration.is_some()
+                    && following.duration.is_some()
+                    && current.url != following.url
+                    && current.url.origin() == following.url.origin()
+                    && name.ends_with(".ts")
+                    && next.ends_with(".ts")
+            });
+            let existing = resources
+                .next
+                .entry(name.clone())
+                .or_insert_with(|| next.cloned());
+            if existing.as_ref() != next {
+                // A URI reused with another successor has no unambiguous lookahead.
+                *existing = None;
+            }
+        }
         Ok(rewritten)
     }
 }
@@ -500,27 +716,33 @@ async fn fetch(
         Kind::Segment | Kind::Key => Use::Segment,
         Kind::File => Use::File,
     };
-    follow_redirects(url, |url| {
-        let method = method.clone();
-        let range = range.as_deref();
-        async move {
-            media_origin()?.send_request(&url, mode, method, range, None, usage).await
-        }
-    })
-    .await
+    media_origin()?
+        .send_request(&url, mode, method, range.as_deref(), None, usage)
+        .await
 }
 
-async fn follow_redirects<F, T>(mut url: Url, send: F) -> Result<Incoming>
+fn is_redirect(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+}
+
+async fn follow_redirects<F, T>(
+    mut url: Url,
+    mut first: Option<Incoming>,
+    deadline: Instant,
+    send: F,
+) -> Result<Incoming>
 where
     F: Fn(Url) -> T,
     T: Future<Output = Result<Incoming>>,
 {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
     for hop in 0..=5 {
-        let response = tokio::time::timeout_at(deadline, send(url.clone()))
-            .await
-            .context("媒体来源未响应。")??;
-        if matches!(response.status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+        let response = match first.take() {
+            Some(response) => response,
+            None => tokio::time::timeout_at(deadline, send(url.clone()))
+                .await
+                .context("媒体来源未响应。")??,
+        };
+        if is_redirect(response.status) {
             ensure!(hop < 5, "媒体重定向次数过多。");
             url = net::resolve_mobile(
                 response
@@ -543,7 +765,7 @@ pub const HTTPS_TRACKERS: [&str; 3] = [
 ];
 
 /// Contacts only the configured HTTPS tracker endpoints; their query encodes binary BT fields.
-pub async fn tracker_announce(url: &str) -> Result<Bytes> {
+pub async fn tracker_announce(url: &str, prefer_system_proxy: bool) -> Result<Bytes> {
     let (endpoint, query) = url.split_once('?').context("缺少 BT tracker 参数。")?;
     ensure!(
         HTTPS_TRACKERS.contains(&endpoint)
@@ -554,18 +776,17 @@ pub async fn tracker_announce(url: &str) -> Result<Bytes> {
     );
     let url = Url::parse(url)?;
     tokio::time::timeout(Duration::from_secs(6), async {
-        let direct = playback_client()?
-            .get(url.clone())
-            .header(header::ACCEPT_ENCODING, "identity")
-            .send()
-            .await;
-        let mut response: Incoming = match direct {
-            Ok(response) => response.into(),
-            Err(error) if net::tracker_fake_ip_error(&error) => net::tracker_system_proxy(&url)
-                .await?
-                .context("BT Tracker 地址未通过代理校验。")?,
-            Err(_) => return Err(anyhow!("无法连接 BT tracker。")),
-        };
+        let mut response = net::request_tracker(
+            prefer_system_proxy,
+            |tunnel| {
+                Ok(tracker_client(tunnel)?
+                    .get(url.clone())
+                    .header(header::ACCEPT_ENCODING, "identity")
+                    .send())
+            },
+            net::tracker_system_proxy(&url),
+        )
+        .await?;
         ensure!(
             response.status.is_success() && response.identity(),
             "BT tracker 返回 HTTP {} 或不支持的数据编码。",
@@ -583,6 +804,8 @@ async fn send_media(
     kind: Kind,
     head: bool,
     range: Option<Range>,
+    duration: Option<Duration>,
+    start_next: impl FnOnce(&Incoming),
 ) -> Result<()> {
     if received.status == StatusCode::RANGE_NOT_SATISFIABLE
         && let Some(total) = received
@@ -611,6 +834,13 @@ async fn send_media(
 
     let mut length = received.length();
     let mut content_range = None;
+    let complete_segment = duration.filter(|_| match received.status {
+        StatusCode::OK => !received.headers.contains_key(header::CONTENT_RANGE),
+        StatusCode::PARTIAL_CONTENT => received
+            .content_range()
+            .is_some_and(|range| range.from == 0 && range.to + 1 == range.total),
+        _ => false,
+    });
     let status = match received.status {
         StatusCode::PARTIAL_CONTENT => {
             let Some((value, size)) = received
@@ -686,6 +916,9 @@ async fn send_media(
     if !head {
         let mut written = front.len() as u64;
         write.write_all(&front).await?;
+        if complete_segment.is_some() && written != 0 {
+            start_next(&received);
+        }
         if kind != Kind::Key {
             while let Some(bytes) = received.next().await? {
                 written += bytes.len() as u64;
@@ -700,6 +933,9 @@ async fn send_media(
             length.is_none_or(|size| written == size),
             "媒体响应长度不符。"
         );
+        if let Some(duration) = complete_segment.filter(|_| written != 0) {
+            received.finish_segment(duration.as_secs_f64(), written);
+        }
     }
     Ok(())
 }

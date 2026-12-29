@@ -26,8 +26,8 @@ final class NetworkRuleDraft {
   }
 
   void automatic() {
-    for (final group in _web.groups.keys) {
-      values['group:$group'] = 1;
+    for (final key in [for (final group in _web.groups.keys) 'group:$group', CatalogWeb.hlsRule]) {
+      if (values[key] != 2) values[key] = 1;
     }
   }
 

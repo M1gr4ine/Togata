@@ -216,10 +216,15 @@ Future<void> atomicWrite(String path, List<int> contents) async {
 
 /// Local, opt-in capabilities. Never include a mirror address in a profile.
 final class BtNetwork {
-  const BtNetwork({this.listen = false, bool upnp = false, this.holepunch = false, this.webSeed = false})
-    : upnp = listen && upnp;
+  const BtNetwork({
+    this.listen = false,
+    bool upnp = false,
+    this.holepunch = false,
+    this.webSeed = false,
+    this.autoPlayback = false,
+  }) : upnp = listen && upnp;
 
-  final bool listen, upnp, holepunch, webSeed;
+  final bool listen, upnp, holepunch, webSeed, autoPlayback;
 
   factory BtNetwork.fromJson(Object? value) {
     if (value is! JsonMap) return const BtNetwork();
@@ -228,20 +233,24 @@ final class BtNetwork {
       upnp: value['upnp'] == true,
       holepunch: value['holepunch'] == true,
       webSeed: value['webSeed'] == true,
+      autoPlayback: value['autoPlayback'] == true,
     );
   }
 
-  BtNetwork copyWith({bool? listen, bool? upnp, bool? holepunch, bool? webSeed}) => BtNetwork(
+  BtNetwork copyWith({bool? listen, bool? upnp, bool? holepunch, bool? webSeed, bool? autoPlayback}) => BtNetwork(
     listen: listen ?? this.listen,
     upnp: upnp ?? this.upnp,
     holepunch: holepunch ?? this.holepunch,
     webSeed: webSeed ?? this.webSeed,
+    autoPlayback: autoPlayback ?? this.autoPlayback,
   );
 
-  JsonMap toJson() => {'listen': listen, 'upnp': upnp, 'holepunch': holepunch, 'webSeed': webSeed};
+  JsonMap _peerOptions() => {'listen': listen, 'upnp': upnp, 'holepunch': holepunch, 'webSeed': webSeed};
+
+  JsonMap toJson() => {..._peerOptions(), 'autoPlayback': autoPlayback};
 
   JsonMap playback(String input, BtOption? option) => {
-    ...toJson(),
+    ..._peerOptions(),
     ...BtOption.playback(input, option, webSeed: webSeed),
   };
 
@@ -251,10 +260,11 @@ final class BtNetwork {
       listen == other.listen &&
       upnp == other.upnp &&
       holepunch == other.holepunch &&
-      webSeed == other.webSeed;
+      webSeed == other.webSeed &&
+      autoPlayback == other.autoPlayback;
 
   @override
-  int get hashCode => Object.hash(listen, upnp, holepunch, webSeed);
+  int get hashCode => Object.hash(listen, upnp, holepunch, webSeed, autoPlayback);
 }
 
 class Profile {

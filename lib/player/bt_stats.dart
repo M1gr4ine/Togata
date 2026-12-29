@@ -129,6 +129,19 @@ class BtSnapshot {
 
   int get incomingBytes => payload + webSeedBytes;
 
+  bool get lookupFailed => discovery == 'unavailable' || discovery == 'exhausted';
+
+  String? get lookupProgress {
+    if (peers > 0 || webSeedCount > 0 || incomingBytes > 0 || isHeaderReady || hasVerifiedNonHeader) return null;
+    return switch (discovery) {
+      'https' => '正在通过 HTTPS 补充查找节点',
+      'retryPending' => '首次 HTTPS 查找失败 · 稍后自动重查',
+      'retrying' => '正在通过 HTTPS 重新查找节点',
+      'exhausted' when (discovered ?? 0) == 0 => '两次 HTTPS 查找失败 · 仍在找节点，可切换版本',
+      _ => null,
+    };
+  }
+
   bool get hasShortDisconnect => hasValidHandshake && peers == 0 && incomingBytes == 0 && !isHeaderReady;
 
   int get eofCount => inMetadataStage ? 0 : (handshakeEof ?? 0);
@@ -191,9 +204,7 @@ class BtStats {
   static String startup(Json data) {
     final s = BtSnapshot.parse(data);
     if (s.stage == 'manifest') return '正在核验种子清单';
-    if (s.discovery == 'https' && s.peers == 0 && s.webSeedCount == 0 && s.payload == 0 && !s.isHeaderReady) {
-      return '正在通过 HTTPS 补充查找节点';
-    }
+    if (s.lookupProgress case final progress?) return progress;
     if (s.stage == 'metadata') {
       return s.peers > 0 ? '已连接节点，正在获取种子清单' : '等待种子清单';
     }
@@ -223,9 +234,7 @@ class BtStats {
   static String mobileStartup(Json data) {
     final s = BtSnapshot.parse(data);
     if (s.stage == 'manifest') return '正在核对 BT 清单';
-    if (s.discovery == 'https' && s.peers == 0 && s.webSeedCount == 0 && s.payload == 0 && !s.isHeaderReady) {
-      return '正在通过 HTTPS 补充查找节点';
-    }
+    if (s.lookupProgress case final progress?) return progress;
     if (s.stage == 'metadata') {
       if (s.peers > 0) return '正在获取 BT 清单 · 已连接 ${s.peers} 个节点';
       if (s.discovery == 'unavailable') return 'HTTPS 查找失败 · 正在等待 BT 节点';
@@ -306,7 +315,7 @@ class BtStats {
     final String advice;
     if (s.inMetadataStage) {
       detail = '仍在等待或核验种子清单，尚未进入正片传输';
-      advice = s.discovery == 'unavailable' ? '补充查找也失败了，可检查网络、VPN 或代理线路，或尝试其他版本。' : '请尝试同片的其他版本。';
+      advice = s.lookupFailed ? '补充查找也失败了，可检查网络、VPN 或代理线路，或尝试其他版本。' : '请尝试同片的其他版本。';
     } else if (s.isHeaderReady) {
       detail = '已读到匹配封装的正片片头，但启动播放超时';
       advice = '请重试或尝试同片的其他版本。';
@@ -357,15 +366,15 @@ class BtStats {
       }
     } else if ((s.discovered ?? 0) > 0 && s.explicitZeroTcp) {
       detail = '已发现节点，未观察到 TCP 连通';
-      advice = s.discovery == 'unavailable'
+      advice = s.lookupFailed
           ? '补充查找也失败了，可检查 VPN 或代理线路。'
           : '候选节点可能已离线，也可检查当前网络或 VPN 是否允许 BT 出站，或试试同片其他版本。';
     } else if ((s.discovered ?? 0) > 0) {
       detail = '发现了节点，超时时没有可用连接';
-      advice = s.discovery == 'unavailable' ? '补充查找也失败了，可检查 VPN 或代理线路。' : '请尝试同片的其他版本。';
+      advice = s.lookupFailed ? '补充查找也失败了，可检查 VPN 或代理线路。' : '请尝试同片的其他版本。';
     } else if (s.discovered == 0) {
       detail = '未发现节点，可能缺少做种或网络限制了节点查找';
-      advice = s.discovery == 'unavailable' ? '补充查找也失败了，可检查 VPN 或代理线路。' : '可检查网络或 VPN 是否限制节点查找，或试试同片其他版本。';
+      advice = s.lookupFailed ? '补充查找也失败了，可检查 VPN 或代理线路。' : '可检查网络或 VPN 是否限制节点查找，或试试同片其他版本。';
     } else {
       detail = '未取得已校验的正片片头';
       advice = '请尝试同片的其他版本。';

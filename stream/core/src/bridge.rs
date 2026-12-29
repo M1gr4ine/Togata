@@ -32,6 +32,7 @@ pub fn command(data: &Value) -> Option<Result<Value>> {
             Some(Ok(json!({})))
         }
         "relayOpen" => Some(open(data)),
+        "relayPrefetch" => Some(prefetch(data)),
         "relayProbeIssue" => {
             let relays = RELAYS.lock().unwrap();
             let issue = data["url"].as_str().and_then(|url| relays.get(url)).and_then(Relay::probe_issue);
@@ -54,6 +55,15 @@ fn open(data: &Value) -> Result<Value> {
     let reply = json!({"url": relay.url});
     RELAYS.lock().unwrap().insert(relay.url.clone(), relay);
     Ok(reply)
+}
+
+fn prefetch(data: &Value) -> Result<Value> {
+    let url = data["url"].as_str().context("缺少中继会话")?;
+    let enabled = data["enabled"].as_bool().context("缺少预取状态")?;
+    let relays = RELAYS.lock().unwrap();
+    let relay = relays.get(url).context("中继会话已结束")?;
+    relay.set_prefetch(enabled);
+    Ok(json!({}))
 }
 
 fn close(data: &Value) -> Result<Value> {
@@ -86,6 +96,13 @@ fn replacement_relay_survives_stale_close() {
     stop(&first);
     stop(&first);
     assert!(RELAYS.lock().unwrap().contains_key(url));
+    let change = |session: &Value, enabled| {
+        let request = json!({"op":"relayPrefetch","url":session["url"],"enabled":enabled});
+        crate::command(request.to_string().as_bytes())
+    };
+    assert!(change(&first, true).is_err());
+    change(&next, true).unwrap();
+    change(&next, false).unwrap();
     stop(&next);
     assert!(!RELAYS.lock().unwrap().contains_key(url));
 }

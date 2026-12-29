@@ -35,16 +35,19 @@ fn network_permissions_are_opt_in_and_disabled_for_every_probe() -> Result<()> {
     let original: Open = serde_json::from_value(json!({"input":"original"}))?;
     let defaults = original.network.for_open(false)?;
     assert!(!defaults.listen && !defaults.holepunch && !defaults.upnp && !defaults.web_seed);
+    assert!(!defaults.auto_playback);
     let options = json!({
-        "input":"example", "listen":true, "upnp":true,
+        "input":"example", "listen":true, "upnp":true, "autoPlayback":true,
         "holepunch":true, "webSeed":true, "webSeedUrls":["https://cdn.example/movie.mp4"]
     });
     let open: Open = serde_json::from_value(options.clone())?;
     let enabled = open.network.for_open(false)?;
     assert!(enabled.listen && enabled.upnp && enabled.holepunch && enabled.web_seed);
+    assert!(enabled.auto_playback);
     assert_eq!(enabled.web_seed_urls.len(), 1);
     let probe = enabled.for_open(true)?;
     assert!(!probe.listen && !probe.upnp && !probe.holepunch && !probe.web_seed);
+    assert!(!probe.auto_playback);
     assert!(probe.web_seed_urls.is_empty());
 
     let no_listener: Open = serde_json::from_value(json!({"input":"sample","upnp":true}))?;
@@ -199,7 +202,7 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
     timeout(Duration::from_secs(10), handle.wait_until_completed()).await??;
     let peer = format!("127.0.0.1:{}", server.tcp_listen_port().unwrap());
     #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-    verify_stalled_start(&bytes, peer.parse()?).await?;
+    verify_stalled_start(&bytes, torrent.info_hash(), peer.parse()?).await?;
     let input = Magnet::from_id20(torrent.info_hash(), vec![], None).to_string();
     let cache = tempfile::tempdir()?;
     let open = json!({"op":"btOpen", "input":input,"peer":peer,"folder":cache.path()});
@@ -333,7 +336,7 @@ async fn loopback_seed_to_decoder_and_close() -> Result<()> {
 }
 
 #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
+async fn verify_stalled_start(bytes: &[u8], hash: Id20, peer: SocketAddr) -> Result<()> {
     let cache = tempfile::tempdir()?;
     let transfer = test_transfer();
     let session = Session::new_with_opts(
@@ -361,13 +364,13 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
     // The primary manifest wins after the supplementary request has started.
     // No trackers or other peers can provide the missing video header.
     let input = manifest::MagnetInput {
-        id: Identity::V1("0000000000000000000000000000000000000000".parse().unwrap()),
+        id: Identity::V1(hash),
         trackers: vec![],
     };
     let (started, pending) = tokio::sync::oneshot::channel();
     let (response, wait) = tokio::sync::oneshot::channel();
     let mut lookup = Some(Box::pin(async {
-        transfer.state.lock().unwrap()["discovery"] = json!("https");
+        transfer.state.lock().unwrap()["discovery"] = json!("retryPending");
         started.send(()).unwrap();
         wait.await.ok()
     }));
@@ -376,8 +379,8 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
         Ok((bytes.to_vec(), vec![]))
     };
     let (data, seen) = timeout(
-        Duration::from_secs(5),
-        transfer.metadata_with_discovery(&session, &input, fetch, &mut lookup),
+        Duration::from_millis(1750),
+        transfer.metadata_with_discovery(&session, &input, fetch, &mut lookup, true),
     )
     .await??;
     assert_eq!(data, bytes);
@@ -403,7 +406,7 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
     assert_eq!(transfer.handshakes.video().handshakes, 1);
     let ready = timeout(
         Duration::from_secs(15),
-        transfer.head_with_discovery(&stalled, &video, lookup, cache.path()),
+        transfer.head_with_discovery(&stalled, &video, lookup, cache.path(), true),
     )
     .await??;
     assert!(Arc::ptr_eq(&stalled, &ready));
@@ -416,6 +419,29 @@ async fn verify_stalled_start(bytes: &[u8], peer: SocketAddr) -> Result<()> {
     assert_eq!(transfer.state.lock().unwrap()["observedHandshake"], true);
     assert_eq!(transfer.state.lock().unwrap()["observedTcp"], true);
     session.stop().await;
+
+    let client = Session::new_with_opts(
+        cache.path().into(),
+        SessionOptions {
+            disable_dht: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let mut lookup = Some(std::future::ready(Some(vec![peer])));
+    let initial_error = std::future::ready(Err(anyhow::anyhow!("mock primary lookup failure")));
+    let (metadata, sources) = timeout(
+        Duration::from_secs(5),
+        transfer.metadata_with_discovery(&client, &input, initial_error, &mut lookup, true),
+    )
+    .await??;
+    assert!(lookup.is_none());
+    assert!(sources.contains(&peer));
+    assert_eq!(
+        manifest::validate(&metadata, Some(hash), vec![])?.name,
+        video.name
+    );
+    client.stop().await;
     Ok(())
 }
 
@@ -640,7 +666,10 @@ fn only_public_compact_tracker_peers_are_accepted() -> Result<()> {
         127, 0, 0, 1, 0x1a, 0xe1, 198, 18, 0, 1, 0x1a, 0xe1, 8, 8, 8, 8, 0x1a, 0xe1,
     ]);
     reply.push(b'e');
-    assert_eq!(discovery::compact(&reply)?, vec!["8.8.8.8:6881".parse()?]);
-    assert!(discovery::compact(b"d5:peers1:xe").is_err());
+    assert_eq!(
+        discovery::compact(&reply, true)?,
+        vec!["8.8.8.8:6881".parse()?]
+    );
+    assert!(discovery::compact(b"d5:peers1:xe", true).is_err());
     Ok(())
 }

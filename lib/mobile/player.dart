@@ -190,7 +190,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final wasForeground = foreground;
     foreground = state == AppLifecycleState.resumed;
+    if (relay case final active? when wasForeground != foreground) {
+      RustRelay.prefetch(active, enabled: foreground);
+    }
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _stopHold();
       if (texture != null) unawaited(_call('pause'));
@@ -425,6 +429,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         });
         final opened = await bt.call('btOpen', {
           ...widget.library.profile.btNetwork.playback(url, version),
+          'autoPlayback': widget.library.profile.btNetwork.autoPlayback,
           'folder': widget.library.btCache,
           'directory': version?.fromDirectory ?? false,
           if (metadata != null) 'metadata': base64Encode(metadata),
@@ -436,6 +441,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         btInfo = {'bytes': torrentBytes};
       } else if ((Platform.isAndroid || Platform.isIOS) && publicWeb(url)?.scheme == 'https') {
         final nextRelay = relay = RustRelay.open(url, hls: route.hls);
+        if (foreground) RustRelay.prefetch(nextRelay, enabled: true);
         address = nextRelay.uri.toString();
       }
       preparingCaptions = !initializedCaptions && !paused && foreground && captions.canPreload;
@@ -711,11 +717,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   Future<void> _control(int id, String name, [Map<String, Object> args = const {}]) async {
-    if (name == 'seek' && Platform.isIOS && transfer != null) {
-      final revision = seekRevision, generation = epoch;
-      final arm = await transfer!.call('btSeekArm', {'stream': stream});
-      if (!mounted || id != texture || revision != seekRevision || generation != epoch) return;
-      if (arm['ticket'] case final int ticket) args = {...args, 'ticket': ticket};
+    if (name == 'seek') {
+      if (relay case final active?) RustRelay.prefetch(active, enabled: foreground);
+      if (Platform.isIOS && transfer != null) {
+        final revision = seekRevision, generation = epoch;
+        final arm = await transfer!.call('btSeekArm', {'stream': stream});
+        if (!mounted || id != texture || revision != seekRevision || generation != epoch) return;
+        if (arm['ticket'] case final int ticket) args = {...args, 'ticket': ticket};
+      }
     }
     if (android case final player?) {
       await player.control(id, name, args);

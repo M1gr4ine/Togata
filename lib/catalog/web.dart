@@ -96,7 +96,6 @@ final class CatalogWeb {
     Future<List<InternetAddress>> Function(String)? lookupIPv4,
     Future<bool> Function(InternetAddress)? vpnRoutes,
     Future<String> Function(String origin)? systemProxy,
-    bool? android,
     DateTime Function()? clock,
     int memoryBytes = 88 * 1024 * 1024,
     int diskBytes = 96 * 1024 * 1024,
@@ -107,7 +106,6 @@ final class CatalogWeb {
            lookupIPv4 ?? lookup ?? ((host) => InternetAddress.lookup(host, type: InternetAddressType.IPv4)),
        _vpnRoutes = vpnRoutes,
        _systemProxy = systemProxy ?? _nativeProxy(),
-       _android = android ?? Platform.isAndroid,
        _override = transport,
        _memoryLimit = memoryBytes,
        _diskLimit = diskBytes;
@@ -118,7 +116,6 @@ final class CatalogWeb {
   final Future<List<InternetAddress>> Function(String) _lookup, _lookupIPv4;
   final Future<bool> Function(InternetAddress)? _vpnRoutes;
   final Future<String> Function(String origin)? _systemProxy;
-  final bool _android;
   final _proxyQueries = <String, Future<String>>{};
   int _networkVersion = 0;
   final WebTransport? _override;
@@ -205,17 +202,10 @@ final class CatalogWeb {
   }
 
   // A local CONNECT proxy resolves the name itself, unlike a VPN's virtual interface.
-  static bool canTunnelFakeIp(
-    Uri uri,
-    String? proxyHost,
-    List<InternetAddress> answers, {
-    bool android = false,
-  }) {
+  static bool canTunnelFakeIp(Uri uri, String? proxyHost, List<InternetAddress> answers) {
     if (proxyHost == null || !_bundledFakeIp(uri, answers)) return false;
-    if (proxyHost == '127.0.0.1' || proxyHost == '::1') return true;
-    // Clash Meta for Android registers a random 127.x.y.z listener. Keep the
-    // exact endpoint chosen by the OS, without resolving names or aliases.
-    if (!android) return false;
+    if (proxyHost == '::1') return true;
+    // Keep the exact endpoint chosen by the system without resolving aliases.
     final ip = InternetAddress.tryParse(proxyHost);
     return ip != null &&
         ip.type == InternetAddressType.IPv4 &&
@@ -602,9 +592,7 @@ final class CatalogWeb {
             proxyPort > 65535)) {
       throw const HttpException('代理目标无效。');
     }
-    if (proxyHost != null &&
-        usable.isEmpty &&
-        canTunnelFakeIp(uri, proxyHost, addresses, android: _android)) {
+    if (proxyHost != null && usable.isEmpty && canTunnelFakeIp(uri, proxyHost, addresses)) {
       return Socket.startConnect(proxyHost, proxyPort!);
     }
     if (addresses.any(_fakeIp) &&

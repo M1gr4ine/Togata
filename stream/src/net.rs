@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -348,11 +349,11 @@ fn bundled_media_host(host: &str, usage: Use) -> bool {
     ) || bundled_hls_host(host, usage)
 }
 
-fn loopback_connect(proxy: &Uri, android_hls: bool) -> bool {
+fn loopback_connect(proxy: &Uri, allow_ipv4_range: bool) -> bool {
     proxy.host().is_some_and(|host| {
-        // Android's Clash Meta registers a random IPv4 loopback listener.
+        // Local proxies such as Clash can register any address in 127/8.
         host == "127.0.0.1"
-            || android_hls && host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+            || allow_ipv4_range && host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
             || host.strip_prefix('[')
                 .and_then(|value| value.strip_suffix(']'))
                 .and_then(|value| value.parse::<std::net::Ipv6Addr>().ok())
@@ -405,7 +406,7 @@ fn checked_webseed_route(
         return None;
     }
     if let Some(proxy) = proxy {
-        return loopback_connect(proxy, false).then(|| WebSeedRoute::SystemProxy(proxy.to_string()));
+        return loopback_connect(proxy, true).then(|| WebSeedRoute::SystemProxy(proxy.to_string()));
     }
     if public {
         return Some(WebSeedRoute::Direct);
@@ -438,22 +439,21 @@ fn fixed_tracker_endpoint(url: &Url) -> bool {
 
 fn tracker_fake_ip_proxy(url: &Url, proxy: &Uri, addresses: &[SocketAddr]) -> bool {
     fixed_tracker_endpoint(url)
-        && loopback_connect(proxy, false)
+        && loopback_connect(proxy, true)
         && only_fake_ips(addresses)
 }
 
 impl Origin {
-    async fn tracker_proxy(&self, url: &Url, answers: &[SocketAddr]) -> Result<Incoming> {
+    async fn tracker_proxy(&self, url: &Url, answers: &[SocketAddr]) -> Result<Option<Incoming>> {
         ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
         // Never expose the announce parameters to proxy auto-configuration.
         let uri: Uri = url[..url::Position::AfterPath]
             .parse()
             .map_err(|_| anyhow!("BT Tracker 地址无效"))?;
         let choices = self.system_choices(&uri).await?;
-        let proxy = choices
-            .first()
-            .and_then(Option::as_ref)
-            .context("系统未设置可用的 BT Tracker 代理")?;
+        let Some(proxy) = choices.first().context("系统未设置可用的 BT Tracker 代理")? else {
+            return Ok(None);
+        };
         ensure!(
             tracker_fake_ip_proxy(url, proxy, answers),
             "BT Tracker 代理或地址不符合安全要求"
@@ -466,28 +466,48 @@ impl Origin {
             .send()
             .await
             .map_err(|_| anyhow!("无法连接 BT tracker。"))?;
-        Ok(response.into())
+        Ok(Some(response.into()))
     }
 }
 
-/// Only the pure Fake-IP case uses the system-selected loopback proxy.
-/// Every other DNS answer retains the platform's previous direct behavior.
-pub async fn tracker_system_proxy(url: &Url) -> Result<Option<Incoming>> {
+/// `None` means the effective system choice is DIRECT for this tracker.
+pub(crate) async fn tracker_system_proxy(url: &Url) -> Result<Option<Incoming>> {
     ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
     let host = url.host_str().context("BT Tracker 缺少主机名")?;
     let answers = lookup(host).await?;
-    if !only_fake_ips(&answers) {
-        return Ok(None);
-    }
-    Ok(Some(
-        Origin::network_only()?.tracker_proxy(url, &answers).await?,
-    ))
+    ensure!(only_fake_ips(&answers), "BT Tracker 地址未通过代理校验。");
+    Origin::network_only()?.tracker_proxy(url, &answers).await
 }
 
-fn approve_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use, android: bool) -> Result<()> {
+pub(crate) async fn request_tracker<T>(
+    prefer_system_proxy: bool,
+    direct: impl Fn(bool) -> Result<T>,
+    system: impl Future<Output = Result<Option<Incoming>>>,
+) -> Result<Incoming>
+where
+    T: Future<Output = std::result::Result<reqwest::Response, reqwest::Error>>,
+{
+    match direct(!prefer_system_proxy)?.await {
+        Ok(response) => Ok(response.into()),
+        // A DNS rejection happens before opening a socket or sending the announce.
+        Err(error) if caused_by_fake_ip(&error) => {
+            if let Some(response) = system.await? {
+                return Ok(response);
+            }
+            ensure!(prefer_system_proxy, "系统未设置可用的 BT Tracker 代理");
+            direct(true)?
+                .await
+                .map(Into::into)
+                .map_err(|_| anyhow!("无法连接 BT tracker。"))
+        }
+        Err(_) => Err(anyhow!("无法连接 BT tracker。")),
+    }
+}
+
+fn approve_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> Result<()> {
     if only_fake_ips(addresses)
         && bundled_media_host(host, usage)
-        && loopback_connect(proxy, android && bundled_hls_host(host, usage))
+        && loopback_connect(proxy, bundled_hls_host(host, usage))
     {
         return Ok(());
     }
@@ -561,6 +581,58 @@ struct Route {
     direct: Sample,
     sampling: bool,
     retry: Option<Instant>,
+    segments: Arc<Mutex<SegmentRates>>,
+}
+
+// Keep media samples separate from manifest latency. A network change replaces
+// the route, so a late body can only update its old sample set.
+#[derive(Default)]
+struct SegmentRates {
+    rates: [Option<(Instant, f64)>; 2],
+    preferred: Option<bool>,
+}
+
+impl SegmentRates {
+    fn record(&mut self, direct: bool, bytes: u64, seconds: f64, elapsed: Duration) {
+        let now = Instant::now();
+        let index = usize::from(direct);
+        let speed = bytes as f64 / elapsed.as_secs_f64();
+        let needed = bytes as f64 / seconds;
+        let previous = self.rates[index];
+        // React to a missed playback deadline immediately. Smooth faster
+        // transfers so small swings on a variable-bitrate stream don't flap.
+        let estimate = match previous {
+            Some((at, last)) if speed >= needed && now.duration_since(at) < Duration::from_secs(300) =>
+                (last + speed) / 2.0,
+            _ => speed,
+        };
+        self.rates[index] = Some((now, estimate));
+        let Some((_, other)) = self.rates[1 - index] else { return };
+        let current = self.preferred.unwrap_or(!direct);
+        let (active, alternate) = if current == direct { (estimate, other) } else { (other, estimate) };
+        let switch = alternate > active * 1.2 || (active < needed && alternate >= needed);
+        self.preferred = Some(if switch { !current } else { current });
+    }
+
+    fn choose(&self, now: Instant) -> Option<bool> {
+        let fresh = self.rates.map(|rate| {
+            rate.is_some_and(|(at, _)| now.saturating_duration_since(at) < Duration::from_secs(300))
+        });
+        match fresh {
+            [false, false] => None,
+            // Sample the other route with the next real segment, never a
+            // second download of the same one.
+            [true, false] => Some(true),
+            [false, true] => Some(false),
+            [true, true] => self.preferred,
+        }
+    }
+}
+
+pub(crate) struct SegmentTransfer {
+    rates: Arc<Mutex<SegmentRates>>,
+    direct: bool,
+    elapsed: Duration,
 }
 
 impl Route {
@@ -756,7 +828,7 @@ impl Origin {
             .pool_max_idle_per_host(4)
     }
 
-    fn route<'a>(&'a self, host: &'a str) -> (bool, Option<RouteTrial<'a>>) {
+    fn route<'a>(&'a self, host: &'a str, segment: bool) -> (bool, Option<RouteTrial<'a>>) {
         let mut routes = self.routes.lock().unwrap();
         if routes.len() >= 256 && !routes.contains_key(host) {
             if let Some(stale) = routes
@@ -771,15 +843,26 @@ impl Origin {
         }
         let route = routes.entry(host.to_owned()).or_default();
         let now = Instant::now();
-        if route.sampling || route.retry.is_some_and(|retry| retry > now) {
+        let preferred = || {
+            if segment && route.system.failed.is_none() && route.direct.failed.is_none()
+                && let Some(direct) = route.segments.lock().unwrap().choose(now)
+            {
+                return direct;
+            }
+            route.preferred()
+        };
+        if route.retry.is_some_and(|retry| retry > now) {
             return (route.preferred(), None);
+        }
+        if route.sampling {
+            return (preferred(), None);
         }
         let direct = if route.system.due(now) {
             false
         } else if route.direct.due(now) {
             true
         } else {
-            return (route.preferred(), None);
+            return (preferred(), None);
         };
         route.sampling = true;
         (
@@ -826,12 +909,11 @@ impl Origin {
     }
 
     async fn validate_proxy(&self, host: &str, proxy: &Uri, usage: Use) -> Result<()> {
-        let android = self.mobile && cfg!(target_os = "android");
         #[cfg(test)]
         if let Some(addresses) = &self.test_answers {
-            return approve_proxy(host, proxy, addresses, usage, android);
+            return approve_proxy(host, proxy, addresses, usage);
         }
-        approve_proxy(host, proxy, &lookup(host).await?, usage, android)
+        approve_proxy(host, proxy, &lookup(host).await?, usage)
     }
 
     fn record_route(
@@ -914,9 +996,11 @@ impl Origin {
             .parse()
             .map_err(|_| anyhow!("播放源地址不受支持。"))?;
         let epoch = self.generation.load(Ordering::Acquire);
+        let segment = use_case == Use::Segment && method == Method::GET
+            && matches!(range, None | Some("bytes=0-"));
         let (direct, trial) = match mode {
             Mode::System => (false, None),
-            Mode::Auto => self.route(host),
+            Mode::Auto => self.route(host, segment),
             Mode::Direct => (true, None),
         };
         let picks = if direct {
@@ -1062,7 +1146,18 @@ impl Origin {
                 anyhow!("播放源 HTTP 请求失败。")
             }
         })?;
-        Ok(response.into())
+        let mut incoming = Incoming::from(response);
+        if mode == Mode::Auto && segment && incoming.status.is_success() {
+            let routes = self.routes.lock().unwrap();
+            if self.generation.load(Ordering::Acquire) == epoch && let Some(route) = routes.get(host) {
+                incoming.transfer = Some(SegmentTransfer {
+                    rates: route.segments.clone(),
+                    direct: direct && fallback_started.is_none(),
+                    elapsed: fallback_started.unwrap_or(direct_started).elapsed(),
+                });
+            }
+        }
+        Ok(incoming)
     }
 
     fn proxy_client(&self, proxy: Option<&Uri>, origin_host: &str) -> Result<Client> {
@@ -1191,10 +1286,6 @@ fn caused_by_fake_ip(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-pub(crate) fn tracker_fake_ip_error(error: &reqwest::Error) -> bool {
-    caused_by_fake_ip(error)
-}
-
 // Hyper's pinned HttpConnector wraps errors from the TCP connect operation
 // in a distinct source with this message.  Check that wrapper as well as the
 // underlying OS error, so a reset during TLS cannot trigger an HTTP retry.
@@ -1259,6 +1350,7 @@ pub struct Incoming {
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: Body,
+    pub(crate) transfer: Option<SegmentTransfer>,
 }
 
 pub enum Body {
@@ -1274,6 +1366,7 @@ impl From<reqwest::Response> for Incoming {
             status: response.status(),
             headers: response.headers().clone(),
             body: Body::Http(response),
+            transfer: None,
         }
     }
 }
@@ -1335,13 +1428,28 @@ impl Incoming {
     }
 
     pub async fn next(&mut self) -> Result<Option<Bytes>> {
-        match &mut self.body {
+        // Count only upstream waits. A paused decoder can block loopback
+        // writes for seconds without the network getting any slower.
+        let start = self.transfer.as_ref().map(|_| Instant::now());
+        let result = match &mut self.body {
             Body::Http(body) => body
                 .chunk()
                 .await
                 .map_err(|_| anyhow!("播放源响应提前结束或读取超时。")),
             #[cfg(feature = "fixture")]
             Body::Fixture(body) => body.next().await,
+        };
+        if let (Some(transfer), Some(start)) = (&mut self.transfer, start) {
+            transfer.elapsed += start.elapsed();
+        }
+        result
+    }
+
+    pub(crate) fn finish_segment(&self, seconds: f64, bytes: u64) {
+        if let Some(transfer) = &self.transfer
+            && seconds > 0.0 && seconds.is_finite() && bytes > 0 && !transfer.elapsed.is_zero()
+        {
+            transfer.rates.lock().unwrap().record(transfer.direct, bytes, seconds, transfer.elapsed);
         }
     }
 
@@ -1416,6 +1524,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn automatic_segments_use_body_speed_without_replaying_or_changing_manifest_policy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn serve(listener: tokio::net::TcpListener, proxy: bool) {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                let length = socket.read(&mut request).await.unwrap();
+                let head = std::str::from_utf8(&request[..length]).unwrap();
+                assert_eq!(head.starts_with("GET http://"), proxy);
+                if !proxy {
+                    tokio::time::sleep(Duration::from_millis(65)).await;
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n").await.unwrap();
+                if proxy {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+                socket.write_all(&vec![if proxy { b'P' } else { b'D' }; 65536]).await.unwrap();
+            }
+        }
+
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut origin = Origin::network_only().unwrap();
+        origin.clients.lock().unwrap().direct = Origin::client()
+            .dns_resolver(Arc::new(LoopbackDns(direct.local_addr().unwrap().port())))
+            .build().unwrap();
+        origin.test_answers = Some(vec!["8.8.8.8:0".parse().unwrap()]);
+        origin.test_choices = Some(vec![Some(format!("http://{}", proxy.local_addr().unwrap()).parse().unwrap())]);
+        let servers = [tokio::spawn(serve(proxy, true)), tokio::spawn(serve(direct, false))];
+        let url = Url::parse("http://archive.org/part.ts").unwrap();
+        for (mode, usage, expected) in [
+            (Mode::Auto, Use::Segment, b'P'),
+            (Mode::Auto, Use::Segment, b'D'),
+            (Mode::Auto, Use::Segment, b'D'),
+            (Mode::Auto, Use::Text, b'P'),
+            (Mode::System, Use::Segment, b'P'),
+            (Mode::Direct, Use::Segment, b'D'),
+        ] {
+            let mut response = origin.send(&url, mode, None, None, usage).await.unwrap();
+            let data = response.read(65536, false).await.unwrap();
+            assert_eq!(data[0], expected);
+            response.finish_segment(0.25, data.len() as u64);
+        }
+        for server in servers {
+            server.abort();
+        }
+    }
+
+    #[test]
+    fn segment_choice_reacts_to_starvation_without_chasing_small_speed_changes() {
+        let mut rates = SegmentRates::default();
+        let mut segment = |direct, millis| {
+            rates.record(direct, 1000000, 1.0, Duration::from_millis(millis));
+            rates.choose(Instant::now())
+        };
+        assert_eq!(segment(false, 900), Some(true));
+        assert_eq!(segment(true, 850), Some(false));
+        assert_eq!(segment(false, 1100), Some(true));
+        assert_eq!(segment(true, 2000), Some(false));
+        assert_eq!(rates.choose(Instant::now() + Duration::from_secs(301)), None);
+    }
+
+    #[tokio::test]
     async fn network_change_replaces_pools_and_keeps_existing_responses_and_trial_safe() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let origin = Origin::network_only().unwrap();
@@ -1435,7 +1607,7 @@ mod tests {
             socket.write_all(b"done").await.unwrap();
         });
         let response = old_client.get(format!("http://{address}/")).send().await.unwrap();
-        let (_, trial) = origin.route("sample.example");
+        let (_, trial) = origin.route("sample.example", false);
         let trial = trial.unwrap();
         origin.routes.lock().unwrap().insert("old.example".into(), Route {
             retry: Some(Instant::now()),
@@ -1592,13 +1764,18 @@ mod tests {
         assert!(checked_webseed_route(&[], Some(&proxy), |_| true).is_none());
         assert!(matches!(checked_webseed_route(&fake, Some(&proxy), |_| false),
             Some(WebSeedRoute::SystemProxy(_))));
+        let clash: Uri = "http://127.37.9.42:8080".parse().unwrap();
+        for answers in [&fake[..], &public[..]] {
+            assert!(matches!(checked_webseed_route(answers, Some(&clash), |_| false),
+                Some(WebSeedRoute::SystemProxy(url)) if url == clash.to_string()));
+        }
         assert!(checked_webseed_route(&fake, Some(&untrusted), |_| true).is_none());
         assert!(checked_webseed_route(&fake, None, |_| false).is_none());
         assert!(matches!(checked_webseed_route(&fake, None, |ip| ip.is_ipv6()),
             Some(WebSeedRoute::Tunnel(addrs)) if addrs == [fake[1]]));
         for other in ["127.0.0.1:0", "192.168.1.1:0", "1.1.1.1:0", "[::1]:0"] {
             let mixed = [fake[0], other.parse().unwrap()];
-            assert!(checked_webseed_route(&mixed, Some(&proxy), |_| true).is_none());
+            assert!(checked_webseed_route(&mixed, Some(&clash), |_| true).is_none());
             assert!(checked_webseed_route(&mixed, None, |_| true).is_none());
         }
     }
@@ -1621,12 +1798,12 @@ mod tests {
             "video.blender.org",
         ] {
             assert!(
-                approve_proxy(host, &proxy, &fake, Use::Probe, false).is_ok(),
+                approve_proxy(host, &proxy, &fake, Use::Probe).is_ok(),
                 "{host}"
             );
         }
         let ipv6: Uri = "https://[::1]:8080".parse().unwrap();
-        assert!(approve_proxy("archive.org", &ipv6, &fake, Use::Probe, false).is_ok());
+        assert!(approve_proxy("archive.org", &ipv6, &fake, Use::Probe).is_ok());
         for host in [
             "example.org",
             "sub.archive.org",
@@ -1635,7 +1812,7 @@ mod tests {
             "127.0.0.1",
         ] {
             assert!(
-                approve_proxy(host, &proxy, &fake, Use::Probe, false).is_err(),
+                approve_proxy(host, &proxy, &fake, Use::Probe).is_err(),
                 "{host}"
             );
         }
@@ -1647,7 +1824,7 @@ mod tests {
             "http://user@127.0.0.1:8080",
         ] {
             assert!(
-                approve_proxy("archive.org", &proxy.parse().unwrap(), &fake, Use::Probe, false).is_err(),
+                approve_proxy("archive.org", &proxy.parse().unwrap(), &fake, Use::Probe).is_err(),
                 "{proxy}"
             );
         }
@@ -1657,9 +1834,9 @@ mod tests {
             vec!["198.18.0.1", "[2001:2:1::1]"],
             vec!["198.18.0.1", "10.1.2.3", "8.8.8.8"],
         ] {
-            assert!(approve_proxy("archive.org", &proxy, &answers(&mixed), Use::Probe, false).is_err());
+            assert!(approve_proxy("archive.org", &proxy, &answers(&mixed), Use::Probe).is_err());
         }
-        assert!(approve_proxy("archive.org", &proxy, &[], Use::Probe, false).is_err());
+        assert!(approve_proxy("archive.org", &proxy, &[], Use::Probe).is_err());
         // Direct connections never use the exception.
         assert!(
             public_answers(&fake)
@@ -1671,7 +1848,7 @@ mod tests {
         // Every redirect target goes through resolve and its own proxy check.
         let base = resolve("https://archive.org/start", None).unwrap();
         let other = resolve("https://other.example/video", Some(&base)).unwrap();
-        assert!(approve_proxy(other.host_str().unwrap(), &proxy, &fake, Use::Probe, false).is_err());
+        assert!(approve_proxy(other.host_str().unwrap(), &proxy, &fake, Use::Probe).is_err());
         assert!(resolve("https://127.0.0.1/video", Some(&base)).is_err());
     }
 
@@ -1683,16 +1860,18 @@ mod tests {
         for endpoint in crate::mobile::HTTPS_TRACKERS {
             let url = Url::parse(&format!("{endpoint}?info_hash=fixture")).unwrap();
             assert!(tracker_fake_ip_proxy(&url, &loopback, &fake));
+            let clash = "http://127.37.9.42:8080".parse().unwrap();
+            assert!(tracker_fake_ip_proxy(&url, &clash, &fake));
             for bad in [
-                "http://127.0.0.2:8080", "http://10.0.0.1:8080",
+                "http://10.0.0.1:8080", "http://127.0.0.2:0",
                 "socks5h://127.0.0.1:8080", "http://user@127.0.0.1:8080",
                 "http://localhost:8080",
             ] {
                 assert!(!tracker_fake_ip_proxy(&url, &bad.parse().unwrap(), &fake));
             }
-            assert!(!tracker_fake_ip_proxy(&url, &loopback, &[]));
-            assert!(!tracker_fake_ip_proxy(&url, &loopback, &[fake[0], "10.0.0.1:0".parse().unwrap()]));
-            assert!(!tracker_fake_ip_proxy(&url, &loopback, &[fake[0], "8.8.8.8:0".parse().unwrap()]));
+            assert!(!tracker_fake_ip_proxy(&url, &clash, &[]));
+            assert!(!tracker_fake_ip_proxy(&url, &clash, &[fake[0], "10.0.0.1:0".parse().unwrap()]));
+            assert!(!tracker_fake_ip_proxy(&url, &clash, &[fake[0], "8.8.8.8:0".parse().unwrap()]));
         }
         for bad in [
             "http://t1.hloli.org/announce?x=y",
@@ -1708,10 +1887,15 @@ mod tests {
     #[tokio::test]
     async fn tracker_fake_ip_uses_only_the_selected_loopback_connect_and_verifies_tls() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bind = if cfg!(windows) { "127.37.9.42:0" } else { "127.0.0.1:0" };
+        let listener = tokio::net::TcpListener::bind(bind).await.unwrap();
         let proxy: Uri = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
         let mut origin = Origin::network_only().unwrap();
         origin.test_choices = Some(vec![Some(proxy.clone()), None]);
+        let strict = Origin::client()
+            .dns_resolver(Arc::new(FakeDns { mobile: true }))
+            .build()
+            .unwrap();
         let fake = ["198.18.2.1:0".parse().unwrap(), "[2001:2::1]:0".parse().unwrap()];
         let url = Url::parse("https://t1.hloli.org/announce?info_hash=fixture").unwrap();
         let server = async {
@@ -1723,13 +1907,61 @@ mod tests {
             assert!(!head.contains("info_hash"));
             socket.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nnot TLS").await.unwrap();
         };
+        let request = request_tracker(true, |tunnel| {
+            assert!(!tunnel, "the verified VPN route must not outrank the selected proxy");
+            Ok(strict.get(url.clone()).send())
+        }, origin.tracker_proxy(&url, &fake));
         let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(server, origin.tracker_proxy(&url, &fake))
+            tokio::join!(server, request)
         }).await.unwrap();
         assert!(result.is_err(), "invalid TLS must not be accepted");
         assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
         origin.test_choices = Some(vec![None, Some(proxy)]);
-        assert!(origin.tracker_proxy(&url, &fake).await.is_err());
+        assert!(origin.tracker_proxy(&url, &fake).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn tracker_tries_vpn_only_when_the_system_selects_direct() {
+        use reqwest::ResponseBuilderExt;
+        use std::cell::RefCell;
+
+        let strict = Origin::client()
+            .dns_resolver(Arc::new(FakeDns { mobile: true }))
+            .build()
+            .unwrap();
+        let url = Url::parse("https://t1.hloli.org/announce?info_hash=fixture").unwrap();
+        let fake = ["198.18.2.1:0".parse().unwrap()];
+        let calls = RefCell::new(Vec::new());
+        let direct = |tunnel| {
+            calls.borrow_mut().push(tunnel);
+            let (strict, url) = (&strict, &url);
+            Ok(async move {
+                if tunnel {
+                    Ok(reqwest::Response::from(http::Response::builder()
+                        .url(url.clone()).body("via verified VPN").unwrap()))
+                } else {
+                    strict.get(url.clone()).send().await
+                }
+            })
+        };
+        let mut origin = Origin::network_only().unwrap();
+        origin.test_choices = Some(vec![None]);
+        let mut response = request_tracker(true, direct, origin.tracker_proxy(&url, &fake)).await.unwrap();
+        assert_eq!(response.read(32, false).await.unwrap(), "via verified VPN");
+        assert_eq!(calls.take(), [false, true]);
+
+        origin.test_choices = Some(vec![Some("http://192.168.1.2:8080".parse().unwrap())]);
+        let rejected = request_tracker(true, direct, origin.tracker_proxy(&url, &fake)).await;
+        assert!(rejected.is_err());
+        assert_eq!(calls.take(), [false]);
+
+        origin.test_choices = Some(vec![None]);
+        let denied_vpn = request_tracker(true, |tunnel| {
+            calls.borrow_mut().push(tunnel);
+            Ok(strict.get(url.clone()).send())
+        }, origin.tracker_proxy(&url, &fake)).await;
+        assert!(denied_vpn.is_err());
+        assert_eq!(calls.take(), [false, true]);
     }
 
     #[tokio::test]
@@ -1754,20 +1986,20 @@ mod tests {
             "v5.qqqrst.com",
             "v5.rstuuv.com",
         ] {
-            assert!(approve_proxy(host, &proxy, &fake, Use::Text, false).is_ok());
-            assert!(approve_proxy(host, &proxy, &fake, Use::Segment, false).is_ok());
-            assert!(approve_proxy(host, &proxy, &fake, Use::File, false).is_err());
-            assert!(approve_proxy(host, &proxy, &fake, Use::Probe, false).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Text).is_ok());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Segment).is_ok());
+            assert!(approve_proxy(host, &proxy, &fake, Use::File).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Probe).is_err());
             for invalid in [
                 "http://10.0.0.3:8080",
                 "http://localhost:8080",
                 "socks5h://127.0.0.1:7890",
                 "http://user@127.0.0.1:7890",
             ] {
-                assert!(approve_proxy(host, &invalid.parse().unwrap(), &fake, Use::Text, false).is_err());
+                assert!(approve_proxy(host, &invalid.parse().unwrap(), &fake, Use::Text).is_err());
             }
             let mixed = [fake[0], "192.168.0.1:0".parse().unwrap()];
-            assert!(approve_proxy(host, &proxy, &mixed, Use::Text, false).is_err());
+            assert!(approve_proxy(host, &proxy, &mixed, Use::Text).is_err());
         }
         for host in [
             "play.modujx16.com.invalid",
@@ -1778,11 +2010,11 @@ mod tests {
             "evil.snv1.tscjzy.com",
             "snv0.tscjzy.com",
         ] {
-            assert!(approve_proxy(host, &proxy, &fake, Use::Segment, false).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Segment).is_err());
         }
         for host in ["bf.modujx15.com", "snv13.tscjzy.com"] {
-            assert!(approve_proxy(host, &proxy, &fake, Use::Text, false).is_err());
-            assert!(approve_proxy(host, &proxy, &fake, Use::Segment, false).is_ok());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Text).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, Use::Segment).is_ok());
         }
         let mut origin = Origin::network_only().unwrap();
         origin.test_choices = Some(vec![Some(proxy)]);
@@ -2120,7 +2352,7 @@ mod tests {
             .parse()
             .unwrap();
         let fake = ["198.18.0.1:0".parse().unwrap()];
-        assert!(approve_proxy("archive.org", &proxy, &fake, Use::Probe, false).is_ok());
+        assert!(approve_proxy("archive.org", &proxy, &fake, Use::Probe).is_ok());
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -2205,7 +2437,7 @@ mod tests {
     }
 
     #[test]
-    fn android_clash_loopback_is_limited_to_bundled_hls() {
+    fn media_clash_loopback_is_limited_to_bundled_hls() {
         let proxy: Uri = "http://127.42.17.8:43123".parse().unwrap();
         let fake = ["198.18.0.7:0".parse().unwrap()];
         for (host, usage) in [
@@ -2213,11 +2445,10 @@ mod tests {
             ("bf.modujx16.com", Use::Segment),
             ("cdn.yzzy32-play.com", Use::Text),
         ] {
-            assert!(approve_proxy(host, &proxy, &fake, usage, true).is_ok());
-            assert!(approve_proxy(host, &proxy, &fake, usage, false).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, usage).is_ok());
             for other in ["10.0.0.1:0", "8.8.8.8:0"] {
                 let mixed = [fake[0], other.parse().unwrap()];
-                assert!(approve_proxy(host, &proxy, &mixed, usage, true).is_err());
+                assert!(approve_proxy(host, &proxy, &mixed, usage).is_err());
             }
         }
         for (host, usage) in [
@@ -2226,14 +2457,14 @@ mod tests {
             ("play.modujx16.com.example", Use::Text),
             ("archive.org", Use::Probe),
         ] {
-            assert!(approve_proxy(host, &proxy, &fake, usage, true).is_err());
+            assert!(approve_proxy(host, &proxy, &fake, usage).is_err());
         }
         for invalid in [
             "http://127.42.17.8.example:8080", "http://127.42.8:8080", "http://10.0.0.1:8080",
             "http://user@127.42.17.8:8080", "socks5://127.42.17.8:8080",
         ] {
             let bad = invalid.parse().unwrap();
-            assert!(approve_proxy("play.modujx16.com", &bad, &fake, Use::Text, true).is_err());
+            assert!(approve_proxy("play.modujx16.com", &bad, &fake, Use::Text).is_err());
         }
     }
 

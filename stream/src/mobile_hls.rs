@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
 
@@ -43,8 +44,8 @@ const VARIANT: &[&str] = &[
 pub(super) fn rewrite(
     body: &[u8],
     vod_only: bool,
-    mut local: impl FnMut(&str, Kind) -> Result<String>,
-) -> Result<String> {
+    mut local: impl FnMut(&str, Kind, Option<Duration>) -> Result<String>,
+) -> Result<(String, bool)> {
     let text = std::str::from_utf8(body)?;
     let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
     ensure!(lines.next() == Some("#EXTM3U"), INVALID);
@@ -52,6 +53,9 @@ pub(super) fn rewrite(
     let mut variant = false;
     let mut media = false;
     let mut ended = false;
+    let mut regular = true;
+    let mut duration = None;
+    let mut byterange = false;
     for (index, raw) in lines.enumerate() {
         ensure!(index < 19999, INVALID);
         let line = raw.trim();
@@ -72,13 +76,26 @@ pub(super) fn rewrite(
             } else {
                 Kind::Segment
             };
-            writeln!(output, "{}", local(line, kind)?)?;
+            let seconds = duration.take().filter(|_| !byterange && !variant);
+            writeln!(output, "{}", local(line, kind, seconds)?)?;
             variant = false;
+            byterange = false;
         } else {
             ensure!(!variant, INVALID);
             let (tag, value) = line
                 .split_once(':')
                 .map_or((line, None), |(tag, value)| (tag, Some(value)));
+            byterange |= tag == "#EXT-X-BYTERANGE";
+            regular &= !matches!(
+                tag,
+                "#EXT-X-BYTERANGE"
+                    | "#EXT-X-I-FRAMES-ONLY"
+                    | "#EXT-X-GAP"
+                    | "#EXT-X-MAP"
+                    | "#EXT-X-DISCONTINUITY"
+                    | "#EXT-X-KEY"
+                    | "#EXT-X-SESSION-KEY"
+            );
             let Some(value) = value else {
                 ensure!(FLAGS.contains(&tag), INVALID);
                 ended |= tag == "#EXT-X-ENDLIST";
@@ -95,17 +112,21 @@ pub(super) fn rewrite(
                 );
                 writeln!(output, "{line}")?;
             } else if tag == "#EXTINF" {
-                let (duration, _) = value.split_once(',').context(INVALID)?;
+                let (seconds, _) = value.split_once(',').context(INVALID)?;
                 let valid = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
                 ensure!(
-                    duration
+                    seconds
                         .split_once('.')
-                        .map_or_else(|| valid(duration), |(a, b)| valid(a) && valid(b)),
+                        .map_or_else(|| valid(seconds), |(a, b)| valid(a) && valid(b)),
                     INVALID
                 );
-                writeln!(output, "#EXTINF:{duration},")?;
+                duration = Duration::try_from_secs_f64(seconds.parse()?)
+                    .ok()
+                    .filter(|duration| !duration.is_zero());
+                writeln!(output, "#EXTINF:{seconds},")?;
             } else {
                 variant = tag == "#EXT-X-STREAM-INF";
+                regular &= !variant;
                 write_attributes(&mut output, tag, value, &mut local)?;
             }
         }
@@ -115,14 +136,14 @@ pub(super) fn rewrite(
     // playlist is eligible for a movie measurement; master lists have no end tag.
     ensure!(!vod_only || !media || ended, "无法用直播清单核验影片时长。");
     ensure!(!variant && output.len() <= LIMIT, INVALID);
-    Ok(output)
+    Ok((output, media && ended && regular))
 }
 
 fn write_attributes(
     out: &mut String,
     tag: &str,
     input: &str,
-    local: &mut impl FnMut(&str, Kind) -> Result<String>,
+    local: &mut impl FnMut(&str, Kind, Option<Duration>) -> Result<String>,
 ) -> Result<()> {
     let mut fields = crate::hls::attributes(input)?;
     let allowed: &[&str] = match tag {
@@ -197,7 +218,7 @@ fn write_attributes(
             write!(
                 out,
                 "URI=\"{}\"",
-                local(reference, reference_kind.context(INVALID)?)?
+                local(reference, reference_kind.context(INVALID)?, None)?
             )?;
         } else {
             ensure!(

@@ -518,6 +518,7 @@ class Screening extends ChangeNotifier {
     }
     torrent = option;
     final request = await desk.torrentRequest(option);
+    request['autoPlayback'] = desk.profile.btNetwork.autoPlayback;
     if (!_current(revision)) return;
     progress = '准备 BT 播放 · ${option.provider}';
     notifyListeners();

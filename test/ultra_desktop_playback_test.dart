@@ -288,6 +288,7 @@ void main() {
     test('${macOS ? 'macOS' : 'Windows'} 续播回退五秒，连续快进沿用待定位目标，同剪辑换线保留速度和暂停', () async {
       final desk = await _desk(macOS: macOS);
       final decoder = _Decoder();
+      desk.profile.btNetwork = const BtNetwork(autoPlayback: true);
       desk.profile.record(_film, 130, 7200);
       final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
       await session.start();
@@ -300,6 +301,7 @@ void main() {
       await session.seekBy(-10);
       expect(session.at, 135);
       decoder.emit('seeked', 135);
+      desk.profile.btNetwork = const BtNetwork();
       await session.play(
         Ticket(
           _film,
@@ -318,6 +320,7 @@ void main() {
       expect(desk.profile.measurements.single.fingerprint, _edition.measurement.fingerprint);
       expect(desk.btFixture.requests.every((request) => request['probe'] == false), isTrue);
       expect(desk.btFixture.requests.every((request) => request['input'] == _hybrid), isTrue);
+      expect(desk.btFixture.requests.map((request) => request['autoPlayback']), [true, false]);
       decoder.emit('ended', 7200);
       expect(session.finished, isTrue);
       expect(jsonEncode(desk.profile.toJson()), isNot(contains('127.0.0.1')));

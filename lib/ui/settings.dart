@@ -590,15 +590,25 @@ class _NetworkPanelState extends State<_NetworkPanel> {
     '网络加速',
     [
       networkModeHint,
+      networkGroupHint,
       Wrap(
         spacing: 6,
         children: [
           TextButton.icon(
-            onPressed: () => setState(draft.automatic),
+            onPressed: saving ? null : () => setState(() {
+              draft.automatic();
+              bt = bt.copyWith(autoPlayback: true);
+            }),
             icon: const Icon(Icons.bolt_rounded),
-            label: const Text('内置分组自动择优'),
+            label: const Text('全部自动择优'),
           ),
-          TextButton(onPressed: () => setState(draft.restore), child: const Text('恢复系统线路')),
+          TextButton(
+            onPressed: saving ? null : () => setState(() {
+              draft.restore();
+              bt = bt.copyWith(autoPlayback: false);
+            }),
+            child: const Text('恢复系统线路'),
+          ),
           TextButton.icon(
             onPressed: () => setState(() {}),
             icon: const Icon(Icons.refresh_rounded),
@@ -606,7 +616,12 @@ class _NetworkPanelState extends State<_NetworkPanel> {
           ),
         ],
       ),
-      networkGroupHint,
+      _row(CatalogWeb.hlsRule, '普通 HLS 播放'),
+      networkHlsHint,
+      BtPlaybackAutoControl(
+        bt.autoPlayback,
+        saving ? null : (value) => setState(() => bt = bt.copyWith(autoPlayback: value)),
+      ),
       for (final group in widget.desk.net.groups.entries) ...[
         _row('group:${group.key}', group.key),
         TextButton(
@@ -620,8 +635,6 @@ class _NetworkPanelState extends State<_NetworkPanel> {
           for (final host in group.value) _row(host, host, group: group.key),
         ],
       ],
-      _row(CatalogWeb.hlsRule, '其他 HLS'),
-      networkHlsHint,
       const SizedBox(height: 12),
       BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
     ],

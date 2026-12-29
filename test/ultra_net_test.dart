@@ -115,7 +115,7 @@ void main() {
           final reason = '$key 分组=$inherited 单站=$hostMode';
           expect(draft.mode(host, group: group.key), hostMode ?? inherited ?? 0, reason: reason);
           draft.automatic();
-          expect(draft.mode(host, group: group.key), hostMode ?? 1, reason: reason);
+          expect(draft.mode(host, group: group.key), hostMode ?? (inherited == 2 ? 2 : 1), reason: reason);
           expect(draft.values[other], 0, reason: reason);
           expect(draft.values[CatalogWeb.hlsRule], 2, reason: reason);
           for (final mode in modes.whereType<int>()) {
@@ -146,11 +146,12 @@ void main() {
       await profile.close();
       if (p.isWithin(root.path, temp.path)) await temp.delete(recursive: true);
     });
-    profile.networkRules.addAll({'future': 2, 'image.tmdb.org': 0, 'group:普通片源': 2});
+    profile.networkRules.addAll({'future': 2, 'image.tmdb.org': 0, 'group:普通片源': 0});
     final draft = NetworkRuleDraft(library.net)..automatic();
     expect(draft.mode('image.tmdb.org', group: '海报'), 0);
     expect(draft.mode('api.ffzyapi.com', group: '普通片源'), 1);
-    expect(library.net.mode('api.ffzyapi.com'), 'direct');
+    expect(library.net.mode('api.ffzyapi.com'), 'system');
+    expect(draft.mode(CatalogWeb.hlsRule), 1);
     draft.select('group:海报', 1);
     expect(draft.values.containsKey('image.tmdb.org'), isFalse);
     draft.select('suoniapi.com', 2);
@@ -212,8 +213,10 @@ void main() {
       expect(sockets, ['127.0.0.1']);
       await expectLater(web.fetch(Uri.https('other.example', 'hidden'), 8), throwsA(isA<HttpException>()));
       choice = 'PROXY 127.0.0.2:8080';
+      await expectLater(web.fetch(url, 8), throwsA(isA<SocketException>()));
+      choice = 'PROXY 192.168.0.2:8080';
       await expectLater(web.fetch(url, 8), throwsA(isA<HttpException>()));
-      choice = 'PROXY 127.0.0.1:8080';
+      choice = 'PROXY 127.0.0.2:8080';
       for (final mixed in [
         ['198.18.2.1', '10.0.0.1'],
         ['198.18.2.1', '8.8.8.8'],
@@ -226,7 +229,7 @@ void main() {
         choice = value;
         await expectLater(web.fetch(url, 8), throwsA(isA<HttpException>()));
       }
-      expect(sockets, ['127.0.0.1']);
+      expect(sockets, ['127.0.0.1', '127.0.0.2']);
     });
   });
 
@@ -470,12 +473,14 @@ void main() {
     );
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('内置分组自动择优'));
+    await tester.tap(find.text('全部自动择优'));
     await tester.pumpAndSettle();
     expect(find.textContaining('尚未保存'), findsOneWidget);
     expect(profile.networkRules, isEmpty);
+    expect(profile.btNetwork.autoPlayback, isFalse);
     final expand = find.text('逐个域名设置 · 11');
     await tester.ensureVisible(expand);
+    await tester.pumpAndSettle();
     await tester.tap(expand);
     await tester.pumpAndSettle();
     expect(find.textContaining('TLS 握手'), findsOneWidget);
@@ -495,6 +500,8 @@ void main() {
     expect(profile.saves, 1);
     expect(library.net.mode('api.ffzyapi.com'), 'direct');
     expect(library.net.mode('www.mdzyapi.com'), 'auto');
+    expect(library.net.mediaRoute('https://cdn.example/movie.m3u8', true), 'auto');
+    expect(profile.btNetwork.autoPlayback, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

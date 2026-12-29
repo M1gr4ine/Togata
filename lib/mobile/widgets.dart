@@ -452,30 +452,48 @@ class _MobileDetailState extends State<MobileDetail> {
     );
   }
 
-  Future<void> _findBt() async {
+  Future<void> _findBt({HistorySource? resume}) async {
     if (btLooking) return;
     final current = ++btRevision;
     setState(() {
       btLooking = true;
-      btOpened = true;
-      btStatus = '正在查找 BT 版本…';
-      options = const [];
+      btStatus = resume == null ? '正在查找 BT 版本…' : '正在查找上次的 BT 版本…';
+      if (resume == null) options = const [];
     });
+
+    BtOption? originalOption() =>
+        resume == null ? null : options.where((item) => item.fingerprint == resume.fingerprint).firstOrNull;
+
+    BtEdition? edition;
+    var option = originalOption();
     try {
       final catalog = await quality.load();
       if (!mounted || current != btRevision) return;
-      final title =
-          torrent ?? catalog.titleForBookmark(film) ?? quality.checked?.titleFor(film) ?? catalog.match(film);
-      if (title == null) {
-        if (mounted && current == btRevision) setState(() => btStatus = '没有找到这部影片的 BT 目录。');
-        return;
+      if (resume != null) {
+        edition =
+            quality.editions(film, title: torrent).where(resume.matchesEdition).firstOrNull ??
+            library.profile.resolveBtHistory(film, catalog);
+        if (edition != null && !resume.matchesEdition(edition)) edition = null;
       }
-      final next = await catalog.versions(title);
-      if (mounted && current == btRevision)
-        setState(() {
-          options = next.where((option) => cleanMagnet(option.magnet) != null).toList();
-          btStatus = options.isEmpty ? '没有找到可播放的 BT 版本。' : '';
-        });
+      if (edition == null && option == null) {
+        btOpened = true;
+        final title =
+            torrent ??
+            catalog.titleForBookmark(film) ??
+            quality.checked?.titleFor(film) ??
+            catalog.match(film);
+        if (title == null) {
+          setState(() => btStatus = resume == null ? '没有找到这部影片的 BT 目录。' : '上次的 BT 版本不可用，请重新选择版本。');
+          return;
+        }
+        final next = await catalog.versions(title);
+        if (!mounted || current != btRevision) return;
+        options = next.where((item) => cleanMagnet(item.magnet) != null).toList();
+        option = originalOption();
+      }
+      btStatus = '';
+      if (resume == null && options.isEmpty) btStatus = '没有找到可播放的 BT 版本。';
+      if (resume != null && edition == null && option == null) btStatus = '上次的 BT 版本不可用，请重新选择版本。';
     } on Exception catch (error) {
       if (mounted && current == btRevision) {
         final reason = switch (error) {
@@ -487,9 +505,13 @@ class _MobileDetailState extends State<MobileDetail> {
         };
         setState(() => btStatus = 'BT 版本查找失败：$reason');
       }
+      return;
     } finally {
       if (mounted && current == btRevision) setState(() => btLooking = false);
     }
+    if (resume == null || !mounted || ModalRoute.isCurrentOf(context) != true) return;
+    if (edition != null) return _openMeasured(edition);
+    if (option != null) await _playBt(option, fromHistory: true);
   }
 
   Future<void> _openBt() async {
@@ -574,13 +596,14 @@ class _MobileDetailState extends State<MobileDetail> {
     }
   }
 
-  Future<void> _playBt(BtOption option) async {
-    if (!film.isEpisode) {
+  Future<void> _playBt(BtOption option, {bool fromHistory = false}) async {
+    final singleVersion = film.isEpisode || fromHistory;
+    if (!singleVersion) {
       final checked = quality.editions(film, title: torrent).where((row) => row.matches(option)).firstOrNull;
       if (checked != null) return _openMeasured(checked);
     }
     if (!await _consent(measured: false) || !mounted) return;
-    final versions = film.isEpisode
+    final versions = singleVersion
         ? [option]
         : options.where((item) => btSource == null || btSource!.includes(item.provider)).toList();
     final sources = [
@@ -694,9 +717,15 @@ class _MobileDetailState extends State<MobileDetail> {
 
   Future<void> _resumeLast() async {
     final previous = library.profile.resumeSource(film);
-    final historyBt = library.profile.last(film)?.film.id.startsWith('bt-film:') == true;
-    if (previous == null && !historyBt && !film.id.startsWith('bt-film:')) return;
-    if (previous != null && !previous.bt) {
+    if (previous == null) {
+      if (torrent != null || film.id.startsWith('bt-film:')) {
+        await _openBt();
+      } else {
+        setState(() => btStatus = '上次的 BT 版本不可用，请重新选择版本。');
+      }
+      return;
+    }
+    if (!previous.bt) {
       final source = [...film.sources, ...found]
           .where((route) => previous.matchesRoute(route) && library.internalUrl(film, route) != null)
           .firstOrNull;
@@ -711,43 +740,18 @@ class _MobileDetailState extends State<MobileDetail> {
       await _startPlayer([source]);
       return;
     }
-    if (film.isEpisode && previous != null) {
+    if (film.isEpisode) {
       await _resumeEpisodeBt(previous);
       return;
     }
-    if (previous != null) {
-      final source = film.sources
-          .where((route) => previous.matchesRoute(route) && library.internalUrl(film, route) != null)
-          .firstOrNull;
-      if (source != null) {
-        if (await _consent(measured: false) && mounted) await _startPlayer([source]);
-        return;
-      }
-    }
-    setState(() {
-      btLooking = true;
-      btStatus = '正在查找上次的 BT 版本…';
-    });
-    BtEdition? edition;
-    try {
-      final catalog = await quality.load();
-      if (!mounted) return;
-      edition = previous == null
-          ? library.profile.resolveBtHistory(film, catalog)
-          : quality.editions(film, title: torrent).where(previous.matchesEdition).firstOrNull ??
-                library.profile.resolveBtHistory(film, catalog);
-      if (previous != null && edition != null && !previous.matchesEdition(edition)) edition = null;
-    } catch (_) {
-      // A missing or unavailable directory must not silently select a new cut.
-    } finally {
-      if (mounted) setState(() => btLooking = false);
-    }
-    if (!mounted) return;
-    if (edition == null) {
-      setState(() => btStatus = '上次的 BT 版本不可用，请重新选择版本。');
+    final source = film.sources
+        .where((route) => previous.matchesRoute(route) && library.internalUrl(film, route) != null)
+        .firstOrNull;
+    if (source != null) {
+      if (await _consent(measured: false) && mounted) await _startPlayer([source]);
       return;
     }
-    await _openMeasured(edition);
+    await _findBt(resume: previous);
   }
 
   Future<void> _systemPlay(BuildContext context, MovieSource source) async {

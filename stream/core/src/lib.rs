@@ -99,6 +99,7 @@ struct Open {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct BtNetwork {
+    auto_playback: bool,
     listen: bool,
     upnp: bool,
     holepunch: bool,
@@ -387,6 +388,10 @@ impl Transfer {
             peers
         };
         let mut pool = None;
+        let https_lookup = Mutex::new(recovery::HttpsLookup::default());
+        let allow_https = peer.is_none()
+            && magnet.is_some()
+            && (cfg!(target_os = "android") || request.directory);
         // On desktop and iOS only directory playback opts into the additional
         // trackers. Never announce offline fixtures.
         #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
@@ -396,7 +401,16 @@ impl Transfer {
                 peer.is_none()
                     && (cfg!(target_os = "android") || request.directory && !request.probe)
             })
-            .map(|input| Box::pin(self.discover(input.id.wire())));
+            .map(|input| {
+                Box::pin(self.discover(
+                    input.id.wire(),
+                    network.auto_playback,
+                    network.auto_playback
+                        && request.directory
+                        && matches!(input.id, Identity::V1(_)),
+                    &https_lookup,
+                ))
+            });
         let (data, peers) = if let Some(input) = &magnet {
             let warmed = RECENT
                 .lock()
@@ -423,7 +437,15 @@ impl Transfer {
             } else {
                 let fetch = manifest::fetch(&session, input, initial_peers.clone());
                 #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-                let fetch = self.metadata_with_discovery(&session, input, fetch, &mut lookup);
+                let fetch = self.metadata_with_discovery(
+                    &session,
+                    input,
+                    fetch,
+                    &mut lookup,
+                    network.auto_playback
+                        && request.directory
+                        && matches!(input.id, Identity::V1(_)),
+                );
                 timeout(Duration::from_secs(70), fetch)
                     .await
                     .context("等待 BT 清单超时")?
@@ -500,7 +522,28 @@ impl Transfer {
             state["bytes"] = json!(video.bytes);
         }
         #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
-        let read = self.head_with_discovery(&torrent, &video, lookup, &folder);
+        let lookup = {
+            let retry_hash = magnet
+                .as_ref()
+                .filter(|_| network.auto_playback && allow_https)
+                .map(|input| input.id.wire());
+            let timing = &https_lookup;
+            let failed = timing.lock().unwrap().failed;
+            (lookup.is_some() || retry_hash.is_some() && failed).then_some(async move {
+                if let Some(first) = lookup
+                    && let Some(peers) = first.await
+                {
+                    return Some(peers);
+                }
+                if let Some(hash) = retry_hash {
+                    return self.retry_discovery(hash, timing).await;
+                }
+                None
+            })
+        };
+        #[cfg(any(windows, target_os = "android", target_vendor = "apple"))]
+        let read =
+            self.head_with_discovery(&torrent, &video, lookup, &folder, network.auto_playback);
         #[cfg(not(any(windows, target_os = "android", target_vendor = "apple")))]
         let read = async {
             self.prepare(&torrent, &video, &folder).await?;
@@ -535,7 +578,9 @@ impl Transfer {
                 &session,
                 &torrent,
                 dht.generation(),
-                peer.is_none() && magnet.is_some() && (cfg!(target_os = "android") || request.directory),
+                allow_https,
+                network.auto_playback,
+                https_lookup.into_inner().unwrap(),
             ), if !request.probe => Ok(()),
         }
     }

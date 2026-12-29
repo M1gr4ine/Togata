@@ -19,7 +19,7 @@ import 'package:togata/worker.dart';
 
 import 'support/mobile_bt.dart';
 
-const _on = BtNetwork(listen: true, upnp: true, holepunch: true, webSeed: true);
+const _on = BtNetwork(listen: true, upnp: true, holepunch: true, webSeed: true, autoPlayback: true);
 final _topic = 'magnet:?xt=urn:btih:${'A' * 40}&xt=urn:btmh:1220${'B' * 64}';
 const _base = 'https://files.example.org/movies/';
 const _file = 'http://mirror.example.org/film.mkv';
@@ -111,9 +111,10 @@ void main() {
   });
 
   test('旧资料默认关闭，非布尔值不授权，关闭监听会撤销端口映射', () {
-    const off = {'listen': false, 'upnp': false, 'holepunch': false, 'webSeed': false};
+    const off = {'listen': false, 'upnp': false, 'holepunch': false, 'webSeed': false, 'autoPlayback': false};
     expect(BtNetwork.fromJson(null).toJson(), off);
-    expect(BtNetwork.fromJson({'upnp': true, 'webSeed': 'true', 'listen': 1}).toJson(), off);
+    expect(BtNetwork.fromJson({'upnp': true, 'webSeed': 'true', 'listen': 1, 'autoPlayback': 1}).toJson(), off);
+    expect(BtNetwork.fromJson({'webSeed': true}).autoPlayback, isFalse);
     final closed = _on.copyWith(listen: false);
     expect(closed.upnp, isFalse);
     expect(closed.copyWith(listen: true).upnp, isFalse);
@@ -145,9 +146,12 @@ void main() {
     final remote = SyncMerge(profile).preview().remoteData;
     expect(remote, isNot(contains('btNetwork')));
     expect(remote, isNot(contains('webSeed')));
+    expect(remote, isNot(contains('autoPlayback')));
     expect(File(profile.paths.library).readAsStringSync(), isNot(contains('example.org')));
-    await NetworkRuleDraft(library.net).save(library, bt: const BtNetwork());
-    expect(Profile.read(profile.paths).btNetwork.webSeed, isFalse);
+    await NetworkRuleDraft(library.net).save(library, bt: _on.copyWith(autoPlayback: false));
+    final reopened = Profile.read(profile.paths).btNetwork;
+    expect(reopened.autoPlayback, isFalse);
+    expect(reopened.webSeed, isTrue);
     expect(library.resets, 0);
   });
 
@@ -165,6 +169,7 @@ void main() {
     ]) {
       await expectLater(save(), throwsA(isA<FileSystemException>()));
       expect(profile.btNetwork.listen, isFalse);
+      expect(profile.btNetwork.autoPlayback, isFalse);
       expect(profile.networkRules, isEmpty);
     }
   });
@@ -235,6 +240,7 @@ void main() {
     expect(play['directory'], isTrue);
     expect(play['input'], cleanMagnet(_input, webSeed: true));
     expect(play['webSeedUrls'], [_file, _signed]);
+    expect(play.containsKey('autoPlayback'), isFalse);
     expect((await desk.torrentRequest(option)).containsKey('webSeedUrls'), isFalse);
     final probe = await desk.torrentRequest(picked, probe: true);
     expect(probe['input'], _topic);

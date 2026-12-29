@@ -166,27 +166,37 @@ class _NetworkSettingsState extends State<_NetworkSettings> {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
                 children: [
                   networkModeHint,
+                  networkGroupHint,
                   Wrap(
                     spacing: 8,
                     children: [
                       TextButton.icon(
-                        onPressed: saving ? null : () => setState(draft.automatic),
+                        onPressed: saving ? null : () => setState(() {
+                          draft.automatic();
+                          bt = bt.copyWith(autoPlayback: true);
+                        }),
                         icon: const Icon(Icons.bolt_rounded),
-                        label: const Text('内置分组自动择优'),
+                        label: const Text('全部自动择优'),
                       ),
                       TextButton(
-                        onPressed: saving ? null : () => setState(draft.restore),
+                        onPressed: saving ? null : () => setState(() {
+                          draft.restore();
+                          bt = bt.copyWith(autoPlayback: false);
+                        }),
                         child: const Text('恢复系统线路'),
                       ),
                     ],
                   ),
-                  networkGroupHint,
-                  for (final entry in net.groups.entries) _group(entry.key, entry.value),
                   const Divider(height: 28),
-                  Text('其他 HLS', style: headline(20)),
+                  Text('普通 HLS 播放', style: headline(20)),
                   const SizedBox(height: 8),
                   _options(CatalogWeb.hlsRule),
                   networkHlsHint,
+                  BtPlaybackAutoControl(
+                    bt.autoPlayback,
+                    saving ? null : (value) => setState(() => bt = bt.copyWith(autoPlayback: value)),
+                  ),
+                  for (final entry in net.groups.entries) _group(entry.key, entry.value),
                   const SizedBox(height: 12),
                   BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
                 ],
