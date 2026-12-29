@@ -112,7 +112,10 @@ class MobileCaptions extends ChangeNotifier {
   bool get translationEnabled =>
       _translationChoice ?? (library.profile.translateCaptions && _automaticTranslation);
   bool translating = false;
-  String text = '', status = '';
+  CaptionLines _display = (text: '', original: '');
+  String get text => _display.text;
+  String get original => _display.original;
+  String status = '';
   File? get output => _full?.output;
   bool get refining => translating && mode == TranslationMode.full && output == null;
 
@@ -127,7 +130,7 @@ class MobileCaptions extends ChangeNotifier {
   int _position = 0, _epoch = 0, _requestRevision = 0, _delay = 0;
   bool _disposed = false;
   ApiProfile? _api, _override;
-  CaptionService? _active;
+  CaptionService? _client;
   FullCaptionJob? _full;
   List<MobileCue> _pending = const [];
 
@@ -150,8 +153,8 @@ class MobileCaptions extends ChangeNotifier {
 
   void _cancel() {
     _requestRevision++;
-    _active?.close();
-    _active = null;
+    _client?.close();
+    _client = null;
     _full?.cancel();
     _full = null;
     _pending = const [];
@@ -172,7 +175,8 @@ class MobileCaptions extends ChangeNotifier {
     _displayed.clear();
     _api = null;
     translating = false;
-    text = status = '';
+    _display = (text: '', original: '');
+    status = '';
     _notify();
     return epoch;
   }
@@ -493,7 +497,7 @@ class MobileCaptions extends ChangeNotifier {
       for (final cue in cues)
         if (cue != _latest || _embeddedAhead.contains(cue)) cue,
     ];
-    if (translating && mode != TranslationMode.full && _active == null) unawaited(_work());
+    unawaited(_work());
   }
 
   Iterable<MobileCue> _window(int ahead, {bool prefetch = false}) sync* {
@@ -518,33 +522,35 @@ class MobileCaptions extends ChangeNotifier {
     _displayed.removeWhere((cue, _) => !active.contains(cue));
     String line(MobileCue cue) {
       final translated = _translation(cue) ?? cue.text;
-      if (_paused) return _displayed[cue] = translated;
+      if (_paused || mode == TranslationMode.smart && _displayed[cue] == cue.text) {
+        return _displayed[cue] = translated;
+      }
       // Without native lookahead the current cue is the first chance to translate it.
       if (_embedded && !_displayed.containsKey(cue) && !_embeddedAhead.contains(cue)) return translated;
       return _displayed.putIfAbsent(cue, () => translated);
     }
 
-    final String next;
+    final CaptionLines next;
     if (_embedded) {
       final cue = active.lastOrNull;
       // Unknown native timestamps are display-only. Do not bill on every poll.
-      next = cue == null ? _untimed : line(cue);
+      next = cue == null ? (text: _untimed, original: '') : captionLines([cue], line);
     } else {
-      next = active.map(line).where((s) => s.isNotEmpty).join('\n');
+      next = captionLines(active, line);
     }
-    if (next != text) {
-      text = next;
+    if (next != _display) {
+      _display = next;
       _notify();
     }
   }
 
   void _refresh(int previous, {bool seeking = false}) {
-    if (_active != null) {
+    if (_pending.isNotEmpty) {
       final expired = !_pending.any((cue) => (_embeddedEnds[cue] ?? cue.end) > _at);
       if (seeking || !_embedded && (_at - previous).abs() > 3000 || expired) _cancel();
     }
     _paint();
-    if (translating && mode != TranslationMode.full && _active == null) unawaited(_work());
+    unawaited(_work());
   }
 
   void cancelTranslation() {
@@ -597,24 +603,29 @@ class MobileCaptions extends ChangeNotifier {
   }
 
   Future<void> _work() async {
-    final api = _api;
-    if (_active != null || _disposed || !translating || api == null) return;
-    final seen = <MobileCue>{};
-    final batch = _window(20000, prefetch: true)
-        .where((cue) => cue.text.length <= 640 && !_translated.containsKey(cue) && seen.add(cue))
-        .take(8)
-        .toList();
+    if (!translating || mode == TranslationMode.full || _pending.isNotEmpty) return;
+    final api = _api!;
+    final smart = mode == TranslationMode.smart;
+    final List<MobileCue> batch;
+    if (smart) {
+      batch = smartCaptionBatch(_window(smartLookaheadMs, prefetch: true), _at, _translated);
+    } else {
+      final seen = <MobileCue>{};
+      batch = _window(20000, prefetch: true)
+          .where((cue) => cue.text.length <= 640 && !_translated.containsKey(cue) && seen.add(cue))
+          .take(8)
+          .toList();
+    }
     if (batch.isEmpty) return;
-    if (mode == TranslationMode.smart && _embedded) batch.sort((a, b) => a.start.compareTo(b.start));
     final epoch = _epoch;
     CaptionService? client;
     try {
-      client = _active = _service(api);
+      client = _client ??= _service(api);
       _pending = batch;
       final List<String> translated;
-      if (mode == TranslationMode.smart) {
+      if (smart) {
         final identity = await captionIdentity(film, episodeRef?.call(), library.torrents);
-        if (!_current(epoch) || client != _active) return;
+        if (!_current(epoch) || client != _client) return;
         translated = await smartTranslate(
           client,
           film: identity.film,
@@ -627,18 +638,7 @@ class MobileCaptions extends ChangeNotifier {
       } else {
         translated = await client.translate(batch.map((cue) => cue.text).toList());
       }
-      if (!_current(epoch) || client != _active) return;
-      if (translated.length != batch.length ||
-          translated.any(
-            (s) =>
-                s.trim().isEmpty ||
-                s.contains('\x00') ||
-                s.length > 1280 ||
-                s == api.key ||
-                api.key.length >= 8 && s.contains(api.key),
-          )) {
-        throw const FormatException('翻译结果无效。');
-      }
+      if (!_current(epoch) || client != _client) return;
       for (var i = 0; i < batch.length; i++) {
         _translated[batch[i]] = translated[i];
         if (_embedded && _translated.length > 1024) _translated.remove(_translated.keys.first);
@@ -647,11 +647,15 @@ class MobileCaptions extends ChangeNotifier {
       _paint();
       _notify();
     } catch (error) {
-      if (!_current(epoch) || client != _active) return;
+      if (!_current(epoch) || client != _client) return;
       _failTranslation(error);
     } finally {
-      if (_current(epoch) && client == _active) {
-        _cancel();
+      if (_current(epoch) && client == _client) {
+        if (smart && translating) {
+          _pending = const [];
+        } else {
+          _cancel();
+        }
         if (translating) unawaited(_work());
       }
     }

@@ -44,9 +44,9 @@ class ContextService extends Fake implements CaptionService {
   bool closed = false;
 
   @override
-  Future<String> analyzeCaptions(JsonMap context) {
-    analysis.complete(context);
-    return guide.future;
+  Future<CaptionAnalysis> analyzeCaptions(JsonMap context, List<String> dialogue) async {
+    analysis.complete({...context, 'dialogue': dialogue});
+    return (guide: await guide.future, joins: <int>{});
   }
 
   @override
@@ -452,12 +452,14 @@ void main() {
     result.complete(['你好。', '你好吗？']);
     await Future<void>.delayed(Duration.zero);
     expect(captions.text, 'Hello there.');
+    expect(captions.original, isEmpty);
     captions.update(4000);
     expect(captions.text, isEmpty);
     captions.update(4999);
     expect(captions.text, isEmpty);
     captions.update(5000);
     expect(captions.text, '你好吗？');
+    expect(captions.original, 'How are you?');
     expect(worker.closed, isTrue);
   });
 
@@ -484,8 +486,10 @@ void main() {
     expect(captions.text, '你好。');
     captions.update(1600);
     expect(captions.text, '你好。');
+    expect(captions.original, 'Hello there.');
     await captions.setTranslationEnabled(false);
     expect(captions.text, 'Hello there.');
+    expect(captions.original, isEmpty);
     await captions.select(captions.selectedTrack);
     expect(captions.translating, isFalse);
   });
@@ -514,8 +518,10 @@ void main() {
     expect(captions.text, isEmpty);
     captions.updateEmbedded(cue.text, cue.start, cue.end);
     expect(captions.text, '你好。');
+    expect(captions.original, cue.text);
     captions.update(4500);
     expect(captions.text, isEmpty);
+    expect(captions.original, isEmpty);
   });
 
   test('late translation is ignored after changing track', () async {
@@ -580,15 +586,61 @@ void main() {
       expect(batch.context['film'], containsPair('imdb', 'tt1234567'));
       expect(batch.context['film'], containsPair('episode', 2));
       expect(batch.context['before'], [containsPair('text', 'Hello there.')]);
-      expect(captions.text, 'How are you?');
+      expect(captions.text, '初译 How are you?');
+      expect(captions.original, 'How are you?');
       quick.result.complete(['过期译文']);
       await Future<void>.delayed(Duration.zero);
-      expect(captions.text, 'How are you?');
+      expect(captions.text, '初译 How are you?');
       captions.update(4700, seeking: true);
       captions.update(5500);
       expect(captions.text, '初译 How are you?');
     },
   );
+
+  test('智能预读先翻开头三句，复用服务分批补齐近期对白，内封原文随本句更新', () async {
+    final entry = api();
+    await store.save([entry], entry.id);
+    final clients = <ContextService>[];
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'fixture'),
+      store: store,
+      service: (profile) {
+        final client = ContextService(profile);
+        clients.add(client);
+        return client;
+      },
+    );
+    addTearDown(captions.dispose);
+    captions.setMode(TranslationMode.smart);
+    await captions.selectEmbedded(translate: true);
+    final cues = [
+      for (final second in [1, 3, 5, 9, 16, 23, 32, 40])
+        (start: second * 1000, end: second * 1000 + 1500, text: 'Line $second'),
+    ];
+    captions.prefetchEmbedded(cues);
+    captions.update(1100);
+    captions.updateEmbedded('Line 1', 1000, 2500);
+    expect(captions.text, 'Line 1');
+    expect(captions.original, isEmpty);
+    captions.update(3100);
+    captions.updateEmbedded('Line 3', 3000, 4500);
+    expect(captions.text, 'Line 3');
+    await Future<void>.delayed(Duration.zero);
+    final client = clients.single;
+    expect(client.batches.map((b) => b.lines), [
+      ['Line 1', 'Line 3', 'Line 5'],
+      ['Line 9', 'Line 16', 'Line 23', 'Line 32'],
+    ]);
+    expect(captions.text, '初译 Line 3');
+    expect(captions.original, 'Line 3');
+    captions.update(4500);
+    expect(captions.text, isEmpty);
+    expect(captions.original, isEmpty);
+    expect(client.closed, isFalse);
+    await captions.setTranslationEnabled(false);
+    expect(client.closed, isTrue);
+  });
 
   test('full refinement reads the complete track, survives a seek, and produces timed SRT', () async {
     final entry = api();
@@ -624,6 +676,7 @@ void main() {
     captions.update(4700, seeking: true);
     captions.update(5500);
     expect(captions.text, '校对 How are you?');
+    expect(captions.original, 'How are you?');
     final result = parseMobileCaptions(await output.readAsString());
     expect(result, [
       (start: 1000, end: 4000, text: '校对 Hello there.'),

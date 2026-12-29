@@ -1640,6 +1640,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               if (line.isEmpty || error.isNotEmpty || preview != null || seekingTo != null || !started) {
                 return const SizedBox.shrink();
               }
+              if (captions.original.isNotEmpty) {
+                return TranslatedCaption(text: line, original: captions.original, landscape: landscape);
+              }
               return Text(
                 line,
                 textAlign: TextAlign.center,
@@ -1758,6 +1761,57 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           ),
         ),
       ),
+    );
+  }
+}
+
+class TranslatedCaption extends StatelessWidget {
+  const TranslatedCaption({super.key, required this.text, required this.original, required this.landscape});
+
+  final String text, original;
+  final bool landscape;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextStyle(
+      inherit: false,
+      fontSize: landscape ? 21 : 18,
+      fontWeight: FontWeight.w700,
+      height: 1.24,
+      color: const Color(0xfffffaf4),
+      shadows: const [
+        Shadow(color: Colors.black87, offset: Offset(-.8, -.8), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(.8, -.8), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(-.8, .8), blurRadius: 1),
+        Shadow(color: Colors.black87, offset: Offset(.8, .8), blurRadius: 1),
+        Shadow(color: Colors.black, offset: Offset(0, 1), blurRadius: 4),
+      ],
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 2,
+      children: [
+        Flexible(
+          child: Text(
+            text,
+            textAlign: TextAlign.center,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          ),
+        ),
+        Text(
+          original,
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: style.copyWith(
+            fontSize: landscape ? 15 : 13,
+            fontWeight: FontWeight.w500,
+            color: const Color(0xffe0e7ed),
+          ),
+        ),
+      ],
     );
   }
 }

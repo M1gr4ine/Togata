@@ -117,6 +117,38 @@ void main() {
     expect(jsonEncode(requests), isNot(contains(api.key)));
   });
 
+  test('智能跳转后优先眼前对白，跨屏长句一起翻译，换人和停顿处分开', () async {
+    const old = (start: 0, end: 900, text: 'Earlier.');
+    const cues = [
+      (start: 60000, end: 61200, text: 'Listen.'),
+      (start: 61300, end: 62500, text: 'Guess what?'),
+      (start: 62600, end: 65000, text: 'I met the man'),
+      (start: 65100, end: 66500, text: 'you told me about'),
+      (start: 66700, end: 68000, text: '- No way'),
+      (start: 70000, end: 72000, text: 'Really?'),
+      (start: 85000, end: 87000, text: 'Later.'),
+    ];
+    final next = smartCaptionBatch(cues, 60000, {old: '以前。'});
+    expect(next, cues.take(2));
+    expect(smartCaptionBatch(cues.skip(4), 66700, {}), cues.skip(4).take(2));
+    final translated = {cues[0]: '听着。', cues[1]: '猜怎么着？'};
+    final batch = smartCaptionBatch(cues, 60000, translated);
+    expect(batch, cues.skip(2));
+    final client = CaptionService(api);
+    addTearDown(client.close);
+    final result = await smartTranslate(
+      client,
+      film: film,
+      targets: batch,
+      translated: translated,
+      nearby: cues,
+      terms: {},
+    );
+    expect(requests.single['joins'], [1]);
+    expect(requests.single['durationMs'], [2400, 1400, 1300, 2000, 2000]);
+    expect(result, ['初译I met the man', '初译you told me about', '初译- No way', '初译Really?', '初译Later.']);
+  });
+
   test('智能翻译跨场景保留模型确定的称呼，不重发远处对白', () async {
     final client = CaptionService(api);
     addTearDown(client.close);
@@ -161,7 +193,9 @@ void main() {
     await full.run();
     expect(duringReview, '初译Line 24');
     expect(full.displayText(cues[24]), '定稿Line 24');
-    expect(requests.first['dialogue'], cues.map((cue) => cue.text));
+    expect(requests.first['dialogue'], [
+      for (final (i, cue) in cues.indexed) [i, cue.text],
+    ]);
     for (final request in requests) {
       expect(request['film'], containsPair('imdb', film.imdb));
       expect(request['film'], containsPair('originalTitle', film.originalTitle));
@@ -184,7 +218,59 @@ void main() {
     expect(replay.translated, full.translated);
     expect(await replay.output!.readAsString(), file);
     await job([cues.first]).run();
-    expect(requests.first['dialogue'], ['Line 0']);
+    expect(requests.first['dialogue'], [
+      [0, 'Line 0'],
+    ]);
+  });
+
+  test('通读标出的跨句组合在取消后仍整体翻译，中文可调序，原时间轴不变', () async {
+    final cues = [
+      for (var i = 0; i < 23; i++) (start: i * 1000, end: i * 1000 + 900, text: 'Line $i.'),
+      (start: 23000, end: 25500, text: 'I met the man...'),
+      (start: 25600, end: 27000, text: 'you told me about.'),
+      (start: 27100, end: 28000, text: '- Who?'),
+    ];
+    final regular = respond;
+    respond = (data) {
+      if (data.containsKey('dialogue'))
+        return {
+          'guide': '车站相遇',
+          'joins': [24, 25],
+        };
+      final lines = data['lines'] as List;
+      if (lines.first['draft'] != '初译I met the man...') return regular(data);
+      return {
+        'translations': [
+          {'id': 2, 'text': '谁？'},
+          {'id': 0, 'text': '你跟我提过的那个人，'},
+          {'id': 1, 'text': '我见到他了。'},
+        ],
+      };
+    };
+    late final FullCaptionJob first;
+    first = job(
+      cues,
+      changed: () {
+        if (first.status.startsWith('正在翻译')) first.cancel();
+      },
+    );
+    await first.run();
+    expect(requests, hasLength(1));
+    final resumed = job(cues, at: 26000);
+    await resumed.run();
+    for (final request in requests.skip(1).take(2)) {
+      expect(request['joins'], [1]);
+      expect(request['durationMs'], [2500, 1400, 900]);
+      expect((request['lines'] as List).map((row) => row['text']), cues.skip(23).map((cue) => cue.text));
+    }
+    expect(resumed.displayText(cues[23]), '你跟我提过的那个人，');
+    expect(resumed.displayText(cues[24]), '我见到他了。');
+    final exported = parseCaptions(await resumed.output!.readAsString());
+    expect(exported.skip(23), [
+      (start: 23000, end: 25500, text: '你跟我提过的那个人，'),
+      (start: 25600, end: 27000, text: '我见到他了。'),
+      (start: 27100, end: 28000, text: '谁？'),
+    ]);
   });
 
   test('跨批重叠时，先翻译仍在显示的长句', () async {
@@ -210,7 +296,9 @@ void main() {
     await first.run();
     expect(first.output, isNull);
     expect(requests[1]['guide'], '笔记1');
-    expect([...requests[0]['dialogue'] as List, ...requests[1]['dialogue'] as List], cues.map((c) => c.text));
+    final pages = requests.take(2).expand((request) => request['dialogue'] as List);
+    expect(pages.map((row) => row[1]), cues.map((c) => c.text));
+    expect(requests[1]['previous'], (requests[0]['dialogue'] as List).last[1]);
     expect(requests.length, 4);
     expect(requests[2]['guide'], '笔记2');
     requests.clear();
@@ -230,11 +318,33 @@ void main() {
     expect(requests, isEmpty);
   });
 
-  test('通读泄露密钥、校对漏行均停止，不交付半成品', () async {
+  test('翻译服务拒绝缺行、空译文和回显密钥的响应', () async {
+    final client = CaptionService(api);
+    addTearDown(client.close);
+    for (final bad in <List<String>>[
+      [],
+      [''],
+      ['sensitive ${api.key}'],
+    ]) {
+      respond = (_) => {
+        'translations': [
+          for (final (id, text) in bad.indexed) {'id': id, 'text': text},
+        ],
+      };
+      await expectLater(client.translate(['Original']), throwsFormatException);
+    }
+  });
+
+  test('通读泄露密钥、分句越界或校对漏行均停止，不交付半成品', () async {
     final cues = parseCaptions('00:01.010 --> 00:02.900\nLook.\n');
     respond = (data) => {'guide': '内容${api.key}'};
     await expectLater(job(cues).run(), throwsFormatException);
     expect(requests, hasLength(1));
+    respond = (data) => {
+      'guide': '背景',
+      'joins': [1],
+    };
+    await expectLater(job(cues).run(), throwsFormatException);
     final bad = job(cues);
     respond = (data) {
       if (data.containsKey('dialogue')) return {'guide': '背景'};

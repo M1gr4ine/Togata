@@ -425,7 +425,10 @@ void main() {
     await ai.changeTranslationMode(TranslationMode.full);
     await waitFor(() => ai.output != null || ai.mode == CaptionMode.original, '精译结束');
     expect(ai.output, isNotNull, reason: ai.status);
-    expect(contexts.first['dialogue'], ['First line.', 'Final line.']);
+    expect(contexts.first['dialogue'], [
+      [0, 'First line.'],
+      [1, 'Final line.'],
+    ]);
     expect(contexts.first['film'], containsPair('imdb', film.imdb));
     expect(contexts.last['guide'], '角色称呼使用小李');
     final parsed = parseCaptions(await ai.output!.readAsString());

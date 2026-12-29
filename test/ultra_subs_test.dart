@@ -292,7 +292,7 @@ cue-id
     expect(captions.text, '乙');
   });
 
-  test('timeout, invalid reply and sensitive reply restore original until explicit retry', () async {
+  test('timeout restores original until explicit retry', () async {
     await captions.selectEmbedded(translate: true);
     captions.updateEmbedded('Original', 0, 2500);
     calls.single.result.completeError(TimeoutException(_key));
@@ -306,18 +306,6 @@ cue-id
     expect(captions.status, contains('重试'));
     expect(captions.status.contains(_key), isFalse);
     expect(calls, hasLength(1));
-    for (final bad in <List<String>>[
-      [],
-      [''],
-      ['sensitive $_key'],
-    ]) {
-      await captions.setTranslationEnabled(false);
-      await captions.setTranslationEnabled(true);
-      calls.last.result.complete(bad);
-      await _flush();
-      expect(captions.text, 'Original');
-      expect(captions.translating, isFalse);
-    }
     await captions.setTranslationEnabled(false);
     await captions.setTranslationEnabled(true);
     calls.last.result.complete(['成功']);

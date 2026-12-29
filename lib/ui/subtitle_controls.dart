@@ -60,8 +60,8 @@ class _SubtitleControlsState extends State<SubtitleControls> {
     final enabled = widget.translationEnabled;
     final description = switch (widget.mode) {
       TranslationMode.quick => '只翻译播放位置附近的对白。',
-      TranslationMode.smart => '结合前后对白和影片资料，统一人名与称呼。',
-      TranslationMode.full => '发送整轨字幕和影片资料，通读、翻译、校对后生成 SRT，费用较高。',
+      TranslationMode.smart => '结合前后对白和影片资料，按中文语序分行，统一人名与称呼。',
+      TranslationMode.full => '发送整轨字幕和影片资料，通读分句、翻译、校对后生成 SRT，费用较高。',
     };
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 0, 6, 5),

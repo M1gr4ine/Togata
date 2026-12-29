@@ -152,15 +152,31 @@ void main() {
     expect(library.profile.last(short)?.resume, 0);
   });
 
-  testWidgets('启用默认翻译后先选字幕并预读，空窗口不延迟开播', (tester) async {
+  testWidgets('默认翻译预读为空时直接开播，内封对白到达后在播放页显示双语', (tester) async {
     final fake = _TestLibrary(library);
     addTearDown(fake.dispose);
     final store = MobileTranslationStore(library.paths);
     messenger.setMockMethodCallHandler(store.channel, (call) async => call.arguments);
     addTearDown(() => messenger.setMockMethodCallHandler(store.channel, null));
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
+    final server = (await tester.runAsync(() async {
+      final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      api.listen((request) async {
+        await request.drain<void>();
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          r'{"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"明天见。\"}]}"}}]}',
+        );
+        await request.response.close();
+      });
+      return api;
+    }))!;
+    addTearDown(() => server.close(force: true));
     final profile = ApiProfile(
       name: 'Fixture',
-      endpoint: 'https://example.invalid/v1',
+      endpoint: 'http://127.0.0.1:${server.port}/v1',
       model: 'test',
       key: 'fixture-key',
       enabled: true,
@@ -181,6 +197,8 @@ void main() {
             'durationMs': 60000,
             'playing': playing,
             'buffering': false,
+            if (playing) 'subtitle': 'See you tomorrow.',
+            if (playing) 'subtitleEndMs': 3000,
             'textTracks': [
               {'id': '9', 'label': 'English', 'lang': 'en', 'selected': events.contains('subtitle')},
             ],
@@ -207,10 +225,49 @@ void main() {
       await tester.pump(const Duration(milliseconds: 10));
     }
     expect(events, containsAllInOrder(['open', 'subtitle', 'subtitleCues', 'play']));
+    await tester.pump(const Duration(milliseconds: 260));
+    for (var i = 0; i < 60 && find.text('明天见。').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(find.text('明天见。'), findsOneWidget);
+    expect(find.text('See you tomorrow.'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('明天见。')).dy,
+      lessThan(tester.getTopLeft(find.text('See you tomorrow.')).dy),
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final size in [const Size(320, 640), const Size(800, 360)]) {
+    testWidgets('双语字幕长句换行，原文在下方且字号更小 $size', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final main = '我们明天在车站见。' * 6;
+      final source = 'Meet me at the station tomorrow. ' * 4;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 80),
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: TranslatedCaption(text: main, original: source, landscape: size.width > size.height),
+            ),
+          ),
+        ),
+      );
+      final top = find.text(main), bottom = find.text(source);
+      expect(tester.getBottomLeft(top).dy, lessThan(tester.getTopLeft(bottom).dy));
+      expect(tester.getBottomLeft(bottom).dy, lessThanOrEqualTo(size.height - 80));
+      expect(
+        tester.widget<Text>(bottom).style!.fontSize,
+        lessThan(tester.widget<Text>(top).style!.fontSize!),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('内置播放暂停、拖动、变速、切轨、关闭与续播 $size', (tester) async {
       library.profile.showChineseSubtitles = false;
       tester.view.devicePixelRatio = 1;
