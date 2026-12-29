@@ -1,6 +1,6 @@
 # Togata · 构建与测试
 
-> 本文对应 Togata 3.2.4。[3.2.3 构建说明](https://github.com/M1gr4ine/Togata/blob/v3.2.3/BUILDING.md)仍在正式标签下。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
+> 本文对应 Togata 3.2.5 Beta 1。[3.2.4 构建说明](https://github.com/M1gr4ine/Togata/blob/v3.2.4/BUILDING.md)仍在正式标签下。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
 
 四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。下文平台章节的输出路径以稳定版为例。稳定版 Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
@@ -35,7 +35,7 @@ python tool/version.py --set 3.2.4
 | [桌面入口](lib/main.dart)、[片库与放映](lib/ui/) | Windows 和 macOS 共用桌面界面。`lib/desk.dart` 管理中继进程和 BT 传输，`lib/player/` 负责播放、换线和字幕。Windows 在 `windows/runner.cpp` 管理 D3D 子窗口，macOS 在 `macos/Runner/Desktop.m` 使用 Flutter 纹理。 |
 | [手机端](lib/mobile/) | [Android](lib/main_android.dart) 与 [iOS](lib/main_ios.dart) 都通过 `mobile/bootstrap.dart` 启动。导入、画质、网络、留影和字幕分别见 `imports.dart`、`quality.dart`、`network_settings.dart`、`frames.dart` 和 `subtitle_session.dart`。 |
 | [Android 原生通道](android/src/main/java/app/togata/next/)、[iOS 原生通道](ios/Runner/) | Android 从 `android_mpv.dart` 调用 libmpv，`android_probe.dart` 负责静音核验。iOS 由 `MobilePlayer.swift` 和 `MediaProbe.swift` 处理播放及核验。 |
-| [共享传输](stream/core/)、[Dart FFI](lib/transport.dart) | 四端的 V1、V2 和混合磁力、本地种子、BT 核验与按需读取都走 Rust。Windows 加载 `media/togata_core.dll`，Android 加载 `libtogata_core.so`，苹果两端静态链接 `libtogata_core.a`。 |
+| [共享传输](stream/core/)、[Dart FFI](lib/transport.dart) | 四端的 V1、V2 和混合磁力、本地种子与按需读取都走 Rust。Windows 加载 `media/togata_core.dll`，Android 加载 `libtogata_core.so`，苹果两端静态链接 `libtogata_core.a`。 |
 | [中继](stream/README.md) | 桌面运行随包的 `togata-stream.exe` 或 `togata-stream`，处理普通媒体探测、Range、HLS、字幕与预读。手机在共享库中调用进程内中继，播放器读取带会话令牌的回环地址。 |
 | [片库](lib/catalog/)、[迁移](lib/portable/)、[同步](lib/sync/)、[字幕翻译](lib/player/caption_project.dart) | 四端共用片库、搜索和字幕面板。迁移翻译配置与同步观看资料分开。字幕 API 只发送文字。 |
 | `lib/profile.dart`、`lib/update.dart` | 独立资料目录、观看记录、更新校验与并排解包。 |
@@ -149,7 +149,7 @@ cargo test --locked --lib --manifest-path stream/core/Cargo.toml --target-dir ar
 ```
 
 - 只改 Windows 打包或更新时，可先运行 `./test/update_bundle.ps1` 和 `flutter test --no-pub test/update_test.dart`。它们覆盖旧组件残留、资料保留、异常 ZIP 和逐文件比对。正式交付仍要对完整构建运行 `package.ps1`。
-- BT 核验按单次、单版本共用 64 MiB 节点接收预算，参见[统计与测试范围](stream/README.md#四端共享-bt-核心与统计契约)。核心测试覆盖 V1、V2、混合种子的本机回环读取和拒绝异常数据，公网供片情况需另测。
+- BT 播放由用户选中具体版本后启动，参见[统计与测试范围](stream/README.md#四端共享-bt-核心与统计契约)。核心测试覆盖 V1、V2、混合种子的本机回环读取和拒绝异常数据，公网供片情况需另测。
 - Android 运行 `python android/test/relay_android.py` 检查本地目录、回环地址和 VPN 路由，运行 `./test/ultra_imports_android.ps1` 验证文件选择和导入。需要 Android 35 SDK、缓存的 Flutter Android 引擎和 `.tools/android-framework/{jars,sdk}` 中的 Robolectric。
 - 上面的 Flutter 测试使用 Windows libmpv 和模拟原生通道。Android 与 iOS 真机另查首帧、硬解、退后台、音频焦点、拖动、字幕、留影和文件选择。字幕用模拟服务核对三种模式的发送范围、精译进度、取消和 SRT 导出。
 
