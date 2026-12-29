@@ -2,6 +2,48 @@ import 'dart:convert';
 
 typedef TimedCaption = ({int start, int end, String text});
 
+/// File cues from [parseCaptions] are ordered by start, but may overlap.
+final class CaptionTimeline {
+  CaptionTimeline(this.cues) {
+    var latest = 0;
+    _prefixEnd = [for (final cue in cues) latest = cue.end > latest ? cue.end : latest];
+  }
+
+  final List<TimedCaption> cues;
+  late final List<int> _prefixEnd;
+
+  int _first(int at) {
+    var low = 0, high = cues.length;
+    while (low < high) {
+      final mid = (low + high) >> 1;
+      if (_prefixEnd[mid] <= at) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
+  /// Playback needs a mutable list to merge with previously displayed lines.
+  List<TimedCaption> active(int at) {
+    final result = <TimedCaption>[];
+    for (var i = _first(at); i < cues.length; i++) {
+      final cue = cues[i];
+      if (cue.start > at) break;
+      if (cue.end > at) result.add(cue);
+    }
+    return result;
+  }
+
+  /// Translation only needs the first line or a short lookahead.
+  Iterable<TimedCaption> remaining(int at, {int? ahead}) {
+    final tail = cues.skip(_first(at));
+    final window = ahead == null ? tail : tail.takeWhile((cue) => cue.start <= at + ahead);
+    return window.where((cue) => cue.end > at);
+  }
+}
+
 const maxCaptionBytes = 2 * 1024 * 1024;
 const captionFormats = 'SRT、WebVTT、ASS 或 SSA';
 

@@ -16,6 +16,9 @@ const qualityModes = [0, 1080, 720, 1440, 2160];
 
 bool sameFilm(Film a, Film b) => a.id == b.id || a.identity == b.identity;
 
+// Mobile playback converts saved times in seconds to integer milliseconds.
+bool _hasFiniteMilliseconds(double seconds) => (seconds * 1000).isFinite;
+
 /// A local lookup key, never a playable address. Only resolve it against the
 /// current catalogue and enabled sources, including normal BT consent checks.
 final class HistorySource {
@@ -172,6 +175,8 @@ class Frame {
       movieId.isNotEmpty &&
       title.isNotEmpty &&
       identity.isNotEmpty &&
+      _hasFiniteMilliseconds(position) &&
+      _hasFiniteMilliseconds(duration) &&
       position >= 0 &&
       duration >= 0;
 
@@ -386,11 +391,14 @@ class Profile {
     _btSeries.addAll(jsonStrings(data['btSeries']));
     _indexSaved();
     for (final row in rows('history').take(300)) {
+      final position = (row['position'] as num).toDouble();
+      final duration = (row['duration'] as num).toDouble();
+      if (!_hasFiniteMilliseconds(position) || !_hasFiniteMilliseconds(duration)) continue;
       _history.add(
         Viewed(
           decode(row['movie'] as JsonMap),
-          (row['position'] as num).toDouble(),
-          (row['duration'] as num).toDouble(),
+          position,
+          duration,
           DateTime.parse(row['updated'] as String),
           row['finished'] == true,
           source: HistorySource.fromJson(row['source']),
@@ -488,7 +496,7 @@ class Profile {
   HistorySource? resumeSource(Film film) {
     if (!remember) return null;
     final entry = last(film);
-    if (entry == null || !entry.duration.isFinite) return null;
+    if (entry == null) return null;
     if (entry.source != null) return entry.source;
 
     // Older BT bookmarks stored the title, not the release. A regular library
@@ -585,8 +593,8 @@ class Profile {
         !finished && position < 1 ||
         position < 0 ||
         duration < 0 ||
-        !duration.isFinite ||
-        !position.isFinite)
+        !_hasFiniteMilliseconds(duration) ||
+        !_hasFiniteMilliseconds(position))
       return false;
     removeRecord(film);
     _history.insert(

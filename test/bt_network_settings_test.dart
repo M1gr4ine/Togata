@@ -6,11 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/imports.dart';
 import 'package:togata/mobile/library.dart';
-import 'package:togata/mobile/network_settings.dart';
 import 'package:togata/mobile/playback_session.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/sync/merge.dart';
@@ -146,7 +146,7 @@ void main() {
     expect(remote, isNot(contains('btNetwork')));
     expect(remote, isNot(contains('webSeed')));
     expect(File(profile.paths.library).readAsStringSync(), isNot(contains('example.org')));
-    await MobileNetworkRules(library.net).save(library, bt: const BtNetwork());
+    await NetworkRuleDraft(library.net).save(library, bt: const BtNetwork());
     expect(Profile.read(profile.paths).btNetwork.webSeed, isFalse);
     expect(library.resets, 0);
   });
@@ -158,7 +158,7 @@ void main() {
     final library = _Library(profile);
     addTearDown(library.dispose);
     await Directory(profile.paths.library).create();
-    final draft = MobileNetworkRules(library.net)..select('future', 2);
+    final draft = NetworkRuleDraft(library.net)..select('future', 2);
     for (final save in [
       () => desk.saveNetworkRules({'future': 2}, bt: _on),
       () => draft.save(library, bt: _on),

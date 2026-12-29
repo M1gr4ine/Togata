@@ -20,6 +20,13 @@ const _api = 'https://api.github.com/repos/M1gr4ine/Togata/releases';
 const _list = '$_api?per_page=100';
 const _zip = 'Togata-Windows-x64.zip';
 const _version = '3.5.2';
+const _windowsX64Images = [
+  'Togata.exe',
+  'flutter_windows.dll',
+  'libmpv-2.dll',
+  'media/togata_core.dll',
+  'togata-stream.exe',
+];
 
 void main() {
   late Directory sandbox, installations;
@@ -200,11 +207,9 @@ void main() {
     expect(p.dirname(installation), installations.path);
     expect(installation, isNot(occupied.path));
     expect(await existing.readAsString(), 'unrelated');
-    expect(await original.readAsString(), 'old executable');
     expect(await previous.readAsString(), 'legacy');
     final media = Directory(p.join(installation, 'media'));
     expect(await media.list().map((entry) => p.basename(entry.path)).toList(), ['togata_core.dll']);
-    expect(await profile.readAsString(), '{"theme":"light","progress":172}');
     expect(progress.last, (bytes.length, bytes.length));
     expect(await File(p.join(installation, 'data', 'app.so')).exists(), isTrue);
     expect(history.map((uri) => uri.host), [
@@ -224,31 +229,30 @@ void main() {
     await expectLater(update.launch(), throwsA(isA<FileSystemException>()));
     expect(commands, isEmpty);
     await stale.delete();
+
+    for (final name in [..._windowsX64Images, 'data/app.so', Paths.profileLinkName]) {
+      final file = File(p.join(installation, name));
+      final contents = await file.readAsBytes();
+      await file.delete();
+      await expectLater(update.launch(), throwsA(isA<FileSystemException>()), reason: 'missing $name');
+      final wrongType = await Directory(file.path).create();
+      await expectLater(update.launch(), throwsA(isA<FileSystemException>()), reason: 'directory at $name');
+      await wrongType.delete();
+      await file.writeAsBytes(contents);
+    }
+    expect(commands, isEmpty);
     await update.launch();
     expect(commands.single.$1, p.join(installation, 'Togata.exe'));
     expect(commands.single.$2, ['--updated-from', p.basename(paths.installation)]);
     expect(commands.single.$3, installation);
     expect(Paths.fromArgs(commands.single.$2, executable: commands.single.$1).profile, paths.profile);
     expect(Paths.fromArgs([], executable: commands.single.$1).profile, paths.profile);
+    expect(await original.readAsString(), 'old executable');
+    expect(await profile.readAsString(), '{"theme":"light","progress":172}');
     expect(
       await WindowsUpdate.redirectShortcut(paths, 'other-sibling', desktop: sandbox.path, confirmed: false),
       isFalse,
     );
-  });
-
-  test('restarting the update requires the Rust core and relay to still be present', () async {
-    for (final name in ['media/togata_core.dll', 'togata-stream.exe']) {
-      final update = WindowsUpdate(
-        paths,
-        request: _fixture(_package()),
-        readVersion: (_) => _version,
-        start: (_, _, _) async => fail('Cannot launch an incomplete installation'),
-      );
-      await update.check();
-      final target = await update.download((_, _) {});
-      await File(p.join(target, name)).delete();
-      await expectLater(update.launch(), throwsA(isA<FileSystemException>()), reason: name);
-    }
   });
 
   test('extraction refuses to merge new files into an existing installation', () async {
@@ -516,14 +520,7 @@ void main() {
       (_package(missing: 'licenses/libmpv/NOTICE.txt'), _version),
       (_package(missing: 'licenses/libmpv/FFmpeg-COPYING.LGPLv3.txt'), _version),
       (_package(), '3.5.1'),
-      for (final name in [
-        'Togata.exe',
-        'flutter_windows.dll',
-        'libmpv-2.dll',
-        'media/togata_core.dll',
-        'togata-stream.exe',
-      ])
-        (_package(wrongArchitecture: name), _version),
+      for (final name in _windowsX64Images) (_package(wrongArchitecture: name), _version),
     ]) {
       final update = WindowsUpdate(paths, request: _fixture(archive), readVersion: (_) => version);
       await update.check();

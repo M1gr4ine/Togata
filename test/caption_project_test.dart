@@ -187,6 +187,15 @@ void main() {
     expect(requests.first['dialogue'], ['Line 0']);
   });
 
+  test('跨批重叠时，先翻译仍在显示的长句', () async {
+    final cues = [
+      (start: 0, end: 30000, text: 'Long'),
+      for (var i = 1; i <= 24; i++) (start: i * 1000, end: i * 1000 + 500, text: 'Line $i'),
+    ];
+    await job(cues, at: 23750).run();
+    expect((requests[1]['lines'] as List).first['text'], 'Long');
+  });
+
   test('长轨衔接通读笔记，取消后不再发送，恢复时只补未校对部分', () async {
     final cues = [
       for (var i = 0; i < 50; i++) (start: i * 1000, end: i * 1000 + 900, text: '$i ${'x' * 500}'),

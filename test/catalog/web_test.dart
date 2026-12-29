@@ -97,8 +97,29 @@ void main() {
     expect(fake.any(publicAddress), isFalse);
     expect(CatalogWeb.canTunnelFakeIp(origin, proxy, fake), isTrue);
     expect(CatalogWeb.canTunnelFakeIp(Uri.parse('https://api.ffzyapi.com/api'), '::1', fake), isTrue);
-    for (final host in [null, 'proxy.example.org', '192.168.0.1', '127.0.0.2']) {
-      expect(CatalogWeb.canTunnelFakeIp(origin, host, fake), isFalse);
+    for (final android in [true, false]) {
+      for (final (host, allowed) in [
+        (proxy, true),
+        ('::1', true),
+        ('127.0.0.2', android),
+        ('127.42.9.255', android),
+        ('127.1', false),
+        ('proxy.example.org', false),
+        ('192.168.0.1', false),
+        (null, false),
+      ]) {
+        for (var mask = 0; mask < 1 << fake.length; mask++) {
+          final answers = [
+            for (final (i, ip) in fake.indexed)
+              if (mask & (1 << i) != 0) ip,
+          ];
+          expect(
+            CatalogWeb.canTunnelFakeIp(origin, host, answers, android: android),
+            allowed && answers.isNotEmpty,
+            reason: 'android=$android host=$host mask=$mask',
+          );
+        }
+      }
     }
     for (final other in [
       'https://unknown.example.org/a',
@@ -109,9 +130,11 @@ void main() {
     ]) {
       expect(CatalogWeb.canTunnelFakeIp(Uri.parse(other), proxy, fake), isFalse);
     }
-    expect(CatalogWeb.canTunnelFakeIp(origin, proxy, []), isFalse);
     for (final other in ['127.0.0.1', '10.0.1.2', '169.254.169.254', '::1', '2001:2:1::1', '8.8.8.8']) {
-      expect(CatalogWeb.canTunnelFakeIp(origin, proxy, [...fake, InternetAddress(other)]), isFalse);
+      for (var i = 0; i <= fake.length; i++) {
+        final mixed = [...fake]..insert(i, InternetAddress(other));
+        expect(CatalogWeb.canTunnelFakeIp(origin, proxy, mixed), isFalse, reason: '$other at $i');
+      }
     }
   });
 
@@ -134,6 +157,14 @@ void main() {
       expect(CatalogWeb.canTunnelFakeIp(uri, '127.0.0.1', fake), isTrue);
       expect(CatalogWeb.canTunnelFakeIp(uri, '127.0.0.1', [...fake, InternetAddress('10.0.0.1')]), isFalse);
       expect(client.mediaRoute('https://${uri.host}/play.m3u8', true), 'system');
+      for (final invalid in [
+        uri.replace(scheme: 'http'),
+        uri.replace(host: '${uri.host}.example.org'),
+        uri.replace(query: 'param=fixture'),
+        uri.replace(path: '${uri.path}.m3u8'),
+      ]) {
+        expect(CatalogWeb.canTunnelFakeIp(invalid, '127.0.0.1', fake), isFalse, reason: '$invalid');
+      }
       await client.cover(url);
     }
     rules['www.mdzypic.com'] = 0;

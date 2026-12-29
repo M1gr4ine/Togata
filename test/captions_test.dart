@@ -107,6 +107,32 @@ class _CaptionService extends Fake implements CaptionService {
 }
 
 void main() {
+  test('任意拖动和预读窗口都返回全部重叠字幕，包含起点、排除终点', () {
+    // Exhaust every pair of intervals on a small clock, including equal
+    // starts, nested intervals, silence and backwards seeks.
+    final intervals = [
+      for (var start = 0; start < 5; start++)
+        for (var end = start + 1; end <= 5; end++) (start: start, end: end, text: '$start-$end'),
+    ];
+    for (final a in intervals) {
+      for (final b in intervals) {
+        final track = CaptionTimeline([a, b]..sort((x, y) => x.start.compareTo(y.start)));
+        for (var at = 6; at >= -1; at--) {
+          final remaining = track.cues.where((cue) => cue.end > at);
+          expect(track.remaining(at).firstOrNull, remaining.firstOrNull);
+          expect(track.active(at), orderedEquals(remaining.where((cue) => cue.start <= at)));
+          for (final ahead in [1, 3]) {
+            expect(
+              track.remaining(at, ahead: ahead),
+              orderedEquals(remaining.where((cue) => cue.start <= at + ahead)),
+              reason: '$a, $b at=$at ahead=$ahead',
+            );
+          }
+        }
+      }
+    }
+  });
+
   test('优先简中、其他中文、完整 CC；歌曲、强制、解说和无标识文件不自动发给服务商', () {
     final sub = track(1, 'zh-Hans', '字幕');
     expect(captionRank(sub), greaterThan(captionRank(track(2, 'zh-Hant', '字幕'))));

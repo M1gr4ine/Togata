@@ -220,6 +220,11 @@ void main() {
       now: _now,
     );
     expect(index.records.map((row) => row.fingerprint), [second.fingerprint, first.fingerprint]);
+    const tick = Duration(microseconds: 1);
+    expect(index.currentAt(_now.subtract(tick)), isFalse);
+    expect(index.currentAt(_now), isTrue);
+    expect(index.currentAt(future.checkedAt.subtract(tick)), isTrue);
+    expect(index.currentAt(future.checkedAt), isFalse);
     final expiry = _now.add(const Duration(days: 1));
     expect(index.nextExpiryAt(now: _now), expiry);
     expect(index.forFilm(movie, now: expiry).single.measurement, same(second));
@@ -236,6 +241,8 @@ void main() {
       now: _now,
     );
     expect(revoked.records.single, same(second));
+    expect(revoked.currentAt(_now.add(const Duration(days: 30)).subtract(tick)), isTrue);
+    expect(revoked.currentAt(_now.add(const Duration(days: 30))), isFalse);
     expect(revoked.forFilm(movie, now: _now).single.measurement, same(second));
     expect(revoked.plan(grades: [(movie, 1080)], now: _now).single.tier, 2160);
     final allRevoked = BtVerifiedIndex(

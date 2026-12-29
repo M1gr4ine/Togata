@@ -152,7 +152,8 @@ class CaptionSession {
   final _clock = Stopwatch()..start();
   final _translated = <TimedCaption, String>{};
   final _displayedCues = <TimedCaption, String?>{};
-  List<TimedCaption> _window = const [], _fullCues = const [];
+  List<TimedCaption> _window = const [];
+  CaptionTimeline _timeline = CaptionTimeline(const []);
   Completer<void>? _fullPreview;
   Map<String, String> _terms = {};
   final _services = <CaptionService>{};
@@ -578,7 +579,8 @@ class CaptionSession {
       _fullJob?.cancel();
       _fullJob = null;
       ++_fullEpoch;
-      _window = _fullCues = const [];
+      _window = const [];
+      _timeline = CaptionTimeline(const []);
       if (_fullPreview case final first? when !first.isCompleted) first.complete();
       _fullPreview = null;
     }
@@ -623,7 +625,9 @@ class CaptionSession {
   void _paintCurrent() {
     final at = _positionMs;
     bool activeAt(TimedCaption cue) => cue.start <= at && at < cue.end;
-    final active = (_translationMode == TranslationMode.full ? _fullCues : _window).where(activeAt).toList();
+    final active = _translationMode == TranslationMode.full
+        ? _timeline.active(at)
+        : _window.where(activeAt).toList();
     if (active.isEmpty) active.addAll(_translated.keys.where(activeAt));
     active.addAll(_displayedCues.keys.where((cue) => activeAt(cue) && !active.contains(cue)));
     _displayedCues.removeWhere((cue, _) => !active.contains(cue));
@@ -743,7 +747,7 @@ class CaptionSession {
           throw const FormatException('字幕文件需要 UTF-8 编码。');
         }
       }
-      final cues = _fullCues = parseCaptions(text);
+      final timeline = _timeline = CaptionTimeline(parseCaptions(text));
       final identity = await captionIdentity(_film, _episode, desk.torrents);
       if (_fullEpoch != epoch) return;
       final job = _fullJob = FullCaptionJob(
@@ -752,13 +756,15 @@ class CaptionSession {
         paths: desk.paths,
         api: api!,
         service: _service,
-        cues: cues,
+        cues: timeline.cues,
         positionMs: () => _positionMs,
         onChanged: () {
           if (_fullEpoch != epoch) return;
           status = _fullJob!.status;
-          final cue = cues.where((cue) => cue.end > _positionMs).firstOrNull;
-          if (!first.isCompleted && (cue == null || _fullJob!.displayText(cue) != null)) first.complete();
+          if (!first.isCompleted) {
+            final cue = timeline.remaining(_positionMs).firstOrNull;
+            if (cue == null || _fullJob!.displayText(cue) != null) first.complete();
+          }
           if (!_ended && !_resetting && _state.selected('sub')?.id == _track?.id) _paintCurrent();
           onChanged?.call();
           if (output != null) notice('精译整片已完成，可在字幕选项复制 SRT 路径。');

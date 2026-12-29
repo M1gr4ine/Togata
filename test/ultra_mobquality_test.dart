@@ -89,22 +89,6 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   @override
   int get importRevision => 0;
   @override
-  List<Film> browse({
-    String scope = '全部',
-    String query = '',
-    String genre = '',
-    String region = '',
-    String period = '',
-    Set<String> genres = const {},
-    Set<String> regions = const {},
-    Set<String> periods = const {},
-    Set<String> ratings = const {},
-    Set<String> doubanRatings = const {},
-    Set<int> tiers = const {},
-    int tier = 0,
-    CatalogSort sort = CatalogSort.recommended,
-  }) => const [];
-  @override
   final Profile profile;
   @override
   late final Catalog catalog;
@@ -261,7 +245,10 @@ void main() {
     expect(await File(profile.paths.library).readAsString(), isNot(contains('magnet:')));
     quality.refresh();
     expect(quality.btGrades(target.title), [1080]);
-    expect(quality.btGrades(target.title, russian: true), isEmpty);
+    expect(
+      catalog.browseMeasured(const BtFilter(russian: true), quality.checked!, measuredTiers: {}, blocked: {}),
+      isEmpty,
+    );
     expect(quality.checked!.plan().map((e) => e.key), isNot(contains(target.key)));
     final edition = quality.editions(target.title.film, title: target.title).single;
     final option = await quality.resolve(edition);

@@ -392,45 +392,86 @@ fn hevc(data: &[u8]) -> Option<(u32, u32)> {
 mod tests {
     use super::*;
 
-    fn packet(id: u8, time: i64) -> [u8; PACKET] {
+    fn packet(id: u8, time: i64, extension: u16) -> [u8; PACKET] {
+        let pes_time = |prefix: u64, ticks: i64| {
+            let ticks = ticks as u64;
+            ((prefix << 36)
+                | (((ticks >> 30) & 7) << 33)
+                | (((ticks >> 15) & 0x7fff) << 17)
+                | ((ticks & 0x7fff) << 1)
+                | 0x0001_0001_0001)
+                .to_be_bytes()
+        };
+        let pcr_base = (time - 9000) as u64;
+        let pcr = (pcr_base << 15) | (0x3f << 9) | u64::from(extension);
         let mut data = [0xff; PACKET];
-        data[..12].copy_from_slice(&[0x47, 0x41, 0, 0x30, 7, 0x10, 0, 0, 0, 0, 0x7e, 93]);
+        data[..6].copy_from_slice(&[0x47, 0x41, 0, 0x30, 7, 0x10]);
+        data[6..12].copy_from_slice(&pcr.to_be_bytes()[2..]);
         data[12..21].copy_from_slice(&[0, 0, 1, id, 0, 0, 0x80, 0xc0, 10]);
-        data[21..31].copy_from_slice(&[0x31, 0, 1, 0, 1, 0x11, 0, 1, 0, 1]);
-        shift_timestamp(&mut data[21..26], 3, time);
-        shift_timestamp(&mut data[26..31], 1, time - 3600);
-        shift_clock(&mut data[6..12], time - 9000);
+        data[21..26].copy_from_slice(&pes_time(3, time)[3..]);
+        data[26..31].copy_from_slice(&pes_time(1, time - 3600)[3..]);
         data
     }
 
     #[test]
-    fn seeking_into_a_restarted_clock_preserves_audio_dts_and_pcr() {
-        for marked in [false, true] {
-            let mut data = [packet(0xe0, 3 * TICKS), packet(0xc0, 3 * TICKS - 1920)].concat();
-            align_segment(&mut data, TICKS, 14.0, marked);
-            let target = 15 * TICKS;
-            assert_eq!(pts(&data), Some(target));
-            assert_eq!(timestamp(&data[26..31], 1), Some(target - 3600));
-            assert_eq!(timestamp(&data[PACKET + 21..PACKET + 26], 3), Some(target - 1920));
-            assert_eq!(&data[6..12], &packet(0xe0, target)[6..12]);
-            assert_eq!(data[11], 93);
+    fn segment_alignment_preserves_inter_packet_timing_across_wrap() {
+        let wrap = 0x2_0000_0000;
+        for (seconds, elapsed, unmarked_min) in
+            [(14.25, 1_282_500, 180_000), (150.0, 13_500_000, 270_000)]
+        {
+            let offsets = [
+                (true, -45_000, true),
+                (true, -44_999, false),
+                (true, 0, false),
+                (true, 44_999, false),
+                (true, 45_000, true),
+                (false, -unmarked_min, false),
+                (false, 0, false),
+                (false, unmarked_min - 1, false),
+                (false, unmarked_min, true),
+            ];
+            for first in [
+                0,
+                1,
+                wrap - elapsed - 1,
+                wrap - elapsed,
+                wrap - elapsed + 1,
+                wrap - 1,
+            ] {
+                let target = first + elapsed;
+                for (marked, offset, should_align) in offsets {
+                    let start = target - offset;
+                    let aligned = if should_align { target } else { start };
+                    for (skew, extension) in [(-1920, 0), (0, 93), (1920, 299)] {
+                        let segment = |time| {
+                            [
+                                packet(0xe0, time, extension),
+                                packet(0xc0, time + skew, extension),
+                            ]
+                            .concat()
+                        };
+                        let mut data = segment(start);
+                        align_segment(&mut data, first, seconds, marked);
+                        assert!(
+                            data == segment(aligned),
+                            "first={first}, seconds={seconds}, marked={marked}, offset={offset}, skew={skew}, extension={extension}"
+                        );
+                    }
+                }
+            }
         }
     }
 
     #[test]
-    fn rounding_and_natural_wrap_do_not_modify_the_payload() {
-        let original = packet(0xe0, TICKS + 10);
-        let mut data = original;
-        align_segment(&mut data, WRAP - TICKS, 2.0, true);
-        assert_eq!(data, original);
-        align_segment(&mut data, 0, 1.3, false);
-        assert_eq!(data, original);
-        align_segment(&mut data, WRAP - TICKS, 3.0, true);
-        assert_eq!(pts(&data), Some(2 * TICKS));
-        let mut truncated = original;
-        truncated[4] = 181;
-        let before = truncated;
-        align_segment(&mut truncated, 0, 20.0, true);
-        assert_eq!(truncated, before);
+    fn alignment_leaves_a_truncated_video_timestamp_unchanged() {
+        for available in 4..14 {
+            let mut data = packet(0xe0, TICKS, 93);
+            let start = PACKET - available;
+            data.copy_within(12..12 + available, start);
+            data[4] = (start - 5) as u8;
+            let original = data;
+            align_segment(&mut data, 0, 20.0, true);
+            assert_eq!(data, original, "{available} PES bytes");
+        }
     }
 }

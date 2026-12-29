@@ -264,37 +264,54 @@ mod tests {
     };
 
     #[test]
-    fn retry_needs_an_uninterrupted_stall_and_cannot_be_reset_by_seeks() {
-        let start = Instant::now();
-        let mut retry = Retry::default();
-        let mut p = Progress {
-            ticket: 1,
-            served: 0,
-            network: 1,
-        };
-        let mut at = |secs, p, live| retry.observe(start + Duration::from_secs(secs), p, live);
-        assert_eq!(at(0, None, 0), Step::Clear);
-        assert_eq!(at(1, Some(p), 0), Step::Clear);
-        assert_eq!(at(20, Some(p), 0), Step::Wait);
-        p.served = 8192;
-        assert_eq!(at(21, Some(p), 0), Step::Clear);
-        assert_eq!(at(23, Some(p), 0), Step::Wait);
-        assert_eq!(at(24, Some(p), 1), Step::Wait);
-        assert_eq!(at(28, Some(p), 1), Step::Wait);
-        assert_eq!(at(36, Some(p), 1), Step::Try);
-        assert_eq!(at(43, Some(p), 0), Step::Wait);
-        assert_eq!(at(44, Some(p), 0), Step::Try);
-        assert_eq!(at(45, None, 0), Step::Clear);
-        p.ticket += 1;
-        assert_eq!(at(46, Some(p), 0), Step::Clear);
-        assert_eq!(at(63, Some(p), 0), Step::Wait);
-        assert_eq!(at(64, Some(p), 0), Step::Try);
-        p.network += 1;
-        assert_eq!(at(65, Some(p), 0), Step::Clear);
-        assert_eq!(at(130, Some(p), 0), Step::Wait);
-        p.served += 8192;
-        assert_eq!(at(131, Some(p), 0), Step::Clear);
-        assert_eq!(at(134, Some(p), 0), Step::Try);
+    fn retry_budget_is_replenished_only_by_serving_playback_data() {
+        for (initial_live, live, grace) in [(0, 0, 3), (0, 1, 8), (1, 0, 3), (1, 6, 8)] {
+            let start = Instant::now();
+            let mut retry = Retry::default();
+            let mut at = |second, p| {
+                let peers = if second < 64 { initial_live } else { live };
+                retry.observe(start + Duration::from_secs(second), p, peers)
+            };
+            let mut p = Progress {
+                ticket: 1,
+                served: 0,
+                network: 1,
+            };
+            assert_eq!(at(0, None), Step::Clear);
+            assert_eq!(at(1, Some(p)), Step::Clear);
+            assert_eq!(at(60, Some(p)), Step::Wait);
+
+            p.served = 8192;
+            assert_eq!(at(61, Some(p)), Step::Clear);
+            let deadlines = [grace, grace + 8, grace + 28];
+            for elapsed in 1..=60 {
+                let expected = if deadlines.contains(&elapsed) {
+                    Step::Try
+                } else {
+                    Step::Wait
+                };
+                assert_eq!(
+                    at(61 + elapsed, Some(p)),
+                    expected,
+                    "initial_live={initial_live}, live={live}, elapsed={elapsed}"
+                );
+            }
+
+            p.ticket += 1;
+            assert_eq!(at(122, Some(p)), Step::Clear);
+            assert_eq!(at(182, Some(p)), Step::Wait);
+            p.network += 1;
+            assert_eq!(at(183, Some(p)), Step::Clear);
+            assert_eq!(at(243, Some(p)), Step::Wait);
+            assert_eq!(at(244, None), Step::Clear);
+            assert_eq!(at(245, Some(p)), Step::Clear);
+            assert_eq!(at(305, Some(p)), Step::Wait);
+
+            p.served += 8192;
+            assert_eq!(at(306, Some(p)), Step::Clear);
+            assert_eq!(at(306 + grace - 1, Some(p)), Step::Wait);
+            assert_eq!(at(306 + grace, Some(p)), Step::Try);
+        }
     }
 
     #[test]

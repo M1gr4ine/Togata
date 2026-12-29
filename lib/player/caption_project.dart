@@ -225,27 +225,29 @@ class FullCaptionJob {
         if (_cancelled) return;
       }
 
-      final pending = <({int start, int end})>[];
+      final pending = <({int start, int end, int until})>[];
       for (var i = 0; i < cues.length;) {
         if (checked[i] != null) {
           i++;
           continue;
         }
         final start = i;
-        var size = 0;
+        var size = 0, until = 0;
         while (i < cues.length &&
             checked[i] == null &&
             i < start + 24 &&
             size + cues[i].text.length <= 2400) {
-          size += cues[i++].text.length;
+          final cue = cues[i++];
+          size += cue.text.length;
+          until = max(until, cue.end);
         }
-        pending.add((start: start, end: i));
+        pending.add((start: start, end: i, until: until));
       }
       var done = checked.whereType<String>().length;
       while (pending.isNotEmpty) {
         final at = positionMs();
-        final next = pending.indexWhere((batch) => cues[batch.end - 1].end > at);
-        final (:start, :end) = pending.removeAt(next == -1 ? 0 : next);
+        final next = pending.indexWhere((batch) => batch.until > at);
+        final (:start, :end, until: _) = pending.removeAt(next == -1 ? 0 : next);
         final context = {
           'film': _film,
           'guide': guide,

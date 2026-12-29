@@ -138,25 +138,125 @@ void main() {
     expect(HistorySource.fromJson({'bt': true, 'fingerprint': option.magnet, 'tier': 2160}), isNull);
   });
 
-  test('异常非有限时长不能恢复已记录的线路，零时长仍可识别来源', () async {
+  test('同一时间轴的历史续播回退五秒，显式定位保持原位', () {
+    for (final duration in [0, 1200, 5400, 12000]) {
+      for (final position in [0.0, 4.75, 5.0, 5.25, 321.25]) {
+        final reason = 'position=$position, duration=$duration';
+        expect(resumeAt(position, duration.toDouble(), duration), position, reason: reason);
+        expect(
+          resumeAt(position, duration.toDouble(), duration, saved: true),
+          position < 5 ? 0 : position - 5,
+          reason: reason,
+        );
+      }
+      if (duration > 0) {
+        for (final position in [duration.toDouble(), duration + 0.25]) {
+          for (final saved in [false, true]) {
+            expect(
+              resumeAt(position, duration.toDouble(), duration, saved: saved),
+              0,
+              reason: 'position=$position, duration=$duration, saved=$saved',
+            );
+          }
+        }
+        expect(
+          resumeAt(321, duration.toDouble(), duration + 20, saved: true),
+          0,
+          reason: 'duration=$duration',
+        );
+      }
+    }
+  });
+
+  test('无法换算为有限毫秒的历史位置或片长不影响其他书签', () async {
     final film = movie(1);
+    final other = movie(2);
     final sources = [
       HistorySource.capture(MovieSource(provider: 'Studio', url: 'https://fixture.invalid/video.mp4'))!,
       HistorySource.capture(MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'A' * 40}'))!,
     ];
     for (final source in sources) {
-      final stored = Profile(data)..record(film, 321, 5400, source: source);
-      for (final value in ['1e999', '-1e999']) {
-        final snapshot = stored.toJson();
-        ((snapshot['history'] as List).single as Map<String, dynamic>)['duration'] = 'nonfinite';
-        final json = jsonEncode(snapshot).replaceFirst('"duration":"nonfinite"', '"duration":$value');
-        await File(data.library).writeAsString(json);
-        final restored = Profile.read(data);
-        expect(restored.last(film)!.duration.isFinite, isFalse);
-        expect(restored.resumeSource(film), isNull);
+      final stored = Profile(data)
+        ..record(other, 300, 0, source: source)
+        ..record(film, 321, 5400, source: source);
+      for (final field in ['duration', 'position']) {
+        for (final value in ['1e999', '-1e999', '1e308', '-1e308']) {
+          final reason = 'BT=${source.bt}, $field=$value';
+          final snapshot = stored.toJson();
+          (snapshot['history'] as List<JsonMap>).first[field] = 'nonfinite';
+          await File(data.library).writeAsString(jsonEncode(snapshot).replaceFirst('"nonfinite"', value));
+          final restored = Profile.read(data);
+          final view = restored.last(film);
+          expect(resumeAt(view?.resume ?? 0, view?.duration ?? 0, 5400, saved: true), 0, reason: reason);
+          expect(view, isNull, reason: reason);
+          expect(restored.resumeSource(film), isNull, reason: reason);
+          final invalid = double.parse(value);
+          expect(
+            restored.record(other, field == 'position' ? invalid : 321, field == 'duration' ? invalid : 0),
+            isFalse,
+            reason: reason,
+          );
+          await restored.save();
+          final reopened = Profile.read(data);
+          expect(reopened.last(other)?.resume, 300, reason: reason);
+          expect(reopened.last(other)?.duration, 0, reason: reason);
+          expect(reopened.resumeSource(other)?.fingerprint, source.fingerprint, reason: reason);
+        }
       }
-      stored.record(film, 321, 0, source: source);
-      expect(stored.resumeSource(film)?.fingerprint, source.fingerprint);
+    }
+  });
+
+  test('无法换算为有限毫秒的留影位置或片长不影响其他留影', () async {
+    final film = movie(1);
+    final frame = Frame.capture(film, 12, 0);
+    for (final field in ['duration', 'position']) {
+      for (final value in ['1e999', '-1e999', '1e308', '-1e308']) {
+        final reason = '$field=$value';
+        final snapshot = (Profile(data)..mark(frame)).toJson();
+        snapshot['frames'] = [
+          {...frame.toJson(), 'name': 'Togata-20000101-000000-000.png', field: 'nonfinite'},
+          frame.toJson(),
+        ];
+        await File(data.library).writeAsString(jsonEncode(snapshot).replaceFirst('"nonfinite"', value));
+        final restored = Profile.read(data);
+        expect(restored.frames.map((shot) => shot.name), [frame.name], reason: reason);
+        expect(restored.frames.single.position, 12, reason: reason);
+        await restored.save();
+        expect(Profile.read(data).frames.single.duration, 0, reason: reason);
+      }
+    }
+  });
+
+  test('已记录的 BT 来源只匹配同一指纹和画质，未知画质只匹配指纹', () {
+    const listing = BtListing(
+      title: '样片',
+      originalTitle: 'Sample',
+      year: 2024,
+      imdb: 'tt1234567',
+      url: 'https://rutor.info/torrent/123/fixture',
+      quality: '2160p',
+      provider: 'Rutor',
+      durationSeconds: 5400,
+    );
+    String magnet(String hex) => 'magnet:?xt=urn:btih:${hex * 40}';
+    for (final release in ['A', 'B']) {
+      final option = BtOption(name: '样片', provider: 'Rutor', quality: '2160p', magnet: magnet(release));
+      final edition = BtEdition(
+        listing,
+        BtMeasurement.observe(listing, option, width: 3840, height: 2160, seconds: 5400)!,
+      );
+      for (final previous in ['A', 'B']) {
+        for (final (tier, accepted) in [(0, true), (2160, true), (1080, false), (1440, false)]) {
+          final route = MovieSource(provider: 'BT', url: magnet(previous), tier: tier);
+          final source = HistorySource.capture(route)!;
+          final restored = HistorySource.fromJson(source.toJson())!;
+          expect(
+            restored.matchesEdition(edition),
+            release == previous && accepted,
+            reason: 'release=$release, previous=$previous, tier=$tier',
+          );
+        }
+      }
     }
   });
 
@@ -172,8 +272,8 @@ void main() {
       durationSeconds: 5400,
     );
     final film = movie(1).copyWith(id: 'bt-film:${stableId(listing.url)}');
-    final profile = Profile(data);
-    BtMeasurement check(String hex, {DateTime? at}) => BtMeasurement.observe(
+    final watched = DateTime.now().subtract(const Duration(minutes: 2));
+    BtMeasurement check(String hex, DateTime at, {int seconds = 5400}) => BtMeasurement.observe(
       listing,
       BtOption(
         name: 'Sample',
@@ -183,35 +283,47 @@ void main() {
       ),
       width: 3840,
       height: 2160,
-      seconds: 5400,
+      seconds: seconds,
       now: at,
     )!;
-    final measured = DateTime.now().subtract(const Duration(minutes: 5));
-    final a = check('A', at: measured), b = check('B', at: measured.add(const Duration(minutes: 1)));
-    profile.measure(a);
-    profile.record(film, 321, 5400.03);
-    expect(profile.resumeSource(film)?.fingerprint, a.fingerprint);
-    profile.measure(b);
-    expect(profile.resumeSource(film), isNull);
-    profile.record(movie(1), 322, 5400);
-    expect(profile.resumeSource(movie(1)), isNull);
-
-    final watched = DateTime.now().subtract(const Duration(minutes: 2));
-    final earlier = check('A', at: watched.subtract(const Duration(minutes: 1)));
-    final later = check('B', at: watched.add(const Duration(minutes: 1)));
-    final stored = Profile(data)
-      ..record(film, 321, 5400)
-      ..measure(earlier)
-      ..measure(later);
-    final snapshot = stored.toJson();
-    ((snapshot['history'] as List).single as Map<String, dynamic>)['updated'] = watched
-        .toUtc()
-        .toIso8601String();
-    await File(data.library).writeAsString(jsonEncode(snapshot));
-    final restored = Profile.read(data);
-    expect(restored.resumeSource(film)?.fingerprint, earlier.fingerprint);
-    restored.blocked.add(earlier.fingerprint);
-    expect(restored.resumeSource(film), isNull, reason: '不能用观看后核验的不同版本替代已撤销的原版本');
+    final before = watched.subtract(const Duration(minutes: 1));
+    final original = check('A', before);
+    final alternatives = {
+      '同样符合的版本': check('B', watched),
+      '观看后才核验': check('B', watched.add(const Duration(minutes: 1))),
+      '核验已过期': check('B', watched.subtract(const Duration(days: 31))),
+      '片长相差超过一秒': check('B', before, seconds: 5402),
+    };
+    for (final scenario in alternatives.entries) {
+      for (final order in [
+        [original, scenario.value],
+        [scenario.value, original],
+      ]) {
+        final stored = Profile(data);
+        for (final row in order) {
+          stored.measure(row);
+        }
+        stored.record(film, 321, 5400.03);
+        final snapshot = stored.toJson();
+        (snapshot['history'] as List<JsonMap>).single['updated'] = watched.toUtc().toIso8601String();
+        await File(data.library).writeAsString(jsonEncode(snapshot));
+        final restored = Profile.read(data);
+        final ambiguous = scenario.key == '同样符合的版本';
+        expect(
+          restored.resumeSource(film)?.fingerprint,
+          ambiguous ? null : original.fingerprint,
+          reason: scenario.key,
+        );
+        restored.blocked.add(original.fingerprint);
+        expect(
+          restored.resumeSource(film)?.fingerprint,
+          ambiguous ? scenario.value.fingerprint : null,
+          reason: scenario.key,
+        );
+        restored.record(movie(1), 321, 5400);
+        expect(restored.resumeSource(movie(1)), isNull, reason: scenario.key);
+      }
+    }
   });
 
   test('便携启动在 exe 同级落盘；绝对路径参数覆盖绑定而不更改绑定', () async {

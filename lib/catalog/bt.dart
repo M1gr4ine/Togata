@@ -389,11 +389,8 @@ final class BtFilter extends BrowseFilter {
 
   final bool russian, upgrades, recent;
 
-  bool _matchesTitle(BtTitle title) {
-    bool matches(int grade) =>
-        upgrades ? title.upgrade(grade, russian: russian) : title.includes(grade, russian: russian);
-    return !hasTier ? matches(0) : tier != 0 && matches(tier) || tiers.any(matches);
-  }
+  bool _advertised(BtTitle title, int grade) =>
+      upgrades ? title.upgrade(grade, russian: russian) : title.includes(grade, russian: russian);
 
   bool allows(BtTitle title, int candidate) =>
       acceptsTier(candidate) && (!upgrades || title.upgrade(candidate, russian: russian));
@@ -734,6 +731,7 @@ final class BtVerifiedIndex {
               : possible.first;
           final route = _VerifiedRoute(card, title, BtEdition(listing, row), {...names, ..._filmNames(card)});
           _routes.putIfAbsent((card.year, card.identity), () => []).add(route);
+          _byTitle.putIfAbsent(title, () => []).add(route.edition);
           _bookmarks.putIfAbsent(card.id, () => title);
           accepted.add(row);
         }
@@ -747,12 +745,17 @@ final class BtVerifiedIndex {
   final DateTime _builtAt;
   DateTime? _nextObservation;
   final _routes = <(int, String), List<_VerifiedRoute>>{};
+  // Built in recommendation order, even when the newest checks arrived first.
+  final _byTitle = <BtTitle, List<BtEdition>>{};
   final _bookmarks = <String, BtTitle>{};
 
   /// Accepted at construction. Use [forFilm] or [activeFilms] for live visibility.
   late final List<BtMeasurement> records;
 
-  DateTime? get nextExpiry => nextExpiryAt(now: _builtAt);
+  late final _expiry = nextExpiryAt(now: _builtAt);
+
+  bool currentAt(DateTime now) =>
+      !now.isBefore(_builtAt) && _nextObservation?.isAfter(now) != false && _expiry?.isAfter(now) != false;
 
   DateTime? nextExpiryAt({DateTime? now}) {
     final time = now ?? DateTime.now();
@@ -767,6 +770,11 @@ final class BtVerifiedIndex {
   BtTitle? titleFor(Film card) {
     final title = _bookmarks[card.id];
     return title != null && title.year == card.year ? title : null;
+  }
+
+  Iterable<BtEdition> forTitle(BtTitle title, {DateTime? now}) {
+    final time = now ?? DateTime.now();
+    return (_byTitle[title] ?? const <BtEdition>[]).where((e) => e.measurement.fresh(time));
   }
 
   List<BtEdition> forFilm(Film film, {DateTime? now}) {
@@ -894,17 +902,14 @@ Film _standalone(BtTitle title, BtListing listing, BtMeasurement row, {required 
 );
 
 final class _OverlayCache {
-  _OverlayCache(this.index, this.additional, this.blocked) : expiry = index.nextExpiry;
+  _OverlayCache(this.index, this.additional, this.blocked);
 
   final BtVerifiedIndex index;
   final List<BtMeasurement> additional;
   final Set<String> blocked;
-  final DateTime? expiry;
 
   bool reusable(List<BtMeasurement> rows, Set<String> revoked, DateTime now) =>
-      !now.isBefore(index._builtAt) &&
-      index._nextObservation?.isAfter(now) != false &&
-      expiry?.isAfter(now) != false &&
+      index.currentAt(now) &&
       rows.length == additional.length &&
       rows.indexed.every((entry) => identical(additional[entry.$1], entry.$2)) &&
       revoked.length == blocked.length &&
@@ -958,8 +963,36 @@ final class BtCatalog {
     );
   }
 
-  List<BtTitle> browse([BtFilter filter = const BtFilter()]) {
-    if (filter.query.isEmpty &&
+  List<BtTitle> browse([BtFilter filter = const BtFilter()]) => _browse(filter, null);
+
+  /// Empty measured tiers mean any verified grade. Advertised grades in
+  /// [filter] are alternatives, and must not influence a measured-only tie.
+  List<BtTitle> browseMeasured(
+    BtFilter filter,
+    BtVerifiedIndex verified, {
+    required Set<int> measuredTiers,
+    required Set<String> blocked,
+    DateTime? now,
+  }) {
+    final time = now ?? DateTime.now();
+    final best = <BtTitle, int>{};
+    for (final title in verified._byTitle.keys) {
+      for (final edition in verified.forTitle(title, now: time)) {
+        final row = edition.measurement;
+        if (blocked.contains(row.fingerprint) ||
+            filter.russian && row.provider == 'YTS' ||
+            filter.upgrades && !title.upgrade(row.tier, russian: filter.russian) ||
+            measuredTiers.isNotEmpty && !measuredTiers.contains(row.tier))
+          continue;
+        best[title] = math.max(best[title] ?? 0, row.tier);
+      }
+    }
+    return _browse(filter, best);
+  }
+
+  List<BtTitle> _browse(BtFilter filter, Map<BtTitle, int>? measured) {
+    if (measured == null &&
+        filter.query.isEmpty &&
         !filter.hasTier &&
         filter.genres.isEmpty &&
         filter.regions.isEmpty &&
@@ -978,10 +1011,26 @@ final class BtCatalog {
     final query = splitTitle(filter.query);
     final key = displayKey(query.title);
     final yearOnly = RegExp(r'^[1-9][0-9]{3}$').hasMatch(key) ? int.parse(key) : null;
-    final candidates = yearOnly != null || key == '阿凡达2' || key == '阿凡达3'
+    final advertised = filter.hasTier ? _tiers.where(filter.acceptsTier).toList() : null;
+    final candidates = measured != null && advertised == null
+        ? measured.keys
+        : yearOnly != null || key == '阿凡达2' || key == '阿凡达3'
         ? titles
         : _postings.candidates(key);
     final matches = filter.metadataPredicate(ratings, requireKnownRegion: true);
+    bool matchesGrade(BtTitle title) {
+      if (advertised == null) return measured != null || filter._advertised(title, 0);
+      for (final grade in advertised) {
+        if (filter._advertised(title, grade)) {
+          if (measured != null && filter.sort == CatalogSort.quality) {
+            measured[title] = math.max(measured[title] ?? 0, grade);
+          }
+          return true;
+        }
+      }
+      return measured?.containsKey(title) == true;
+    }
+
     final filtered = candidates
         .where(
           (title) =>
@@ -994,10 +1043,14 @@ final class BtCatalog {
                               title.title.startsWith('阿凡达'))) &&
               (!filter.recent || title.year >= 2021) &&
               matches(title) &&
-              filter._matchesTitle(title),
+              matchesGrade(title),
         )
         .toList();
-    return filter.sort.order(filtered, qualityOf: (title) => title.grades, ratings: ratings);
+    return filter.sort.order(
+      filtered,
+      qualityOf: (title) => measured?[title] ?? title.grades,
+      ratings: ratings,
+    );
   }
 
   BtTitle? match(Film film, {bool upgrade = false}) {

@@ -19,74 +19,6 @@ import 'widgets.dart';
 
 typedef OpenMovie = void Function(Film movie, {BtTitle? torrent});
 
-// The top bar can search before the library tab is built. Use the same movie
-// pool here and in the grid, including locally verified versions.
-List<Film> browseMobileMovies(
-  MobileLibrary library, {
-  required String query,
-  required int tier,
-  String scope = '全部',
-  String genre = '',
-  String region = '',
-  String period = '',
-  Set<String> genres = const {},
-  Set<String> regions = const {},
-  Set<String> periods = const {},
-  Set<String> ratings = const {},
-  Set<String> doubanRatings = const {},
-  Set<int> tiers = const {},
-  CatalogSort sort = CatalogSort.recommended,
-}) {
-  final films = scope == '已核验 BT'
-      ? const <Film>[]
-      : library.browse(
-          scope: scope,
-          query: query,
-          genre: genre,
-          region: region,
-          period: period,
-          genres: genres,
-          regions: regions,
-          periods: periods,
-          ratings: ratings,
-          doubanRatings: doubanRatings,
-          tiers: tiers,
-          tier: tier,
-          sort: sort,
-        );
-  if (scope != '已核验 BT' && (tier == 0 && tiers.isEmpty || scope != '全部' && scope != '典藏')) return films;
-  final quality = mobileQuality(library);
-  final extra = [
-    if (scope != '已核验 BT') ...quality.recent,
-    ...?quality.checked?.activeFilms(withRoutes: true),
-  ];
-  if (extra.isEmpty) return films;
-  final filter = CatalogFilter(
-    scope: '在线',
-    genre: genre,
-    region: region,
-    period: period,
-    genres: genres,
-    regions: regions,
-    periods: periods,
-    ratings: ratings,
-    doubanRatings: doubanRatings,
-    tiers: tiers,
-    tier: tier,
-    sort: sort,
-  );
-  final combined = [...films, ...extra];
-  return query.isEmpty
-      ? library.catalog.browse(filter: filter, enabled: library.enabled, additions: combined)
-      : library.catalog.search(
-          query,
-          filter: filter,
-          enabled: library.enabled,
-          additions: combined,
-          limit: 1000,
-        );
-}
-
 Future<void> scrollToStart(ScrollController scroll) async {
   if (!scroll.hasClients || scroll.offset == 0) return;
   // Avoid flying through thousands of covers on a long return trip.
@@ -484,48 +416,31 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
           if (label.startsWith('实测 ')) btTier(label.split(' ').last),
       };
       final anyGrade = chosen.contains('只看实测');
-      final checkGrades = anyGrade || measured.isNotEmpty;
+      final filter = BtFilter(
+        query: query,
+        genres: genres,
+        regions: regions,
+        periods: periods,
+        ratings: ratings,
+        doubanRatings: doubanRatings,
+        tiers: advertised,
+        sort: sort,
+        russian: russian,
+        upgrades: upgrades,
+      );
       titles =
-          btCatalog?.browse(
-            BtFilter(
-              query: query,
-              genres: genres,
-              regions: regions,
-              periods: periods,
-              ratings: ratings,
-              doubanRatings: doubanRatings,
-              // A verified resolution may differ from the advertised one.
-              tiers: checkGrades ? const {} : advertised,
-              sort: checkGrades ? CatalogSort.recommended : sort,
-              russian: russian,
-              upgrades: upgrades,
-            ),
-          ) ??
+          (anyGrade || measured.isNotEmpty
+              ? btCatalog?.browseMeasured(
+                  filter,
+                  quality.checked!,
+                  measuredTiers: anyGrade ? const {} : measured,
+                  blocked: quality.profile.blocked,
+                )
+              : btCatalog?.browse(filter)) ??
           const [];
-      if (checkGrades) {
-        final grades = <BtTitle, int>{};
-        final matches = titles.where((title) {
-          final observed = quality.btGrades(title, russian: russian, upgrades: upgrades);
-          var best = observed.firstWhere((tier) => anyGrade || measured.contains(tier), orElse: () => 0);
-          for (final tier in advertised) {
-            if (tier > best &&
-                (upgrades ? title.upgrade(tier, russian: russian) : title.includes(tier, russian: russian))) {
-              best = tier;
-            }
-          }
-          if (best == 0) return false;
-          if (sort == CatalogSort.quality) grades[title] = best;
-          return true;
-        }).toList();
-        titles = sort.order(
-          matches,
-          qualityOf: (title) => grades[title]!,
-          ratings: widget.library.catalog.ratings,
-        );
-      }
     } else {
-      films = browseMobileMovies(
-        widget.library,
+      films = widget.library.browse(
+        verified: quality.verifiedFilms(btOnly: scope == '已核验 BT'),
         scope: scope ?? _regular.first,
         query: query,
         genres: genres,
@@ -654,7 +569,8 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (label == 'IMDb 评分' || label == '豆瓣评分' ||
+                          if (label == 'IMDb 评分' ||
+                              label == '豆瓣评分' ||
                               label == '排序' && !widget.library.catalog.ratings.available)
                             ImdbUpdate(widget.library.catalog.ratings),
                           Wrap(spacing: 8, runSpacing: 4, children: values.map(chip).toList()),

@@ -154,4 +154,6 @@ cargo test --locked --lib --manifest-path stream/core/Cargo.toml --target-dir ar
 
 ## 历史对照
 
+[片库实测筛选与字幕定位](bench/INDEXED.md)记录了当前索引查询的离线复测命令、模型检查、反例和历史修复覆盖范围。
+
 [历史测量结果](bench/RESULTS.md)保留了实验环境和两代客户端的对照数据。当前的片库和定位测试位于 `bench`，媒体中继测试步骤见[中继说明](stream/README.md)。

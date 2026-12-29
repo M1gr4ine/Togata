@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/catalog/web.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
@@ -89,6 +90,51 @@ void main() {
     expect(publicAddress(InternetAddress('2606:4700::1')), isTrue);
   });
 
+  test('对各组和全部档位组合，保留单站覆盖，手动选组仅清该组，恢复系统保留未知键', () {
+    final applied = <String, int>{};
+    final web = CatalogWeb(applied, 'offline');
+    addTearDown(web.dispose);
+    const modes = [null, 0, 1, 2];
+    for (final group in web.groups.entries) {
+      final key = 'group:${group.key}';
+      final host = group.value.first;
+      final other = web.groups.entries.firstWhere((entry) => entry.key != group.key).value.first;
+      for (final inherited in modes) {
+        for (final hostMode in modes) {
+          final saved = {
+            if (inherited != null) key: inherited,
+            if (hostMode != null) host: hostMode,
+            other: 0,
+            CatalogWeb.hlsRule: 2,
+            'group:future': 2,
+          };
+          applied
+            ..clear()
+            ..addAll(saved);
+          final draft = NetworkRuleDraft(web);
+          final reason = '$key 分组=$inherited 单站=$hostMode';
+          expect(draft.mode(host, group: group.key), hostMode ?? inherited ?? 0, reason: reason);
+          draft.automatic();
+          expect(draft.mode(host, group: group.key), hostMode ?? 1, reason: reason);
+          expect(draft.values[other], 0, reason: reason);
+          expect(draft.values[CatalogWeb.hlsRule], 2, reason: reason);
+          for (final mode in modes.whereType<int>()) {
+            final selected = NetworkRuleDraft(web)..select(key, mode);
+            for (final member in group.value) {
+              expect(selected.values, isNot(contains(member)), reason: '$reason 选组=$mode');
+              expect(selected.mode(member, group: group.key), mode, reason: '$reason 选组=$mode');
+            }
+            expect(selected.values[other], 0, reason: reason);
+            expect(selected.values[CatalogWeb.hlsRule], 2, reason: reason);
+            selected.restore();
+            expect(selected.values, {'group:future': 2}, reason: reason);
+          }
+          expect(applied, saved, reason: reason);
+        }
+      }
+    }
+  });
+
   test('手机分组、单站、媒体和 HLS 规则通过同一份 profile 保存', () async {
     final root = Directory(p.absolute('_work', 'ultra-net'))..createSync(recursive: true);
     final temp = await root.createTemp('profile-');
@@ -101,7 +147,7 @@ void main() {
       if (p.isWithin(root.path, temp.path)) await temp.delete(recursive: true);
     });
     profile.networkRules.addAll({'future': 2, 'image.tmdb.org': 0, 'group:普通片源': 2});
-    final draft = MobileNetworkRules(library.net)..automatic();
+    final draft = NetworkRuleDraft(library.net)..automatic();
     expect(draft.mode('image.tmdb.org', group: '海报'), 0);
     expect(draft.mode('api.ffzyapi.com', group: '普通片源'), 1);
     expect(library.net.mode('api.ffzyapi.com'), 'direct');
@@ -134,7 +180,7 @@ void main() {
     final profile = _Profile()..refuse = true;
     final library = _Library(profile);
     addTearDown(library.dispose);
-    final draft = MobileNetworkRules(library.net)..select('group:海报', 2);
+    final draft = NetworkRuleDraft(library.net)..select('group:海报', 2);
     await expectLater(draft.save(library), throwsA(isA<FileSystemException>()));
     expect(library.net.rules, isEmpty);
     expect(draft.changed, isTrue);
@@ -300,8 +346,10 @@ void main() {
       await refused();
       proxy = 'DIRECT';
       for (final extra in ['10.0.0.4', '::ffff:127.0.0.1', 'fdfe:dcba:9876:1::1', 'fd00::1', '::1']) {
-        answers = [...mixed, InternetAddress(extra)];
-        await refused();
+        for (var i = 0; i <= mixed.length; i++) {
+          answers = [...mixed]..insert(i, InternetAddress(extra));
+          await refused();
+        }
       }
       expect(confirms, before);
       expect(verified, [v4.address, v4.address]);

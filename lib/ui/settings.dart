@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
+import '../catalog/network_rules.dart';
 import '../desk.dart';
 import '../desktop.dart';
 import '../grade_index.dart';
@@ -513,10 +514,9 @@ class _NetworkPanel extends StatefulWidget {
 }
 
 class _NetworkPanelState extends State<_NetworkPanel> {
-  late final rules = {...widget.desk.profile.networkRules};
+  late final draft = NetworkRuleDraft(widget.desk.net);
   late BtNetwork bt = widget.desk.profile.btNetwork;
   final expanded = <String>{};
-  static const names = ['跟随系统', '自动择优', '直连'];
   final failures = <String, String>{};
   String? testing;
   bool saving = false;
@@ -541,7 +541,7 @@ class _NetworkPanelState extends State<_NetworkPanel> {
   Future<void> _save() async {
     setState(() => saving = true);
     try {
-      await widget.desk.saveNetworkRules({...rules}, bt: bt);
+      await widget.desk.saveNetworkRules({...draft.values}, bt: bt);
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted)
@@ -553,7 +553,7 @@ class _NetworkPanelState extends State<_NetworkPanel> {
   }
 
   Widget _row(String key, String label, {String? group}) {
-    final current = rules[key] ?? (group == null ? 0 : rules['group:$group'] ?? 0);
+    final current = draft.mode(key, group: group);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -568,19 +568,10 @@ class _NetworkPanelState extends State<_NetworkPanel> {
           spacing: 6,
           runSpacing: 6,
           children: [
-            for (final (i, value) in names.indexed)
-              Pill(
-                value,
-                current == i,
-                () => setState(() {
-                  rules[key] = i;
-                  if (group == null && key != CatalogWeb.hlsRule) {
-                    for (final host in widget.desk.net.groups[label]!) rules.remove(host);
-                  }
-                }),
-              ),
-            if (group != null && rules.containsKey(key))
-              TextButton(onPressed: () => setState(() => rules.remove(key)), child: const Text('用分组')),
+            for (final (i, value) in networkModeLabels.indexed)
+              Pill(value, current == i, () => setState(() => draft.select(key, i))),
+            if (group != null && draft.values.containsKey(key))
+              TextButton(onPressed: () => setState(() => draft.values.remove(key)), child: const Text('用分组')),
             if (group != null && current != 0 && widget.desk.net.canTestDirect(key))
               TextButton(
                 onPressed: testing == null && !saving ? () => _test(key) : null,
@@ -603,24 +594,11 @@ class _NetworkPanelState extends State<_NetworkPanel> {
         spacing: 6,
         children: [
           TextButton.icon(
-            onPressed: () => setState(() {
-              for (final group in widget.desk.net.groups.keys) {
-                rules['group:$group'] = 1;
-              }
-            }),
+            onPressed: () => setState(draft.automatic),
             icon: const Icon(Icons.bolt_rounded),
             label: const Text('内置分组自动择优'),
           ),
-          TextButton(
-            onPressed: () => setState(() {
-              for (final group in widget.desk.net.groups.entries) {
-                rules.remove('group:${group.key}');
-                for (final host in group.value) rules.remove(host);
-              }
-              rules.remove(CatalogWeb.hlsRule);
-            }),
-            child: const Text('恢复系统线路'),
-          ),
+          TextButton(onPressed: () => setState(draft.restore), child: const Text('恢复系统线路')),
           TextButton.icon(
             onPressed: () => setState(() {}),
             icon: const Icon(Icons.refresh_rounded),

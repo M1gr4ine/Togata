@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
+import '../catalog/network_rules.dart';
 import '../downloads.dart';
 import '../environment.dart';
 import '../profile.dart';
@@ -145,14 +146,8 @@ class MobileLibrary extends ChangeNotifier {
   Future<void> _preferencesWriter = Future.value();
 
   Future<void> setCoverRoute(int mode) async {
-    if (mode < 0 || mode > 2) throw RangeError.range(mode, 0, 2, 'mode');
-    final rules = profile.networkRules;
-    rules['group:海报'] = mode;
-    for (final host in net.groups['海报'] ?? const <String>[]) {
-      rules.remove(host);
-    }
-    resetNetwork();
-    await profile.save();
+    final draft = NetworkRuleDraft(net)..select('group:海报', mode);
+    await draft.save(this);
   }
 
   void resetNetwork() {
@@ -363,59 +358,6 @@ class MobileLibrary extends ChangeNotifier {
     notifyListeners();
   }
 
-  List<Film> browse({
-    String scope = '全部',
-    String query = '',
-    String genre = '',
-    String region = '',
-    String period = '',
-    Set<String> genres = const {},
-    Set<String> regions = const {},
-    Set<String> periods = const {},
-    Set<String> ratings = const {},
-    Set<String> doubanRatings = const {},
-    Set<int> tiers = const {},
-    int tier = 0,
-    CatalogSort sort = CatalogSort.recommended,
-  }) {
-    CatalogFilter filter(String scope) => CatalogFilter(
-      scope: scope,
-      genre: genre,
-      region: region,
-      period: period,
-      genres: genres,
-      regions: regions,
-      periods: periods,
-      ratings: ratings,
-      doubanRatings: doubanRatings,
-      tiers: tiers,
-      tier: tier,
-      sort: sort,
-    );
-    final term = query.trim();
-    List<Film> select(String scope) {
-      final personal = scope == '个人片库' || scope == '个人';
-      final additions = personal ? profile.imports : const <Film>[];
-      return term.isEmpty
-          ? catalog.browse(filter: filter(scope), additions: additions, enabled: enabled)
-          : catalog.search(term, filter: filter(scope), additions: additions, enabled: enabled, limit: 1000);
-    }
-
-    final regular = select(scope);
-    if (scope != '全部' || profile.imports.isEmpty) return regular;
-    // The shared “全部” scope deliberately excludes additions. Apply the
-    // same filters to the personal shelf and keep the combined sort order.
-    final personal = select('个人片库');
-    if (personal.isEmpty) return regular;
-    final combined = [...personal, ...regular];
-    if (term.isNotEmpty) {
-      if (sort == CatalogSort.recommended) return mergeFilms(combined, query: term).take(1000).toList();
-      return catalog.search(term, filter: filter('在线'), additions: combined, enabled: enabled, limit: 1000);
-    }
-    if (sort == CatalogSort.recommended) return combined;
-    return catalog.browse(filter: filter('在线'), additions: combined, enabled: enabled);
-  }
-
   Future<void> toggle(Film film) async {
     profile.toggle(film);
     notifyListeners();
@@ -486,6 +428,91 @@ class MobileLibrary extends ChangeNotifier {
     await _preferencesWriter;
     await profile.close();
     net.dispose();
+  }
+}
+
+// The top search bar can query the same shelf before the grid is mounted.
+extension MobileBrowse on MobileLibrary {
+  List<Film> browse({
+    String scope = '全部',
+    String query = '',
+    Iterable<Film> verified = const [],
+    String genre = '',
+    String region = '',
+    String period = '',
+    Set<String> genres = const {},
+    Set<String> regions = const {},
+    Set<String> periods = const {},
+    Set<String> ratings = const {},
+    Set<String> doubanRatings = const {},
+    Set<int> tiers = const {},
+    int tier = 0,
+    CatalogSort sort = CatalogSort.recommended,
+  }) {
+    CatalogFilter filter(String scope) => CatalogFilter(
+      scope: scope,
+      genre: genre,
+      region: region,
+      period: period,
+      genres: genres,
+      regions: regions,
+      periods: periods,
+      ratings: ratings,
+      doubanRatings: doubanRatings,
+      tiers: tiers,
+      tier: tier,
+      sort: sort,
+    );
+    final term = query.trim();
+    List<Film> select(String scope, [Iterable<Film> additions = const []]) {
+      return term.isEmpty
+          ? catalog.browse(filter: filter(scope), additions: additions, enabled: enabled)
+          : catalog.search(term, filter: filter(scope), additions: additions, enabled: enabled, limit: 1000);
+    }
+
+    if (scope == '已核验 BT') return select('在线', verified);
+    final personal = scope == '个人片库' || scope == '个人';
+    var films = select(scope, personal ? profile.imports : const []);
+    if (scope == '全部' && profile.imports.isNotEmpty) {
+      final local = select('个人片库', profile.imports);
+      if (local.isNotEmpty) {
+        final combined = [...local, ...films];
+        films = sort != CatalogSort.recommended
+            ? select('在线', combined)
+            : term.isEmpty
+            ? combined
+            : mergeFilms(combined, query: term).take(1000).toList();
+      }
+    }
+    if ((tier == 0 && tiers.isEmpty) || (scope != '全部' && scope != '典藏')) return films;
+    final extra = verified.toList();
+    return extra.isEmpty ? films : select('在线', films.followedBy(extra));
+  }
+}
+
+extension MobileNetworkSave on NetworkRuleDraft {
+  Future<bool> save(MobileLibrary library, {BtNetwork? bt}) async {
+    final profile = library.profile;
+    final routesChanged = changed;
+    final beforeBt = profile.btNetwork;
+    if (!routesChanged && (bt == null || bt == beforeBt)) return false;
+    final before = {...profile.networkRules};
+    profile.btNetwork = bt ?? beforeBt;
+    profile.networkRules
+      ..clear()
+      ..addAll(values);
+    try {
+      await profile.save();
+    } catch (_) {
+      profile.btNetwork = beforeBt;
+      profile.networkRules
+        ..clear()
+        ..addAll(before);
+      if (routesChanged) library.resetNetwork();
+      rethrow;
+    }
+    if (routesChanged) library.resetNetwork();
+    return routesChanged;
   }
 }
 

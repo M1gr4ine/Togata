@@ -20,7 +20,7 @@ import 'imports.dart' show showMobileImports;
 import 'library.dart';
 import 'network_settings.dart' show showMobileNetworkSettings;
 import 'player.dart';
-import 'quality.dart' show showMobileQuality;
+import 'quality.dart' show mobileQuality, showMobileQuality;
 import 'sources.dart';
 import 'translation.dart';
 import 'update.dart';
@@ -175,7 +175,13 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     }
     final found =
         browser.currentState?.search() ??
-        browseMobileMovies(library, query: text, tier: library.profile.filterTier).isNotEmpty;
+        library
+            .browse(
+              query: text,
+              tier: library.profile.filterTier,
+              verified: mobileQuality(library).verifiedFilms(),
+            )
+            .isNotEmpty;
     if (tab == 1 || !submit && !searchFocus.hasFocus) return;
     if (!found) {
       if (submit) {

@@ -130,6 +130,59 @@ void main() {
     }
   });
 
+  test('实测和标称取并集，过期与撤销只影响实测，同档保持目录顺序', () {
+    final time = DateTime.utc(2026, 12, 24);
+    final index = bt.verifiedIndex(now: time);
+    final checks = index.records;
+    expect(checks.length, greaterThan(1));
+    final firstExpiry = checks
+        .map((row) => row.checkedAt)
+        .reduce((a, b) => a.isBefore(b) ? a : b)
+        .add(const Duration(days: 30));
+    final blocked = {checks.last.fingerprint};
+    for (final at in [time, firstExpiry, time.add(const Duration(days: 30))]) {
+      for (final measured in [
+        <int>{},
+        {checks.first.tier},
+        {720, 1080},
+      ]) {
+        final eligible = {
+          for (final row in checks)
+            if (!blocked.contains(row.fingerprint) &&
+                at.difference(row.checkedAt) < const Duration(days: 30) &&
+                (measured.isEmpty || measured.contains(row.tier)))
+              row.url: row.tier,
+        };
+        for (final advertised in [
+          <int>{},
+          {1440, 2160},
+        ]) {
+          final ranks = <int, List<BtTitle>>{};
+          for (final title in bt.titles) {
+            final grades = [
+              for (final listing in title.listings) ...[
+                if (eligible[listing.url] case final tier?) tier,
+                ...advertised.where(listing.has),
+              ],
+            ];
+            if (grades.isEmpty) continue;
+            final highest = grades.reduce((a, b) => a > b ? a : b);
+            ranks.putIfAbsent(highest, () => []).add(title);
+          }
+          final expected = (ranks.keys.toList()..sort((a, b) => b - a)).expand((grade) => ranks[grade]!);
+          final found = bt.browseMeasured(
+            BtFilter(tiers: advertised, sort: CatalogSort.quality),
+            index,
+            measuredTiers: measured,
+            blocked: blocked,
+            now: at,
+          );
+          expect(found, orderedEquals(expected), reason: '$at, measured=$measured, advertised=$advertised');
+        }
+      }
+    }
+  });
+
   test('在线类型切换复用进行中的同页请求，取消过期类型，单站失败不影响其他类型', () async {
     const rule = SourceRule(name: '示例', url: 'https://catalog.example.org/api');
     final started = Completer<void>();
