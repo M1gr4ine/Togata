@@ -72,6 +72,7 @@ class _CaptionService extends Fake implements CaptionService {
   final analyses = <JsonMap>[];
   final contextual = <({JsonMap context, List<String> lines, List<String>? draft})>[];
   bool fail = false, closed = false;
+  String? malformedLine;
   Completer<List<String>>? pending;
   Completer<List<String>>? pendingSmart;
   final startedAnalysis = Completer<void>();
@@ -100,6 +101,7 @@ class _CaptionService extends Fake implements CaptionService {
   Future<List<String>> translate(List<String> input, {Duration limit = const Duration(seconds: 8)}) async {
     requests.add(List.of(input));
     if (fail) throw const FormatException('模拟 API 失败');
+    if (input.contains(malformedLine)) throw const CaptionReplyFormatException('模拟格式错误');
     if (pending != null) return pending!.future;
     return [for (final text in input) '译$text'];
   }
@@ -551,6 +553,55 @@ void main() {
       session.onState(changed);
       expect(session.status, isNot(contains('已预译')));
       expect(engine.commands.where((args) => args.contains('ass-events')), isEmpty);
+    });
+
+    test('回复格式异常只重试一次，保留已译字幕并继续预译后续字幕', () async {
+      PlaybackSnapshot pausedAt(double position) =>
+          PlaybackSnapshot(position: position, paused: true, duration: 30, tracks: [sub]);
+
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(pausedAt(.5));
+      await session.prefetch();
+      expect(engine.commands.last[3], contains(r'译 Hello\N'));
+
+      service.malformedLine = 'Bad line';
+      engine.lines.add({'start': 3.0, 'end': 4.0, 'text': 'Bad line'});
+      session.onState(pausedAt(3.5));
+      await session.prefetch();
+      expect(session.mode, CaptionMode.text);
+      expect(engine.changes.last, ('sub-visibility', true));
+      expect(session.status, contains('模拟格式错误'));
+
+      engine.lines.add({'start': 4.0, 'end': 5.0, 'text': 'Next line'});
+      await session.prefetch();
+      expect(service.requests, [
+        [' Hello ', 'World'],
+        ['Bad line'],
+        ['Bad line'],
+        ['Next line'],
+      ]);
+      session.onState(pausedAt(4.5));
+      expect(engine.commands.last[3], contains(r'译Next line\N'));
+      session.onState(pausedAt(.5));
+      expect(engine.commands.last[3], contains(r'译 Hello\N'));
+    });
+
+    test('请求发出后暂停，格式异常的重试次数不会在复播时重置', () async {
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      service.pending = Completer<List<String>>();
+      session.onState(playing);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.requests, hasLength(1));
+      session.onState(PlaybackSnapshot(position: .5, paused: true, duration: 30, tracks: [sub]));
+      service.pending!.completeError(const CaptionReplyFormatException('模拟格式错误'));
+      await session.prefetch();
+      expect(service.requests, hasLength(2));
+      service.pending = null;
+      session.onState(playing);
+      await session.prefetch();
+      expect(service.requests, hasLength(2));
     });
 
     test('API 失败后提示并恢复原文，后续播放不自动重试', () async {

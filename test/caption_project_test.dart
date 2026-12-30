@@ -1,11 +1,25 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/environment.dart';
+import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/translation.dart';
 import 'package:togata/player/caption_project.dart';
 import 'package:togata/player/translation.dart';
+
+class _Store extends MobileTranslationStore {
+  _Store(super.paths, ApiProfile api) {
+    profiles = [api];
+    currentId = api.id;
+  }
+
+  @override
+  Future<void> load() async {}
+}
 
 void main() {
   late HttpServer server;
@@ -32,6 +46,7 @@ void main() {
       name: '本机模拟',
       model: 'sample',
       key: 'fixture-only-1234',
+      enabled: true,
     );
     requests = [];
     respond = (data) {
@@ -74,6 +89,68 @@ void main() {
     onChanged: changed ?? () {},
     service: CaptionService.new,
   );
+
+  for (final mode in [TranslationMode.quick, TranslationMode.smart]) {
+    test('手机内封字幕${mode.label}只重试一次，坏批显示原文，前后译文均可用', () async {
+      final library = await MobileLibrary.open(p.absolute('content'), root.path);
+      addTearDown(library.shutdown);
+      final captions = MobileCaptions(library, film, store: _Store(library.paths, api));
+      addTearDown(captions.dispose);
+      captions.setMode(mode);
+      await captions.selectEmbedded(translate: true);
+      const first = (start: 1000, end: 2000, text: 'First.');
+      const bad = (start: 2000, end: 3000, text: 'Bad.');
+      const last = (start: 3000, end: 4000, text: 'Last.');
+      final regular = respond;
+      respond = (data) {
+        if (requests.length == 1 && mode == TranslationMode.smart) {
+          return {
+            ...regular(data),
+            'terms': {'Jo': '错误称呼', 'Lee': 42},
+          };
+        }
+        if (requests.length == 1 || (data['lines'] as List).first['text'] == bad.text) {
+          return {'translations': []};
+        }
+        return regular(data);
+      };
+      void show(MobileCue cue) {
+        captions.update(cue.start);
+        captions.updateEmbedded(cue.text, cue.start, cue.end);
+      }
+
+      captions.prefetchEmbedded([first]);
+      await captions.waitForLead();
+      show(first);
+      expect(captions.text, '初译First.');
+      expect(requests[1], requests.first);
+
+      captions.prefetchEmbedded([bad]);
+      await captions.waitForLead();
+      show(bad);
+      expect(captions.text, bad.text);
+      expect(captions.original, isEmpty);
+      expect(captions.status, contains('原文'));
+      expect(captions.translating, isTrue);
+      captions.update(bad.start, paused: true);
+      captions.prefetchEmbedded([bad, last]);
+      await captions.waitForLead();
+      show(last);
+      expect(captions.text, '初译Last.');
+      expect(captions.original, last.text);
+      expect(captions.status, contains('已预译 2 条'));
+      captions.update(first.start, seeking: true);
+      show(first);
+      expect(captions.text, '初译First.');
+      expect(requests.map((data) => (data['lines'] as List).single['text']), [
+        first.text,
+        first.text,
+        bad.text,
+        bad.text,
+        last.text,
+      ]);
+    });
+  }
 
   test('快速仍只发待译内容，智能按时间补上下文、剧集和称呼，不带播放地址或私人文件名', () async {
     final client = CaptionService(api);
@@ -335,7 +412,38 @@ void main() {
     }
   });
 
-  test('通读泄露密钥、分句越界或校对漏行均停止，不交付半成品', () async {
+  test('精译只重试出错的步骤，校对连续漏行时继续下一批，补齐前不导出', () async {
+    final cues = [for (var i = 0; i < 25; i++) (start: i * 1000, end: i * 1000 + 900, text: 'Line $i')];
+    final regular = respond;
+    respond = (data) {
+      if (requests.length == 1) return {'guide': ''};
+      if (data['lines'] case List rows when rows.first['text'] == 'Line 0' && rows.first['draft'] != null) {
+        return {'translations': []};
+      }
+      return regular(data);
+    };
+    final partial = job(cues);
+    await partial.run();
+    expect(requests, hasLength(7));
+    expect(requests[0], requests[1]);
+    expect(requests[3], requests[4]);
+    expect(partial.displayText(cues.first), isNull);
+    expect(partial.displayText(cues.last), '定稿Line 24');
+    expect(partial.output, isNull);
+    expect(partial.incomplete, isTrue);
+    expect(partial.status, contains('24 条'));
+    requests.clear();
+    respond = regular;
+    final resumed = job(cues);
+    await resumed.run();
+    expect(requests, hasLength(2));
+    expect((requests.first['lines'] as List).map((row) => row['text']), cues.take(24).map((c) => c.text));
+    expect(parseCaptions(await resumed.output!.readAsString()).map((c) => c.text), [
+      for (final cue in cues) '定稿${cue.text}',
+    ]);
+  });
+
+  test('通读泄露密钥立即停止，分句越界只重试一次', () async {
     final cues = parseCaptions('00:01.010 --> 00:02.900\nLook.\n');
     respond = (data) => {'guide': '内容${api.key}'};
     await expectLater(job(cues).run(), throwsFormatException);
@@ -345,20 +453,40 @@ void main() {
       'joins': [1],
     };
     await expectLater(job(cues).run(), throwsFormatException);
-    final bad = job(cues);
+    expect(requests, hasLength(3));
+  });
+
+  test('手机精译唯一一批校对连续漏行，已显示的初译恢复原文，不导出半成品', () async {
+    final library = await MobileLibrary.open(p.absolute('content'), root.path);
+    addTearDown(library.shutdown);
+    final captions = MobileCaptions(library, film, store: _Store(library.paths, api));
+    addTearDown(captions.dispose);
+    captions.setMode(TranslationMode.full);
+    await captions.addExternal('sample.srt', '00:01.010 --> 00:02.900\nLook.\n');
+    final finished = Completer<void>();
+    captions.addListener(() {
+      if (captions.translating && !captions.refining && !finished.isCompleted) finished.complete();
+    });
     respond = (data) {
       if (data.containsKey('dialogue')) return {'guide': '背景'};
-      if ((data['lines'] as List).first['draft'] != null) return {'translations': []};
+      if ((data['lines'] as List).first['draft'] != null) {
+        captions.update(1500);
+        expect(captions.text, '看');
+        return {'translations': []};
+      }
       return {
         'translations': [
           {'id': 0, 'text': '看。'},
         ],
       };
     };
-    await expectLater(bad.run(), throwsFormatException);
-    expect(bad.output, isNull);
-    expect(bad.translated, isEmpty);
-    expect(bad.displayText(cues.single), isNull);
+    await captions.setTranslationEnabled(true);
+    await finished.future;
+    expect(requests, hasLength(4));
+    expect(captions.status, contains('未完成'));
+    expect(captions.text, 'Look.');
+    expect(captions.original, isEmpty);
+    expect(captions.output, isNull);
     expect(root.listSync(recursive: true).where((e) => e.path.endsWith('.srt')), isEmpty);
   });
 }

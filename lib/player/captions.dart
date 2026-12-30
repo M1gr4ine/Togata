@@ -196,6 +196,7 @@ class CaptionSession {
   late final Vault vault;
   final _clock = Stopwatch()..start();
   final _translated = <TimedCaption, String>{};
+  final _skipped = <TimedCaption>{};
   final _displayedCues = <TimedCaption, String?>{};
   List<TimedCaption> _window = const [];
   CaptionTimeline _timeline = CaptionTimeline(const []);
@@ -498,6 +499,7 @@ class CaptionSession {
     await reset(keepPresentation: sameTrack);
     if (current != _choice) return;
     _translated.clear();
+    _skipped.clear();
     _terms = {};
     mode = translating ? CaptionMode.text : CaptionMode.original;
     _track = track;
@@ -610,6 +612,7 @@ class CaptionSession {
     _attached.clear();
     status = '';
     _translated.clear();
+    _skipped.clear();
     await reset();
   }
 
@@ -673,6 +676,7 @@ class CaptionSession {
     active.addAll(_displayedCues.keys.where((cue) => activeAt(cue) && !active.contains(cue)));
     _displayedCues.removeWhere((cue, _) => !active.contains(cue));
     final lines = captionLines(active, (cue) {
+      if (_fullJob?.skipped.contains(cue) ?? _skipped.contains(cue)) return cue.text;
       // Smart replies can replace the original mid-cue, including after a mode switch.
       final shown = _displayedCues[cue];
       if (shown != null && shown.trim() != cue.text.trim()) return shown;
@@ -824,13 +828,12 @@ class CaptionSession {
 
   Future<void> _text(int epoch, {required bool prefetch}) async {
     bool current() =>
-        epoch == _epoch &&
-        mode == CaptionMode.text &&
-        (prefetch || !_idle && _state.selected('sub')?.id == _track?.id);
+        epoch == _epoch && mode == CaptionMode.text && (prefetch || _state.selected('sub')?.id == _track?.id);
+    bool canStart() => current() && (prefetch || !_idle);
     final at = _state.position - _state.delay;
     final smart = translationMode == TranslationMode.smart;
     final raw = await engine.call(smart ? 'contextCues' : 'cues', at) as List;
-    if (!current()) return;
+    if (!canStart()) return;
     final lines = raw
         .map<TimedCaption>(
           (item) => (
@@ -843,27 +846,35 @@ class CaptionSession {
     _window = lines;
     if (_state.selected('sub')?.id == _track?.id) _paintCurrent();
     final batch = smart
-        ? smartCaptionBatch(lines, _positionMs, _translated)
-        : captionBatch(lines, (at * 1000).round(), _translated.keys.toSet());
+        ? smartCaptionBatch(lines, _positionMs, _translated, skipped: _skipped)
+        : captionBatch(lines, (at * 1000).round(), {..._translated.keys, ..._skipped});
     if (batch.isEmpty) return;
     final selected = api;
     if (selected == null || _manualApi != true && !selected.enabled) {
       throw const FormatException('字幕翻译 API 未启用。');
     }
     final identity = smart ? await captionIdentity(_film, _episode, desk.torrents) : null;
-    if (!current()) return;
+    if (!canStart()) return;
     final service = _client ??= _service(selected);
-    final translated = identity == null
-        ? await service.translate(batch.map((cue) => cue.text).toList())
-        : await smartTranslate(
-            service,
-            film: identity.film,
-            episode: identity.episode,
-            targets: batch,
-            translated: _translated,
-            nearby: lines,
-            terms: _terms,
-          );
+    final List<String> translated;
+    try {
+      translated = await pretranslateCaptions(
+        service,
+        identity: identity,
+        targets: batch,
+        translated: _translated,
+        nearby: lines,
+        terms: _terms,
+        current: current,
+      );
+    } on CaptionReplyFormatException catch (error) {
+      if (!current()) return;
+      _skipped.addAll(batch);
+      status = skippedCaptionStatus(error, batch.length);
+      if (_state.selected('sub')?.id == _track?.id) _paintCurrent();
+      onChanged?.call();
+      return;
+    }
     if (epoch != _epoch) return;
     if (smart) {
       _next = 0;

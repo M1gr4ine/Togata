@@ -27,9 +27,13 @@ class FakeService extends Fake implements CaptionService {
   final ApiProfile profile;
   final Completer<List<String>> result;
   bool closed = false;
+  int requests = 0;
   @override
-  Future<List<String>> translate(List<String> input, {Duration limit = const Duration(seconds: 8)}) =>
-      result.future;
+  Future<List<String>> translate(List<String> input, {Duration limit = const Duration(seconds: 8)}) {
+    requests++;
+    return result.future;
+  }
+
   @override
   void close() => closed = true;
 }
@@ -754,6 +758,19 @@ void main() {
     captions.setMode(TranslationMode.smart);
     await Future<void>.delayed(Duration.zero);
     expect(captions.text, '初译 Hello there.');
+  });
+
+  test('关闭翻译后旧批次才返回格式错误，不再重发或覆盖字幕状态', () async {
+    final result = Completer<List<String>>();
+    late FakeService service;
+    final captions = await translatingCaptions((api) => service = FakeService(api, result));
+    await captions.setTranslationEnabled(false);
+    result.completeError(const CaptionReplyFormatException('格式错误'));
+    await Future<void>.delayed(Duration.zero);
+    expect(service.requests, 1);
+    expect(captions.translating, isFalse);
+    expect(captions.text, 'Hello there.');
+    expect(captions.status, isEmpty);
   });
 
   test('failure restores original until manual retry without disclosing the exception', () async {

@@ -31,6 +31,18 @@ String captionTranslationFailure(Object error) => switch (error) {
   _ => '字幕翻译失败，请检查模型和 API 配置',
 };
 
+Future<T> _requestBatch<T>(Future<T> Function() send, {required bool Function() current}) async {
+  try {
+    return await send();
+  } on CaptionReplyFormatException {
+    if (!current()) rethrow;
+    return send();
+  }
+}
+
+String skippedCaptionStatus(CaptionReplyFormatException error, int count) =>
+    '${error.message}重试后仍有 $count 条字幕显示原文，后续继续翻译。';
+
 // Normal playback can start before the bundled IMDb index has been opened.
 // loadCatalog only indexes local files. It does not resolve playback sources.
 Future<({Film film, EpisodeRef? episode})> captionIdentity(
@@ -114,15 +126,17 @@ JsonMap _timing(List<TimedCaption> cues, bool Function(int) continues) => {
 List<TimedCaption> smartCaptionBatch(
   Iterable<TimedCaption> cues,
   int at,
-  Map<TimedCaption, String> translated,
-) {
+  Map<TimedCaption, String> translated, {
+  Set<TimedCaption> skipped = const {},
+}) {
   final pending = {
     for (final cue in cues)
       if (cue.end > at &&
           cue.start <= at + smartLookaheadMs &&
           cue.text.length <= 640 &&
           cue.text.trim().isNotEmpty &&
-          !translated.containsKey(cue))
+          !translated.containsKey(cue) &&
+          !skipped.contains(cue))
         cue,
   }.toList()..sort((a, b) => a.start.compareTo(b.start));
   // Refill in batches instead of sending a new context for each line entering the window.
@@ -167,6 +181,29 @@ Future<List<String>> smartTranslate(
   );
 }
 
+Future<List<String>> pretranslateCaptions(
+  CaptionService service, {
+  required ({Film film, EpisodeRef? episode})? identity,
+  required List<TimedCaption> targets,
+  required Map<TimedCaption, String> translated,
+  required Iterable<TimedCaption> nearby,
+  required Map<String, String> terms,
+  required bool Function() current,
+}) => _requestBatch(
+  () => identity == null
+      ? service.translate([for (final cue in targets) cue.text])
+      : smartTranslate(
+          service,
+          film: identity.film,
+          episode: identity.episode,
+          targets: targets,
+          translated: translated,
+          nearby: nearby,
+          terms: terms,
+        ),
+  current: current,
+);
+
 class FullCaptionJob {
   FullCaptionJob({
     required Film film,
@@ -187,6 +224,7 @@ class FullCaptionJob {
   final int Function() positionMs;
   final void Function() onChanged;
   final translated = <TimedCaption, String>{};
+  final skipped = <TimedCaption>{};
   final _draft = <TimedCaption, String>{};
 
   // A review pass must not hold up playback. Only reviewed lines enter the cache and SRT.
@@ -194,6 +232,7 @@ class FullCaptionJob {
 
   String status = '';
   File? output;
+  bool incomplete = false;
   CaptionService? _client;
   bool _cancelled = false;
 
@@ -256,6 +295,7 @@ class FullCaptionJob {
       }
     }
     if (_cancelled) return;
+    bool current() => !_cancelled;
     Future<void> save() => atomicWrite(
       cache.path,
       utf8.encode(jsonEncode({'read': read, 'guide': guide, 'joins': joins.toList(), 'checked': checked})),
@@ -276,11 +316,12 @@ class FullCaptionJob {
         _progress('正在通读分句 · $read / ${cues.length}');
         if (_cancelled) return;
         final client = _client ??= service(api);
-        final analysis = await client.analyzeCaptions({
+        final context = {
           'film': _film,
           if (guide.isNotEmpty) 'guide': guide,
           if (start > 0) 'previous': cues[start - 1].text,
-        }, page);
+        };
+        final analysis = await _requestBatch(() => client.analyzeCaptions(context, page), current: current);
         if (_cancelled) return;
         guide = analysis.guide;
         for (final id in analysis.joins) {
@@ -325,14 +366,25 @@ class FullCaptionJob {
         _progress('正在翻译 · 已校对 $done / ${cues.length}');
         if (_cancelled) return;
         final client = _client ??= service(api);
-        final draft = await client.translateCaptions(context, lines);
-        if (_cancelled) return;
-        for (final (offset, text) in draft.indexed) {
-          _draft[cues[start + offset]] = text;
+        final List<String> result;
+        try {
+          final draft = await _requestBatch(() => client.translateCaptions(context, lines), current: current);
+          if (_cancelled) return;
+          for (final (offset, text) in draft.indexed) {
+            _draft[cues[start + offset]] = text;
+          }
+          _progress('正在校对 · $done / ${cues.length}');
+          if (_cancelled) return;
+          result = await _requestBatch(
+            () => client.translateCaptions(context, lines, draft: draft),
+            current: current,
+          );
+        } on CaptionReplyFormatException {
+          if (_cancelled) return;
+          skipped.addAll(batch);
+          _draft.clear();
+          continue;
         }
-        _progress('正在校对 · $done / ${cues.length}');
-        if (_cancelled) return;
-        final result = await client.translateCaptions(context, lines, draft: draft);
         if (_cancelled) return;
         for (final (offset, text) in result.indexed) {
           checked[start + offset] = translated[cues[start + offset]] = text;
@@ -341,6 +393,11 @@ class FullCaptionJob {
         _draft.clear();
         await save();
         if (_cancelled) return;
+      }
+      if (skipped.isNotEmpty) {
+        incomplete = true;
+        _progress('精译未完成 · 回复格式有误，${cues.length - done} 条字幕保留原文。重新开启精译可补译，补齐后生成 SRT。');
+        return;
       }
       final buffer = StringBuffer();
       for (final (i, cue) in cues.indexed) {

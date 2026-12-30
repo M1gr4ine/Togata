@@ -381,10 +381,16 @@ class Vault {
 
 typedef CaptionAnalysis = ({String guide, Set<int> joins});
 
+// Only malformed replies are eligible for a playback retry. Invalid inputs
+// and sensitive output also use FormatException and must stop immediately.
+final class CaptionReplyFormatException extends FormatException {
+  const CaptionReplyFormatException(super.message);
+}
+
 Set<int> captionJoins(JsonMap data, int first, int end) {
   if (!data.containsKey('joins')) return {};
   final values = data['joins'];
-  const invalid = FormatException('字幕分句编号无效。');
+  const invalid = CaptionReplyFormatException('字幕分句编号无效。');
   if (values is! List) throw invalid;
   final joins = <int>{};
   for (final id in values) {
@@ -426,9 +432,9 @@ class CaptionService {
     try {
       value = jsonDecode(utf8.decode(bytes.takeBytes()));
     } on FormatException {
-      throw const FormatException('翻译服务没有返回有效的 JSON。');
+      throw const CaptionReplyFormatException('翻译服务没有返回有效的 JSON。');
     }
-    if (value is! JsonMap) throw const FormatException('翻译服务没有返回 JSON 对象。');
+    if (value is! JsonMap) throw const CaptionReplyFormatException('翻译服务没有返回 JSON 对象。');
     return value;
   }
 
@@ -492,7 +498,7 @@ class CaptionService {
     final result = _content(response);
     final guide = result['guide'];
     if (guide is! String || guide.trim().isEmpty || guide.length > 4096 || guide.contains('\x00')) {
-      throw const FormatException('通读结果无效，请使用支持 JSON 的对话模型。');
+      throw const CaptionReplyFormatException('通读结果无效，请使用支持 JSON 的对话模型。');
     }
     _checkKey(guide);
     return (
@@ -547,8 +553,9 @@ class CaptionService {
     result.forEach(_checkKey);
     if (terms != null && body.containsKey('terms')) {
       final names = body['terms'];
-      const invalid = FormatException('翻译服务返回的称呼表格式不正确。');
+      const invalid = CaptionReplyFormatException('翻译服务返回的称呼表格式不正确。');
       if (names is! JsonMap) throw invalid;
+      final additions = <String, String>{};
       for (final MapEntry(key: name, :value) in names.entries.take(8)) {
         if (name.trim().isEmpty ||
             name.length > 80 ||
@@ -559,14 +566,17 @@ class CaptionService {
         }
         _checkKey(name);
         _checkKey(value);
-        if (terms.length < 48) terms.putIfAbsent(name.trim(), () => value.trim());
+        additions.putIfAbsent(name.trim(), () => value.trim());
+      }
+      for (final MapEntry(key: name, :value) in additions.entries) {
+        if (terms.length < 48) terms.putIfAbsent(name, () => value);
       }
     }
     return result;
   }
 
   static JsonMap _content(JsonMap data) {
-    const invalid = FormatException('翻译服务返回的字幕格式不正确。');
+    const invalid = CaptionReplyFormatException('翻译服务返回的字幕格式不正确。');
     final choices = data['choices'];
     if (choices is! List || choices.isEmpty || choices.first is! JsonMap) throw invalid;
     final message = choices.first['message'];
@@ -587,7 +597,7 @@ class CaptionService {
   static List<String> translations(JsonMap data, int count) => _rows(_content(data), count);
 
   static List<String> _rows(JsonMap body, int count) {
-    const invalid = FormatException('翻译服务返回的字幕格式不正确。');
+    const invalid = CaptionReplyFormatException('翻译服务返回的字幕格式不正确。');
     if (body['translations'] is! List) throw invalid;
     final rows = body['translations'] as List;
     if (rows.length != count) throw invalid;

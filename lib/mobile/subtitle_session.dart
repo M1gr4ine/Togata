@@ -95,6 +95,7 @@ class MobileCaptions extends ChangeNotifier {
   final List<Caption> _tracks = [];
   final Map<Caption, List<MobileCue>> _external = {};
   final Map<MobileCue, String> _translated = {};
+  final _skipped = <MobileCue>{};
   final Map<MobileCue, String> _displayed = {};
   Map<String, String> _terms = {};
   CaptionTimeline _timeline = CaptionTimeline(const []);
@@ -117,7 +118,8 @@ class MobileCaptions extends ChangeNotifier {
   String get original => _display.original;
   String status = '';
   File? get output => _full?.output;
-  bool get refining => translating && mode == TranslationMode.full && output == null;
+  bool get refining =>
+      translating && mode == TranslationMode.full && output == null && _full?.incomplete != true;
 
   // A native snapshot already combines simultaneous dialogue. Keep recent
   // snapshots for positive offsets, with the original cue as the cache key.
@@ -311,6 +313,7 @@ class MobileCaptions extends ChangeNotifier {
   void _start(ApiProfile? api) {
     _api = api;
     _terms = {};
+    _skipped.clear();
     final needsWholeTrack = mode == TranslationMode.full && _embedded;
     translating = api != null && !needsWholeTrack;
     if (needsWholeTrack && api != null) {
@@ -485,6 +488,7 @@ class MobileCaptions extends ChangeNotifier {
         final oldest = _embeddedEnds.keys.first;
         _embeddedEnds.remove(oldest);
         _translated.remove(oldest);
+        _skipped.remove(oldest);
       }
     }
     _refresh(_at);
@@ -516,11 +520,13 @@ class MobileCaptions extends ChangeNotifier {
   }
 
   String? _translation(MobileCue cue) => _full?.displayText(cue) ?? _translated[cue];
+  bool _isSkipped(MobileCue cue) => _full?.skipped.contains(cue) ?? _skipped.contains(cue);
 
   void _paint() {
     final active = _embedded ? _window(0).toList() : _timeline.active(_at);
     _displayed.removeWhere((cue, _) => !active.contains(cue));
     String line(MobileCue cue) {
+      if (_isSkipped(cue)) return cue.text;
       final translated = _translation(cue) ?? cue.text;
       if (_paused || mode == TranslationMode.smart && _displayed[cue] == cue.text) {
         return _displayed[cue] = translated;
@@ -586,7 +592,10 @@ class MobileCaptions extends ChangeNotifier {
     final ready = Completer<void>();
     void onChange() {
       if (!ready.isCompleted &&
-          (!_current(epoch) || _at != at || !translating || lead.every((cue) => _translation(cue) != null))) {
+          (!_current(epoch) ||
+              _at != at ||
+              !translating ||
+              lead.every((cue) => _translation(cue) != null || _isSkipped(cue)))) {
         ready.complete();
       }
     }
@@ -610,37 +619,43 @@ class MobileCaptions extends ChangeNotifier {
     final smart = mode == TranslationMode.smart;
     final List<MobileCue> batch;
     if (smart) {
-      batch = smartCaptionBatch(_window(smartLookaheadMs, prefetch: true), _at, _translated);
+      batch = smartCaptionBatch(
+        _window(smartLookaheadMs, prefetch: true),
+        _at,
+        _translated,
+        skipped: _skipped,
+      );
     } else {
       final seen = <MobileCue>{};
       batch = _window(20000, prefetch: true)
-          .where((cue) => cue.text.length <= 640 && !_translated.containsKey(cue) && seen.add(cue))
+          .where(
+            (cue) =>
+                cue.text.length <= 640 &&
+                !_translated.containsKey(cue) &&
+                !_skipped.contains(cue) &&
+                seen.add(cue),
+          )
           .take(8)
           .toList();
     }
     if (batch.isEmpty) return;
-    final epoch = _epoch;
-    CaptionService? client;
+    final request = _requestRevision;
+    bool current() => request == _requestRevision;
     try {
-      client = _client ??= _service(api);
+      final service = _client ??= _service(api);
       _pending = batch;
-      final List<String> translated;
-      if (smart) {
-        final identity = await captionIdentity(film, episodeRef?.call(), library.torrents);
-        if (!_current(epoch) || client != _client) return;
-        translated = await smartTranslate(
-          client,
-          film: identity.film,
-          episode: identity.episode,
-          targets: batch,
-          translated: _translated,
-          nearby: _embedded ? [..._embeddedEnds.keys, ..._embeddedAhead] : _timeline.cues,
-          terms: _terms,
-        );
-      } else {
-        translated = await client.translate(batch.map((cue) => cue.text).toList());
-      }
-      if (!_current(epoch) || client != _client) return;
+      final identity = smart ? await captionIdentity(film, episodeRef?.call(), library.torrents) : null;
+      if (!current()) return;
+      final translated = await pretranslateCaptions(
+        service,
+        identity: identity,
+        targets: batch,
+        translated: _translated,
+        nearby: _embedded ? _embeddedEnds.keys.followedBy(_embeddedAhead) : _timeline.cues,
+        terms: _terms,
+        current: current,
+      );
+      if (!current()) return;
       for (var i = 0; i < batch.length; i++) {
         _translated[batch[i]] = translated[i];
         if (_embedded && _translated.length > 1024) _translated.remove(_translated.keys.first);
@@ -648,11 +663,17 @@ class MobileCaptions extends ChangeNotifier {
       status = '已预译 ${_translated.length} 条字幕';
       _paint();
       _notify();
+    } on CaptionReplyFormatException catch (error) {
+      if (!current()) return;
+      _skipped.addAll(batch);
+      status = skippedCaptionStatus(error, batch.length);
+      _paint();
+      _notify();
     } catch (error) {
-      if (!_current(epoch) || client != _client) return;
+      if (!current()) return;
       _failTranslation(error);
     } finally {
-      if (_current(epoch) && client == _client) {
+      if (current()) {
         if (smart && translating) {
           _pending = const [];
         } else {
