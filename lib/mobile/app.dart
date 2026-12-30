@@ -128,6 +128,78 @@ class _CoverCacheState extends State<_CoverCache> {
   );
 }
 
+class _HistorySwipe extends StatefulWidget {
+  const _HistorySwipe({required this.child, required this.onRemove, required super.key});
+
+  final Widget child;
+  final VoidCallback onRemove;
+
+  @override
+  State<_HistorySwipe> createState() => _HistorySwipeState();
+}
+
+class _HistorySwipeState extends State<_HistorySwipe> with SingleTickerProviderStateMixin {
+  static const _width = 88.0;
+  late final _slide = AnimationController(vsync: this, duration: const Duration(milliseconds: 160));
+
+  @override
+  void dispose() {
+    _slide.dispose();
+    super.dispose();
+  }
+
+  void _settle() {
+    _slide.animateTo(_slide.value >= .5 ? 1 : 0, curve: Curves.easeOutCubic);
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _slide,
+    child: widget.child,
+    builder: (context, child) {
+      final offset = _width * _slide.value;
+      final colors = Theme.of(context).colorScheme;
+      return TapRegion(
+        enabled: offset > 0,
+        onTapOutside: (_) => _slide.reverse(),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragUpdate: (drag) => _slide.value -= drag.delta.dx / _width,
+          onHorizontalDragEnd: (_) => _settle(),
+          onHorizontalDragCancel: _settle,
+          onTap: offset > 0 ? _slide.reverse : null,
+          child: ClipRect(
+            child: Stack(
+              children: [
+                Transform.translate(
+                  offset: Offset(-offset, 0),
+                  child: IgnorePointer(ignoring: offset > 0, child: child),
+                ),
+                if (offset > 0)
+                  Positioned(
+                    right: offset - _width,
+                    top: 6,
+                    bottom: 6,
+                    width: _width,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: colors.errorContainer,
+                        foregroundColor: colors.onErrorContainer,
+                        padding: EdgeInsets.zero,
+                      ),
+                      onPressed: _slide.value == 1 ? widget.onRemove : null,
+                      child: const Text('移除'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 class _MobileHome extends StatefulWidget {
   const _MobileHome(this.library, this.startupUpdate);
   final MobileLibrary library;
@@ -798,16 +870,9 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                 itemBuilder: (context, index) {
                   final view = items[index];
                   void remove() => unawaited(_action(() => _removeHistory(view)));
-                  return Dismissible(
+                  return _HistorySwipe(
                     key: ObjectKey(view),
-                    direction: DismissDirection.endToStart,
-                    background: Container(
-                      alignment: Alignment.centerRight,
-                      padding: const EdgeInsets.only(right: 20),
-                      color: context.accent.withValues(alpha: .12),
-                      child: Text('移出历史', style: TextStyle(color: context.accent)),
-                    ),
-                    onDismissed: (_) => remove(),
+                    onRemove: remove,
                     child: ListTile(
                       contentPadding: const EdgeInsets.symmetric(vertical: 5),
                       leading: SizedBox(
