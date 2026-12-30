@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -315,6 +316,65 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Image), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('详情长简介默认四行，可展开全文再收起', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final movie = film('synopsis').copyWith(description: '这是影片的简介。' * 120);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(library, movie)));
+    await tester.pumpAndSettle();
+
+    final body = find.text(movie.description);
+    final expand = find.text('展开全文');
+    RenderParagraph paragraph() =>
+        tester.renderObject<RenderParagraph>(find.descendant(of: body, matching: find.byType(RichText)));
+    expect(paragraph().maxLines, 4);
+    expect(paragraph().didExceedMaxLines, isTrue);
+    final previewHeight = tester.getSize(body).height;
+    expect(tester.getTopLeft(expand).dx, tester.getTopLeft(body).dx);
+    expect(tester.getTopLeft(expand).dy, greaterThanOrEqualTo(tester.getBottomLeft(body).dy));
+    await Scrollable.ensureVisible(tester.element(expand), alignment: .5);
+    await tester.pumpAndSettle();
+    final top = tester.getTopLeft(body).dy;
+    await tester.tap(expand);
+    await tester.pumpAndSettle();
+    expect(paragraph().didExceedMaxLines, isFalse);
+    expect(tester.getSize(body).height, greaterThan(previewHeight));
+    expect(tester.getTopLeft(body).dy, top);
+
+    final collapse = find.text('收起');
+    await Scrollable.ensureVisible(tester.element(collapse), alignment: .5);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(body).dy, lessThan(0));
+    await tester.tap(collapse);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(body).height, previewHeight);
+    expect(find.text('简介').hitTestable(), findsOneWidget);
+    expect(expand.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('简介五行直接显示，窄屏换到六行后可点正文展开', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(844, 390);
+    addTearDown(tester.view.reset);
+    final movie = film('short').copyWith(description: '冬日的海边刮起了大风，最后一班渡轮也停航了。\n入夜。\n风停。\n船来。\n天亮了。');
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(library, movie)));
+    await tester.pumpAndSettle();
+    final body = find.text(movie.description);
+    expect(tester.renderObject<RenderParagraph>(body).didExceedMaxLines, isFalse);
+    expect(find.text('展开全文'), findsNothing);
+
+    tester.view.physicalSize = const Size(320, 640);
+    await tester.pumpAndSettle();
+    expect(tester.renderObject<RenderParagraph>(body).didExceedMaxLines, isTrue);
+    expect(find.text('展开全文'), findsOneWidget);
+    await Scrollable.ensureVisible(tester.element(body), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(body);
+    await tester.pumpAndSettle();
+    expect(find.text('收起'), findsOneWidget);
   });
 
   testWidgets('影片详情按明确编号显示 IMDb，缺少匹配时不显示零分', (tester) async {

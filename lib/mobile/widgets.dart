@@ -280,6 +280,130 @@ class _MobileCoverState extends State<MobileCover> {
   );
 }
 
+class _MobileSynopsis extends StatefulWidget {
+  const _MobileSynopsis(this.text, {super.key});
+  final String text;
+
+  @override
+  State<_MobileSynopsis> createState() => _MobileSynopsisState();
+}
+
+class _MobileSynopsisState extends State<_MobileSynopsis> {
+  static const previewLines = 4;
+  bool expanded = false;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final style = DefaultTextStyle.of(context).style.copyWith(
+        color: context.ink.withValues(alpha: .86),
+        height: MediaQuery.maybeLineHeightScaleFactorOverrideOf(context) ?? 1.6,
+        fontWeight: MediaQuery.boldTextOf(context) ? FontWeight.bold : null,
+        letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+        wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
+      );
+      final layout = TextPainter(
+        text: TextSpan(text: widget.text, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        locale: Localizations.localeOf(context),
+      )..layout(maxWidth: bounds.maxWidth);
+      final lines = layout.computeLineMetrics();
+      final fullHeight = layout.height;
+      layout.dispose();
+
+      final canExpand = lines.length > previewLines + 1;
+      final duration = MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : Duration(milliseconds: expanded ? 240 : 200);
+
+      void toggle() {
+        if (expanded) {
+          Scrollable.ensureVisible(
+            context,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+            duration: duration,
+            curve: Curves.easeOut,
+          );
+        }
+        setState(() => expanded = !expanded);
+      }
+
+      Widget body = Text(widget.text, style: style);
+      if (canExpand) {
+        final previewHeight = lines.take(previewLines).fold(0.0, (sum, line) => sum + line.height);
+        body = TweenAnimationBuilder<double>(
+          tween: Tween(end: expanded ? 1.0 : 0.0),
+          duration: duration,
+          curve: Curves.easeOut,
+          builder: (context, progress, child) {
+            if (progress == 1) return SelectionArea(child: child!);
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onTap: expanded ? null : toggle,
+              child: ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (rect) => LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [.75, 1],
+                  colors: [
+                    Colors.white,
+                    Colors.white.withValues(alpha: .25 + .75 * progress),
+                  ],
+                ).createShader(rect),
+                child: SizedBox(
+                  height: previewHeight + (fullHeight - previewHeight) * progress,
+                  width: double.infinity,
+                  child: Text(
+                    widget.text,
+                    style: style,
+                    maxLines: progress == 0 ? previewLines : null,
+                    overflow: TextOverflow.clip,
+                  ),
+                ),
+              ),
+            );
+          },
+          child: body,
+        );
+      }
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Text('简介', style: headline(21)),
+          ),
+          body,
+          if (canExpand)
+            Semantics(
+              expanded: expanded,
+              child: TextButton.icon(
+                onPressed: toggle,
+                style: TextButton.styleFrom(
+                  foregroundColor: context.accent,
+                  padding: const EdgeInsetsDirectional.only(end: 12),
+                  minimumSize: const Size(0, 48),
+                ),
+                iconAlignment: IconAlignment.end,
+                icon: AnimatedRotation(
+                  turns: expanded ? .5 : 0,
+                  duration: duration,
+                  curve: Curves.easeOut,
+                  child: const Icon(Icons.expand_more_rounded, size: 18),
+                ),
+                label: Text(expanded ? '收起' : '展开全文', style: const TextStyle(fontWeight: FontWeight.w500)),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
 class MobileDetail extends StatefulWidget {
   const MobileDetail(this.library, this.film, {this.torrent, this.frame, super.key});
   final MobileLibrary library;
@@ -816,6 +940,7 @@ class _MobileDetailState extends State<MobileDetail> {
       listenable: Listenable.merge([library, quality]),
       builder: (context, _) {
         final routes = this.routes;
+        final description = film.description.trim().replaceAll(RegExp(r'\n(?:[ \t\r]*\n)+'), '\n');
         final bt = torrent != null || film.id.startsWith('bt-film:');
         final history = library.profile.last(film);
         final hasResume = history != null && history.resume > 0;
@@ -937,11 +1062,9 @@ class _MobileDetailState extends State<MobileDetail> {
                     _tools(routes, bt: bt),
                     if (historySource?.bt == true && !film.personal)
                       Text('继续播放将连接 BT 节点，可能公开 IP 并上传分片。', style: TextStyle(color: context.muted)),
-                    if (film.description.isNotEmpty) ...[
-                      const SizedBox(height: 26),
-                      Text('简介', style: headline(21)),
-                      const SizedBox(height: 9),
-                      Text(film.description, style: const TextStyle(height: 1.6)),
+                    if (description.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      _MobileSynopsis(description, key: ValueKey(film.id)),
                     ],
                     const SizedBox(height: 26),
                     if (!bt) ...[
