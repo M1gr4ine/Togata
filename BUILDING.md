@@ -28,6 +28,8 @@ python tool/version.py --set 3.2.4
 
 每个分发包沿用正式文件名，`SHA256SUMS.txt` 每行用两个半角空格分隔摘要和文件名。稳定渠道只查询最新正式版。Beta 渠道比较正式版与本平台可用的 Beta，同版本按 `beta.2 < beta.10 < 正式版` 排序。没有本平台安装包的 Beta 会跳过，iOS 和 macOS 仍能找到正式版。安装包内版本必须跟标签去掉 `v` 后一致。
 
+**公开 Beta 和正式版发布后都要[同步 Worker 版本清单](tool/sync-cloudflare/README.md#同步发布清单)。** GitHub 上的发布、撤回或附件修订不会自动改变客户端查到的版本。先核对发布页和 Latest，再从带有更新服务代码的工作区同步，最后复测两个渠道。
+
 ## 分工
 
 | 目录 | 用途 |
@@ -71,6 +73,8 @@ export TOGATA_SYNC_ORIGIN='https://togata-sync.example.workers.dev'
 设置地址后，桌面首次选择「跨设备同步 → Cloudflare」会自动生成独立空间的配对配置、配对码和二维码。未设置时，可在桌面手动填写已部署的服务地址并创建空间。手机扫码会读取二维码内的服务地址和配对码，也可手动输入两项配置。
 
 通过 [Apple builds](.github/workflows/apple.yml) 构建时，可用同名的 GitHub 仓库变量预填地址。
+
+四端的[版本查询](tool/sync-cloudflare/README.md#更新查询)使用[更新器](lib/update.dart)中固定的官方 Worker 地址，独立于 `TOGATA_SYNC_ORIGIN` 和用户填写的同步地址。
 
 ## Windows 构建
 

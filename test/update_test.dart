@@ -16,8 +16,8 @@ import 'package:togata/update.dart';
 import '../tool/package_check.dart' show verifyWindowsBundleFiles;
 
 const _repo = 'https://github.com/M1gr4ine/Togata/releases/download';
-const _api = 'https://api.github.com/repos/M1gr4ine/Togata/releases';
-const _list = '$_api?per_page=100';
+const _api = 'https://togata-sync.togata.workers.dev/v1/releases';
+const _list = '$_api/1';
 const _zip = 'Togata-Windows-x64.zip';
 const _version = '3.5.2';
 const _windowsX64Images = [
@@ -213,7 +213,7 @@ void main() {
     expect(progress.last, (bytes.length, bytes.length));
     expect(await File(p.join(installation, 'data', 'app.so')).exists(), isTrue);
     expect(history.map((uri) => uri.host), [
-      'api.github.com',
+      'togata-sync.togata.workers.dev',
       'github.com',
       'github.com',
       'release-assets.githubusercontent.com',
@@ -422,19 +422,37 @@ void main() {
       await expectLater(update.download((_, _) {}), throwsStateError);
     }
 
-    final redirect = WindowsUpdate(
-      paths,
-      request: (uri) async {
-        expect(uri.toString(), _list);
-        return (
-          status: 302,
-          length: 0,
-          location: 'https://other.example/releases',
-          body: const Stream<List<int>>.empty(),
-        );
-      },
+    for (final location in ['https://other.example/releases', 'https://github.com/M1gr4ine/Togata/releases']) {
+      final redirect = WindowsUpdate(
+        paths,
+        request: (uri) async {
+          expect(uri.toString(), _list);
+          return (status: 302, length: 0, location: location, body: const Stream<List<int>>.empty());
+        },
+      );
+      await expectLater(redirect.check(includeBeta: true), throwsFormatException);
+    }
+  });
+
+  test('macOS 在缓存列表里跳过缺包的 Beta，向 GitHub 核验正式版并打开发布页', () async {
+    const mac = 'Togata-macOS.zip';
+    final bytes = _package(), seen = <Uri>[];
+    final update = AppleUpdate(
+      mac,
+      currentVersion: '3.5.1',
+      request: _fixture(
+        bytes,
+        seen: seen,
+        assetName: mac,
+        listing: [
+          _releaseInfo(bytes, version: '3.6.0-beta.1', prerelease: true),
+          _releaseInfo(bytes, version: _version, assetName: mac),
+        ],
+      ),
     );
-    await expectLater(redirect.check(includeBeta: true), throwsFormatException);
+    expect(await update.check(includeBeta: true), _version);
+    expect(seen.map((uri) => uri.toString()), [_list, '$_repo/v$_version/SHA256SUMS.txt']);
+    expect(update.releasePage.toString(), 'https://github.com/M1gr4ine/Togata/releases/tag/v$_version');
   });
 
   test('a full release page checks the next page instead of relying on list order', () async {
@@ -454,7 +472,7 @@ void main() {
     expect(await update.check(includeBeta: true), '3.6.0');
     expect(history.map((uri) => uri.toString()), [
       _list,
-      '$_list&page=2',
+      '$_api/2',
       '$_repo/v3.6.0/SHA256SUMS.txt',
     ]);
   });
@@ -471,18 +489,17 @@ void main() {
       );
       expect(await bad.check(), _version);
       await expectLater(bad.download((_, _) {}), throwsFormatException);
-      final seen = <Uri>[];
-      final redirected = WindowsUpdate(
-        paths,
-        request: _fixture(bytes, redirect: 'https://untrusted.example.org/file', seen: seen),
-      );
-      expect(await redirected.check(), _version);
-      await expectLater(redirected.download((_, _) {}), throwsFormatException);
-      expect(seen, [
-        Uri.parse('https://api.github.com/repos/M1gr4ine/Togata/releases/latest'),
-        Uri.parse('$_repo/v$_version/SHA256SUMS.txt'),
-        Uri.parse('$_repo/v$_version/$_zip'),
-      ]);
+      for (final target in ['https://untrusted.example.org/file', '$_api/latest']) {
+        final seen = <Uri>[];
+        final redirected = WindowsUpdate(paths, request: _fixture(bytes, redirect: target, seen: seen));
+        expect(await redirected.check(), _version);
+        await expectLater(redirected.download((_, _) {}), throwsFormatException);
+        expect(seen, [
+          Uri.parse('$_api/latest'),
+          Uri.parse('$_repo/v$_version/SHA256SUMS.txt'),
+          Uri.parse('$_repo/v$_version/$_zip'),
+        ]);
+      }
       expect(await installations.list().length, 1);
     },
   );
@@ -583,6 +600,7 @@ Uint8List _pe(bool x64) {
 UpdateRequest _fixture(
   Uint8List good, {
   String version = _version,
+  String assetName = _zip,
   bool prerelease = false,
   String? assetUrl,
   String? advertisedDigest,
@@ -594,12 +612,13 @@ UpdateRequest _fixture(
   List<Object?>? nextPage,
 }) {
   final hash = sha256.convert(good).toString();
-  final checksum = utf8.encode('$hash  $_zip\n');
+  final checksum = utf8.encode('$hash  $assetName\n');
   final updates = utf8.encode(
     jsonEncode(
       _releaseInfo(
         good,
         version: version,
+        assetName: assetName,
         prerelease: prerelease,
         assetUrl: assetUrl,
         advertisedDigest: advertisedDigest,
@@ -612,8 +631,8 @@ UpdateRequest _fixture(
     seen?.add(uri);
     if (uri.toString() == '$_api/latest') return response(updates);
     if (uri.toString() == _list && listing != null) return response(utf8.encode(jsonEncode(listing)));
-    if (uri.toString() == '$_list&page=2' && nextPage != null) return response(utf8.encode(jsonEncode(nextPage)));
-    if (uri.host == 'api.github.com') fail('Unexpected release API request: $uri');
+    if (uri.toString() == '$_api/2' && nextPage != null) return response(utf8.encode(jsonEncode(nextPage)));
+    if (uri.host == 'togata-sync.togata.workers.dev') fail('Unexpected release API request: $uri');
     if (uri.path.endsWith('SHA256SUMS.txt')) return response(checksum);
     if (uri.host == 'github.com' && redirect != null)
       return (status: 302, length: 0, location: redirect, body: const Stream<List<int>>.empty());
@@ -626,12 +645,13 @@ UpdateRequest _fixture(
 Map<String, Object?> _releaseInfo(
   Uint8List good, {
   required String version,
+  String assetName = _zip,
   bool prerelease = false,
   String? assetUrl,
   String? advertisedDigest,
 }) {
   final hash = sha256.convert(good).toString();
-  final checksum = '$hash  $_zip\n';
+  final checksum = '$hash  $assetName\n';
   final tag = 'v$version';
   return {
     'tag_name': tag,
@@ -640,11 +660,11 @@ Map<String, Object?> _releaseInfo(
     'body': '发行说明',
     'assets': [
       {
-        'name': _zip,
+        'name': assetName,
         'state': 'uploaded',
         'size': good.length,
         'digest': advertisedDigest ?? 'sha256:$hash',
-        'browser_download_url': assetUrl ?? '$_repo/$tag/$_zip',
+        'browser_download_url': assetUrl ?? '$_repo/$tag/$assetName',
       },
       {
         'name': 'SHA256SUMS.txt',

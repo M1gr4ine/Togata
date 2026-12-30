@@ -172,7 +172,7 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('iOS 我的页面检查更新，只在确认后打开正式版发布页', (tester) async {
-    const latest = 'https://api.github.com/repos/M1gr4ine/Togata/releases/latest';
+    const latest = 'https://togata-sync.togata.workers.dev/v1/releases/latest';
     const releases = 'https://github.com/M1gr4ine/Togata/releases';
     const tag = 'v3.1.0';
     const ipa = 'Togata-iOS.ipa';

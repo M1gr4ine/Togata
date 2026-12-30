@@ -1,4 +1,4 @@
-# Togata Cloudflare 同步服务
+# Togata Cloudflare 同步与更新服务
 
 ## 多用户部署
 
@@ -11,6 +11,27 @@
 空间尚无文件时，授权读取返回 404。客户端首次成功执行条件 PUT 后云端才有同步记录。每个空间的数据独立，同一运营账号内的各空间共用 Cloudflare Workers 和 Durable Objects 的适用额度。超出账号额度可能影响该账号下其他用户的同步。 [Workers 额度](https://developers.cloudflare.com/workers/platform/limits/) · [Durable Objects 额度](https://developers.cloudflare.com/durable-objects/platform/limits/)
 
 入口按 Cloudflare 提供的来源 IP 限流。每个来源在每个 Cloudflare 节点的阈值为每分钟 120 次，超限返回 429。缺少来源地址的请求共用一个计数桶。多台设备共用出口时共用计数。各节点独立计数，结果为近似值。 [Cloudflare 限流文档](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+
+### 更新查询
+
+多用户 Worker 提供四个公开的 HTTPS GET 地址，不接受查询参数。稳定版请求 [最新正式版](https://togata-sync.togata.workers.dev/v1/releases/latest)。Beta 从 [发布列表第一页](https://togata-sync.togata.workers.dev/v1/releases/1) 开始，每页 100 条，满页才继续请求 `/v1/releases/2` 和 `/v1/releases/3`。四端在本机选择适用版本，直接向 GitHub Releases 获取 `SHA256SUMS.txt` 和安装包。私人试用 Worker 仅提供同步。
+
+[更新器](../../lib/update.dart)只使用固定的官方 Worker 地址。版本查询与同步、配对分开计数，沿用每个来源每个节点每分钟 120 次的阈值，超限返回 429。查询直接读取随 Worker 部署的公开版本清单，不需要同步凭据或 GitHub 令牌。
+
+各个 [Cloudflare 节点](https://developers.cloudflare.com/workers/runtime-apis/cache/) 独立缓存每个地址的响应 300 秒，客户端响应带 `no-store`。缓存键包含清单的 SHA-256，新清单部署生效后立即使用新键。缓存过期时从同一份清单重新填充，不访问 GitHub API。
+
+### 同步发布清单
+
+在 GitHub 上发布、修订或撤回版本后，由有部署权限的发布人在仓库根目录执行以下命令。需要 Node.js 24、下文的本地 Wrangler 和 Cloudflare 登录。把示例标签替换为预期的 Latest 或当前最高的有效 Beta。部署前确认工作区中的同步和配对代码也可以上线，这条命令会更新整个多用户 Worker。
+
+```powershell
+$env:TOGATA_RELEASE_TAG = 'v3.2.5-beta.1'
+node .tools/cloudflare-trial/node_modules/wrangler/bin/wrangler.js deploy --cwd tool/sync-cloudflare --config wrangler.spaces.jsonc --keep-vars
+```
+
+仅试打包时在命令末尾加 `--dry-run`。[Wrangler 构建步骤](https://developers.cloudflare.com/workers/wrangler/custom-builds/)会运行[清单生成器](prepare-releases.mjs)，读取 `M1gr4ine/Togata` 的公开 Latest 和发布列表，核对当前正式版、较新的最高 Beta 的平台附件与 `SHA256SUMS.txt`，再把 `release-snapshot.json` 打入 Worker。生成文件不提交。网络请求失败、预期标签不匹配或校验失败会中止构建，线上继续使用上次发布的清单。
+
+在同一节点连续请求上面的正式版和列表地址，核对 `X-Togata-Revision` 与构建输出一致。`X-Togata-Cache` 首次填充为 `MISS`，再次访问为 `HIT`。未带凭据访问 `/v1/sync.dat`、`/v1/pair` 仍应返回 401。
 
 ### 扫码通知
 
@@ -44,10 +65,10 @@
 
 [客户端](../../lib/sync/transport.dart)首次上传使用 `If-None-Match: *`，更新使用 `If-Match`。每份文件由自己的 SQLite Durable Object 比较版本并执行原子写入。条件不满足时返回 412。服务校验密文外层格式和 2 MiB 上限，内容由客户端解密验证。
 
-用 Node.js 24 在仓库根目录运行离线测试。首次安装依赖需要联网。测试使用 Wrangler 附带的 Miniflare 和隔离存储，覆盖私人试用、多用户空间隔离、认证拒绝、并发条件写、按来源限流和两端配对通知。
+用 Node.js 24 在仓库根目录运行离线测试。首次安装依赖需要联网。测试使用 Wrangler 附带的 Miniflare 和隔离存储，覆盖私人试用、多用户空间隔离、认证拒绝、并发条件写、按来源限流、两端配对通知，以及发布清单校验、缓存命中、过期和换版。
 
 ```powershell
 npm install --prefix .tools/cloudflare-trial --no-save --no-package-lock --no-audit --no-fund wrangler@4.177.0
 $env:NODE_PATH = (Resolve-Path -LiteralPath '.tools/cloudflare-trial/node_modules').Path
-node --test tool/sync-cloudflare/worker.test.cjs
+node --test tool/sync-cloudflare/prepare-releases.test.mjs tool/sync-cloudflare/worker.test.cjs
 ```

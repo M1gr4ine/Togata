@@ -6,15 +6,19 @@ const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
 
-function startWorker(t, configFile, bindings) {
+function startWorker(t, configFile, { bindings, snapshot = releaseSnapshot() } = {}) {
   const config = JSON.parse(readFileSync(join(__dirname, configFile), 'utf8'));
   const space = config.durable_objects.bindings[0];
+  const outbound = [];
   const worker = {
     name: config.name,
-    modules: [config.main, 'space.mjs'].map(file => ({ type: 'ESModule', path: join(__dirname, file) })),
     modulesRoot: __dirname,
     compatibilityDate: config.compatibility_date,
     bindings,
+    outboundService(request) {
+      outbound.push(request.url);
+      return new Response(null, { status: 503 });
+    },
     durableObjects: {
       [space.name]: {
         className: space.class_name,
@@ -23,17 +27,32 @@ function startWorker(t, configFile, bindings) {
     },
     ratelimits: Object.fromEntries((config.ratelimits ?? []).map(({ name, ...rate }) => [name, rate])),
   };
-  const mf = new Miniflare(convertV4MiniflareOptions(worker));
-  t.after(() => mf.dispose());
-  return { mf, config };
+  function options(fixture) {
+    const modules = [config.main, 'space.mjs'].map(file => ({ type: 'ESModule', path: join(__dirname, file) }));
+    if (config.main === 'spaces.mjs') {
+      modules.push({
+        type: 'ESModule',
+        path: join(__dirname, 'release-snapshot.json'),
+        contents: `export default ${JSON.stringify(fixture)};`,
+      });
+    }
+    return convertV4MiniflareOptions({ ...worker, modules });
+  }
+  const mf = new Miniflare(options(snapshot));
+  t.after(async () => {
+    await mf.dispose();
+    assert.deepEqual(outbound, []);
+  });
+  return { mf, config, setSnapshot: fixture => mf.setOptions(options(fixture)) };
 }
 
 test('私人试用校验授权、密文、并发创建和条件更新', async t => {
   const auth = 'Basic ' + Buffer.from('trial:' + randomBytes(24).toString('hex')).toString('base64');
   const { mf } = startWorker(t, 'wrangler.jsonc', {
-    SYNC_AUTH_SHA256: createHash('sha256').update(auth).digest('hex'),
+    bindings: { SYNC_AUTH_SHA256: createHash('sha256').update(auth).digest('hex') },
   });
   const url = 'https://trial.invalid/sync.dat';
+  assert.equal((await mf.dispatchFetch('https://trial.invalid/v1/releases/latest')).status, 400);
   const get = () => mf.dispatchFetch(url, { headers: { Authorization: auth } });
   const put = (data, conditions) => mf.dispatchFetch(url, {
     method: 'PUT', headers: { Authorization: auth, ...conditions }, body: data,
@@ -72,7 +91,88 @@ test('私人试用校验授权、密文、并发创建和条件更新', async t 
 
 const spacesUrl = 'https://spaces.invalid/v1/sync.dat';
 const pairUrl = 'https://spaces.invalid/v1/pair';
+const releaseUrl = 'https://spaces.invalid/v1/releases/';
 const inviteHeader = 'X-Togata-Invite';
+
+function release(tag, prerelease = false) {
+  return { tag_name: tag, draft: false, prerelease, body: '更新说明', assets: [{ name: 'SHA256SUMS.txt' }] };
+}
+
+function releaseSnapshot(latest = 'v3.2.4') {
+  const data = { latest: release(latest), pages: [[release('v3.2.5-beta.1', true)], [release('v3.2.3')], []] };
+  return { revision: createHash('sha256').update(JSON.stringify(data)).digest('hex'), ...data };
+}
+
+test('公开更新读取部署快照，每页分别缓存 300 秒', async t => {
+  const snapshot = releaseSnapshot();
+  const { mf } = startWorker(t, 'wrangler.spaces.jsonc', { snapshot });
+  for (const path of ['latest?x=1', 'latest?', 'latest/', '04', '4', 'constructor']) {
+    assert.equal((await mf.dispatchFetch(releaseUrl + path)).status, 400, path);
+  }
+  assert.equal((await mf.dispatchFetch(releaseUrl.replace('https:', 'http:') + 'latest')).status, 400);
+  for (const method of ['HEAD', 'POST']) {
+    const refused = await mf.dispatchFetch(releaseUrl + 'latest', { method });
+    assert.equal(refused.status, 405);
+    assert.equal(refused.headers.get('allow'), 'GET');
+  }
+  const headers = {
+    Authorization: authorization(credentials()), Cookie: 'client=unused', Range: 'bytes=0-1',
+    'If-None-Match': '*', 'X-Togata-Pair': 'unused', 'CF-Connecting-IP': '192.0.2.5',
+  };
+  const releases = [['latest', snapshot.latest], ...snapshot.pages.map((page, i) => [i + 1, page])];
+  for (const [path, payload] of releases) {
+    const miss = await mf.dispatchFetch(releaseUrl + path, { headers });
+    assert.equal(miss.status, 200);
+    assert.equal(miss.headers.get('x-togata-cache'), 'MISS');
+    assert.equal(miss.headers.get('x-togata-revision'), snapshot.revision);
+    assert.match(miss.headers.get('cache-control'), /no-store/);
+    assert.match(miss.headers.get('content-type'), /^application\/json/);
+    assert.equal(miss.headers.get('set-cookie'), null);
+    assert.deepEqual(await miss.json(), payload);
+
+    const hit = await mf.dispatchFetch(releaseUrl + path, { headers: { Range: 'bytes=2-4' } });
+    assert.equal(hit.status, 200);
+    assert.equal(hit.headers.get('x-togata-cache'), 'HIT');
+    assert.equal(hit.headers.get('x-togata-revision'), snapshot.revision);
+    assert.equal(hit.headers.get('set-cookie'), null);
+    assert.deepEqual(await hit.json(), payload);
+  }
+
+  const { default: cache } = await mf.getCaches();
+  const key = `https://spaces.invalid/__togata-cache/${snapshot.revision}/v1/releases/latest`;
+  const stored = await cache.match(key);
+  assert.match(stored.headers.get('cache-control'), /max-age=300/);
+  const expiredHeaders = new Headers(stored.headers);
+  expiredHeaders.set('Age', '301');
+  await cache.put(key, new Response(stored.body, { headers: expiredHeaders }));
+  const fresh = await mf.dispatchFetch(releaseUrl + 'latest');
+  assert.equal(fresh.headers.get('x-togata-cache'), 'MISS');
+  assert.deepEqual(await fresh.json(), snapshot.latest);
+});
+
+test('新快照启用后立即使用新版本，即使旧边缘缓存仍有效', async t => {
+  const old = releaseSnapshot();
+  const current = releaseSnapshot('v3.2.5');
+  const { mf, setSnapshot } = startWorker(t, 'wrangler.spaces.jsonc', { snapshot: old });
+  const initial = await mf.dispatchFetch(releaseUrl + 'latest');
+  assert.equal(initial.status, 200);
+  assert.deepEqual(await initial.json(), old.latest);
+
+  await setSnapshot(current);
+  const { default: cache } = await mf.getCaches();
+  const oldKey = `https://spaces.invalid/__togata-cache/${old.revision}/v1/releases/latest`;
+  assert.deepEqual(await (await cache.match(oldKey)).json(), old.latest);
+
+  const updated = await mf.dispatchFetch(releaseUrl + 'latest');
+  assert.equal(updated.status, 200);
+  assert.equal(updated.headers.get('x-togata-cache'), 'MISS');
+  assert.equal(updated.headers.get('x-togata-revision'), current.revision);
+  assert.deepEqual(await updated.json(), current.latest);
+  const hit = await mf.dispatchFetch(releaseUrl + 'latest');
+  assert.equal(hit.headers.get('x-togata-cache'), 'HIT');
+  assert.equal(hit.headers.get('x-togata-revision'), current.revision);
+  assert.deepEqual(await hit.json(), current.latest);
+});
 
 function credentials() {
   const password = randomBytes(32).toString('base64url');
@@ -167,10 +267,19 @@ test('多用户服务拒绝越界访问，两套凭据隔离，单空间条件�
   assert.equal(await secondCurrent.text(), b);
 });
 
-test('多用户服务按来源限流，触发限流后其他来源仍可读取', async t => {
+test('更新查询与同步各自按来源限流，同步与配对共用计数', async t => {
   const { mf, config } = startWorker(t, 'wrangler.spaces.jsonc');
   const rate = config.ratelimits[0].simple;
   const firstSource = '192.0.2.3';
+  const getRelease = () => mf.dispatchFetch(releaseUrl + 'latest', { headers: { 'CF-Connecting-IP': firstSource } });
+  for (let i = 0; i < rate.limit; i++) {
+    const result = await getRelease();
+    assert.equal(result.status, 200);
+    await result.body.cancel();
+  }
+  const releaseLimited = await getRelease();
+  assert.equal(releaseLimited.status, 429);
+  assert.equal(releaseLimited.headers.get('retry-after'), String(rate.period));
   for (let i = 0; i < rate.limit; i++) {
     const unauthorized = await mf.dispatchFetch(spacesUrl, { headers: { 'CF-Connecting-IP': firstSource } });
     assert.equal(unauthorized.status, 401);

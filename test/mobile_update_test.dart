@@ -16,7 +16,7 @@ import 'package:togata/update.dart';
 
 const _arm = 'Togata-Android-arm64-v8a.apk';
 const _x64 = 'Togata-Android-x86_64.apk';
-const _githubApi = 'https://api.github.com/repos/M1gr4ine/Togata/releases';
+const _api = 'https://togata-sync.togata.workers.dev/v1/releases';
 final _bytes = utf8.encode('ARM64 test package');
 final _x64Bytes = utf8.encode('x86_64 test package');
 
@@ -52,8 +52,8 @@ UpdateRequest _release(
   };
   return (uri) async {
     final body = switch (uri.toString()) {
-      '$_githubApi/latest' when !prerelease => Stream.value(utf8.encode(jsonEncode(release))),
-      '$_githubApi?per_page=100' when prerelease => Stream.value(utf8.encode(jsonEncode([release]))),
+      '$_api/latest' when !prerelease => Stream.value(utf8.encode(jsonEncode(release))),
+      '$_api/1' when prerelease => Stream.value(utf8.encode(jsonEncode([release]))),
       final value when value == '$url/SHA256SUMS.txt' => Stream.value(sums),
       final value when value == '$url/$_arm' => download(),
       final value when value == '$url/$_x64' => Stream.value(_x64Bytes),
@@ -278,6 +278,49 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('手机区分版本查询限流和 GitHub 校验清单请求失败', (tester) async {
+    final library = (await tester.runAsync(() => MobileLibrary.open(p.absolute('content'), folder.path)))!;
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(library.channel, (call) async {
+      expect(call.method, 'updateInfo');
+      return {'version': '3.0.1', 'apk': apk.path};
+    });
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(library.channel, null);
+      await library.shutdown();
+    });
+    final stable = _release(() => fail('检查失败时不应下载'));
+    final requests = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MobileUpdateDialog(
+          library,
+          request: (uri) async {
+            requests.add(uri.toString());
+            if (requests.length == 2) return stable(uri);
+            return (
+              status: requests.length == 1 ? 429 : 403,
+              length: 0,
+              location: null,
+              body: const Stream<List<int>>.empty(),
+            );
+          },
+        ),
+      ),
+    );
+    await _waitFor(tester, '重新检查');
+    expect(find.textContaining('版本查询服务请求过多 (HTTP 429)'), findsOneWidget);
+    expect(requests, ['$_api/latest']);
+    await tester.tap(find.text('重新检查'));
+    await _waitFor(tester, '重新检查');
+    expect(find.textContaining('GitHub 发布文件请求失败 (HTTP 403)'), findsOneWidget);
+    expect(requests, [
+      '$_api/latest',
+      '$_api/latest',
+      'https://github.com/M1gr4ine/Togata/releases/download/v3.1.0/SHA256SUMS.txt',
+    ]);
+  });
+
   testWidgets('切换更新渠道后只显示新候选，也会重新核验已经下载的安装包', (tester) async {
     final library = (await tester.runAsync(() async {
       await apk.parent.create(recursive: true);
@@ -309,8 +352,9 @@ void main() {
           library,
           request: (uri) async {
             requests.add(uri.toString());
-            if (uri.hasQuery) await betaListing.future;
-            return uri.hasQuery || uri.path.contains('-beta.') ? beta(uri) : stable(uri);
+            final listing = uri.toString() == '$_api/1';
+            if (listing) await betaListing.future;
+            return listing || uri.path.contains('-beta.') ? beta(uri) : stable(uri);
           },
         ),
       ),
@@ -318,7 +362,7 @@ void main() {
     await _waitFor(tester, '安装更新');
     final selector = find.byType(SegmentedButton<bool>);
     expect(tester.widget<SegmentedButton<bool>>(selector).selected, {false});
-    expect(requests.first, '$_githubApi/latest');
+    expect(requests.first, '$_api/latest');
 
     await tester.tap(find.text('Beta'));
     await _waitFor(tester, '正在检查更新');
@@ -327,7 +371,7 @@ void main() {
     expect(find.text('安装更新'), findsNothing);
     betaListing.complete();
     await _waitFor(tester, '下载更新');
-    expect(requests, contains('$_githubApi?per_page=100'));
+    expect(requests, contains('$_api/1'));
     expect(tester.widget<SegmentedButton<bool>>(selector).selected, {true});
     expect(find.textContaining('3.0.1 → 3.1.1-beta.1'), findsOneWidget);
     expect(find.text('Beta 说明'), findsOneWidget);

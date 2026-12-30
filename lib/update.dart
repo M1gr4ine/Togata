@@ -26,6 +26,13 @@ final class UpdateCancelled implements Exception {
   String toString() => '更新操作已取消。';
 }
 
+final class UpdateHttpException extends HttpException {
+  const UpdateHttpException(super.message);
+
+  @override
+  String toString() => message;
+}
+
 const desktopVersion = '3.2.5-beta.1';
 
 sealed class PackageUpdate {
@@ -223,11 +230,12 @@ sealed class PackageUpdate {
   Future<UpdateResponse> _open(_Operation job, Uri uri, {bool api = false}) async {
     for (var hop = 0; hop <= 5; hop++) {
       job.guard();
-      if (!_trusted(uri, api && hop == 0)) throw const FormatException('更新地址不是官方 HTTPS 发布源。');
+      if (!_trusted(uri, api)) throw const FormatException('更新地址不是官方 HTTPS 发布源。');
       final transport = _requestOverride;
       final response = await job.wait(transport != null ? transport(uri) : job.get(uri));
       if (const {301, 302, 303, 307, 308}.contains(response.status)) {
         await response.body.listen((_) {}).cancel();
+        if (api) throw const FormatException('版本查询服务不允许跳转。');
         final location = response.location;
         if (location == null) throw const FormatException('官方更新跳转缺少地址。');
         uri = uri.resolve(location);
@@ -235,7 +243,11 @@ sealed class PackageUpdate {
       }
       if (response.status != 200) {
         await response.body.listen((_) {}).cancel();
-        throw HttpException('更新服务请求失败 (HTTP ${response.status})。');
+        final service = api ? '版本查询服务' : 'GitHub 发布文件';
+        if (response.status == 429) {
+          throw UpdateHttpException('$service请求过多 (HTTP 429)，请稍后再试。');
+        }
+        throw UpdateHttpException('$service请求失败 (HTTP ${response.status})。');
       }
       return response;
     }
@@ -447,14 +459,12 @@ const _sumName = 'SHA256SUMS.txt';
 const _repository = 'M1gr4ine/Togata';
 const _maxTotal = 2 * 1024 * 1024 * 1024;
 const _maxFile = 512 * 1024 * 1024;
-final _latest = Uri.parse('https://api.github.com/repos/$_repository/releases/latest');
+// Update metadata never follows a user's sync or pairing configuration.
+const _releases = 'https://togata-sync.togata.workers.dev/v1/releases';
+final _latest = Uri.parse('$_releases/latest');
 const _releasePageSize = 100;
 final _releasePages = [
-  for (var page = 1; page <= 3; page++)
-    Uri.https('api.github.com', '/repos/$_repository/releases', {
-      'per_page': '$_releasePageSize',
-      if (page > 1) 'page': '$page',
-    }),
+  for (var page = 1; page <= 3; page++) Uri.parse('$_releases/$page'),
 ];
 final _releaseTag = RegExp(
   r'^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-beta\.([1-9][0-9]{0,8}))?$',
@@ -551,7 +561,7 @@ final class _Operation {
     request.followRedirects = false;
     request.headers.set(
       HttpHeaders.acceptHeader,
-      _releaseApi(uri) ? 'application/vnd.github+json' : 'application/octet-stream',
+      _releaseApi(uri) ? 'application/json' : 'application/octet-stream',
     );
     request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
     final response = await request.close();

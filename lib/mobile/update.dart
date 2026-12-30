@@ -147,8 +147,10 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
       failure = savingChannel ? '无法保存更新渠道，请检查手机剩余空间。' : '无法读写安装包，请检查手机剩余空间。';
     } on TimeoutException {
       failure = '更新请求超时，请检查网络后重试。';
+    } on UpdateHttpException catch (error) {
+      failure = error.message;
     } on IOException {
-      failure = '无法连接 GitHub 更新服务，请检查网络后重试。';
+      failure = '无法连接更新服务，请检查网络后重试。';
     } on FormatException catch (error) {
       failure = error.message;
     } finally {
