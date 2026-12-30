@@ -11,12 +11,15 @@ final _resourceName = RegExp(r'^[0-9]+(?:\.[a-z0-9]{1,8})?$');
 final _attribute = RegExp(r'([A-Z0-9-]+)=("[^"]*"|[^,"=\s]+)(?=,|$)');
 final _resolution = RegExp(r'^([0-9]{1,5})x([0-9]{1,5})$');
 
+typedef HlsDownloadVariant = ({int width, int height, int bandwidth});
+
 /// Plan a single local media file from a validated Rust relay session.
 Future<({String extension, List<Uri> parts})> planHlsDownload(
   Uri root,
   MovieSource source,
-  Future<String> Function(Uri) readPlaylist,
-) async {
+  Future<String> Function(Uri) readPlaylist, {
+  Future<int> Function(List<HlsDownloadVariant>)? chooseVariant,
+}) async {
   final directory = root.path.substring(0, root.path.lastIndexOf('/') + 1);
   final absolute = '${root.origin}$directory';
   Uri resource(String value) {
@@ -27,11 +30,12 @@ Future<({String extension, List<Uri> parts})> planHlsDownload(
     return root.replace(path: '$directory$name');
   }
 
-  final lines = _playlistLines(await readPlaylist(root));
-  final media = lines.any((line) => line.startsWith('#EXT-X-STREAM-INF:'))
-      ? _playlistLines(await readPlaylist(_variant(lines, source, resource)))
-      : lines;
-  return _mediaPlan(media, resource);
+  var lines = _playlistLines(await readPlaylist(root));
+  if (lines.any((line) => line.startsWith('#EXT-X-STREAM-INF:'))) {
+    final playlist = await _variant(lines, source, resource, chooseVariant);
+    lines = _playlistLines(await readPlaylist(playlist));
+  }
+  return _mediaPlan(lines, resource);
 }
 
 List<String> _playlistLines(String body) {
@@ -67,7 +71,12 @@ Uri _attributeUri(Map<String, String> fields, Uri Function(String) resource) {
 
 typedef _Variant = ({Uri playlist, int bandwidth, int width, int height, String? audio, String? video});
 
-Uri _variant(List<String> lines, MovieSource source, Uri Function(String) resource) {
+Future<Uri> _variant(
+  List<String> lines,
+  MovieSource source,
+  Uri Function(String) resource,
+  Future<int> Function(List<HlsDownloadVariant>)? chooseVariant,
+) async {
   final external = <(String type, String group), bool>{};
   final variants = <_Variant>[];
   for (var index = 0; index < lines.length; index++) {
@@ -114,10 +123,12 @@ Uri _variant(List<String> lines, MovieSource source, Uri Function(String) resour
     }
   }
 
-  final candidates = variants.where((variant) {
-    if (source.knownSize) return variant.width == source.width && variant.height == source.height;
-    return source.targetHeight == 0 || source.targetHeight == videoTier(variant.width, variant.height);
-  }).toList();
+  final candidates = chooseVariant != null
+      ? variants
+      : variants.where((variant) {
+          if (source.knownSize) return variant.width == source.width && variant.height == source.height;
+          return source.targetHeight == 0 || source.targetHeight == videoTier(variant.width, variant.height);
+        }).toList();
   if (candidates.isEmpty) throw _unavailable;
   // A referenced group is safe only when its tracks are in-band.
   candidates.removeWhere(
@@ -130,7 +141,12 @@ Uri _variant(List<String> lines, MovieSource source, Uri Function(String) resour
     final size = (b.width * b.height).compareTo(a.width * a.height);
     return size == 0 ? b.bandwidth.compareTo(a.bandwidth) : size;
   });
-  return candidates.first.playlist;
+  if (chooseVariant == null) return candidates.first.playlist;
+  final selected = await chooseVariant([
+    for (final variant in candidates)
+      (width: variant.width, height: variant.height, bandwidth: variant.bandwidth),
+  ]);
+  return candidates[selected].playlist;
 }
 
 ({String extension, List<Uri> parts}) _mediaPlan(List<String> lines, Uri Function(String) resource) {

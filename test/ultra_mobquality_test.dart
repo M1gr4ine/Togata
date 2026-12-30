@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/download_hls.dart';
 import 'package:togata/downloads.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/browser.dart';
@@ -20,6 +21,33 @@ import 'package:togata/worker.dart';
 
 import 'support/mobile_bt.dart';
 
+class _DownloadProbe extends MovieDownloads {
+  _DownloadProbe(String profile)
+    : super(profile, mobile: true, add: (_) async => throw StateError('本测试不应写入影片'));
+
+  final requests = <MovieSource>[];
+  int? selected;
+
+  @override
+  Future<String> start(
+    Film film,
+    MovieSource source, {
+    required String mode,
+    Future<Message> Function()? torrentRequest,
+    MediaTransport? streams,
+    Future<int?> Function(List<HlsDownloadVariant>)? chooseHls,
+  }) async {
+    requests.add(source);
+    if (source.hls) {
+      selected = await chooseHls!([
+        (width: 1920, height: 1080, bandwidth: 4000000),
+        (width: 1280, height: 720, bandwidth: 1500000),
+      ]);
+    }
+    return '已收到下载请求。';
+  }
+}
+
 class _Library extends ChangeNotifier implements MobileLibrary {
   _Library(this.profile, this.bt);
   @override
@@ -31,13 +59,9 @@ class _Library extends ChangeNotifier implements MobileLibrary {
     return Completer<Message>().future;
   });
   @override
-  late final downloads = MovieDownloads(
-    paths.profile,
-    mobile: true,
-    add: (_) async {
-      throw StateError('本测试不应下载影片');
-    },
-  );
+  late final _DownloadProbe downloads = _DownloadProbe(paths.profile);
+  @override
+  late final net = CatalogWeb(profile.networkRules, paths.cache);
   @override
   MediaTransport createBtTransfer() => playback;
   @override
@@ -303,6 +327,139 @@ void main() {
     });
   }
 
+  testWidgets('详情页单条线路也等用户选择，固定播放画质不限制下载，可改选 HLS 档位', (tester) async {
+    tester.view.physicalSize = const Size(375, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    profile
+      ..qualityPicked = true
+      ..tier = 2160;
+    final source = MovieSource(
+      url: 'https://media.example.org/film.m3u8',
+      label: '测试线路',
+      width: 1920,
+      height: 1080,
+      measured: true,
+      verified: true,
+    );
+    final film = Film(id: 'movie', title: 'Fixture', sources: [source]);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(library, film)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择下载版本'), findsOneWidget);
+    expect(find.text('选择 BT 下载版本'), findsOneWidget);
+    expect(library.downloads.requests, isEmpty);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(library.downloads.requests, isEmpty);
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('测试线路'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择下载画质'), findsOneWidget);
+    expect(find.textContaining('4.00 Mbps'), findsOneWidget);
+    await tester.tap(find.text('标称 720p'));
+    await tester.pumpAndSettle();
+    expect(library.downloads.requests.single.url, source.url);
+    expect(library.downloads.selected, 1);
+    expect(profile.filterTier, 2160);
+    expect(fetches, 0);
+  }, variant: TargetPlatformVariant(<TargetPlatform>{TargetPlatform.android, TargetPlatform.iOS}));
+
+  testWidgets('下载弹框自动查找未锁定的线路，查找更多失败后保留已有版本', (tester) async {
+    const site = SourceRule(name: '样片站', url: 'https://vod.example.org/api');
+    const url = 'https://media.example.org/movie.m3u8';
+    profile
+      ..online = true
+      ..custom.add(site)
+      ..selectedSites = {site.id}
+      ..qualityPicked = true
+      ..tier = 2160;
+    var offline = false;
+    var offlineRequests = 0;
+    final targets = <int>[];
+    final online = await tester.runAsync(
+      () => Catalog.open(
+        ordinary.contentRoot,
+        rememberOnline: false,
+        fetch: (_, _) async {
+          if (offline) {
+            offlineRequests++;
+            throw const SocketException('offline');
+          }
+          final response = jsonEncode({
+            'list': [
+              {
+                'vod_id': 1,
+                'vod_name': '小城之春',
+                'vod_year': 1948,
+                'vod_duration': '93分钟',
+                'vod_play_url': url,
+              },
+            ],
+          });
+          return Uint8List.fromList(utf8.encode(response));
+        },
+        probe: (source, target) async {
+          targets.add(target);
+          return source.copyWith(width: 1920, height: 1080, measured: true, durationSeconds: 5580);
+        },
+      ),
+    );
+    final detail = _Library(profile, catalog)..catalog = online!;
+    addTearDown(detail.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobileDetail(detail, Film(id: 'movie', title: '小城之春', year: 1948)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    expect(targets, [0]);
+    expect(find.textContaining('样片站'), findsOneWidget);
+    offline = true;
+    online.forget(url);
+    await tester.ensureVisible(find.text('查找更多线路'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查找更多线路'));
+    await tester.pumpAndSettle();
+    expect(offlineRequests, greaterThan(0));
+    expect(
+      find.descendant(of: find.byType(BottomSheet), matching: find.textContaining('网络连接失败')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('实测 1080p'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(detail.downloads.requests, isEmpty);
+    expect(profile.filterTier, 2160);
+  });
+
+  testWidgets('详情页点击第二条直链仅下载选中版本', (tester) async {
+    final routes = [
+      for (final id in ['甲', '乙'])
+        MovieSource(url: 'https://media.example.org/$id.mp4', label: '线路$id', verified: true),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobileDetail(library, Film(id: 'direct', title: 'Fixture', sources: routes)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    expect(library.downloads.requests, isEmpty);
+    await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.textContaining('线路乙')));
+    await tester.pumpAndSettle();
+    expect(library.downloads.requests.single.url, routes.last.url);
+    expect(fetches, 0);
+  });
+
   testWidgets('详情页选定 BT 版下载仍需单独确认', (tester) async {
     final title = catalog.titles.first;
     await tester.pumpWidget(
@@ -314,7 +471,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('下载'));
     await tester.pumpAndSettle();
-    expect(find.text('选择下载线路'), findsOneWidget);
+    expect(find.text('选择下载版本'), findsOneWidget);
     final version = find.textContaining('站点报告 9 个做种').last;
     await tester.ensureVisible(version);
     await tester.tap(version);
@@ -324,6 +481,7 @@ void main() {
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(library.downloads.active, isFalse);
+    expect(library.downloads.requests, isEmpty);
     expect(library.requests, isEmpty);
   });
 

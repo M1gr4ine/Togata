@@ -280,6 +280,7 @@ class Profile {
   bool translateCaptions = true, warmup = true, showChineseSubtitles = true, online = true, remember = true;
   bool light = false, muted = false;
   bool betaUpdates = false;
+  String? downloadDirectory;
   // Beta 渠道也会收到正式版，按实际版本分别记住本机跳过的两个版本。
   final _skippedUpdates = <bool, String>{};
   double volume = 50;
@@ -371,6 +372,7 @@ class Profile {
     muted = flag('muted', false);
     light = data['appearance'] == 'editorial-light';
     betaUpdates = flag('betaUpdates', false);
+    downloadDirectory = data['downloadDirectory'] as String?;
     for (final version in jsonStrings(data['skippedUpdates'])) {
       _skippedUpdates[version.contains('-beta.')] = version;
     }
@@ -646,7 +648,7 @@ class Profile {
   }
 
   Future<void> importSettings(Profile old) {
-    // BT network capabilities and update preferences are local to this device.
+    // BT settings, update preferences and download paths stay on this device.
     tier = old.tier;
     qualityPicked = old.qualityPicked;
     directVerifiedBt = old.directVerifiedBt;
@@ -736,6 +738,7 @@ class Profile {
     'muted': muted,
     'appearance': light ? 'editorial-light' : 'editorial',
     'betaUpdates': betaUpdates,
+    if (downloadDirectory != null) 'downloadDirectory': downloadDirectory,
     if (_skippedUpdates.isNotEmpty) 'skippedUpdates': _skippedUpdates.values.toList(),
     'directVerifiedBt': directVerifiedBt,
     'remember': remember,

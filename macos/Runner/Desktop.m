@@ -28,6 +28,18 @@ static void notifyWindow(int32_t event) {
   if (listener) listener(event, NULL);
 }
 
+static void notifyText(int32_t event, NSString *text, int32_t failure) {
+  if (!listener) return;
+  // NativeCallable.listener delivers asynchronously. Dart frees the UTF-16 copy.
+  uint16_t *payload = calloc(text.length + 1, sizeof(uint16_t));
+  if (!payload) {
+    notifyWindow(failure);
+    return;
+  }
+  [text getCharacters:payload range:NSMakeRange(0, text.length)];
+  listener(event, payload);
+}
+
 static void openFiles(NSArray<NSURL *> *files, BOOL addToLibrary) {
   if (!listener) {
     [pendingFiles addObjectsFromArray:files];
@@ -41,15 +53,7 @@ static void openFiles(NSArray<NSURL *> *files, BOOL addToLibrary) {
     }
     [paths addObject:file.path];
   }
-  NSString *text = [paths componentsJoinedByString:@"\n"];
-  // NativeCallable.listener delivers asynchronously. Dart frees the UTF-16 copy.
-  uint16_t *payload = calloc(text.length + 1, sizeof(uint16_t));
-  if (!payload) {
-    notifyWindow(11);
-    return;
-  }
-  [text getCharacters:payload range:NSMakeRange(0, text.length)];
-  listener(addToLibrary || files.count > 1 ? 10 : 1, payload);
+  notifyText(addToLibrary || files.count > 1 ? 10 : 1, [paths componentsJoinedByString:@"\n"], 11);
 }
 
 static void browse(int32_t command) {
@@ -70,6 +74,28 @@ static void browse(int32_t command) {
   panel.allowedContentTypes = types;
   [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
     if (response == NSModalResponseOK) openFiles(panel.URLs, command == 10);
+  }];
+}
+
+static void browseFolder(void) {
+  NSOpenPanel *panel = NSOpenPanel.openPanel;
+  panel.title = @"选择下载文件夹";
+  panel.canChooseFiles = NO;
+  panel.canChooseDirectories = YES;
+  panel.canCreateDirectories = YES;
+  panel.allowsMultipleSelection = NO;
+  [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+    if (response == NSModalResponseCancel) {
+      notifyWindow(14);
+      return;
+    }
+    NSURL *url = panel.URL;
+    NSString *path = url.path;
+    if (response != NSModalResponseOK || !url.isFileURL || !path.isAbsolutePath) {
+      notifyWindow(15);
+      return;
+    }
+    notifyText(14, path, 15);
   }];
 }
 
@@ -133,6 +159,7 @@ void windowCommand(int32_t command) {
       }
       case 6: case 7: case 10: browse(command); break;
       case 8: case 9: keepAwake(command == 8); break;
+      case 11: browseFolder(); break;
     }
   });
 }

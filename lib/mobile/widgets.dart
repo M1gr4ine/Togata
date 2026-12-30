@@ -304,11 +304,18 @@ class _MobileDetailState extends State<MobileDetail> {
   BtVersionSource? btSource;
   List<BtOption> options = const [];
   String sourceStatus = '', btStatus = '';
+  final _versionUpdates = ValueNotifier(0);
+
+  void _updateVersions(VoidCallback change) {
+    setState(change);
+    _versionUpdates.value++;
+  }
 
   @override
   void dispose() {
     revision++;
     btRevision++;
+    _versionUpdates.dispose();
     _search?.cancel();
     if (looking) unawaited(cancelMobileProbes().catchError((Object _) {}));
     super.dispose();
@@ -359,23 +366,24 @@ class _MobileDetailState extends State<MobileDetail> {
     );
   }
 
-  Future<void> _findSources({bool download = false, HistorySource? resume}) async {
+  Future<void> _lookupSources({bool forDownload = false, HistorySource? resume}) async {
     final active = library.enabled;
     final custom = library.profile.custom;
-    final target = library.profile.filterTier;
+    final target = forDownload ? 0 : library.profile.filterTier;
     final rules = library.catalog.enabledRules(active, custom: custom);
     if (rules.isEmpty) {
-      setState(() => sourceStatus = '请先勾选片源，再查找线路。');
+      _updateVersions(() => sourceStatus = '请先勾选片源，再查找线路。');
       return;
     }
     final current = ++revision;
     await _search?.cancel();
     if (!mounted || current != revision) return;
-    setState(() {
+    _updateVersions(() {
       looking = true;
       sourceStatus = '正在查找和核验线路…';
-      found.clear();
+      if (!forDownload) found.clear();
     });
+    final previousCount = found.length;
     final updates = film.indexed
         ? library.catalog.resolve(film, enabled: active, custom: custom, targetHeight: target)
         : library.catalog.searchOnline(
@@ -386,7 +394,7 @@ class _MobileDetailState extends State<MobileDetail> {
             targetHeight: target,
           );
     final failures = <String, Set<String>>{};
-    var fallbackStatus = '没有找到可播放线路，请更换片源重试。';
+    var fallbackStatus = previousCount > 0 ? '没有找到更多线路。' : '没有找到可播放线路，请更换片源重试。';
     _search = updates.listen(
       (update) {
         if (!mounted || current != revision) return;
@@ -395,7 +403,7 @@ class _MobileDetailState extends State<MobileDetail> {
         }
         final items = update.film?.sources ?? const <MovieSource>[];
         if (update.film case final movie?) quality.observe(movie);
-        setState(() {
+        _updateVersions(() {
           for (final source in items) {
             if (source.verified &&
                 library.internalUrl(film, source) != null &&
@@ -410,10 +418,11 @@ class _MobileDetailState extends State<MobileDetail> {
       },
       onDone: () {
         if (!mounted || current != revision) return;
+        _search = null;
         final previousRoute = resume == null ? null : routes.where(resume.matchesRoute).firstOrNull;
-        setState(() {
+        _updateVersions(() {
           looking = false;
-          if (found.isEmpty) {
+          if (found.length == previousCount) {
             sourceStatus = failures.isEmpty
                 ? fallbackStatus
                 : failures.entries.map((entry) => '${entry.value.join('、')}：${entry.key}').join('\n');
@@ -421,12 +430,8 @@ class _MobileDetailState extends State<MobileDetail> {
             sourceStatus = '上次的线路不可用，请重新选择播放线路。';
           }
         });
-        if (ModalRoute.isCurrentOf(context) == true) {
-          if (previousRoute != null) {
-            unawaited(_startPlayer([previousRoute]));
-          } else if (download && found.isNotEmpty) {
-            unawaited(_download(routes, bt: false));
-          }
+        if (previousRoute != null && ModalRoute.isCurrentOf(context) == true) {
+          unawaited(_startPlayer([previousRoute]));
         }
       },
     );
@@ -435,7 +440,7 @@ class _MobileDetailState extends State<MobileDetail> {
   Future<void> _findBt({HistorySource? resume}) async {
     if (btLooking) return;
     final current = ++btRevision;
-    setState(() {
+    _updateVersions(() {
       btLooking = true;
       btStatus = resume == null ? '正在查找 BT 版本…' : '正在查找上次的 BT 版本…';
       if (resume == null) options = const [];
@@ -481,7 +486,7 @@ class _MobileDetailState extends State<MobileDetail> {
       }
       return;
     } finally {
-      if (mounted && current == btRevision) setState(() => btLooking = false);
+      if (mounted && current == btRevision) _updateVersions(() => btLooking = false);
     }
     if (resume == null || !mounted || ModalRoute.isCurrentOf(context) != true) return;
     if (option != null) await _playBt(option, fromHistory: true);
@@ -542,63 +547,56 @@ class _MobileDetailState extends State<MobileDetail> {
 
   Future<void> _download(List<MovieSource> routes, {required bool bt}) async {
     if (library.downloads.active) return showMobileDownloadStatus(context, library);
+
+    List<MovieSource> sources() => mobileRoutes(library, film, [
+      ...film.sources,
+      ...found,
+    ], all: true).where((source) => !isMobileLocalMovie(source)).toList();
+
+    final online = !bt && !film.personal;
     if (bt && options.isEmpty) {
-      await _openBt();
-      if (!mounted) return;
+      unawaited(_findBt());
+    } else if (online && !looking && routes.isEmpty && sources().isEmpty && library.enabled.isNotEmpty) {
+      unawaited(_lookupSources(forDownload: true));
     }
-    final choices = <(String, String, Future<void> Function())>[
-      for (final (index, source) in routes.indexed)
-        if (!isMobileLocalMovie(source))
-          (
-            source.label.isEmpty
-                ? (source.provider.isEmpty ? '线路 ${index + 1}' : source.provider)
-                : source.label,
-            [
-              source.quality,
-              publicWeb(source.url)?.host ?? '',
-            ].where((value) => value.isNotEmpty).join(' · '),
-            () => startMobileDownload(context, library, film, source),
-          ),
-      for (final option in options.where((item) => btSource == null || btSource!.includes(item.provider)))
-        (
-          option.name,
-          option.details,
-          () => startMobileDownload(
-            context,
-            library,
-            film,
-            MovieSource(provider: 'BT', url: option.magnet, label: option.name, tier: option.tier),
-            version: option,
-          ),
-        ),
-    ];
-    if (choices.isEmpty) return;
-    if (choices.length == 1) return choices.single.$3();
-    final selected = await showModalBottomSheet<int>(
+
+    final choice = await showModalBottomSheet<MobileDownloadChoice>(
       context: context,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (sheet) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text('选择下载线路', style: headline(20)),
-            ),
-            for (final (index, (title, detail, _)) in choices.indexed)
-              ActionRow(
-                title,
-                detail: detail,
-                icon: Icons.download_outlined,
-                onTap: () => Navigator.pop(sheet, index),
-              ),
-          ],
+      builder: (sheet) => ListenableBuilder(
+        listenable: _versionUpdates,
+        builder: (sheet, _) => mobileDownloadVersions(
+          sheet,
+          sources: sources(),
+          versions: options,
+          looking: looking,
+          btLooking: btLooking,
+          hasSites: library.enabled.isNotEmpty,
+          onlineStatus: online ? sourceStatus : '',
+          btStatus: btStatus,
+          findOnline: online
+              ? () async {
+                  if (library.enabled.isEmpty) {
+                    final saved = await chooseMobileSources(sheet, library);
+                    if (saved != true || !sheet.mounted || !mounted || library.enabled.isEmpty) return;
+                  }
+                  await _lookupSources(forDownload: true);
+                }
+              : null,
+          findBt: film.personal || film.isEpisode ? null : _findBt,
         ),
       ),
     );
-    if (mounted && selected != null) await choices[selected].$3();
+    if (!mounted || choice == null) return;
+    await startMobileDownload(
+      context,
+      library,
+      film,
+      choice.source,
+      version: choice.version,
+      chooseQuality: true,
+    );
   }
 
   Future<void> _resumeLast() async {
@@ -617,7 +615,7 @@ class _MobileDetailState extends State<MobileDetail> {
           .firstOrNull;
       if (source == null) {
         if (film.isEpisode) {
-          await _findSources(resume: previous);
+          await _lookupSources(resume: previous);
         } else {
           setState(() => sourceStatus = '上次的线路不可用，请重新选择播放线路。');
         }
@@ -759,13 +757,8 @@ class _MobileDetailState extends State<MobileDetail> {
         if (!available && routes.isNotEmpty) {
           return tool(Icons.download_done_rounded, '已在本机', null);
         }
-        VoidCallback? download;
-        if (available && !btLooking) {
-          download = () => _download(routes, bt: bt);
-        } else if (routes.isEmpty && !film.personal && !looking && !btLooking) {
-          download = () => _findSources(download: true);
-        }
-        return tool(Icons.download_outlined, '下载', download);
+        final canChoose = !btLooking && (available || !film.personal && !looking);
+        return tool(Icons.download_outlined, '下载', canChoose ? () => _download(routes, bt: bt) : null);
       },
     );
     final bookmark = Semantics(
@@ -975,12 +968,12 @@ class _MobileDetailState extends State<MobileDetail> {
                       ],
                       Wrap(
                         children: [
-                          TextButton(onPressed: looking ? null : _findSources, child: const Text('查找线路')),
+                          TextButton(onPressed: looking ? null : _lookupSources, child: const Text('查找线路')),
                           TextButton(
                             onPressed: () async {
                               final saved = await chooseMobileSources(context, library);
                               if (saved == true && mounted && library.enabled.isNotEmpty)
-                                await _findSources();
+                                await _lookupSources();
                             },
                             child: const Text('选择片源'),
                           ),

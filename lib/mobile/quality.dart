@@ -197,7 +197,12 @@ class MobileWarmRequest {
   }
 }
 
-List<MovieSource> mobileRoutes(MobileLibrary library, Film film, Iterable<MovieSource> sources) {
+List<MovieSource> mobileRoutes(
+  MobileLibrary library,
+  Film film,
+  Iterable<MovieSource> sources, {
+  bool all = false,
+}) {
   final profile = library.profile;
   final seen = <String>{};
   return rankSources(
@@ -205,7 +210,8 @@ List<MovieSource> mobileRoutes(MobileLibrary library, Film film, Iterable<MovieS
       (s) =>
           s.provider != 'BT' &&
           library.internalUrl(film, s) != null &&
-          (!profile.locked ||
+          (all ||
+              !profile.locked ||
               film.personal ||
               sourceHasGrade(s, profile.tier) && sameCut(film.durationSeconds, s.durationSeconds)) &&
           seen.add(s.url),

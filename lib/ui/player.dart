@@ -196,7 +196,7 @@ class PlayerViewState extends State<PlayerView> {
 
   Future<void> _downloadCurrent() async {
     if (desk.downloads.active) {
-      await _overlay(() => showDownloads(context, desk));
+      await _overlay(() => showDownloads(context, desk, window));
       return;
     }
     final source = session.source;

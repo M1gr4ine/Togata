@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/download_hls.dart' show HlsDownloadVariant;
 import 'package:togata/downloads.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
@@ -28,6 +29,7 @@ class _DownloadProbe extends MovieDownloads {
     required String mode,
     Future<Message> Function()? torrentRequest,
     MediaTransport? streams,
+    Future<int?> Function(List<HlsDownloadVariant>)? chooseHls,
   }) async {
     requests.add(source);
     return '已收到下载请求。';

@@ -238,6 +238,7 @@ extension StudioActions on StudioState {
       (ctx) => _Details(
         desk,
         film,
+        desktop: desktop,
         filter: browsing ? normal.bt : const BtFilter(),
         title: title,
         toggle: () => _toggle(film),
@@ -562,12 +563,14 @@ class _Details extends StatefulWidget {
     this.desk,
     this.film, {
     this.title,
+    required this.desktop,
     required this.filter,
     required this.toggle,
     required this.setSites,
     required this.download,
   });
   final FilmDesk desk;
+  final Desktop desktop;
   final Film film;
   final BtTitle? title;
   final BtFilter filter;
@@ -646,7 +649,7 @@ class _DetailsState extends State<_Details> {
 
   Future<void> _download() async {
     if (desk.downloads.active) {
-      await showDownloads(context, desk);
+      await showDownloads(context, desk, widget.desktop);
       return;
     }
     if (!movie.personal &&

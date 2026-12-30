@@ -35,6 +35,7 @@ class Desktop {
   Rect? monitorFrame;
   final _host = DynamicLibrary.executable();
   late final NativeCallable<_WindowSignal> _signal;
+  late Completer<String?> _folderPicker;
   late final _subscribe = _host
       .lookupFunction<
         Void Function(Pointer<NativeFunction<_WindowSignal>>),
@@ -86,6 +87,12 @@ class Desktop {
         // A single VPN transition can change many routes at once.
         _networkTimer?.cancel();
         _networkTimer = Timer(const Duration(milliseconds: 300), () => onNetworkChanged?.call());
+      case 14:
+        final path = argument == nullptr ? null : argument.toDartString();
+        if (argument != nullptr) _free(argument.cast());
+        _folderPicker.complete(path);
+      case 15:
+        _folderPicker.completeError(StateError('无法选择下载文件夹，请重试。'));
       case 2:
         onClose();
       case 4 || 5:
@@ -115,6 +122,12 @@ class Desktop {
   void drag() => _command(5);
   void pick({bool subtitle = false}) => _command(subtitle ? 7 : 6);
   void pickMovies() => _command(10);
+  Future<String?> pickDownloadFolder() {
+    _folderPicker = Completer<String?>();
+    _command(11);
+    return _folderPicker.future;
+  }
+
   static void openWebsite(String url) {
     final address = publicWeb(url);
     if (address == null) throw const FormatException('只支持公开的 HTTP(S) 网页。');

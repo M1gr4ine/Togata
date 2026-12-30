@@ -24,6 +24,10 @@ import 'package:togata/update.dart';
 class _Window extends Fake implements Desktop {
   @override
   bool get maximized => false;
+
+  String? folder;
+  @override
+  Future<String?> pickDownloadFolder() async => folder;
 }
 
 // 两端的离线测试都从源码目录读取片库，无需先生成 macOS 应用包。
@@ -85,6 +89,11 @@ class _DownloadDesk extends _DelayedDirectoryDesk {
   _DownloadDesk(super.paths, super.profile);
 
   final downloadsRequested = <Ticket>[];
+  late Future<void> directoryChange;
+
+  @override
+  Future<void> setDownloadDirectory(String? path) => directoryChange = super.setDownloadDirectory(path);
+
   @override
   Stream<OnlineUpdate> resolve(Film film, int tier) async* {
     final route = index.observe(
@@ -505,6 +514,7 @@ void main() {
       ..selectedSites = {}
       ..warmup = false;
     final desk = _DownloadDesk(paths, profile);
+    final desktop = _Window();
     final key = GlobalKey<StudioState>();
     final theme = ValueNotifier(false);
     try {
@@ -512,7 +522,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: magazineTheme(false),
-          home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+          home: Studio(key: key, desk: desk, desktop: desktop, appearance: theme),
         ),
       );
       await tester.pumpAndSettle();
@@ -601,6 +611,24 @@ void main() {
       await tester.tap(find.byTooltip('影片下载'));
       await tester.pumpAndSettle();
       expect(find.text('影片下载'), findsOneWidget);
+      final original = p.join(folder.path, 'downloads');
+      expect(find.text(original), findsOneWidget);
+      final chosen = p.join(folder.path, '电影 下载');
+      Directory(chosen).createSync();
+      desktop.folder = chosen;
+      await tester.runAsync(() async {
+        await tester.tap(find.text('选择文件夹'));
+        await desk.directoryChange;
+      });
+      await tester.pumpAndSettle();
+      expect(find.text(chosen), findsOneWidget);
+      desktop.folder = null;
+      await tester.tap(find.text('选择文件夹'));
+      await tester.pumpAndSettle();
+      expect(find.text(chosen), findsOneWidget);
+      await tester.tap(find.text('恢复默认'));
+      await tester.pumpAndSettle();
+      expect(find.text(original), findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       theme.dispose();

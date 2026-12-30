@@ -5,8 +5,11 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/desk.dart';
 import 'package:togata/downloads.dart';
+import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
+import 'package:togata/profile.dart';
 import 'package:togata/transport.dart';
 import 'package:togata/worker.dart';
 
@@ -64,21 +67,56 @@ void main() {
     await work.delete(recursive: true);
   });
 
-  MovieDownloads downloads({bool mobile = false, Future<void> Function(Film)? add}) => MovieDownloads(
-    work.path,
-    mobile: mobile,
-    add: add ?? (movie) async => saved.add(movie),
-    openRelay: (url, {required hls, required vodOnly, required mode}) {
-      expect(mode, 'direct');
-      expect(vodOnly, isTrue);
-      expect(url, hls ? 'https://media.example.org/film.m3u8' : direct.url);
-      return relay = _Relay(root.resolve(hls ? '0.m3u8' : '0.mp4'));
-    },
-  );
+  MovieDownloads downloads({bool mobile = false, Profile? profile, Future<void> Function(Film)? add}) =>
+      MovieDownloads(
+        profile?.paths.profile ?? work.path,
+        mobile: mobile,
+        add: add ?? (movie) async => saved.add(movie),
+        desktopDirectory: () => profile?.downloadDirectory,
+        openRelay: (url, {required hls, required vodOnly, required mode}) {
+          expect(mode, 'direct');
+          expect(vodOnly, isTrue);
+          expect(url, hls ? 'https://media.example.org/film.m3u8' : direct.url);
+          return relay = _Relay(root.resolve(hls ? '0.m3u8' : '0.mp4'));
+        },
+      );
 
   Future<void> serveSample(HttpRequest request) async {
     request.response.contentLength = await sample.length();
     await request.response.addStream(sample.openRead());
+    await request.response.close();
+  }
+
+  const fullHd = '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\n3.m3u8\n';
+  const masterPlaylist = '''#EXTM3U
+${fullHd}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="separate",NAME="外置",URI="4.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=3840x2160,AUDIO="separate"
+5.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720
+6.m3u8
+''';
+  final measuredHls = MovieSource(
+    url: 'https://media.example.org/film.m3u8',
+    width: 1920,
+    height: 1080,
+    measured: true,
+    codec: 'hevc',
+    audioCodec: 'aac',
+    durationSeconds: 2,
+    targetHeight: 1080,
+  );
+
+  Future<void> serveHls(HttpRequest request, {String? master}) async {
+    final data = switch (request.uri.pathSegments.last) {
+      '0.m3u8' when master != null => utf8.encode(master),
+      '0.m3u8' || '6.m3u8' => utf8.encode('#EXTM3U\n#EXTINF:1.5,\n1.ts\n#EXTINF:1.5,\n2.ts\n#EXT-X-ENDLIST\n'),
+      '3.m3u8' => utf8.encode('#EXTM3U\n#EXTINF:2.0,\n2.ts\n#EXT-X-ENDLIST\n'),
+      '1.ts' => firstPart,
+      '2.ts' => secondPart,
+      _ => throw StateError('未知分片'),
+    };
+    request.response.contentLength = data.length;
+    request.response.add(data);
     await request.response.close();
   }
 
@@ -109,17 +147,41 @@ void main() {
     expect(await File(path).exists(), isFalse);
   });
 
-  Future<void> serveHls(HttpRequest request) async {
-    final data = switch (request.uri.pathSegments.last) {
-      '0.m3u8' => utf8.encode('#EXTM3U\n#EXTINF:1.5,\n1.ts\n#EXTINF:1.5,\n2.ts\n#EXT-X-ENDLIST\n'),
-      '1.ts' => firstPart,
-      '2.ts' => secondPart,
-      _ => throw StateError('未知分片'),
-    };
-    request.response.contentLength = data.length;
-    request.response.add(data);
-    await request.response.close();
-  }
+  test('桌面直链保存到自选文件夹，重开保留路径并可恢复默认目录', () async {
+    final profileFolder = await Directory(p.join(work.path, '资料')).create();
+    final folder = await Directory(p.join(work.path, '自选影片目录')).create();
+    final paths = Paths(p.absolute('.'), profileFolder.path, macOS: !Platform.isWindows);
+    final defaultDirectory = p.join(profileFolder.path, 'downloads');
+    var desk = FilmDesk(paths, Profile.read(paths));
+    addTearDown(() => desk.shutdown());
+    expect(desk.downloads.directory, defaultDirectory);
+    await desk.setDownloadDirectory(folder.path);
+    expect(desk.downloads.directory, folder.path);
+    await desk.shutdown();
+
+    desk = FilmDesk(paths, Profile.read(paths));
+    expect(desk.downloads.directory, folder.path);
+    server.listen(serveSample);
+    final job = downloads(
+      profile: desk.profile,
+      add: (movie) async {
+        desk.profile.imports.add(movie);
+        await desk.profile.save();
+      },
+    );
+    expect(await job.start(film, direct, mode: 'direct'), contains('已下载'));
+    final local = Profile.read(paths).imports.single.sources.single;
+    expect(p.dirname(local.url), folder.path);
+    expect(await File(local.url).readAsBytes(), await sample.readAsBytes());
+    expect(await Directory(defaultDirectory).exists(), isFalse);
+
+    await desk.setDownloadDirectory(null);
+    expect(desk.downloads.directory, defaultDirectory);
+    final reopened = Profile.read(paths);
+    expect(reopened.downloadDirectory, isNull);
+    expect(reopened.imports.single.sources.single.url, local.url);
+    expect(await File(local.url).exists(), isTrue);
+  });
 
   test('HLS 逐片合并为自含 TS，文件名不受路径字符影响', () async {
     server.listen(serveHls);
@@ -138,6 +200,70 @@ void main() {
     expect(await File(source.url).readAsBytes(), [...firstPart, ...secondPart]);
     expect(relay.closed, isTrue);
   });
+
+  test('手机 HLS 详情选 720p 后只下载对应子清单和分片，片库不记录旧实测', () async {
+    final requests = <String>[];
+    server.listen((request) async {
+      requests.add(request.uri.pathSegments.last);
+      await serveHls(request, master: masterPlaylist);
+    });
+    final job = downloads(mobile: true);
+    final result = await job.start(
+      film,
+      measuredHls,
+      mode: 'direct',
+      chooseHls: (variants) async {
+        expect(requests, ['0.m3u8']);
+        expect(variants, [
+          (width: 1920, height: 1080, bandwidth: 2000000),
+          (width: 1280, height: 720, bandwidth: 1000000),
+        ]);
+        return 1;
+      },
+    );
+    expect(result, contains('已下载'));
+    expect(requests, ['0.m3u8', '6.m3u8', '1.ts', '2.ts']);
+    final local = saved.single.sources.single;
+    expect((local.width, local.height, local.measured, local.codec, local.audioCodec), (0, 0, false, '', ''));
+    expect(await File(p.join(work.path, local.url)).readAsBytes(), [...firstPart, ...secondPart]);
+    expect(relay.closed, isTrue);
+  });
+
+  for (final cancelJob in [false, true]) {
+    test('手机 HLS 等待选档期间可以${cancelJob ? '取消任务' : '关闭选择'}', () async {
+      final requests = <String>[];
+      server.listen((request) async {
+        requests.add(request.uri.pathSegments.last);
+        await serveHls(request, master: masterPlaylist.replaceFirst(fullHd, ''));
+      });
+      final choosing = Completer<void>();
+      final choice = Completer<int?>();
+      final job = downloads(mobile: true);
+      final finish = job.start(
+        film,
+        measuredHls,
+        mode: 'direct',
+        chooseHls: (variants) {
+          expect(variants, [(width: 1280, height: 720, bandwidth: 1000000)]);
+          choosing.complete();
+          return choice.future;
+        },
+      );
+      await choosing.future.timeout(const Duration(seconds: 5));
+      if (cancelJob) {
+        await job.cancel().timeout(const Duration(seconds: 5));
+        choice.complete(0);
+      } else {
+        choice.complete(null);
+      }
+      expect(await finish, contains('已取消下载'));
+      expect(requests, ['0.m3u8']);
+      expect(relay.closed, isTrue);
+      expect(job.active, isFalse);
+      expect(saved, isEmpty);
+      expect(Directory(job.directory).listSync(), isEmpty);
+    });
+  }
 
   for (final (label, width, height, measured, accepted) in const [
     ('720p 已实测', 1280, 720, true, true),
@@ -187,7 +313,7 @@ void main() {
         expect(result, contains('无法核实所选画质'));
         expect(requests, isEmpty);
         expect(saved, isEmpty);
-        expect(Directory(p.join(work.path, 'downloads')).listSync(), isEmpty);
+        expect(Directory(job.directory).listSync(), isEmpty);
       }
     });
   }

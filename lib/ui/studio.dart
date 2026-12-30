@@ -531,7 +531,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
           ),
           link(Icons.shuffle_rounded, '随机放映 · ${desktopModifier}R', _random),
           const Spacer(),
-          link(Icons.download_rounded, '影片下载', () => showDownloads(context, desk)),
+          link(Icons.download_rounded, '影片下载', () => showDownloads(context, desk, desktop)),
           link(
             Icons.contrast_rounded,
             '切换外观 · ${desktopModifier}1 / ${desktopModifier}2',

@@ -27,7 +27,12 @@ class FilmDesk {
   final CatalogWeb net;
   final Worker streams;
   final MediaTransport media;
-  late final downloads = MovieDownloads(paths.profile, mobile: false, add: _addDownload);
+  late final downloads = MovieDownloads(
+    paths.profile,
+    mobile: false,
+    add: _addDownload,
+    desktopDirectory: () => profile.downloadDirectory,
+  );
   bool _closing = false;
   void Function()? _arrivalsChanged;
 
@@ -207,6 +212,25 @@ class FilmDesk {
   }
 
   BtTitle? bookmark(Film movie) => bt?.titleForBookmark(movie);
+
+  Future<void> setDownloadDirectory(String? path) async {
+    if (path != null) {
+      if (!isDesktopFile(p.join(path, 'video.mp4'), macOS: paths.macOS)) {
+        throw const FormatException('请选择本机可播放的文件夹。');
+      }
+      if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.directory) {
+        throw const FormatException('下载目录不可用，请选择已有的非链接文件夹。');
+      }
+    }
+    final previous = profile.downloadDirectory;
+    profile.downloadDirectory = path;
+    try {
+      await profile.save();
+    } catch (_) {
+      profile.downloadDirectory = previous;
+      rethrow;
+    }
+  }
 
   Future<String> download(Ticket ticket) {
     if (ticket.torrent) {

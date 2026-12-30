@@ -22,12 +22,16 @@ class MovieDownloads extends ChangeNotifier {
     this.profile, {
     required this.mobile,
     required this.add,
+    this.desktopDirectory,
     this.openRelay = RustRelay.open,
     this.createBt = RustBt.new,
   });
 
   final String profile;
   final bool mobile;
+  final String? Function()? desktopDirectory;
+  String get directory =>
+      mobile ? p.join(profile, 'imports') : desktopDirectory?.call() ?? p.join(profile, 'downloads');
   final Future<void> Function(Film film) add;
   final RustRelay Function(String, {required bool hls, required bool vodOnly, required String mode})
   openRelay;
@@ -35,6 +39,7 @@ class MovieDownloads extends ChangeNotifier {
 
   Future<String>? _task;
   WorkerCall? _opening;
+  Completer<int?>? _hlsChoiceCancelled;
   late HttpClient _client;
   bool _cancelled = false;
   bool _saving = false;
@@ -50,6 +55,7 @@ class MovieDownloads extends ChangeNotifier {
     required String mode,
     Future<Message> Function()? torrentRequest,
     MediaTransport? streams,
+    Future<int?> Function(List<HlsDownloadVariant>)? chooseHls,
   }) {
     if (active) return Future.value('已有影片正在下载，请先完成或取消。');
     _bt = torrentRequest != null;
@@ -61,7 +67,7 @@ class MovieDownloads extends ChangeNotifier {
     _saving = false;
     progress = null;
     status = '正在准备下载《${film.title}》';
-    final job = _task = _run(film, source, mode, torrentRequest, streams);
+    final job = _task = _run(film, source, mode, torrentRequest, streams, chooseHls);
     notifyListeners();
     return job;
   }
@@ -72,13 +78,33 @@ class MovieDownloads extends ChangeNotifier {
     if (!_saving && !_cancelled) {
       _cancelled = true;
       _client.close(force: true);
+      _hlsChoiceCancelled?.complete(null);
       await _opening?.cancel();
     }
     await job;
   }
 
   void _checkCancelled() {
-    if (_cancelled) throw const WorkerProblem('下载已取消。', 'cancelled');
+    if (_cancelled) throw _downloadCancelled;
+  }
+
+  Future<int> _chooseHls(
+    Future<int?> Function(List<HlsDownloadVariant>) choose,
+    List<HlsDownloadVariant> variants,
+  ) async {
+    _checkCancelled();
+    final cancelled = _hlsChoiceCancelled = Completer<int?>();
+    try {
+      final selected = await Future.any([choose(variants), cancelled.future]);
+      if (selected == null) {
+        _cancelled = true;
+        throw _downloadCancelled;
+      }
+      _checkCancelled();
+      return selected;
+    } finally {
+      _hlsChoiceCancelled = null;
+    }
   }
 
   Future<String> _run(
@@ -87,9 +113,10 @@ class MovieDownloads extends ChangeNotifier {
     String mode,
     Future<Message> Function()? torrentRequest,
     MediaTransport? streams,
+    Future<int?> Function(List<HlsDownloadVariant>)? chooseHls,
   ) async {
     try {
-      final folder = Directory(p.join(profile, mobile ? 'imports' : 'downloads'));
+      final folder = Directory(directory);
       await folder.create(recursive: true);
       if (await FileSystemEntity.type(folder.path, followLinks: false) != FileSystemEntityType.directory) {
         throw const FormatException('下载目录不能是链接。');
@@ -99,7 +126,7 @@ class MovieDownloads extends ChangeNotifier {
       var file = await File(p.join(folder.path, '.$key.part')).create(exclusive: true);
       try {
         _checkCancelled();
-        final saved = await _transfer(file, film, source, mode, torrentRequest, streams);
+        final saved = await _transfer(file, film, source, mode, torrentRequest, streams, chooseHls);
         source = saved.source;
         _checkCancelled();
         // Once publishing starts, the file and its library entry must commit together.
@@ -169,6 +196,7 @@ class MovieDownloads extends ChangeNotifier {
     String mode,
     Future<Message> Function()? torrentRequest,
     MediaTransport? streams,
+    Future<int?> Function(List<HlsDownloadVariant>)? chooseHls,
   ) async {
     MediaTransport? bt;
     RustRelay? relay;
@@ -223,7 +251,25 @@ class MovieDownloads extends ChangeNotifier {
         throw const FormatException('影片下载地址核验失败。');
       }
       final plan = source.hls
-          ? await planHlsDownload(root, source, _playlist)
+          ? await planHlsDownload(
+              root,
+              source,
+              _playlist,
+              chooseVariant: chooseHls == null
+                  ? null
+                  : (variants) async {
+                      final selected = await _chooseHls(chooseHls, variants);
+                      source = source.copyWith(
+                        width: 0,
+                        height: 0,
+                        measured: false,
+                        durationSeconds: 0,
+                        codec: '',
+                        audioCodec: '',
+                      );
+                      return selected;
+                    },
+            )
           : (extension: '', parts: [root]);
       final output = await file.open(mode: FileMode.write);
       var extension = plan.extension;
@@ -291,6 +337,7 @@ class MovieDownloads extends ChangeNotifier {
 }
 
 const _timeout = Duration(seconds: 90);
+const _downloadCancelled = WorkerProblem('下载已取消。', 'cancelled');
 final _unsafeName = RegExp(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]');
 final _endpoint = RegExp(
   r'^http://127\.0\.0\.1:[1-9]\d{3,4}/[a-f0-9]{48}/(?:index\.m3u8|0(?:\.[a-z0-9]{1,8})?|video\.[a-z0-9]{1,8})$',

@@ -8,6 +8,8 @@
 #include <iphlpapi.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -141,6 +143,33 @@ void browse(int operation) {
   notify(10, list.c_str());
 }
 
+void browseFolder() {
+  Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+  FILEOPENDIALOGOPTIONS options;
+  if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(dialog.GetAddressOf()))) ||
+      FAILED(dialog->GetOptions(&options)) ||
+      FAILED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)) ||
+      FAILED(dialog->SetTitle(L"选择下载文件夹"))) {
+    notify(15);
+    return;
+  }
+  const HRESULT result = dialog->Show(window);
+  if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+    notify(14);
+    return;
+  }
+  Microsoft::WRL::ComPtr<IShellItem> item;
+  PWSTR path = nullptr;
+  if (FAILED(result) || FAILED(dialog->GetResult(item.GetAddressOf())) ||
+      FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+    notify(15);
+    return;
+  }
+  if (!notify(14, path)) notify(15);
+  CoTaskMemFree(path);
+}
+
 void handleDrop(HDROP input) {
   const auto count = DragQueryFile(input, 0xFFFFFFFF, nullptr, 0);
   std::wstring list;
@@ -270,6 +299,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case 8: case 9:
           SetThreadExecutionState(ES_CONTINUOUS | (wp == 8 ? ES_DISPLAY_REQUIRED : 0));
           break;
+        case 11: browseFolder(); break;
       }
       return 0;
   }
