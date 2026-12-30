@@ -6,12 +6,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../catalog/browse_options.dart' as options;
 import '../catalog/catalog.dart';
 import '../catalog/network_rules.dart';
 import '../downloads.dart';
 import '../environment.dart';
 import '../profile.dart';
 import '../transport.dart';
+import '../ui/library_movies.dart';
 import '../worker.dart';
 import 'media.dart';
 
@@ -135,6 +137,7 @@ class MobileLibrary extends ChangeNotifier {
   );
   final List<Film> _opened;
   BtCatalog? _bt;
+  BtCatalog? get bt => _bt;
   Future<BtCatalog>? _loadingBt;
   Future<void> _historyWriter = Future.value();
   List<Film> get opened => List.unmodifiable(_opened);
@@ -240,9 +243,97 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Future<void> clearProgress() async {
+    final removed = profile.history.toList();
     profile.clearProgress();
     notifyListeners();
-    await profile.save();
+    try {
+      await profile.save();
+    } catch (_) {
+      _restoreRemovedHistory(removed);
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> removeHistory(Film film) async {
+    final removed = profile.history.where((entry) => sameFilm(entry.film, film)).toList();
+    profile.removeRecord(film);
+    notifyListeners();
+    try {
+      await profile.save();
+    } catch (_) {
+      _restoreRemovedHistory(removed);
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  void _restoreRemovedHistory(List<Viewed> removed) {
+    final history = [...profile.history];
+    for (final entry in removed) {
+      if (!history.any((current) => sameFilm(current.film, entry.film))) history.add(entry);
+    }
+    history.sort((a, b) => b.updated.compareTo(a.updated));
+    profile.replaceSyncedLists(profile.watchlist, history.take(300).toList());
+  }
+
+  Future<bool> restoreHistory(Viewed entry) async {
+    if (profile.last(entry.film) != null || profile.history.length >= 300) return false;
+    final history = [...profile.history, entry]..sort((a, b) => b.updated.compareTo(a.updated));
+    profile.replaceSyncedLists(profile.watchlist, history);
+    notifyListeners();
+    try {
+      await profile.save();
+    } catch (_) {
+      if (identical(profile.last(entry.film), entry)) profile.removeRecord(entry.film);
+      notifyListeners();
+      rethrow;
+    }
+    return true;
+  }
+
+  Future<void> removeFrame(Frame frame) => removeFrames([frame]);
+
+  Future<void> removeFrames(Iterable<Frame> frames) async {
+    final selected = frames.toSet();
+    final removed = [for (final (index, frame) in profile.frames.indexed) if (selected.contains(frame)) (index, frame)];
+    profile.frames.removeWhere(selected.contains);
+    notifyListeners();
+    try {
+      await profile.save();
+    } catch (_) {
+      for (final (index, frame) in removed) {
+        if (!profile.frames.any((current) => current.name == frame.name)) {
+          profile.frames.insert(index.clamp(0, profile.frames.length), frame);
+        }
+      }
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> clearFrames() => removeFrames(profile.frames.toList());
+
+  Future<void> clearCoverCache() async {
+    try {
+      await net.clearCovers();
+    } finally {
+      // Clearing cancels pending cover requests even when disk cleanup fails.
+      _coverRouteRevision++;
+      notifyListeners();
+    }
+  }
+
+  Future<int> coverCacheBytes() async {
+    final directory = Directory(paths.cache);
+    final type = await FileSystemEntity.type(directory.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return 0;
+    if (type == FileSystemEntityType.link) throw const FileSystemException('封面目录不能是链接。');
+    var bytes = 0;
+    await for (final file in directory.list(followLinks: false)) {
+      if (file is File && isCoverCacheFileName(p.basename(file.path))) bytes += (await file.stat()).size;
+    }
+    return bytes;
   }
 
   String? internalUrl(Film film, MovieSource source) {
@@ -358,8 +449,8 @@ class MobileLibrary extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> toggle(Film film) async {
-    profile.toggle(film);
+  Future<void> toggle(Film film, {bool btSeries = false}) async {
+    profile.toggle(film, btSeries: btSeries);
     notifyListeners();
     await profile.save();
   }
@@ -433,10 +524,12 @@ class MobileLibrary extends ChangeNotifier {
 
 // The top search bar can query the same shelf before the grid is mounted.
 extension MobileBrowse on MobileLibrary {
-  List<Film> browse({
+  LibraryMovies browse({
     String scope = '全部',
     String query = '',
+    Iterable<Film> online = const [],
     Iterable<Film> verified = const [],
+    List<int> Function(Film)? grades,
     String genre = '',
     String region = '',
     String period = '',
@@ -449,8 +542,12 @@ extension MobileBrowse on MobileLibrary {
     int tier = 0,
     CatalogSort sort = CatalogSort.recommended,
   }) {
+    final term = query.trim();
+    final directory = bt;
+    final combined = scope == '全部' && directory != null;
     CatalogFilter filter(String scope) => CatalogFilter(
       scope: scope,
+      query: term,
       genre: genre,
       region: region,
       period: period,
@@ -461,31 +558,74 @@ extension MobileBrowse on MobileLibrary {
       doubanRatings: doubanRatings,
       tiers: tiers,
       tier: tier,
-      sort: sort,
+      sort: combined ? CatalogSort.recommended : sort,
     );
-    final term = query.trim();
+    if (scope == '电视剧' || options.btSeriesScopes.contains(scope)) {
+      final series = filter('电视剧');
+      final matchedOnly = scope == '已匹配编号';
+      if (directory == null) {
+        return LibraryMovies(matchedOnly ? const [] : catalog.browse(filter: series, enabled: enabled));
+      }
+      return LibraryMovies(catalog.browseBtSeries(directory, filter: series, matchedOnly: matchedOnly));
+    }
+    List<BtTitle> titles(BtCatalog data) => data.browse(
+      BtFilter(
+        query: term,
+        genre: genre,
+        region: region,
+        period: period,
+        genres: genres,
+        regions: regions,
+        periods: periods,
+        ratings: ratings,
+        doubanRatings: doubanRatings,
+        tier: tier,
+        tiers: tiers,
+        sort: combined ? CatalogSort.recommended : sort,
+        russian: scope == '只看俄站' || scope == '俄站升级',
+        upgrades: scope == '原片升级' || scope == '俄站升级',
+      ),
+    );
+    if (options.btScopes.contains(scope)) {
+      return LibraryMovies(directory == null ? const [] : titles(directory));
+    }
+
     List<Film> select(String scope, [Iterable<Film> additions = const []]) {
       return term.isEmpty
           ? catalog.browse(filter: filter(scope), additions: additions, enabled: enabled)
           : catalog.search(term, filter: filter(scope), additions: additions, enabled: enabled, limit: 1000);
     }
 
-    final personal = scope == '个人片库' || scope == '个人';
-    var films = select(scope, personal ? profile.imports : const []);
-    if (scope == '全部' && profile.imports.isNotEmpty) {
+    final ordinary = scope == '普通目录' ? '全部' : scope;
+    final personal = ordinary == '个人片库' || ordinary == '个人';
+    var films = select(ordinary, personal ? profile.imports : const []);
+    if (ordinary == '全部' && profile.imports.isNotEmpty) {
       final local = select('个人片库', profile.imports);
       if (local.isNotEmpty) {
-        final combined = [...local, ...films];
+        final withImports = [...local, ...films];
         films = sort != CatalogSort.recommended
-            ? select('在线', combined)
+            ? select('在线', withImports)
             : term.isEmpty
-            ? combined
-            : mergeFilms(combined, query: term).take(1000).toList();
+            ? withImports
+            : mergeFilms(withImports, query: term).take(1000).toList();
       }
     }
-    if ((tier == 0 && tiers.isEmpty) || (scope != '全部' && scope != '典藏')) return films;
-    final extra = verified.toList();
-    return extra.isEmpty ? films : select('在线', films.followedBy(extra));
+    if ((tier > 0 || tiers.isNotEmpty) && (ordinary == '全部' || ordinary == '典藏')) {
+      final extra = verified.toList();
+      if (extra.isNotEmpty) films = select('在线', films.followedBy(extra));
+    }
+    if (online.isNotEmpty && (scope == '全部' || scope == '普通目录')) {
+      films = select('在线', [...online, ...films]);
+    }
+    if (!combined) return LibraryMovies(films);
+    return LibraryMovies.combine(
+      films,
+      directory,
+      titles(directory),
+      query: sort == CatalogSort.recommended ? term : '',
+      sort: sort,
+      grades: grades ?? (film) => catalog.grades(film, enabled: enabled),
+    );
   }
 }
 

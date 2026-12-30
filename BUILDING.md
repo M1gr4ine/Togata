@@ -1,6 +1,6 @@
 # Togata · 构建与测试
 
-> 本文对应 Togata 3.2.5 Beta 2。[3.2.4 构建说明](https://github.com/M1gr4ine/Togata/blob/v3.2.4/BUILDING.md)仍在正式标签下。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
+> 本文对应 Togata 3.2.5 Beta 3。[3.2.4 构建说明](https://github.com/M1gr4ine/Togata/blob/v3.2.4/BUILDING.md)仍在正式标签下。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
 
 四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。下文平台章节的输出路径以稳定版为例。稳定版 Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
@@ -9,6 +9,8 @@
 日常在 `dev` 开发和自测，`main` 保留稳定版。第二台电脑首次使用时，在干净工作区执行 `git fetch origin`、`git switch --track origin/dev`。已有本地 `dev` 时用 `git switch dev`、`git pull --ff-only`。推送分支不会自动发布。
 
 四端代码照常开发和测试。**Beta 暂时只发布 Windows 和 Android**，发 Beta 时跳过 Apple 工作流。涉及 iOS 或 macOS 的改动按需单独验证，Apple 构建不阻塞 Beta 发布。
+
+升版前按[版本与分支](AGENTS.md#版本与分支)核对当前测试轮次。已有 Beta 未转正时，默认沿用同一版本号，例如 `3.2.5-beta.2` 续发 `3.2.5-beta.3`，转正发 `3.2.5`。新增功能时主动提醒用户，发版前说明新增项和版本建议。只有用户明确要求换版本，才在转正前另开一轮。
 
 用 Python 3.9+ 运行 [版本工具](tool/version.py)，Mac 上将命令中的 `python` 换为 `python3`。无参数只核对四端版本。升版时以最新实测提交为起点，每次只执行需要的那一行。
 

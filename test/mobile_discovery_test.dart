@@ -30,8 +30,8 @@ class _TestLibrary extends ChangeNotifier implements MobileLibrary {
   @override
   List<String> coverCandidates(Film film) => [];
   @override
-  Future<void> toggle(Film film) async {
-    real.profile.toggle(film);
+  Future<void> toggle(Film film, {bool btSeries = false}) async {
+    real.profile.toggle(film, btSeries: btSeries);
     notifyListeners();
   }
 

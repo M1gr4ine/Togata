@@ -86,7 +86,11 @@ Future<void> _launchIOS(
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (call) async {
     if (call.method == 'paths') {
-      return {'content': p.absolute('content'), 'profile': profile.path, 'btCache': p.join(profile.path, 'bt')};
+      return {
+        'content': p.absolute('content'),
+        'profile': profile.path,
+        'btCache': p.join(profile.path, 'bt'),
+      };
     }
     return handleNativeCall(call);
   });
@@ -99,7 +103,11 @@ Future<void> _launchIOS(
   tester.binding.resetEpoch();
   final library = await tester.runAsync(() async {
     await ios.main();
-    return tester.widget<FutureBuilder<MobileLibrary>>(find.byType(FutureBuilder<MobileLibrary>)).future!;
+    final library = await tester
+        .widget<FutureBuilder<MobileLibrary>>(find.byType(FutureBuilder<MobileLibrary>))
+        .future!;
+    await library.torrents();
+    return library;
   });
   addTearDown(library!.shutdown);
   await tester.pumpAndSettle();
@@ -142,7 +150,7 @@ void main() {
 
     await tester.dragFrom(tester.getBottomRight(discovery) - const Offset(40, 120), const Offset(-300, 0));
     await tester.pumpAndSettle();
-    final ordinary = find.byKey(const PageStorageKey('mobile-library-false')).hitTestable();
+    final ordinary = find.byKey(const PageStorageKey('mobile-library')).hitTestable();
     final posters = find.descendant(of: ordinary, matching: find.byType(MobilePoster)).hitTestable();
     final selected = tester.widget<MobilePoster>(posters.first).film;
     expect(selected.id, imported.id);

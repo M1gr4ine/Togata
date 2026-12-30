@@ -880,7 +880,7 @@ final class CatalogWeb {
     await for (final file in _directory.list(followLinks: false)) {
       if (file is! File) continue;
       final name = p.basename(file.path);
-      if (!_coverFilename.hasMatch(name)) continue;
+      if (!isCoverCacheFileName(name)) continue;
       batch.add((file, name));
       if (batch.length == 32) {
         await Future.wait(batch.map(inspect));
@@ -916,12 +916,13 @@ final class CatalogWeb {
   }
 
   Future<void> _eraseDisk(String key) async {
-    final size = _disk.remove(key);
+    final size = _disk[key];
     if (size == null) return;
-    _diskSize -= size;
     final path = p.join(_directory.path, key);
     if (await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.file)
       await File(path).delete();
+    _disk.remove(key);
+    _diskSize -= size;
   }
 
   Future<void> _makeRoom(int want) async {
@@ -1044,6 +1045,7 @@ final class CatalogWeb {
 final _tmdb = RegExp(r'^https://image\.tmdb\.org/t/p/(?:w342|w1280)/[a-zA-Z0-9]{1,40}\.jpg$');
 final _metahub = RegExp(r'^https://images\.metahub\.space/poster/medium/tt[0-9]{7,10}/img$');
 final _coverFilename = RegExp(r'^[a-f0-9]{64}\.poster(?:\.part)?$');
+bool isCoverCacheFileName(String name) => _coverFilename.hasMatch(name);
 
 bool _isImage(Uint8List data) {
   if (data.length < 12) return false;

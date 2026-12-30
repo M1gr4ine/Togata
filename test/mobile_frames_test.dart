@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -71,5 +72,59 @@ void main() {
     await tester.pump();
     expect(find.textContaining('没有找到同一剪辑'), findsOneWidget);
     expect(find.byType(MobileDetail), findsNothing);
+  });
+
+  testWidgets('单条和全选移除留影标记', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 700);
+    addTearDown(tester.view.reset);
+    library.profile.frames.clear();
+    final film = Film(id: 'frame-delete', title: '留影样片');
+    final frames = [
+      for (final i in [1, 2, 3])
+        Frame(
+          'Togata-20010101-000000-00$i.png',
+          film.id,
+          film.identity,
+          film.title,
+          0,
+          i * 10.0,
+          600,
+          DateTime(2001),
+        ),
+    ];
+    library.profile.frames.addAll(frames);
+    Future<void> waitForSave() async {
+      await tester.pump();
+      var saved = false;
+      unawaited(library.profile.settle().then((_) => saved = true));
+      for (var i = 0; i < 150 && !saved; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      expect(saved, isTrue);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(MaterialApp(home: MobileFrames(library)));
+    await tester.tap(find.byTooltip('留影操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('移除标记').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('保留截图原图'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '移除标记'));
+    await waitForSave();
+    expect(library.profile.frames.length, 2);
+    await tester.tap(find.text('管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 2 项'), findsOneWidget);
+    await tester.tap(find.text('移除标记 (2)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '移除标记'));
+    await waitForSave();
+    expect(library.profile.frames, isEmpty);
+    await tester.pumpWidget(const SizedBox());
   });
 }

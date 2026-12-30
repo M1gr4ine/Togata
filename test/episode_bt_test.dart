@@ -223,6 +223,7 @@ void main() {
     final profile = Profile(Paths('_work/series-bt', '_work/series-bt'))..selectedSites = {};
     final show = catalog.browseBtSeries(bt, filter: const CatalogFilter(query: '老友记第二季')).first;
     BtOption? result;
+    final sources = <bool>[];
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
@@ -230,7 +231,15 @@ void main() {
           body: Builder(
             builder: (context) => TextButton(
               onPressed: () async {
-                final film = await chooseEpisode(context, show, catalog.btEpisodesOf(show), profile);
+                final film = await chooseEpisode(
+                  context,
+                  show,
+                  const [],
+                  profile,
+                  btEpisodes: catalog.btEpisodesOf(show),
+                  preferBt: true,
+                  onSourceChanged: sources.add,
+                );
                 if (film != null && context.mounted)
                   result = await chooseEpisodeBt(context, film, () async => bt);
               },
@@ -243,6 +252,12 @@ void main() {
     await tester.tap(find.text('打开 BT 电视剧'));
     await tester.pumpAndSettle();
     expect(requests, isEmpty);
+    await tester.tap(find.text('在线播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('没有有效分集，可切换片源后再试。'), findsOneWidget);
+    await tester.tap(find.text('BT 片源'));
+    await tester.pumpAndSettle();
+    expect(sources, [false, true]);
     await tester.tap(find.widgetWithText(ActionRow, '第1集'));
     await tester.pumpAndSettle();
     expect(requests, hasLength(1));

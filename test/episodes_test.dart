@@ -45,7 +45,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('第40集'),
       170,
-      scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)),
+      scrollable: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down),
     );
     await tester.tap(find.text('第40集'));
     await tester.pumpAndSettle();
@@ -103,6 +103,12 @@ void main() {
     await tester.tap(find.text('打开选集'));
     await tester.pumpAndSettle();
     final input = find.byType(TextField);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.tap(input);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 220);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    expect(find.byType(ActionRow).evaluate().length, lessThan(40));
     await tester.enterText(input, '２００２');
     await tester.pump();
     expect(find.text('第2001-2002集'), findsOneWidget);

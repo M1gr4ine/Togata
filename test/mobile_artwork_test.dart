@@ -44,8 +44,8 @@ class _DetailLibrary extends ChangeNotifier implements MobileLibrary {
   @override
   String? internalUrl(Film film, MovieSource source) => real.internalUrl(film, source);
   @override
-  Future<void> toggle(Film film) async {
-    profile.toggle(film);
+  Future<void> toggle(Film film, {bool btSeries = false}) async {
+    profile.toggle(film, btSeries: btSeries);
     notifyListeners();
   }
 
@@ -289,14 +289,16 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: magazineTheme(false),
-        home: Scaffold(
-          body: Center(child: SizedBox(width: 150, height: 210, child: MobileCover(artworkLibrary, title.film))),
+    Widget cover({required bool visible}) => MaterialApp(
+      theme: magazineTheme(false),
+      home: Scaffold(
+        body: TickerMode(
+          enabled: visible,
+          child: Center(child: SizedBox(width: 150, height: 210, child: MobileCover(artworkLibrary, title.film))),
         ),
       ),
     );
+    await tester.pumpWidget(cover(visible: true));
     expect(find.byType(Image), findsNothing);
     expect(requests, isEmpty);
 
@@ -311,6 +313,13 @@ void main() {
 
     await changeAndLoad(() => library.setCoverRoute(2));
     expect(requests, [(url, false), (url, false), (url, true)]);
+
+    await tester.pumpWidget(cover(visible: false));
+    await tester.runAsync(library.clearCoverCache);
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(3));
+    await changeAndLoad(() => tester.pumpWidget(cover(visible: true)));
+    expect(requests, hasLength(4));
 
     await tester.runAsync(() => library.setCovers(false));
     await tester.pumpAndSettle();

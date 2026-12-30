@@ -39,8 +39,8 @@ const order = {
   CatalogSort.imdb: 'IMDb 评分从高到低',
   CatalogSort.douban: '豆瓣评分从高到低',
 };
-const btScopes = ['全部', '原片升级', '只看俄站', '俄站升级'];
-const btSeriesScopes = ['已匹配编号', '全部剧集'];
+const btScopes = ['BT 目录', '原片升级', '只看俄站', '俄站升级'];
+const btSeriesScopes = ['全部剧集', '已匹配编号'];
 const seriesOrder = {
   CatalogSort.recommended: '默认顺序',
   CatalogSort.newest: '较新开播',

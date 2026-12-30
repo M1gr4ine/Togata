@@ -165,13 +165,17 @@ void main() {
       },
     );
     library = _Library(profile, catalog)..catalog = ordinary;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(library.channel, (_) async => null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      library.channel,
+      (_) async => null,
+    );
     quality = mobileQuality(library);
   });
   tearDown(() async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(library.channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      library.channel,
+      null,
+    );
     library.dispose();
     await profile.close();
     await temp.delete(recursive: true);
@@ -276,6 +280,10 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('filter-范围')).hitTestable().first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, '普通目录'));
     await tester.pumpAndSettle();
     final route = MovieSource(
       url: 'https://example.org/fixture.mp4',
@@ -521,9 +529,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('BT 片库'));
+    await tester.tap(find.byKey(const ValueKey('filter-范围')).hitTestable().first);
     await tester.pumpAndSettle();
-    expect(find.text('9 部电影'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'BT 目录'));
+    await tester.pumpAndSettle();
+    await tester.pumpAndSettle();
+    expect(find.text('9 部影片'), findsOneWidget);
     expect(find.byTooltip('核验 BT 片源'), findsNothing);
     Future<void> select(List<String> grades) async {
       await tester.tap(find.byKey(const ValueKey('filter-画质')).hitTestable().first);
@@ -538,11 +549,11 @@ void main() {
     }
 
     await select(['标称 4K']);
-    expect(find.text('9 部电影'), findsOneWidget);
+    expect(find.text('9 部影片'), findsOneWidget);
     await select(['标称 2K']);
-    expect(find.text('1 部电影'), findsOneWidget);
+    expect(find.text('1 部影片'), findsOneWidget);
     await select(['标称 2K', '标称 1080p']);
-    expect(find.text('9 部电影'), findsOneWidget);
+    expect(find.text('9 部影片'), findsOneWidget);
     await select(['标称 720p']);
     expect(find.text('没有找到符合条件的电影'), findsOneWidget);
     expect(fetches, 0);

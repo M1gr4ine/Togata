@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
 import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/widgets.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -36,7 +37,7 @@ void main() {
 
   test('真实片库筛选、BT 目录与资料保存', () async {
     expect(library.enabled, isEmpty);
-    expect(library.browse(), isEmpty);
+    expect(library.browse(scope: '普通目录'), isEmpty);
     final film = library.browse(scope: '精选', query: 'Interstellar 2014').single;
     final bt = await library.torrents();
     expect(bt.browse(const BtFilter(query: 'Dune Part Two 2024')), isNotEmpty);
@@ -200,9 +201,34 @@ void main() {
     expect(library.profile.networkRules, {'group:海报': 2, 'group:普通片源': 2});
   });
 
+  testWidgets('首次从首页搜索能等到 BT 目录，无需先打开片库', (tester) async {
+    final bt = await tester.runAsync(() async {
+      await library.catalog.prepareDirectory(library.enabled);
+      return library.catalog.loadBt();
+    });
+    final title = bt!.titles.first;
+    expect(library.bt, isNull);
+    expect(library.enabled, isEmpty);
+    addTearDown(library.catalog.arrivals.dispose);
+    await tester.pumpWidget(MobileApp(library: library));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), title.title);
+    await tester.runAsync(() async {
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await library.profile.settle();
+    });
+    await tester.pumpAndSettle();
+    expect(library.bt, same(bt));
+    expect(find.byKey(const PageStorageKey('mobile-library')), findsOneWidget);
+    expect(tester.widget<MobilePoster>(find.byType(MobilePoster).first).bt, same(title));
+  });
+
   testWidgets('手机页面可进入片库并显示真实目录', (tester) async {
     library.profile.selectedSites = {library.catalog.rules.first.id};
-    await tester.runAsync(() => library.catalog.prepareDirectory(library.enabled));
+    await tester.runAsync(() async {
+      await library.catalog.prepareDirectory(library.enabled);
+      await library.torrents();
+    });
     addTearDown(library.catalog.arrivals.dispose);
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -215,8 +241,13 @@ void main() {
     expect(find.byTooltip('个人设置'), findsOneWidget);
     await tester.tap(find.text('片库').last);
     await tester.pumpAndSettle();
-    expect(find.text('普通片库'), findsOneWidget);
-    expect(find.text('BT 片库'), findsOneWidget);
+    expect(find.byKey(const PageStorageKey('mobile-library')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('filter-范围')).hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ChoiceChip, '全部'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'BT 目录'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
+    await tester.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);
     final topPage = find.textContaining(' / ').first;
     await tester.tap(topPage);

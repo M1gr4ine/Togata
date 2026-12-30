@@ -339,6 +339,62 @@ Future<void> _checkHomeHeader(WidgetTester tester, StudioState studio) async {
 }
 
 void main() {
+  testWidgets('桌面最近搜索跟随搜索框，键盘选词后提交且不选择海报', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 530);
+    addTearDown(tester.view.reset);
+    final sandbox = Directory(p.absolute('.', '_work', 'win3'))..createSync(recursive: true);
+    final folder = sandbox.createTempSync('studio-recent-');
+    final paths = _StudioPaths(folder.path);
+    final profile = _StudioProfile(paths)
+      ..selectedSites = {}
+      ..online = false
+      ..warmup = false
+      ..queries.addAll(['沙丘', '流浪地球']);
+    final desk = _OfflineStudioDesk(paths, profile);
+    final key = GlobalKey<StudioState>();
+    final theme = ValueNotifier(false);
+    try {
+      await tester.runAsync(desk.load);
+      await tester.pumpWidget(MaterialApp(
+        theme: magazineTheme(false),
+        home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+      ));
+      await tester.pumpAndSettle();
+      final studio = key.currentState!;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(find.text('最近搜索'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('最近搜索')).dy, greaterThan(tester.getTopLeft(find.byType(TextField)).dy));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(studio.searchIndex, -1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(studio.search.text, '流浪地球');
+      expect(studio.mode, PageMode.search);
+      expect(profile.queries.first, '流浪地球');
+      expect(find.text('最近搜索'), findsNothing);
+      expect(studio.searchFocus.hasFocus, isFalse);
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      expect(find.text('最近搜索'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.text('最近搜索'), findsNothing);
+      expect(studio.mode, PageMode.search);
+      expect(studio.search.text, '流浪地球');
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  });
+
   testWidgets('桌面关于可切换更新渠道，关闭再打开会显示已保存的选择', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);
@@ -1492,6 +1548,11 @@ void main() {
       expect(studio.search.text, isEmpty);
       await tester.tap(field);
       await step();
+      expect(find.text('最近搜索'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await step();
+      expect(find.text('最近搜索'), findsNothing);
+      expect(studio.searchFocus.hasFocus, isTrue);
       for (int i = 0; i < 12; i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pump();

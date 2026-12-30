@@ -366,34 +366,6 @@ extension StudioActions on StudioState {
     }
   }
 
-  Future<void> _queries() async {
-    final term = await sideSheet<String>(
-      context,
-      (ctx) => Panel.list(
-        '最近搜索',
-        [
-          if (prefs.queries.isEmpty) const Hint('还没有搜索记录。'),
-          for (final q in prefs.queries)
-            ActionRow(q, icon: Icons.history_rounded, onTap: () => Navigator.pop(ctx, q)),
-        ],
-        footer: prefs.queries.isEmpty
-            ? null
-            : TextButton(
-                onPressed: () {
-                  prefs.queries.clear();
-                  save();
-                  Navigator.pop(ctx);
-                },
-                child: const Text('清除搜索记录'),
-              ),
-      ),
-    );
-    if (term != null && mounted) {
-      search.text = term;
-      _submit(term, immediate: true);
-    }
-  }
-
   Future<void> _random() async {
     int limit = 0;
     var pick = draw.next(prefs, limit, _matchesGrade);

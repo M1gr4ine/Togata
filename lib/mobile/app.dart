@@ -6,10 +6,12 @@ import 'package:flutter/services.dart';
 
 import '../catalog/catalog.dart';
 import '../portable/settings.dart' show showPortableSettings;
+import '../profile.dart' show Viewed;
 import '../sync/settings.dart' show showSyncSettings, startProfileSync, profileSyncChanges, stopProfileSync;
 import '../ui/artwork.dart' show Wordmark;
 import '../ui/episodes.dart';
 import '../ui/network_settings.dart' show networkSummary;
+import '../ui/recent_search.dart';
 import '../ui/settings_ui.dart';
 import '../ui/startup_update.dart';
 import '../ui/theme.dart';
@@ -49,6 +51,83 @@ class MobileApp extends StatelessWidget {
   );
 }
 
+class _CoverCache extends StatefulWidget {
+  const _CoverCache(this.library, {required this.active});
+  final MobileLibrary library;
+  final bool active;
+
+  @override
+  State<_CoverCache> createState() => _CoverCacheState();
+}
+
+class _CoverCacheState extends State<_CoverCache> {
+  late Future<int> _size = widget.library.coverCacheBytes();
+  bool _clearing = false;
+
+  @override
+  void didUpdateWidget(_CoverCache oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _size = widget.library.coverCacheBytes();
+  }
+
+  Future<void> _clear() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清理封面缓存？'),
+        content: const Text('片库、下载和留影原图都会保留。下次浏览时可能需要重新加载封面。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('清理')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _clearing = true);
+    try {
+      await widget.library.clearCoverCache();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('封面缓存已清理')));
+    } on Exception catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('清理失败：${errorText(error)}')));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _clearing = false;
+          _size = widget.library.coverCacheBytes();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<int>(
+    future: _size,
+    builder: (context, snapshot) {
+      final bytes = snapshot.data;
+      return SettingsRow(
+        '封面缓存',
+        icon: Icons.image_outlined,
+        detail: snapshot.hasError
+            ? '无法读取缓存大小'
+            : bytes == null
+            ? '正在计算…'
+            : '已占用 ${bytes < 1024 ? '$bytes B' : readableBytes(bytes)}',
+        trailing: _clearing
+            ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+            : snapshot.hasError
+            ? TextButton(
+                onPressed: () => setState(() {
+                  _size = widget.library.coverCacheBytes();
+                }),
+                child: const Text('重试'),
+              )
+            : OutlinedButton(onPressed: bytes != null && bytes > 0 ? _clear : null, child: const Text('清理')),
+      );
+    },
+  );
+}
+
 class _MobileHome extends StatefulWidget {
   const _MobileHome(this.library, this.startupUpdate);
   final MobileLibrary library;
@@ -66,12 +145,14 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
   final watched = ScrollController();
   final settingsScroll = ScrollController();
   final browser = GlobalKey<MobileBrowserState>();
+  final recentSearch = GlobalKey<RecentSearchAnchorState>();
   final search = TextEditingController();
   final searchFocus = FocusNode();
   Timer? debounce;
   String lastInput = '';
   int tab = 0;
   int? searchOrigin;
+  bool searchSeries = false;
   bool savingWarmup = false;
   static const destinations = [
     ('发现', Icons.explore_outlined, Icons.explore),
@@ -86,6 +167,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     search.addListener(_edited);
+    searchFocus.addListener(_focusChanged);
     library.startArrivals();
     profileSyncChanges(library.profile).addListener(_syncChanged);
     if (widget.startupUpdate case final startup?) {
@@ -155,45 +237,74 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     }
   }
 
+  void _focusChanged() => setState(() {});
+
+  void _saveQueries() => unawaited(_action(library.profile.save));
+
   Future<void> _search({bool submit = false}) async {
     debounce?.cancel();
     final text = search.text.trim();
     if (text.isEmpty) {
-      searchFocus.requestFocus();
+      recentSearch.currentState?.show();
       return;
     }
-    if (submit) searchFocus.unfocus();
-    if (browser.currentState == null) {
-      final origin = tab;
+    if (!search.value.composing.isCollapsed) return;
+    if (submit) {
+      recentSearch.currentState?.dismiss();
+      searchFocus.unfocus();
+      if (!isSearchTerm(text)) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入片名、导演、年份或 IMDb 编号。')));
+        return;
+      }
+      if (library.profile.remember) {
+        library.profile.query(text);
+        _saveQueries();
+      }
+    }
+    if (tab == 1) {
+      browser.currentState?.search();
+      if (submit) browser.currentState?.submitOnline();
+      return;
+    }
+    final origin = tab;
+    bool current() =>
+        mounted &&
+        tab == origin &&
+        search.text.trim() == text &&
+        search.value.composing.isCollapsed &&
+        (submit || searchFocus.hasFocus);
+    final quality = mobileQuality(library);
+    bool matches() => library
+        .browse(query: text, tier: library.profile.filterTier, verified: quality.verifiedFilms())
+        .isNotEmpty;
+    try {
+      await library.catalog.prepareDirectory(library.enabled);
+    } on Exception {
+      if (current()) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机片源目录加载失败。')));
+      if (!submit) return;
+    }
+    if (!current()) return;
+    var found = matches();
+    if (!found && library.bt == null) {
       try {
-        await library.catalog.prepareDirectory(library.enabled);
+        await library.torrents();
       } on Exception {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机片源目录加载失败。')));
-        }
-        return;
+        if (current()) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('BT 目录加载失败')));
+        if (!submit) return;
       }
-      if (!mounted || tab != origin || search.text.trim() != text || !search.value.composing.isCollapsed)
-        return;
+      if (!current()) return;
+      found = matches();
     }
-    final found =
-        browser.currentState?.search() ??
-        library
-            .browse(
-              query: text,
-              tier: library.profile.filterTier,
-              verified: mobileQuality(library).verifiedFilms(),
-            )
-            .isNotEmpty;
-    if (tab == 1 || !submit && !searchFocus.hasFocus) return;
-    if (!found) {
-      if (submit) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('当前片库没有找到匹配的影片')));
-      }
-      return;
-    }
+    final series = !found && library.browse(scope: '电视剧', query: text).isNotEmpty;
+    if (!found && !series && !submit) return;
+    searchSeries = series;
+    browser.currentState?.search(fromOutsideSeries: series);
     searchOrigin = tab;
     await _select(1, fromSearch: true);
+    if (submit && !series) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted && tab == 1 && search.text.trim() == text) browser.currentState?.submitOnline();
+    }
   }
 
   Future<void> _select(int next, {bool fromSearch = false}) async {
@@ -244,19 +355,49 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
 
   Future<void> _detail(Film film, {BtTitle? torrent}) async {
     FocusManager.instance.primaryFocus?.unfocus();
-    final selected = film.isSeries
-        ? await chooseEpisode(
-            context,
-            film,
-            library.catalog.episodesOf(film, enabled: library.enabled),
-            library.profile,
-            ratings: library.catalog.ratings,
-            refresh: () => library.catalog.refreshEpisodes(film, enabled: library.enabled),
-          )
-        : film;
-    if (!mounted || selected == null) return;
-    Navigator.of(context)
-        .push(MaterialPageRoute<void>(builder: (_) => MobileDetail(library, selected, torrent: torrent)));
+    var selected = film;
+    bool? preferBt;
+    if (film.isSeries) {
+      final catalog = library.catalog;
+      final origin = tab;
+      if (!catalog.sitesIndexed) {
+        try {
+          await catalog.prepareDirectory(library.enabled);
+        } on Exception {
+          if (mounted)
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本机片源目录加载失败。')));
+          return;
+        }
+        if (!mounted || tab != origin) return;
+      }
+      final online = catalog.episodesOf(film, enabled: library.enabled);
+      final initialBt = library.profile.savedFromBt(film) || online.isEmpty;
+      preferBt = initialBt;
+      final episode = await chooseEpisode(
+        context,
+        film,
+        online,
+        library.profile,
+        ratings: catalog.ratings,
+        refresh: () => catalog.refreshEpisodes(film, enabled: library.enabled),
+        btEpisodes: catalog.btEpisodesOf(film),
+        preferBt: initialBt,
+        onSourceChanged: (bt) => preferBt = bt,
+        onToggle: (bt) => unawaited(_action(() => library.toggle(film, btSeries: bt))),
+      );
+      if (!mounted || episode == null) return;
+      selected = episode;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MobileDetail(
+          library,
+          selected,
+          torrent: torrent ?? library.bt?.directoryMatch(selected),
+          preferBtEpisode: preferBt,
+        ),
+      ),
+    );
   }
 
   Future<void> _action(Future<void> Function() action) async {
@@ -271,76 +412,97 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     padding: const EdgeInsets.fromLTRB(20, 2, 8, 2),
     child: Row(
       children: [
-        Semantics(
-          label: 'Togata',
-          child: CustomPaint(painter: Wordmark(context.ink), size: const Size(84, 28)),
-        ),
-        const SizedBox(width: 16),
+        if (!searchFocus.hasFocus) ...[
+          Semantics(
+            label: 'Togata',
+            child: CustomPaint(painter: Wordmark(context.ink), size: const Size(84, 28)),
+          ),
+          const SizedBox(width: 16),
+        ],
         Expanded(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                top: 6,
-                bottom: 6,
-                child: DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: context.ink.withValues(alpha: .065),
-                    shape: const StadiumBorder(),
+          key: const ValueKey('mobile-search'),
+          child: RecentSearchAnchor(
+            key: recentSearch,
+            controller: search,
+            focusNode: searchFocus,
+            profile: library.profile,
+            onChanged: _saveQueries,
+            onSelected: (_) => _search(submit: true),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  top: 6,
+                  bottom: 6,
+                  child: DecoratedBox(
+                    decoration: ShapeDecoration(
+                      color: context.ink.withValues(alpha: .065),
+                      shape: const StadiumBorder(),
+                    ),
                   ),
                 ),
-              ),
-              TextField(
-                controller: search,
-                focusNode: searchFocus,
-                textInputAction: TextInputAction.search,
-                textAlignVertical: TextAlignVertical.center,
-                style: const TextStyle(fontSize: 14),
-                onSubmitted: (_) => _search(submit: true),
-                decoration: InputDecoration(
-                  hintText: '搜索片库',
-                  filled: false,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                  prefixIconColor: WidgetStateColor.resolveWith(
-                    (states) => states.contains(WidgetState.focused) ? context.accent : context.muted,
-                  ),
-                  prefixIcon: IconButton(
-                    tooltip: '搜索片库',
-                    onPressed: () => _search(submit: true),
-                    icon: const Icon(Icons.search_rounded, size: 19),
-                  ),
-                  suffixIconConstraints: const BoxConstraints(),
-                  suffixIcon: ValueListenableBuilder(
-                    valueListenable: search,
-                    builder: (context, value, _) => value.text.isEmpty
-                        ? const SizedBox.shrink()
-                        : IconButton(
-                            tooltip: '清除搜索',
-                            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-                            onPressed: () {
-                              search.clear();
-                              searchFocus.requestFocus();
-                            },
-                            icon: const Icon(Icons.close_rounded, size: 18),
-                          ),
+                TextField(
+                  controller: search,
+                  focusNode: searchFocus,
+                  onTap: () => recentSearch.currentState?.show(),
+                  textInputAction: TextInputAction.search,
+                  textAlignVertical: TextAlignVertical.center,
+                  style: const TextStyle(fontSize: 14),
+                  onSubmitted: (_) => _search(submit: true),
+                  decoration: InputDecoration(
+                    hintText: '搜索片库',
+                    filled: false,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                    prefixIconColor: WidgetStateColor.resolveWith(
+                      (states) => states.contains(WidgetState.focused) ? context.accent : context.muted,
+                    ),
+                    prefixIcon: IconButton(
+                      tooltip: '搜索片库',
+                      onPressed: () => _search(submit: true),
+                      icon: const Icon(Icons.search_rounded, size: 19),
+                    ),
+                    suffixIconConstraints: const BoxConstraints(),
+                    suffixIcon: ValueListenableBuilder(
+                      valueListenable: search,
+                      builder: (context, value, _) => value.text.isEmpty
+                          ? const SizedBox.shrink()
+                          : IconButton(
+                              tooltip: '清除搜索',
+                              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+                              onPressed: () {
+                                search.clear();
+                                searchFocus.requestFocus();
+                              },
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                            ),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         const SizedBox(width: 4),
-        IconButton(
-          tooltip: '个人设置',
-          onPressed: () => _select(4),
-          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-          icon: CircleAvatar(
-            radius: 16,
-            backgroundColor: paper,
-            foregroundImage: const AssetImage('assets/Eri.png'),
+        if (searchFocus.hasFocus)
+          TextButton(
+            onPressed: () {
+              debounce?.cancel();
+              searchFocus.unfocus();
+            },
+            child: const Text('取消'),
+          )
+        else
+          IconButton(
+            tooltip: '个人设置',
+            onPressed: () => _select(4),
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+            icon: CircleAvatar(
+              radius: 16,
+              backgroundColor: paper,
+              foregroundImage: const AssetImage('assets/Eri.png'),
+            ),
           ),
-        ),
       ],
     ),
   );
@@ -415,7 +577,13 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
       controller: discovery,
       refreshKey: refresh,
     ),
-    1 => MobileBrowser(key: browser, library: library, onFilm: _detail, searchController: search),
+    1 => MobileBrowser(
+      key: browser,
+      library: library,
+      onFilm: _detail,
+      searchController: search,
+      initialSeries: searchSeries,
+    ),
     2 => _saved(),
     3 => _watched(),
     _ => _settings(),
@@ -427,19 +595,17 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
     final rail = size.width >= 720 || size.width >= 560 && size.width > size.height;
     final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
     return PopScope(
-      canPop: tab == 0,
+      canPop: tab == 0 && !searchFocus.hasFocus,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop || tab == 0) return;
+        if (didPop) return;
         if (searchFocus.hasFocus) {
           searchFocus.unfocus();
           return;
         }
-        if (tab == 1) {
-          if (search.text.isNotEmpty) {
-            search.clear();
-            return;
-          }
-          if (browser.currentState!.handleBack()) return;
+        if (tab == 0) return;
+        if (tab == 1 && search.text.isNotEmpty) {
+          search.clear();
+          return;
         }
         _select(searchOrigin ?? 0);
       },
@@ -519,7 +685,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
               child: Row(
                 children: [
                   Expanded(child: Text('想看', style: headline(26))),
-                  Text('${items.length} 部电影', style: TextStyle(color: context.muted)),
+                  Text('${items.length} 部影片', style: TextStyle(color: context.muted)),
                 ],
               ),
             ),
@@ -533,7 +699,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                   children: [
                     Icon(Icons.bookmark_border_rounded, color: context.muted, size: 34),
                     const SizedBox(height: 14),
-                    const Text('把想看的电影收在这里'),
+                    const Text('把想看的影片收在这里'),
                     const SizedBox(height: 14),
                     FilledButton(onPressed: () => _select(1), child: const Text('浏览片库')),
                   ],
@@ -559,7 +725,32 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (clear == true && mounted) await _action(library.clearProgress);
+    if (clear == true && mounted) {
+      ScaffoldMessenger.of(context).removeCurrentSnackBar();
+      await _action(library.clearProgress);
+    }
+  }
+
+  Future<void> _removeHistory(Viewed view) async {
+    await library.removeHistory(view.film);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          persist: false,
+          content: const Text('已移出历史'),
+          action: SnackBarAction(
+            label: '撤销',
+            onPressed: () => _action(() async {
+              final restored = await library.restoreHistory(view);
+              if (mounted && !restored) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('观看历史已更新，未覆盖现有记录。')));
+              }
+            }),
+          ),
+        ),
+      );
   }
 
   Widget _watched() => ListenableBuilder(
@@ -606,37 +797,54 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                 itemCount: items.length,
                 itemBuilder: (context, index) {
                   final view = items[index];
-                  return ListTile(
-                    contentPadding: const EdgeInsets.symmetric(vertical: 5),
-                    leading: SizedBox(
-                      width: 50,
-                      height: 72,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(5),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            MobileCover(library, view.film),
-                            if (view.fraction > 0)
-                              Align(
-                                alignment: Alignment.bottomCenter,
-                                child: LinearProgressIndicator(
-                                  value: view.fraction,
-                                  minHeight: 3,
-                                  color: flame,
-                                  backgroundColor: Colors.white24,
+                  void remove() => unawaited(_action(() => _removeHistory(view)));
+                  return Dismissible(
+                    key: ObjectKey(view),
+                    direction: DismissDirection.endToStart,
+                    background: Container(
+                      alignment: Alignment.centerRight,
+                      padding: const EdgeInsets.only(right: 20),
+                      color: context.accent.withValues(alpha: .12),
+                      child: Text('移出历史', style: TextStyle(color: context.accent)),
+                    ),
+                    onDismissed: (_) => remove(),
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(vertical: 5),
+                      leading: SizedBox(
+                        width: 50,
+                        height: 72,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(5),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              MobileCover(library, view.film),
+                              if (view.fraction > 0)
+                                Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: LinearProgressIndicator(
+                                    value: view.fraction,
+                                    minHeight: 3,
+                                    color: flame,
+                                    backgroundColor: Colors.white24,
+                                  ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
+                      title: Text(view.film.title),
+                      subtitle: Text(
+                        view.finished ? '已看完' : '上次看到 ${mobileTime((view.position * 1000).round())}',
+                      ),
+                      trailing: PopupMenuButton<String>(
+                        tooltip: '管理观看记录',
+                        icon: Icon(Icons.more_horiz_rounded, color: context.muted),
+                        onSelected: (_) => remove(),
+                        itemBuilder: (_) => const [PopupMenuItem(value: 'remove', child: Text('移出历史'))],
+                      ),
+                      onTap: () => _detail(view.film),
                     ),
-                    title: Text(view.film.title),
-                    subtitle: Text(
-                      view.finished ? '已看完' : '上次看到 ${mobileTime((view.position * 1000).round())}',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => _detail(view.film),
                   );
                 },
               ),
@@ -857,6 +1065,8 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                 ),
             ],
           ),
+          const Section('存储'),
+          SettingsGroup(children: [_CoverCache(library, active: tab == 4)]),
           const Section('外观与显示'),
           SettingsGroup(
             children: [

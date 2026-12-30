@@ -22,6 +22,7 @@ import 'episodes.dart';
 import 'imdb.dart';
 import 'library_movies.dart';
 import 'player.dart';
+import 'recent_search.dart';
 import 'settings.dart';
 import 'startup_update.dart';
 import 'synopsis.dart';
@@ -66,6 +67,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   final playerKey = GlobalKey<PlayerViewState>();
   final search = TextEditingController();
   final searchFocus = FocusNode();
+  final recentSearch = GlobalKey<RecentSearchAnchorState>();
   late final _RailMotion _railMotion;
   late final AnimationController _heroClock, _pageClock;
   int _heroDirection = 0, _pageDirection = 0;
@@ -356,6 +358,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
 
   void navigateBack() {
     if (quitting) return;
+    if (recentSearch.currentState?.dismiss() == true) return;
     if (drawerOpen) {
       Navigator.of(context).maybePop();
       return;

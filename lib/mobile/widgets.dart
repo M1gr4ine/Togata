@@ -28,6 +28,7 @@ class MobilePoster extends StatelessWidget {
     this.onTap, {
     this.wide = false,
     this.compact = false,
+    this.hasOnlineResult = false,
     this.bt,
     super.key,
   });
@@ -36,19 +37,22 @@ class MobilePoster extends StatelessWidget {
   final VoidCallback onTap;
   final bool wide;
   final bool compact;
+  final bool hasOnlineResult;
   final BtTitle? bt;
 
   @override
   Widget build(BuildContext context) {
-    final grades = bt?.tiers ?? mobileQuality(library).grades(film);
+    final btOnly = film.id.startsWith('bt-film:');
+    final grades = btOnly && bt != null ? bt!.tiers : mobileQuality(library).grades(film);
     final pinned = library.profile.filterTier;
-    final label = bt == null ? '' : '标称 ';
+    final label = btOnly && bt != null ? '标称 ' : '';
     final progress = library.profile.last(film)?.fraction ?? 0;
     final scale = math.min(1.3, MediaQuery.textScalerOf(context).scale(1));
     final minutes = film.durationSeconds > 0 ? (film.durationSeconds / 60).round() : 0;
     final metadata = film.isSeries
         ? film.credit
         : [
+            if (bt != null) btOnly ? 'BT' : '在线 / BT',
             if (film.year > 0) '${film.year}',
             if (minutes > 0 && (!compact || film.genres.isEmpty)) '$minutes 分钟',
             if (film.genres.isNotEmpty) film.genres.first,
@@ -92,6 +96,25 @@ class MobilePoster extends StatelessWidget {
                                 height: 1.1,
                                 fontWeight: FontWeight.w600,
                               ),
+                              textScaler: TextScaler.linear(scale),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (hasOnlineResult)
+                      Positioned(
+                        left: 6,
+                        bottom: 7,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: context.panel,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                            child: Text(
+                              '在线线路',
+                              style: const TextStyle(fontSize: 10),
                               textScaler: TextScaler.linear(scale),
                             ),
                           ),
@@ -250,7 +273,9 @@ class _MobileCoverState extends State<MobileCover> {
       builder: (context, box) => ListenableBuilder(
         listenable: widget.library,
         builder: (context, _) {
-          _configure(box.maxWidth, MediaQuery.devicePixelRatioOf(context));
+          // A kept-alive, hidden tab must not refill the cache during cleanup.
+          if (TickerMode.valuesOf(context).enabled)
+            _configure(box.maxWidth, MediaQuery.devicePixelRatioOf(context));
           final revision = generation, index = current;
           return FutureBuilder<ImageProvider>(
             key: ValueKey((revision, index)),
@@ -282,11 +307,13 @@ class _MobileCoverState extends State<MobileCover> {
 }
 
 class MobileDetail extends StatefulWidget {
-  const MobileDetail(this.library, this.film, {this.torrent, this.frame, super.key});
+  const MobileDetail(this.library, this.film, {this.torrent, this.frame, this.preferBtEpisode, super.key});
   final MobileLibrary library;
   final Film film;
   final BtTitle? torrent;
   final Frame? frame;
+  // Only the episode picker makes an explicit source choice. History can resume either source.
+  final bool? preferBtEpisode;
 
   @override
   State<MobileDetail> createState() => _MobileDetailState();
@@ -554,7 +581,7 @@ class _MobileDetailState extends State<MobileDetail> {
       ...found,
     ], all: true).where((source) => !isMobileLocalMovie(source)).toList();
 
-    final online = !bt && !film.personal;
+    final online = !film.personal;
     if (bt && options.isEmpty) {
       unawaited(_findBt());
     } else if (online && !looking && routes.isEmpty && sources().isEmpty && library.enabled.isNotEmpty) {
@@ -703,9 +730,7 @@ class _MobileDetailState extends State<MobileDetail> {
 
   Widget _tools(List<MovieSource> routes, {required bool bt}) {
     final saved = library.profile.saved(film);
-    final external = bt
-        ? null
-        : routes.where((route) => library.playableUrl(film, route) != null).firstOrNull;
+    final external = routes.where((route) => library.playableUrl(film, route) != null).firstOrNull;
     final available = bt || options.isNotEmpty || routes.any((route) => !isMobileLocalMovie(route));
     final line = context.ink.withValues(alpha: context.night ? .08 : .10);
     final divider = VerticalDivider(width: 1, thickness: 1, indent: 12, endIndent: 12, color: line);
@@ -817,21 +842,62 @@ class _MobileDetailState extends State<MobileDetail> {
       listenable: Listenable.merge([library, quality]),
       builder: (context, _) {
         final routes = this.routes;
-        final bt = torrent != null || film.id.startsWith('bt-film:');
+        final bt = film.id.startsWith('bt-film:');
         final history = library.profile.last(film);
         final hasResume = history != null && history.resume > 0;
         final continuing = widget.frame == null && hasResume;
         final historySource = continuing ? library.profile.resumeSource(film) : null;
         final historyBt = history?.film.id.startsWith('bt-film:') == true;
-        final resumeLast = continuing && (historySource != null || historyBt || bt);
+        final preferBtEpisode = widget.preferBtEpisode == true;
+        final resumeLast =
+            continuing &&
+            (widget.preferBtEpisode == null
+                ? historySource != null || historyBt || bt
+                : historySource?.bt == widget.preferBtEpisode);
         final VoidCallback? primary;
         if (resumeLast) {
           primary = btLooking || film.isEpisode && looking ? null : _resumeLast;
+        } else if (preferBtEpisode) {
+          primary = btLooking ? null : _findEpisodeBt;
         } else if (bt) {
           primary = btLooking ? null : _openBt;
         } else {
           primary = () => _startPlayer(routes);
         }
+        final online = <Widget>[
+          Text(bt ? '在线线路' : '播放线路', style: headline(21)),
+          if (library.profile.locked)
+            TextButton(
+              onPressed: () => showMobileQuality(context, library),
+              child: Text('已固定 ${qualityName(library.profile.tier)} · 调整画质'),
+            ),
+          const SizedBox(height: 8),
+          if (routes.isEmpty && !bt) Text('当前没有已核验的播放线路。', style: TextStyle(color: context.muted)),
+          for (final (index, route) in routes.indexed)
+            ActionRow(
+              route.label.isEmpty ? '打开视频' : route.label,
+              detail: [
+                if (route.quality.isNotEmpty) '实测 ${route.quality}',
+                if (route.provider.isNotEmpty) route.provider,
+              ].join(' · '),
+              icon: Icons.play_circle_outline_rounded,
+              onTap: () => _startPlayer(routes, index: index),
+            ),
+          Wrap(
+            children: [
+              TextButton(onPressed: looking ? null : _lookupSources, child: const Text('查找线路')),
+              TextButton(
+                onPressed: () async {
+                  final saved = await chooseMobileSources(context, library);
+                  if (saved == true && mounted && library.enabled.isNotEmpty) await _lookupSources();
+                },
+                child: const Text('选择片源'),
+              ),
+            ],
+          ),
+          if (sourceStatus.isNotEmpty) Text(sourceStatus, style: TextStyle(color: context.muted)),
+        ];
+        final btFirst = bt || preferBtEpisode;
         final minutes = film.durationSeconds > 0 ? (film.durationSeconds / 60).round() : 0;
         return CustomScrollView(
           slivers: [
@@ -914,7 +980,7 @@ class _MobileDetailState extends State<MobileDetail> {
                     const SizedBox(height: 6),
                     ImdbScore(library.catalog.ratings, film),
                     const SizedBox(height: 20),
-                    if (resumeLast || bt || routes.isNotEmpty) ...[
+                    if (resumeLast || bt || preferBtEpisode || routes.isNotEmpty) ...[
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.icon(
@@ -930,13 +996,15 @@ class _MobileDetailState extends State<MobileDetail> {
                           ),
                           onPressed: primary,
                           icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                          label: Text(hasResume ? '继续播放' : '播放'),
+                          label: Text(
+                            hasResume && (widget.preferBtEpisode == null || resumeLast) ? '继续播放' : '播放',
+                          ),
                         ),
                       ),
                       const SizedBox(height: 10),
                     ],
                     _tools(routes, bt: bt),
-                    if (historySource?.bt == true && !film.personal)
+                    if (resumeLast && historySource?.bt == true && !film.personal)
                       Text('继续播放将连接 BT 节点，可能公开 IP 并上传分片。', style: TextStyle(color: context.muted)),
                     FilmSynopsis(
                       film.description,
@@ -948,51 +1016,13 @@ class _MobileDetailState extends State<MobileDetail> {
                       ),
                     ),
                     const SizedBox(height: 26),
-                    if (!bt) ...[
-                      Text('播放线路', style: headline(21)),
-                      if (library.profile.locked)
-                        TextButton(
-                          onPressed: () => showMobileQuality(context, library),
-                          child: Text('已固定 ${qualityName(library.profile.tier)} · 调整画质'),
-                        ),
-                      const SizedBox(height: 8),
-                      if (routes.isEmpty)
-                        Text('当前没有已核验的播放线路。', style: TextStyle(color: context.muted))
-                      else ...[
-                        for (final (index, route) in routes.indexed)
-                          ActionRow(
-                            route.label.isEmpty ? '打开视频' : route.label,
-                            detail: [
-                              if (route.quality.isNotEmpty) '实测 ${route.quality}',
-                              if (route.provider.isNotEmpty) route.provider,
-                            ].join(' · '),
-                            icon: Icons.play_circle_outline_rounded,
-                            onTap: () => _startPlayer(routes, index: index),
-                          ),
-                      ],
-                      Wrap(
-                        children: [
-                          TextButton(onPressed: looking ? null : _lookupSources, child: const Text('查找线路')),
-                          TextButton(
-                            onPressed: () async {
-                              final saved = await chooseMobileSources(context, library);
-                              if (saved == true && mounted && library.enabled.isNotEmpty)
-                                await _lookupSources();
-                            },
-                            child: const Text('选择片源'),
-                          ),
-                        ],
-                      ),
-                      if (sourceStatus.isNotEmpty) Text(sourceStatus, style: TextStyle(color: context.muted)),
-                    ],
+                    if (!btFirst) ...[...online, const SizedBox(height: 22)],
                     if (film.isEpisode) ...[
-                      const SizedBox(height: 22),
                       TextButton(onPressed: btLooking ? null : _findEpisodeBt, child: const Text('查找 BT 版本')),
                       if (btStatus.isNotEmpty) Text(btStatus, style: TextStyle(color: context.muted)),
                     ] else ...[
-                      const SizedBox(height: 22),
                       Text('BT 版本', key: _btSection, style: headline(21)),
-                      if (bt && torrent != null && torrent!.tiers.isNotEmpty)
+                      if (torrent != null && torrent!.tiers.isNotEmpty)
                         Text(
                           '目录标称 ${torrent!.tiers.map(qualityName).join(' / ')}',
                           style: TextStyle(color: context.muted),
@@ -1032,6 +1062,7 @@ class _MobileDetailState extends State<MobileDetail> {
                           ),
                       ],
                     ],
+                    if (btFirst) ...[const SizedBox(height: 22), ...online],
                   ],
                 ),
               ),

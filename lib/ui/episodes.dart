@@ -46,6 +46,10 @@ Future<Film?> chooseEpisode(
   Profile profile, {
   ImdbRatings? ratings,
   Future<List<Film>> Function()? refresh,
+  List<Film>? btEpisodes,
+  bool preferBt = false,
+  ValueChanged<bool>? onSourceChanged,
+  ValueChanged<bool>? onToggle,
 }) => showDialog<Film>(
   context: context,
   builder: (context) => Dialog(
@@ -53,7 +57,17 @@ Future<Film?> chooseEpisode(
     insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
     constraints: const BoxConstraints(maxWidth: 460, maxHeight: 540),
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-    child: EpisodePicker._dialog(series, episodes, profile, refresh, ratings),
+    child: EpisodePicker._dialog(
+      series,
+      episodes,
+      profile,
+      refresh,
+      ratings,
+      btEpisodes,
+      preferBt,
+      onSourceChanged,
+      onToggle,
+    ),
   ),
 );
 
@@ -65,9 +79,17 @@ final _numberLabel = RegExp(
 typedef _Episode = ({Film film, String label, String key, int? first, int? last});
 
 class EpisodePicker extends StatefulWidget {
-  const EpisodePicker._dialog(this.series, this.episodes, this.profile, this.refresh, this.ratings)
-    : poster = null,
-      btEpisodes = null,
+  const EpisodePicker._dialog(
+    this.series,
+    this.episodes,
+    this.profile,
+    this.refresh,
+    this.ratings,
+    this.btEpisodes,
+    this.preferBt,
+    this.onSourceChanged,
+    this.onToggle,
+  ) : poster = null,
       chooseSites = null,
       toggle = null;
 
@@ -83,7 +105,10 @@ class EpisodePicker extends StatefulWidget {
     this.ratings,
     super.key,
   }) : poster = poster,
-       toggle = toggle;
+       toggle = toggle,
+       preferBt = false,
+       onSourceChanged = null,
+       onToggle = null;
 
   final ImdbRatings? ratings;
   final Film series;
@@ -94,6 +119,9 @@ class EpisodePicker extends StatefulWidget {
   final Widget? poster;
   final VoidCallback? toggle;
   final VoidCallback? chooseSites;
+  final bool preferBt;
+  final ValueChanged<bool>? onSourceChanged;
+  final ValueChanged<bool>? onToggle;
 
   @override
   State<EpisodePicker> createState() => _EpisodePickerState();
@@ -103,7 +131,9 @@ class _EpisodePickerState extends State<EpisodePicker> {
   // Keep the search box and refreshed online list when switching playback sources.
   late var _online = _index(widget.episodes);
   late final _bt = _index(widget.btEpisodes!);
-  bool get _inBt => widget.btEpisodes != null;
+  late bool _mobileBt = widget.preferBt;
+  bool get _inBt =>
+      widget.poster != null ? widget.btEpisodes != null : widget.btEpisodes != null && _mobileBt;
   List<_Episode> get _episodes => _inBt ? _bt : _online;
   var _query = '';
   var _refreshing = false, _failed = false;
@@ -153,7 +183,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
       style: TextStyle(color: context.muted, fontSize: 13),
     );
     final refresh = widget.refresh;
-    final reload = refresh == null
+    final reload = refresh == null || _inBt
         ? null
         : IconButton(
             tooltip: '刷新选集',
@@ -169,6 +199,16 @@ class _EpisodePickerState extends State<EpisodePicker> {
             children: [
               Expanded(child: title),
               ?reload,
+              if (widget.onToggle case final onToggle?)
+                IconButton(
+                  tooltip: widget.profile.saved(series) ? '移出想看' : '加入想看',
+                  icon: Icon(
+                    widget.profile.saved(series) ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                  ),
+                  onPressed: () => setState(() {
+                    onToggle(_inBt);
+                  }),
+                ),
               IconButton(
                 tooltip: '关闭选集',
                 icon: const Icon(Icons.close_rounded),
@@ -240,76 +280,126 @@ class _EpisodePickerState extends State<EpisodePicker> {
                 : episode.key.contains(key);
           }).toList();
     final desktop = widget.toggle != null;
+    final heading = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _heading(context),
+        if (!desktop && widget.btEpisodes != null)
+          Row(
+            children: [
+              for (final (label, bt) in [('在线播放', false), ('BT 片源', true)])
+                Expanded(
+                  child: TextButton(
+                    onPressed: _inBt == bt
+                        ? null
+                        : () {
+                            setState(() => _mobileBt = bt);
+                            widget.onSourceChanged?.call(bt);
+                          },
+                    style: TextButton.styleFrom(
+                      foregroundColor: _inBt == bt ? context.accent : context.muted,
+                      disabledForegroundColor: context.accent,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
+                    child: Text(label, textAlign: TextAlign.center),
+                  ),
+                ),
+            ],
+          ),
+        SizedBox(height: desktop ? 18 : 10),
+      ],
+    );
+    final search = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_episodes.isNotEmpty || _query.isNotEmpty)
+          TextField(
+            textInputAction: TextInputAction.search,
+            decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: '搜索集号或篇名'),
+            onChanged: (value) => setState(() => _query = value),
+            onSubmitted: (_) {
+              if (visible.length == 1) Navigator.pop(context, visible.single.film);
+            },
+          ),
+        if (!_inBt && _refreshing)
+          Semantics(liveRegion: true, child: const Hint('正在刷新选集…'))
+        else if (!_inBt && _failed)
+          Semantics(liveRegion: true, child: const Hint('刷新失败，请稍后再试。', warning: true)),
+        const SizedBox(height: 8),
+      ],
+    );
+    final empty = visible.isEmpty
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Hint(
+                _episodes.isNotEmpty
+                    ? '没有匹配的剧集。'
+                    : _inBt
+                    ? '当前 BT 目录暂无分集。'
+                    : '没有有效分集，可切换片源后再试。',
+              ),
+              if (!_inBt && _episodes.isEmpty && widget.chooseSites != null)
+                TextButton.icon(
+                  onPressed: widget.chooseSites,
+                  icon: const Icon(Icons.tune_rounded),
+                  label: const Text('选择片源'),
+                ),
+            ],
+          )
+        : null;
+    Widget row(BuildContext context, int index) {
+      final episode = visible[index];
+      final viewed = widget.profile.last(episode.film);
+      final finished = viewed?.finished == true;
+      final resume = viewed?.resume ?? 0;
+      return ActionRow(
+        episode.label,
+        detail: finished
+            ? '已看完'
+            : resume > 0
+            ? '看到 ${clockText(resume)}'
+            : '',
+        icon: finished ? Icons.check_rounded : Icons.play_arrow_rounded,
+        onTap: () => Navigator.pop(context, episode.film),
+      );
+    }
+
+    if (!desktop) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: CustomScrollView(
+          shrinkWrap: true,
+          slivers: [
+            SliverToBoxAdapter(child: heading),
+            PinnedHeaderSliver(
+              child: ColoredBox(color: context.panel, child: search),
+            ),
+            if (empty != null)
+              SliverToBoxAdapter(child: empty)
+            else
+              SliverList.builder(itemCount: visible.length, itemBuilder: row),
+          ],
+        ),
+      );
+    }
     return Padding(
-      padding: desktop ? const EdgeInsets.fromLTRB(30, 0, 30, 24) : const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      padding: const EdgeInsets.fromLTRB(30, 0, 30, 24),
       child: Column(
-        mainAxisSize: desktop ? MainAxisSize.max : MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _heading(context),
-          SizedBox(height: desktop ? 18 : 10),
-          if (_episodes.isNotEmpty || _query.isNotEmpty)
-            TextField(
-              textInputAction: TextInputAction.search,
-              decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: '搜索集号或篇名'),
-              onChanged: (value) => setState(() => _query = value),
-              onSubmitted: (_) {
-                if (visible.length == 1) Navigator.pop(context, visible.single.film);
-              },
-            ),
-          if (!_inBt && _refreshing)
-            Semantics(liveRegion: true, child: const Hint('正在刷新选集…'))
-          else if (!_inBt && _failed)
-            Semantics(liveRegion: true, child: const Hint('刷新失败，请稍后再试。', warning: true)),
-          const SizedBox(height: 8),
-          if (visible.isEmpty)
-            Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Hint(
-                      _episodes.isNotEmpty
-                          ? '没有匹配的剧集。'
-                          : _inBt
-                          ? '当前 BT 目录暂无分集。'
-                          : '没有有效分集，可切换片源后再试。',
-                    ),
-                    if (!_inBt && _episodes.isEmpty && widget.chooseSites != null)
-                      TextButton.icon(
-                        onPressed: widget.chooseSites,
-                        icon: const Icon(Icons.tune_rounded),
-                        label: const Text('选择片源'),
-                      ),
-                  ],
-                ),
-              ),
-            )
-          else
-            Flexible(
-              child: ListView.builder(
-                key: ValueKey(key),
-                padding: EdgeInsets.zero,
-                shrinkWrap: !desktop,
-                itemCount: visible.length,
-                itemBuilder: (context, index) {
-                  final episode = visible[index];
-                  final viewed = widget.profile.last(episode.film);
-                  final finished = viewed?.finished == true;
-                  final resume = viewed?.resume ?? 0;
-                  return ActionRow(
-                    episode.label,
-                    detail: finished
-                        ? '已看完'
-                        : resume > 0
-                        ? '看到 ${clockText(resume)}'
-                        : '',
-                    icon: finished ? Icons.check_rounded : Icons.play_arrow_rounded,
-                    onTap: () => Navigator.pop(context, episode.film),
-                  );
-                },
-              ),
-            ),
+          heading,
+          search,
+          Flexible(
+            child: empty != null
+                ? SingleChildScrollView(child: empty)
+                : ListView.builder(
+                    key: ValueKey(key),
+                    padding: EdgeInsets.zero,
+                    itemCount: visible.length,
+                    itemBuilder: row,
+                  ),
+          ),
         ],
       ),
     );

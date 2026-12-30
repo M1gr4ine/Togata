@@ -50,7 +50,10 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await tester.runAsync(() => library.catalog.prepareDirectory(library.catalog.recommended));
+    await tester.runAsync(() async {
+      await library.catalog.prepareDirectory(library.catalog.recommended);
+      await library.torrents();
+    });
     library.profile.selectedSites = {};
     await tester.pumpWidget(MobileApp(library: library));
     await tester.pumpAndSettle();
@@ -61,7 +64,7 @@ void main() {
     await tap(find.byKey(const ValueKey('filter-范围')));
     await tap(find.widgetWithText(ChoiceChip, '个人片库'));
     await tap(find.byKey(const ValueKey('kind-电视剧')));
-    expect(find.byKey(const ValueKey('filter-范围')), findsNothing);
+    expect(find.text('全部剧集'), findsOneWidget);
     expect(find.byKey(const ValueKey('filter-画质')), findsNothing);
     await tap(find.byKey(const ValueKey('filter-类型')));
     expect(find.widgetWithText(FilterChip, '欧美剧'), findsNothing);
@@ -90,6 +93,7 @@ void main() {
     final detail = tester.widget<MobileDetail>(find.byType(MobileDetail));
     expect(detail.film.id, episode.id);
     expect(detail.film.isEpisode, isTrue);
+    expect(detail.preferBtEpisode, isFalse);
     expect(find.text('查找 BT 版本'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -102,8 +106,10 @@ void main() {
     await tap(find.byKey(const ValueKey('kind-电视剧')));
     await tester.runAsync(() => library.setSources({}));
     await tester.pumpAndSettle();
-    expect(find.text('请先启用非凡资源或魔都资源'), findsOneWidget);
-    expect(find.text('选择片源'), findsOneWidget);
+    expect(posters, findsWidgets);
+    await tap(posters.first);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'BT 片源')).onPressed, isNull);
+    expect(find.byType(ActionRow), findsWidgets);
     await tester.pumpWidget(const SizedBox());
   });
 }
