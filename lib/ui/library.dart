@@ -432,42 +432,54 @@ extension _Library on StudioState {
     child: TextField(
       controller: search,
       focusNode: searchFocus,
+      textAlignVertical: TextAlignVertical.center,
       style: const TextStyle(fontSize: 14),
       textInputAction: TextInputAction.search,
       onChanged: (text) => _submit(text),
       onSubmitted: (text) => _submit(text, immediate: true, activate: true),
       decoration: InputDecoration(
         hintText: _browsingSeries ? '搜索电视剧名、原名或年份' : '搜索在线和 BT 片目，或粘贴视频链接',
-        fillColor: context.panel.withValues(alpha: .91),
+        fillColor: Color.alphaBlend(context.ink.withValues(alpha: .065), context.ground).withValues(alpha: .95),
+        enabledBorder: const OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(32)),
+          borderSide: BorderSide.none,
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: const BorderRadius.all(Radius.circular(32)),
+          borderSide: BorderSide(color: context.accent),
+        ),
+        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        prefixIconColor: WidgetStateColor.resolveWith(
+          (states) => states.contains(WidgetState.focused) ? context.accent : context.muted,
+        ),
         prefixIcon: IconButton(
           style: const ButtonStyle(overlayColor: WidgetStatePropertyAll(Colors.transparent)),
           onPressed: () {
-            if (search.text.trim().isEmpty) {
-              searchFocus.requestFocus();
-            } else {
+            if (search.text.trim().isNotEmpty) {
               _submit(search.text, immediate: true);
+            } else if (prefs.queries.isNotEmpty) {
+              _queries();
+            } else {
+              searchFocus.requestFocus();
             }
           },
-          tooltip: '搜索 · Enter',
-          icon: const Icon(Icons.search_rounded, size: 21),
+          tooltip: '搜索 · Enter\n留空时查看最近搜索',
+          icon: const Icon(Icons.search_rounded, size: 19),
         ),
+        suffixIconConstraints: const BoxConstraints(minWidth: 16),
         suffixIcon: ValueListenableBuilder(
           valueListenable: search,
           builder: (ctx, value, child) {
-            if (value.text.isNotEmpty)
-              return IconButton(
-                onPressed: () {
-                  search.clear();
-                  _submit('');
-                  searchFocus.requestFocus();
-                },
-                tooltip: '清空搜索',
-                icon: const Icon(Icons.close_rounded, size: 17),
-              );
+            if (value.text.isEmpty) return const SizedBox.shrink();
             return IconButton(
-              onPressed: _queries,
-              tooltip: '搜索记录 · /',
-              icon: Text('/', style: TextStyle(color: context.muted)),
+              onPressed: () {
+                search.clear();
+                _submit('');
+                searchFocus.requestFocus();
+              },
+              tooltip: '清空搜索',
+              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+              icon: const Icon(Icons.close_rounded, size: 18),
             );
           },
         ),

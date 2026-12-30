@@ -80,7 +80,7 @@ void main() {
         await desk.indexSites();
         await desk.torrents();
       });
-      final online = MovieSource(url: 'https://fixture.invalid/movie.mp4');
+      final online = MovieSource(label: '在线样片', url: 'https://fixture.invalid/movie.mp4');
       final film = Film(id: 'feature:choice', title: '选源样片', year: 2025, sources: [online]);
       final bt = MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'A' * 40}');
       profile.record(film, 300, 7200, source: HistorySource.capture(bt));
@@ -97,11 +97,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(state.watching, isNull);
       expect(find.textContaining('继续上次版本'), findsOneWidget);
-      expect(find.text('BT 片源'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, '在线播放'));
+      final route = find.textContaining('在线样片');
+      await tester.ensureVisible(route);
+      await tester.tap(route);
       await tester.pumpAndSettle();
       final ticket = state.watching!;
-      expect(ticket.film.sources.single, same(online));
+      expect(ticket.route, same(online));
       expect(ticket.torrent, isFalse);
       expect(ticket.fromHistory, isFalse);
       expect(profile.last(film)?.resume, 300);

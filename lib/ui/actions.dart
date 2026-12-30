@@ -579,16 +579,16 @@ class _Details extends StatefulWidget {
 }
 
 class _DetailsState extends State<_Details> {
-  late Film movie;
-  bool working = false, restart = false;
-  String note = '', btNote = '', downloadResult = '';
+  late final online = ValueNotifier((film: desk.current(widget.film), working: false, note: ''));
+  Film get movie => online.value.film;
+  bool restart = false;
+  String btNote = '', downloadResult = '';
   BtTitle? title;
   StreamSubscription<OnlineUpdate>? checks;
   FilmDesk get desk => widget.desk;
   @override
   void initState() {
     super.initState();
-    movie = desk.current(widget.film);
     title = widget.title;
     if (title == null && !movie.personal && !movie.isEpisode)
       desk.torrents().then(
@@ -605,8 +605,7 @@ class _DetailsState extends State<_Details> {
   }
 
   void _findOnline() {
-    working = true;
-    note = '';
+    online.value = (film: movie, working: true, note: '');
     checks?.cancel();
     final errors = <String>[];
     checks = desk
@@ -614,24 +613,19 @@ class _DetailsState extends State<_Details> {
         .listen(
           (event) {
             if (event.issue != null) errors.add('${event.name}：${event.issue}');
-            if (event.film != null && mounted) setState(() => movie = desk.current(movie));
+            if (event.film != null) online.value = (film: desk.current(movie), working: true, note: '');
           },
           onError: (Object e) => errors.add(errorText(e)),
           onDone: () {
-            if (!mounted) return;
-            setState(() {
-              working = false;
-              if (desk.routes(movie, all: true).isEmpty) {
-                note = errors.firstOrNull ?? '当前片源没有找到匹配的正片。';
-              }
-            });
+            final note = desk.routes(movie, all: true).isEmpty ? errors.firstOrNull ?? '当前片源没有找到匹配的正片。' : '';
+            online.value = (film: movie, working: false, note: note);
           },
         );
   }
 
   Future<void> _chooseSites() async {
     await widget.setSites();
-    if (mounted) setState(() => movie = desk.current(movie));
+    if (mounted) setState(() => online.value = (film: desk.current(movie), working: false, note: ''));
   }
 
   double? get _position => restart ? 0 : null;
@@ -639,78 +633,100 @@ class _DetailsState extends State<_Details> {
   @override
   void dispose() {
     checks?.cancel();
+    online.dispose();
     super.dispose();
   }
 
-  Future<void> _bt({bool downloading = false}) async {
-    if (movie.isEpisode) {
-      final ticket = await chooseEpisodeTorrent(context, desk, movie, position: _position);
-      if (mounted && ticket != null) Navigator.pop(context, ticket);
-      return;
-    }
-    final ticket = await chooseTorrent(
-      context,
-      desk,
-      movie,
-      title: title,
-      position: _position,
-      filter: widget.filter,
-      downloading: downloading,
-    );
-    if (!mounted || ticket == null) return;
-    if (downloading) {
-      await _startDownload(ticket);
-    } else {
-      Navigator.pop(context, ticket);
-    }
+  Future<void> _bt() async {
+    final ticket = movie.isEpisode
+        ? await chooseEpisodeTorrent(context, desk, movie, position: _position)
+        : await chooseTorrent(context, desk, movie, title: title, position: _position, filter: widget.filter);
+    if (mounted && ticket != null) Navigator.pop(context, ticket);
   }
 
-  Future<void> _startDownload(Ticket ticket) async {
-    setState(() => downloadResult = '');
-    final result = await widget.download(ticket);
-    if (mounted) setState(() => downloadResult = result);
-  }
-
-  Future<void> _download(List<MovieSource> sources) async {
+  Future<void> _download() async {
     if (desk.downloads.active) {
       await showDownloads(context, desk);
       return;
     }
-    final film = movie;
-    if (sources.isEmpty) {
-      if (!film.isEpisode) await _bt(downloading: true);
-      return;
+    if (!movie.personal &&
+        desk.enabled.isNotEmpty &&
+        !online.value.working &&
+        !desk.routes(movie, all: true).any(canDownloadSource)) {
+      _findOnline();
     }
-    if (sources.length == 1) {
-      await _startDownload(Ticket(film, route: sources.single));
-      return;
-    }
-    final chosen = await sideSheet<Ticket>(
+    final chosen = await centeredPanel<Ticket>(
       context,
-      (ctx) => Panel.list('选择下载线路', [
-        for (final source in sources)
-          ActionRow(
-            sourceName(source),
-            detail: sourceDetail(source),
-            onTap: () => Navigator.pop(ctx, Ticket(film, route: source)),
-          ),
-      ]),
+      hideOnPush: true,
+      (ctx) => ValueListenableBuilder(
+        valueListenable: online,
+        builder: (ctx, state, _) {
+          final film = state.film;
+          final sources = desk.routes(film, all: true).where(canDownloadSource).toList();
+          return Panel.list('选择下载版本', [
+            Hint(film.title),
+            if (state.working) ...[const LinearProgressIndicator(minHeight: 2), const Hint('正在查找在线线路…')],
+            for (final (index, source) in sources.indexed) ...downloadVersionRows(ctx, film, source, index),
+            if (!film.personal && !state.working)
+              if (desk.enabled.isEmpty)
+                ActionRow(
+                  '选择在线片源',
+                  icon: Icons.tune_rounded,
+                  onTap: () async {
+                    await _chooseSites();
+                    if (ctx.mounted && desk.enabled.isNotEmpty) _findOnline();
+                  },
+                )
+              else ...[
+                if (sources.isEmpty) Hint(state.note.isEmpty ? '没有可下载的在线线路。' : state.note, warning: true),
+                TextButton.icon(
+                  onPressed: _findOnline,
+                  icon: const Icon(Icons.search_rounded, size: 18),
+                  label: Text(sources.isEmpty ? '重新查找在线线路' : '查找更多线路'),
+                ),
+              ],
+            if (!film.personal && !film.isEpisode)
+              ActionRow(
+                '选择 BT 下载版本',
+                icon: Icons.video_library_outlined,
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () async {
+                  final ticket = await chooseTorrent(
+                    ctx,
+                    desk,
+                    film,
+                    title: title,
+                    filter: widget.filter,
+                    downloading: true,
+                  );
+                  if (ctx.mounted && ticket != null) Navigator.pop(ctx, ticket);
+                },
+              ),
+          ]);
+        },
+      ),
     );
     if (!mounted || chosen == null) return;
-    await _startDownload(chosen);
+    setState(() => downloadResult = '');
+    final result = await widget.download(chosen);
+    if (mounted) setState(() => downloadResult = result);
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: online,
+    builder: (context, state, _) => _details(context, state.working, state.note),
+  );
+
+  Widget _details(BuildContext context, bool working, String note) {
     final profile = desk.profile;
     final saved = profile.saved(movie);
     final routes = desk.routes(movie, all: true);
-    final downloadable = routes.where(canDownloadSource).toList();
+    final downloadable = routes.any(canDownloadSource);
     final grades = verifiedGrades(movie, routes);
     final needsSites = !movie.personal && routes.isEmpty && desk.enabled.isEmpty;
     final view = profile.last(movie);
     final resume = view?.resume ?? 0;
-    final lookup = movie.id.startsWith('bt-film:') && routes.isEmpty;
     void play(Ticket ticket) => Navigator.pop(context, ticket);
     return Panel.list(
       '影片详情',
@@ -725,15 +741,42 @@ class _DetailsState extends State<_Details> {
           ),
         Section(
           movie.title,
-          action: IconButton(
-            onPressed: () {
-              widget.toggle();
-              setState(() {});
-            },
-            tooltip: saved ? '移出想看' : '加入想看',
-            icon: Icon(saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded),
+          action: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListenableBuilder(
+                listenable: desk.downloads,
+                builder: (context, _) {
+                  final active = desk.downloads.active;
+                  final available = active || downloadable || !movie.personal;
+                  final local = !available && routes.any((source) => source.local);
+                  final button = TextButton.icon(
+                    onPressed: available ? _download : null,
+                    icon: Icon(active ? Icons.downloading_rounded : Icons.download_rounded, size: 19),
+                    label: Text(
+                      active
+                          ? '下载进度'
+                          : local
+                          ? '已在本机'
+                          : '下载',
+                    ),
+                  );
+                  if (available || local) return button;
+                  return Tooltip(message: '该线路不支持下载', child: button);
+                },
+              ),
+              IconButton(
+                onPressed: () {
+                  widget.toggle();
+                  setState(() {});
+                },
+                tooltip: saved ? '移出想看' : '加入想看',
+                icon: Icon(saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded),
+              ),
+            ],
           ),
         ),
+        if (downloadResult.isNotEmpty) Hint(downloadResult),
         if (movie.originalTitle.isNotEmpty && movie.originalTitle != movie.title) Text(movie.originalTitle),
         Hint(meta(movie)),
         ImdbScore(desk.catalog.ratings, movie),
@@ -758,15 +801,15 @@ class _DetailsState extends State<_Details> {
             movie.personal ? '播放版本' : '在线线路',
             action: working
                 ? const SizedBox.square(dimension: 17, child: CircularProgressIndicator(strokeWidth: 2))
-                : !movie.personal && desk.enabled.isNotEmpty
-                ? TextButton(onPressed: () => setState(_findOnline), child: const Text('查找在线线路'))
+                : !movie.personal && desk.enabled.isNotEmpty && routes.isNotEmpty
+                ? TextButton(onPressed: _findOnline, child: const Text('查找更多线路'))
                 : null,
           ),
         if (note.isNotEmpty) Hint(note, warning: true),
         if (needsSites)
           ActionRow('选择片源', detail: '尚未启用在线片源，仍可查找 BT 版本。', onTap: _chooseSites)
-        else if (!movie.personal && !working && routes.isEmpty && note.isEmpty)
-          const Hint('点「在线播放」自动查找线路，或先查找在线线路再手动选择。'),
+        else if (!movie.personal && !working && routes.isEmpty)
+          ActionRow('查找在线线路', icon: Icons.search_rounded, onTap: _findOnline),
         if (grades.isNotEmpty) ...[
           Wrap(
             spacing: 6,
@@ -792,26 +835,17 @@ class _DetailsState extends State<_Details> {
         if (btNote.isNotEmpty) Hint(btNote, warning: true),
         if (movie.isEpisode)
           ActionRow('查找本集 BT 版本', onTap: _bt)
-        else if (!movie.personal) ...[
-          ActionRow(
-            '查找 BT 版本',
-            detail: title?.providers.join(' / ') ?? '',
-            onTap: _bt,
-            trailing: IconButton(
-              onPressed: () => _download(const []),
-              tooltip: '查找 BT 版本下载',
-              icon: const Icon(Icons.download_outlined),
-            ),
-          ),
-        ],
+        else if (!movie.personal)
+          ActionRow('查找 BT 版本', detail: title?.providers.join(' / ') ?? '', onTap: _bt),
       ],
-      footer: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (downloadResult.isNotEmpty) Hint(downloadResult),
-          if (!movie.personal && resume > 0)
-            Row(
+      footer: movie.personal
+          ? FilledButton.icon(
+              onPressed: () => play(Ticket(movie, position: _position)),
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: Text(movie.id.startsWith('bt-file:') ? '重新选择种子文件' : actionLabel(view)),
+            )
+          : resume > 0
+          ? Row(
               children: [
                 Expanded(
                   child: TextButton.icon(
@@ -832,54 +866,8 @@ class _DetailsState extends State<_Details> {
                   ),
                 ),
               ],
-            ),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: needsSites ? _chooseSites : () => play(Ticket(movie, position: _position)),
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: Text(
-                    !movie.personal
-                        ? '在线播放'
-                        : movie.id.startsWith('bt-file:')
-                        ? '重新选择种子文件'
-                        : actionLabel(view),
-                  ),
-                ),
-              ),
-              if (!movie.personal) ...[
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
-                    onPressed: _bt,
-                    icon: const Icon(Icons.video_library_outlined, size: 19),
-                    label: const Text('BT 片源'),
-                  ),
-                ),
-              ],
-              const SizedBox(width: 10),
-              AnimatedBuilder(
-                animation: desk.downloads,
-                builder: (context, child) {
-                  final active = desk.downloads.active;
-                  final available = active || downloadable.isNotEmpty || lookup;
-                  final local = !available && routes.any((source) => source.local);
-                  final label = local ? '已在本机' : '下载';
-                  final button = OutlinedButton.icon(
-                    onPressed: available ? () => _download(downloadable) : null,
-                    icon: const Icon(Icons.download_outlined),
-                    label: Text(active ? '下载进度' : label),
-                  );
-                  if (available || local) return button;
-                  return Tooltip(message: working ? '正在查找在线线路' : '该线路不支持下载', child: button);
-                },
-              ),
-            ],
-          ),
-        ],
-      ),
+            )
+          : null,
     );
   }
 }

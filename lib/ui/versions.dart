@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../desk.dart';
+import '../downloads.dart' show downloadTiers;
 import '../player/ticket.dart';
 import 'bt_network.dart';
 import 'bt_versions_panel.dart';
@@ -31,6 +32,35 @@ String sourceDetail(MovieSource source) => sentence([
   if (source.openingKbps > 0) '首段 ${(source.openingKbps / 1000).toStringAsFixed(1)} Mbps',
   if (source.frequentResets) '时间轴重置 ${source.discontinuities} 次',
 ]);
+
+Iterable<Widget> downloadVersionRows(BuildContext context, Film film, MovieSource source, int index) sync* {
+  final label = source.label.isEmpty ? source.provider : source.label;
+  final name = label.isEmpty ? '线路 ${index + 1}' : label;
+  final host = Uri.parse(source.url).host;
+  final tiers = <int>{
+    if (source.knownSize) source.tier,
+    if (source.hls) ...source.measuredTiers.where(downloadTiers.contains),
+    if (source.hls) ...source.availableTiers.where(downloadTiers.contains),
+  };
+  if (tiers.isEmpty) tiers.add(0);
+  for (final tier in tiers.toList()..sort((a, b) => b.compareTo(a))) {
+    final quality = tier > 0 ? qualityName(tier) : (source.hls ? 'HLS' : '原片');
+    final detail = tier == 0 || source.knownSize && tier == source.tier
+        ? sourceDetail(source)
+        : source.measuredTiers.contains(tier)
+        ? 'HLS · 已实测'
+        : 'HLS · 播放列表标称';
+    yield ActionRow(
+      sentence([quality, name]),
+      detail: sentence([host, detail]),
+      trailing: const Icon(Icons.download_outlined),
+      onTap: () {
+        final route = source.hls ? source.copyWith(targetHeight: tier) : source;
+        Navigator.pop(context, Ticket(film, route: route));
+      },
+    );
+  }
+}
 
 const _peerNote = '将连接 BT 节点，可能公开 IP 并上传分片。';
 

@@ -12,6 +12,9 @@ import 'download_hls.dart';
 import 'transport.dart';
 import 'worker.dart';
 
+// The desktop relay accepts only these explicit HLS targets.
+const downloadTiers = {720, 1080, 1440, 2160};
+
 /// One independent reader per profile. Neither seeking nor closing a player
 /// should cancel the HTTP body that is being saved.
 class MovieDownloads extends ChangeNotifier {
@@ -97,6 +100,7 @@ class MovieDownloads extends ChangeNotifier {
       try {
         _checkCancelled();
         final saved = await _transfer(file, film, source, mode, torrentRequest, streams);
+        source = saved.source;
         _checkCancelled();
         // Once publishing starts, the file and its library entry must commit together.
         _saving = true;
@@ -158,7 +162,7 @@ class MovieDownloads extends ChangeNotifier {
     return status;
   }
 
-  Future<({String extension, int bytes})> _transfer(
+  Future<({String extension, int bytes, MovieSource source})> _transfer(
     File file,
     Film film,
     MovieSource source,
@@ -184,9 +188,7 @@ class MovieDownloads extends ChangeNotifier {
         _opening = streams.begin('open', {
           'url': source.url,
           'kind': 'hls',
-          // The desktop relay accepts only these four presets. For a single
-          // SD or 8K playlist, ask for auto and check the returned size below.
-          'target': const {720, 1080, 1440, 2160}.contains(source.targetHeight) ? source.targetHeight : 0,
+          'target': downloadTiers.contains(source.targetHeight) ? source.targetHeight : 0,
           'mode': mode,
         });
         final reply = await _opening!.result;
@@ -197,9 +199,18 @@ class MovieDownloads extends ChangeNotifier {
           throw const FormatException('这条线路的片长已变化，请重新选择版本。');
         }
         if (source.targetHeight > 0 &&
-            reply['measured'] == true &&
-            videoTier(reply['width'], reply['height']) != source.targetHeight) {
-          throw const FormatException('这条线路的画质已变化，请重新选择版本。');
+            (reply['measured'] != true ||
+                videoTier(reply['width'], reply['height']) != source.targetHeight)) {
+          throw const FormatException('无法核实所选画质，请重新选择下载版本。');
+        }
+        if (reply['measured'] == true) {
+          source = source.copyWith(
+            width: reply['width'],
+            height: reply['height'],
+            measured: true,
+            codec: reply['codec'],
+            durationSeconds: duration,
+          );
         }
         root = Uri.parse(reply['url']);
       } else {
@@ -251,7 +262,7 @@ class MovieDownloads extends ChangeNotifier {
       } finally {
         await output.close();
       }
-      return (extension: extension, bytes: bytes);
+      return (extension: extension, bytes: bytes, source: source);
     } finally {
       _opening = null;
       relay?.close();

@@ -702,20 +702,142 @@ class _MobileDetailState extends State<MobileDetail> {
     }
   }
 
+  Widget _tools(List<MovieSource> routes, {required bool bt}) {
+    final saved = library.profile.saved(film);
+    final external = bt
+        ? null
+        : routes.where((route) => library.playableUrl(film, route) != null).firstOrNull;
+    final available = bt || options.isNotEmpty || routes.any((route) => !isMobileLocalMovie(route));
+    final line = context.ink.withValues(alpha: context.night ? .08 : .10);
+    final divider = VerticalDivider(width: 1, thickness: 1, indent: 12, endIndent: 12, color: line);
+
+    Widget tool(IconData icon, String label, VoidCallback? action, {bool accent = false, bool wide = false}) {
+      final symbol = Icon(icon, size: 19, color: accent ? context.accent : null);
+      final text = Text(label, textAlign: TextAlign.center);
+      return TextButton(
+        style: TextButton.styleFrom(
+          foregroundColor: context.ink.withValues(alpha: .88),
+          minimumSize: Size(0, wide ? 48 : 60),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+          shape: const RoundedRectangleBorder(),
+          textStyle: const TextStyle(
+            fontFamily: bodyFont,
+            fontSize: 12,
+            height: 1.25,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        onPressed: action,
+        child: wide
+            ? Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  symbol,
+                  const SizedBox(width: 8),
+                  Flexible(child: text),
+                ],
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [symbol, const SizedBox(height: 5), text],
+              ),
+      );
+    }
+
+    final download = ListenableBuilder(
+      listenable: library.downloads,
+      builder: (context, _) {
+        if (library.downloads.active) {
+          return tool(
+            Icons.downloading_rounded,
+            '下载进度',
+            () => showMobileDownloadStatus(context, library),
+            accent: true,
+          );
+        }
+        if (!available && routes.isNotEmpty) {
+          return tool(Icons.download_done_rounded, '已在本机', null);
+        }
+        VoidCallback? download;
+        if (available && !btLooking) {
+          download = () => _download(routes, bt: bt);
+        } else if (routes.isEmpty && !film.personal && !looking && !btLooking) {
+          download = () => _findSources(download: true);
+        }
+        return tool(Icons.download_outlined, '下载', download);
+      },
+    );
+    final bookmark = Semantics(
+      selected: saved,
+      child: tool(
+        saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+        saved ? '已加入想看' : '加入想看',
+        () => _toggle(context),
+        accent: saved,
+      ),
+    );
+    return Material(
+      color: context.night ? context.panel : const Color(0xffebe7dd),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final split = bounds.maxWidth / 3 < MediaQuery.textScalerOf(context).scale(12) * 5 + 10;
+          final system = external == null
+              ? null
+              : tool(
+                  Icons.open_in_new_rounded,
+                  defaultTargetPlatform == TargetPlatform.iOS ? '外部播放' : '系统播放器',
+                  () => _systemPlay(context, external),
+                  wide: split,
+                );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (system != null && split) ...[system, Divider(height: 1, color: line)],
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (system != null && !split) ...[Expanded(child: system), divider],
+                    Expanded(child: download),
+                    divider,
+                    Expanded(child: bookmark),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: ListenableBuilder(
       listenable: Listenable.merge([library, quality]),
       builder: (context, _) {
         final routes = this.routes;
-        final systemRoutes = routes.where((source) => library.playableUrl(film, source) != null).toList();
         final bt = torrent != null || film.id.startsWith('bt-film:');
         final history = library.profile.last(film);
         final hasResume = history != null && history.resume > 0;
         final continuing = widget.frame == null && hasResume;
         final historySource = continuing ? library.profile.resumeSource(film) : null;
         final historyBt = history?.film.id.startsWith('bt-film:') == true;
-        final saved = library.profile.saved(film);
+        final resumeLast = continuing && (historySource != null || historyBt || bt);
+        final VoidCallback? primary;
+        if (resumeLast) {
+          primary = btLooking || film.isEpisode && looking ? null : _resumeLast;
+        } else if (bt) {
+          primary = btLooking ? null : _openBt;
+        } else {
+          primary = () => _startPlayer(routes);
+        }
         final minutes = film.durationSeconds > 0 ? (film.durationSeconds / 60).round() : 0;
         return CustomScrollView(
           slivers: [
@@ -797,73 +919,29 @@ class _MobileDetailState extends State<MobileDetail> {
                     ),
                     const SizedBox(height: 6),
                     ImdbScore(library.catalog.ratings, film),
-                    const SizedBox(height: 16),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        if (continuing && (historySource != null || historyBt || bt))
-                          FilledButton.icon(
-                            onPressed: btLooking || film.isEpisode && looking ? null : _resumeLast,
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: const Text('继续播放'),
-                          )
-                        else if (bt)
-                          FilledButton.icon(
-                            onPressed: btLooking ? null : _openBt,
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: Text(hasResume ? '继续播放' : '播放'),
+                    const SizedBox(height: 20),
+                    if (resumeLast || bt || routes.isNotEmpty) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            textStyle: const TextStyle(
+                              fontFamily: bodyFont,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        if (routes.isNotEmpty && !bt && !(continuing && (historySource != null || historyBt)))
-                          FilledButton.icon(
-                            onPressed: () => _startPlayer(routes),
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: Text(hasResume ? '继续播放' : '播放'),
-                          ),
-                        if (routes.isEmpty && !bt)
-                          FilledButton.icon(
-                            onPressed: looking ? null : _findSources,
-                            icon: const Icon(Icons.search),
-                            label: const Text('查找播放线路'),
-                          ),
-                        ListenableBuilder(
-                          listenable: library.downloads,
-                          builder: (context, _) {
-                            final active = library.downloads.active;
-                            final available =
-                                bt || options.isNotEmpty || routes.any((route) => !isMobileLocalMovie(route));
-                            VoidCallback? download;
-                            if (active || available && !btLooking) {
-                              download = () => _download(routes, bt: bt);
-                            } else if (routes.isEmpty && !film.personal && !looking && !btLooking) {
-                              download = () => _findSources(download: true);
-                            }
-                            return OutlinedButton.icon(
-                              onPressed: download,
-                              icon: Icon(active ? Icons.downloading_rounded : Icons.download_outlined),
-                              label: Text(
-                                active
-                                    ? '下载进度'
-                                    : !available && routes.isNotEmpty
-                                    ? '已在本机'
-                                    : '下载',
-                              ),
-                            );
-                          },
+                          onPressed: primary,
+                          icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                          label: Text(hasResume ? '继续播放' : '播放'),
                         ),
-                        if (systemRoutes.isNotEmpty && !bt)
-                          TextButton.icon(
-                            onPressed: () => _systemPlay(context, systemRoutes.first),
-                            icon: const Icon(Icons.open_in_new),
-                            label: Text(defaultTargetPlatform == TargetPlatform.iOS ? '外部播放' : '系统播放器'),
-                          ),
-                        OutlinedButton.icon(
-                          onPressed: () => _toggle(context),
-                          icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
-                          label: Text(saved ? '已加入想看' : '加入想看'),
-                        ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    _tools(routes, bt: bt),
                     if (historySource?.bt == true && !film.personal)
                       Text('继续播放将连接 BT 节点，可能公开 IP 并上传分片。', style: TextStyle(color: context.muted)),
                     if (film.description.isNotEmpty) ...[
@@ -899,7 +977,11 @@ class _MobileDetailState extends State<MobileDetail> {
                         children: [
                           TextButton(onPressed: looking ? null : _findSources, child: const Text('查找线路')),
                           TextButton(
-                            onPressed: () => chooseMobileSources(context, library),
+                            onPressed: () async {
+                              final saved = await chooseMobileSources(context, library);
+                              if (saved == true && mounted && library.enabled.isNotEmpty)
+                                await _findSources();
+                            },
                             child: const Text('选择片源'),
                           ),
                         ],

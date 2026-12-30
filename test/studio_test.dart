@@ -85,6 +85,24 @@ class _DownloadDesk extends _DelayedDirectoryDesk {
   _DownloadDesk(super.paths, super.profile);
 
   final downloadsRequested = <Ticket>[];
+  @override
+  Stream<OnlineUpdate> resolve(Film film, int tier) async* {
+    final route = index.observe(
+      MovieSource(
+        label: '多画质线路',
+        url: 'https://media.example.org/show.m3u8',
+        width: 1920,
+        height: 1080,
+        measured: true,
+        verified: true,
+        targetHeight: 2160,
+        availableTiers: [1080, 720],
+      ),
+    );
+    final found = film.copyWith(indexed: false, sources: [route]);
+    index.remember(found);
+    yield OnlineUpdate('测试片源', film: found);
+  }
 
   @override
   Future<String> download(Ticket ticket) async {
@@ -240,6 +258,20 @@ Future<void> _leftClick(WidgetTester tester, Finder target) async {
   final mouse = await tester.startGesture(tester.getCenter(target), kind: PointerDeviceKind.mouse);
   await mouse.up();
   await mouse.removePointer();
+}
+
+Future<void> _showBtRow(WidgetTester tester) async {
+  final versions = find.widgetWithText(ActionRow, '查找 BT 版本');
+  await tester.scrollUntilVisible(
+    versions,
+    260,
+    scrollable: find.descendant(of: find.byType(Panel), matching: find.byType(Scrollable)).first,
+  );
+  await tester.pumpAndSettle();
+  expect(
+    find.descendant(of: versions, matching: find.byIcon(Icons.chevron_right_rounded)).hitTestable(),
+    findsOneWidget,
+  );
 }
 
 Future<void> _hoverPoster(WidgetTester tester) async {
@@ -463,7 +495,7 @@ void main() {
     }
   });
 
-  testWidgets('详情下载选择的线路，不打开放映', (tester) async {
+  testWidgets('详情下载总是先选版本，支持查找线路和指定 HLS 画质，不打开放映', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);
     addTearDown(tester.view.reset);
@@ -506,15 +538,49 @@ void main() {
         ],
       );
       await openDetails(film);
-      await tester.tap(find.widgetWithText(OutlinedButton, '下载'));
+      final download = find.widgetWithText(TextButton, '下载');
+      final bookmark = find.descendant(of: find.byType(Panel), matching: find.byTooltip('加入想看'));
+      expect(tester.getCenter(download).dy, tester.getCenter(bookmark).dy);
+      await tester.tap(download);
       await tester.pumpAndSettle();
-      expect(find.text('选择下载线路'), findsOneWidget);
+      expect(find.text('选择下载版本'), findsOneWidget);
+      expect(desk.downloadsRequested, isEmpty);
       await tester.tap(find.textContaining('第二条线路').hitTestable().first);
       await tester.pumpAndSettle();
       expect(desk.downloadsRequested.single.route, same(other));
       expect(desk.downloadsRequested.single.film, same(film));
       expect(studio.watching, isNull);
       expect(find.descendant(of: find.byType(Panel), matching: find.text('已下载')), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pumpAndSettle();
+      await openDetails(film.copyWith(sources: [other]));
+      await tester.tap(download);
+      await tester.pumpAndSettle();
+      expect(find.text('选择下载版本'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(desk.downloadsRequested, hasLength(1));
+      expect(find.text('影片详情'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pumpAndSettle();
+      profile.selectedSites = {'test'};
+      await openDetails(Film(id: 'feature:test', title: '在线下载测试', indexed: true));
+      await tester.tap(download);
+      await tester.pumpAndSettle();
+      expect(find.text('选择 BT 下载版本'), findsOneWidget);
+      expect(find.textContaining('播放列表标称'), findsOneWidget);
+      expect(desk.downloadsRequested, hasLength(1));
+      await tester.tap(find.textContaining('720p').hitTestable());
+      await tester.pumpAndSettle();
+      final selected = desk.downloadsRequested.last;
+      expect(selected.route!.url, 'https://media.example.org/show.m3u8');
+      expect(selected.route!.targetHeight, 720);
+      await tester.tap(download);
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('1080p').hitTestable());
+      await tester.pumpAndSettle();
+      expect(desk.downloadsRequested.last.route!.targetHeight, 1080);
+      expect(studio.watching, isNull);
       await tester.tap(find.byTooltip('关闭 · Esc'));
       await tester.pumpAndSettle();
       await openDetails(
@@ -525,7 +591,7 @@ void main() {
           ],
         ),
       );
-      expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '下载')).onPressed, isNull);
+      expect(tester.widget<TextButton>(download).onPressed, isNull);
       expect(find.byTooltip('该线路不支持下载'), findsOneWidget);
       await tester.tap(find.byTooltip('关闭 · Esc'));
       await tester.pumpAndSettle();
@@ -670,8 +736,8 @@ void main() {
       await _leftClick(tester, find.byType(Poster).hitTestable().first);
       await tester.pumpAndSettle();
       expect(find.textContaining('继续上次版本'), findsOneWidget);
-      expect(find.text('在线播放'), findsOneWidget);
-      expect(find.text('BT 片源'), findsOneWidget);
+      expect(find.text('在线线路'), findsOneWidget);
+      await _showBtRow(tester);
       expect(studio.watching, isNull);
       await tap('关闭 · Esc');
 
@@ -1195,8 +1261,8 @@ void main() {
         await tester.pumpAndSettle();
         final panel = find.byType(Panel);
         expect(tester.getRect(panel).right, tester.view.physicalSize.width);
-        expect(find.widgetWithText(FilledButton, '在线播放').hitTestable(), findsOneWidget);
-        expect(find.widgetWithText(OutlinedButton, 'BT 片源').hitTestable(), findsOneWidget);
+        expect(find.widgetWithText(TextButton, '下载').hitTestable(), findsOneWidget);
+        await _showBtRow(tester);
         expect(studio.watching, isNull);
         await tester.tap(find.byTooltip('关闭 · Esc'));
         await tester.pumpAndSettle();
@@ -1271,7 +1337,7 @@ void main() {
       await step();
       expect(find.text('影片详情'), findsOneWidget);
       expect(find.byTooltip('加入想看'), findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, 'BT 片源'), findsOneWidget);
+      expect(find.widgetWithText(ActionRow, '查找 BT 版本'), findsOneWidget);
       expect(studio.watching, isNull);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
@@ -1322,8 +1388,8 @@ void main() {
       expect(studio.movies.every((f) => f.id.startsWith('bt-film:')), isTrue);
       await _leftClick(tester, find.byType(Poster).first);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(FilledButton, '在线播放'), findsOneWidget);
-      await tester.tap(find.widgetWithText(OutlinedButton, 'BT 片源'));
+      await _showBtRow(tester);
+      await tester.tap(find.widgetWithText(ActionRow, '查找 BT 版本'));
       await tester.pumpAndSettle();
       expect(find.text('查找版本'), findsOneWidget);
       expect(studio.watching, isNull);

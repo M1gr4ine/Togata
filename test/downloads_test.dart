@@ -8,6 +8,7 @@ import 'package:togata/catalog/catalog.dart';
 import 'package:togata/downloads.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/transport.dart';
+import 'package:togata/worker.dart';
 
 class _Relay implements RustRelay {
   _Relay(this.uri);
@@ -18,11 +19,32 @@ class _Relay implements RustRelay {
   void close() => closed = true;
 }
 
+class _HlsWorker extends Fake implements MediaTransport {
+  _HlsWorker(this.openReply);
+
+  final Message openReply;
+  final calls = <(String, Message)>[];
+
+  @override
+  WorkerCall begin(String op, [Message body = const {}]) {
+    calls.add((op, body));
+    return WorkerCall(1, Future.value(openReply), () async {});
+  }
+
+  @override
+  Future<Message> call(String op, [Message body = const {}]) async {
+    calls.add((op, body));
+    return {};
+  }
+}
+
 void main() {
   final token = 'd' * 48;
   final film = Film(id: 'remote', title: '测试:影片/试映', year: 2024);
   final direct = MovieSource(url: 'https://media.example.org/film.mp4');
   final sample = File(p.absolute('test', 'fixtures', 'probe.mp4'));
+  final firstPart = List.generate(188 * 3, (index) => index % 188 == 0 ? 0x47 : 0);
+  final secondPart = [...firstPart]..last = 42;
   late HttpServer server;
   late Uri root;
   late Directory work;
@@ -87,20 +109,20 @@ void main() {
     expect(await File(path).exists(), isFalse);
   });
 
+  Future<void> serveHls(HttpRequest request) async {
+    final data = switch (request.uri.pathSegments.last) {
+      '0.m3u8' => utf8.encode('#EXTM3U\n#EXTINF:1.5,\n1.ts\n#EXTINF:1.5,\n2.ts\n#EXT-X-ENDLIST\n'),
+      '1.ts' => firstPart,
+      '2.ts' => secondPart,
+      _ => throw StateError('未知分片'),
+    };
+    request.response.contentLength = data.length;
+    request.response.add(data);
+    await request.response.close();
+  }
+
   test('HLS 逐片合并为自含 TS，文件名不受路径字符影响', () async {
-    final first = List.generate(188 * 3, (index) => index % 188 == 0 ? 0x47 : 0);
-    final second = [...first]..last = 42;
-    server.listen((request) async {
-      final data = switch (request.uri.pathSegments.last) {
-        '0.m3u8' => utf8.encode('#EXTM3U\n#EXTINF:1,\n1.ts\n#EXTINF:1,\n2.ts\n#EXT-X-ENDLIST\n'),
-        '1.ts' => first,
-        '2.ts' => second,
-        _ => throw StateError('未知分片'),
-      };
-      request.response.contentLength = data.length;
-      request.response.add(data);
-      await request.response.close();
-    });
+    server.listen(serveHls);
     final job = downloads();
     final result = await job.start(
       film,
@@ -113,9 +135,62 @@ void main() {
     expect(source.hls, isFalse);
     expect(p.dirname(source.url), p.join(work.path, 'downloads'));
     expect(p.extension(source.url), '.ts');
-    expect(await File(source.url).readAsBytes(), [...first, ...second]);
+    expect(await File(source.url).readAsBytes(), [...firstPart, ...secondPart]);
     expect(relay.closed, isTrue);
   });
+
+  for (final (label, width, height, measured, accepted) in const [
+    ('720p 已实测', 1280, 720, true, true),
+    ('退回 1080p', 1920, 1080, true, false),
+    ('只有标称 720p', 1280, 720, false, false),
+  ]) {
+    test('桌面 HLS 下载同一地址选定的 720p · $label', () async {
+      final requests = <String>[];
+      server.listen((request) async {
+        requests.add(request.uri.pathSegments.last);
+        await serveHls(request);
+      });
+      final source = MovieSource(
+        url: 'https://media.example.org/film.m3u8',
+        width: 1920,
+        height: 1080,
+        measured: true,
+        codec: 'hevc',
+        durationSeconds: 2,
+        availableTiers: [720, 1080],
+        targetHeight: 720,
+      );
+      final worker = _HlsWorker({
+        'stream': token,
+        'url': root.resolve('0.m3u8').toString(),
+        'width': width,
+        'height': height,
+        'measured': measured,
+        'codec': 'h264',
+        'seconds': 3.0,
+      });
+      final job = downloads();
+      final result = await job.start(film, source, mode: 'direct', streams: worker);
+      expect(worker.calls.map((call) => call.$1), ['open', 'close']);
+      expect(worker.calls.first.$2, {'url': source.url, 'kind': 'hls', 'target': 720, 'mode': 'direct'});
+      expect(worker.calls.last.$2, {'stream': token});
+      if (accepted) {
+        expect(result, contains('已下载'));
+        expect(requests, ['0.m3u8', '1.ts', '2.ts']);
+        final movie = saved.single;
+        final local = movie.sources.single;
+        expect(await File(local.url).readAsBytes(), [...firstPart, ...secondPart]);
+        expect((local.width, local.height, local.measured, local.codec), (1280, 720, true, 'h264'));
+        expect(movie.durationSeconds, 3);
+        expect(local.durationSeconds, 3);
+      } else {
+        expect(result, contains('无法核实所选画质'));
+        expect(requests, isEmpty);
+        expect(saved, isEmpty);
+        expect(Directory(p.join(work.path, 'downloads')).listSync(), isEmpty);
+      }
+    });
+  }
 
   test('BT 只读独立会话的正片，释放会话后再登记片库', () async {
     final calls = <String>[];

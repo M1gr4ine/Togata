@@ -38,7 +38,7 @@ List<SourceRule> mobileSourceRules(String data) {
 Future<List<SourceRule>> _readRules(String data) => Isolate.run(() => mobileSourceRules(data));
 
 /// Only explicit confirmation changes the selected providers; opening does no lookup.
-Future<void> chooseMobileSources(BuildContext context, MobileLibrary library) => showModalBottomSheet<void>(
+Future<bool?> chooseMobileSources(BuildContext context, MobileLibrary library) => showModalBottomSheet<bool>(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
@@ -154,7 +154,7 @@ class _SourceChoicesState extends State<_SourceChoices> {
       } else {
         await widget.library.setSources(selected);
       }
-      if (mounted) Navigator.pop(context);
+      if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted)
         setState(() {

@@ -219,11 +219,33 @@ void main() {
     expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile).first).value, isTrue);
   });
 
+  testWidgets('详情保存已勾选片源后直接查询，取消不请求', (tester) async {
+    const rule = SourceRule(name: '示例站', url: 'https://fixture.example.org/vod');
+    library.profile.custom.add(rule);
+    await fixture.setSources({rule.id});
+    failure = (_) => const HttpException('测试片源未连接。');
+    final film = Film(id: 'fixture:choice', title: '选源影片', year: 2024, indexed: true);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('选择片源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(fetches, 0);
+    await tester.tap(find.text('选择片源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(fetches, 1);
+    expect(find.text('示例站：测试片源未连接。'), findsOneWidget);
+    expect(mediaCalls, isEmpty);
+  });
+
   testWidgets('无已选片源时查找只提示勾选，不发出请求', (tester) async {
     final film = Film(id: 'fixture', title: '无线路影片', year: 2024, indexed: true);
     await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('查找播放线路'));
+    await tester.tap(find.text('查找线路'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('请先勾选片源，再查找线路。'));
     expect(find.text('请先勾选片源，再查找线路。'), findsOneWidget);
@@ -295,6 +317,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(fetches, 0);
   }
+
+  testWidgets('窄屏详情在三项和四项操作时都突出续播，其余操作平分同一行', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    void checkActions(List<String> labels) {
+      final play = tester.getRect(find.widgetWithText(FilledButton, '继续播放'));
+      final tools = [for (final label in labels) tester.getRect(find.widgetWithText(TextButton, label))];
+      expect(play.width, 320);
+      expect(tools.first.top, greaterThan(play.bottom));
+      expect(tools.first.left, closeTo(play.left, 1));
+      expect(tools.last.right, closeTo(play.right, 1));
+      for (final tool in tools) {
+        expect(tool.top, tools.first.top);
+        expect(tool.width, closeTo(tools.first.width, 1));
+        expect(tool.height, greaterThanOrEqualTo(48));
+      }
+    }
+
+    await openBtHistory(tester);
+    checkActions(['下载', '加入想看']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final direct = MovieSource(url: 'https://example.org/last.mp4');
+    final film = Film(id: 'fixture:history', title: '有历史的影片', personal: true, sources: [direct]);
+    library.profile.record(film, 32, 600, source: HistorySource.capture(direct));
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    checkActions(['系统播放器', '下载', '加入想看']);
+  });
 
   List<Message> pendingBtRequests() {
     final requests = <Message>[];
@@ -377,9 +428,11 @@ void main() {
     expect(requests, isEmpty);
     final lookups = fetches;
     await tester.ensureVisible(find.text('俄站'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('俄站'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('继续播放'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('继续播放'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -507,7 +560,9 @@ void main() {
     await tester.runAsync(() => fixture.torrents());
     await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('查找播放线路'));
+    await tester.ensureVisible(find.text('查找线路'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查找线路'));
     await tester.pumpAndSettle();
     expect(find.text('${rule.name}：请检查代理的 Fake-IP 设置。'), findsOneWidget);
     expect(find.textContaining('请更换片源'), findsNothing);
@@ -535,7 +590,7 @@ void main() {
     final film = Film(id: 'fixture', title: '无线路影片', year: 2024, indexed: true);
     await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('查找播放线路'));
+    await tester.tap(find.text('查找线路'));
     await tester.pumpAndSettle();
 
     final status = find.textContaining('网络连接失败');
@@ -790,12 +845,14 @@ void main() {
     expect(fetches, 1);
     expect(find.text('YTS'), findsOneWidget);
     await tester.ensureVisible(find.text('俄站'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('俄站'));
     await tester.pumpAndSettle();
     expect(find.text('该来源没有可用版本。'), findsOneWidget);
     await tester.tap(find.text('YTS'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.textContaining('Fixture Film (2024)'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('可能公开 IP'), findsOneWidget);
     expect(requests, isEmpty);
     await tester.tap(find.textContaining('Fixture Film (2024)'));
