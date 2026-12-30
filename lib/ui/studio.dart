@@ -538,7 +538,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
             () => _appearance(!prefs.light),
           ),
           link(Icons.create_new_folder_outlined, '打开影片或片单 · ${desktopModifier}O', _import),
-          link(Icons.tune_rounded, '片源与设置', _settings),
+          link(Icons.settings_rounded, '片源与设置', _settings),
           const SizedBox(height: 6),
         ],
       ),
