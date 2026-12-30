@@ -782,8 +782,11 @@ class _DetailsState extends State<_Details> {
         Hint(meta(movie)),
         ImdbScore(desk.catalog.ratings, movie),
         if (movie.director.isNotEmpty) Hint('导演  ${movie.director}'),
-        if (movie.description.isNotEmpty)
-          Text(movie.description, style: const TextStyle(fontSize: 14, height: 1.8)),
+        FilmSynopsis(
+          movie.description,
+          key: ValueKey(movie.id),
+          style: const TextStyle(fontSize: 14, height: 1.8),
+        ),
         if (movie.credit.isNotEmpty) Hint(movie.credit),
         if (movie.personal && resume > 0)
           TextButton.icon(

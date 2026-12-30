@@ -504,6 +504,66 @@ void main() {
     }
   });
 
+  testWidgets('桌面影片详情的长简介展示四行，鼠标展开和收起后仍能看到在线线路', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1320, 850);
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-synopsis-');
+    final paths = _StudioPaths(folder.path);
+    final profile = _StudioProfile(paths)
+      ..selectedSites = {}
+      ..warmup = false;
+    final desk = _DelayedDirectoryDesk(paths, profile);
+    final theme = ValueNotifier(false);
+    final key = GlobalKey<StudioState>();
+    final film = Film(id: 'feature:synopsis', title: '长简介测试', description: '渡船停航了，旅客们在港口等待天亮。' * 100);
+    try {
+      await tester.runAsync(desk.load);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: Studio(key: key, desk: desk, desktop: _Window(), appearance: theme),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final studio = key.currentState!;
+      studio.change(() => studio.focus = [film]);
+      await tester.pumpAndSettle();
+      final hero = find.byWidgetPredicate((w) => w is Artwork && w.film == film && w.wide);
+      await _leftClick(tester, hero.first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('影片详情'), findsOneWidget);
+      final panel = find.byType(Panel);
+      final body = find.descendant(of: panel, matching: find.text(film.description));
+      final expand = find.text('展开全文');
+      expect(body, findsOneWidget);
+      expect(expand, findsOneWidget);
+      final preview = tester.getSize(body);
+      expect(tester.widget<Text>(body).maxLines, 4);
+      expect(tester.getTopLeft(expand).dx, tester.getTopLeft(body).dx);
+      expect(tester.getTopLeft(expand).dy, greaterThanOrEqualTo(tester.getBottomLeft(body).dy));
+      expect(find.text('在线线路').hitTestable(), findsOneWidget);
+      await _leftClick(tester, expand);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(body).height, greaterThan(preview.height));
+      final collapse = find.text('收起');
+      await Scrollable.ensureVisible(tester.element(collapse), alignment: .5);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(body).dy, lessThan(0));
+      await _leftClick(tester, collapse);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(body), preview);
+      expect(expand.hitTestable(), findsOneWidget);
+      expect(find.text('在线线路').hitTestable(), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS}));
+
   testWidgets('详情下载总是先选版本，支持查找线路和指定 HLS 画质，不打开放映', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1318, 826);

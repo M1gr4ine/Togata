@@ -24,6 +24,7 @@ import 'library_movies.dart';
 import 'player.dart';
 import 'settings.dart';
 import 'startup_update.dart';
+import 'synopsis.dart';
 import 'theme.dart';
 import 'versions.dart';
 
