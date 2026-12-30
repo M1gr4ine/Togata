@@ -45,7 +45,7 @@
 | [iOS 15 及以上](使用说明.md#ios) | [Togata-iOS.ipa](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-iOS.ipa) 未签名，需要自行签名后安装。 |
 | [macOS · Apple 芯片](使用说明.md#macos) | 先用 Homebrew 安装 `mpv`，再解压 [Togata-macOS.zip](https://github.com/M1gr4ine/Togata/releases/latest/download/Togata-macOS.zip) 打开应用。 |
 
-第一次打开 Windows 版，选好片源后点「开始使用」。在桌面开发版的片库里搜《搏击俱乐部》，在线和 BT 的结果会一起显示。左键点击海报，再在右侧选择「在线播放」或「BT 片源」。在 BT 列表里点选具体版本就会开始播放。
+第一次打开 Windows 版，选好片源后点「开始使用」。在电脑或手机的片库里搜《搏击俱乐部》，也可以搜 `Fight Club`。普通片源和 BT 目录里能确认是同一部电影的结果会共用一张海报。点开海报再选播放方式，点选具体 BT 版本就会开始播放。
 
 [![《搏击俱乐部》中泰勒与叙述者站在车厢里的画面](docs/images/player-editorial.png)](docs/images/player-editorial.png)
 
