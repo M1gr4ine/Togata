@@ -869,10 +869,9 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                 itemCount: items.length,
                 itemBuilder: (context, index) {
                   final view = items[index];
-                  void remove() => unawaited(_action(() => _removeHistory(view)));
                   return _HistorySwipe(
                     key: ObjectKey(view),
-                    onRemove: remove,
+                    onRemove: () => _action(() => _removeHistory(view)),
                     child: ListTile(
                       contentPadding: const EdgeInsets.symmetric(vertical: 5),
                       leading: SizedBox(
@@ -901,12 +900,6 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                       title: Text(view.film.title),
                       subtitle: Text(
                         view.finished ? '已看完' : '上次看到 ${mobileTime((view.position * 1000).round())}',
-                      ),
-                      trailing: PopupMenuButton<String>(
-                        tooltip: '管理观看记录',
-                        icon: Icon(Icons.more_horiz_rounded, color: context.muted),
-                        onSelected: (_) => remove(),
-                        itemBuilder: (_) => const [PopupMenuItem(value: 'remove', child: Text('移出历史'))],
                       ),
                       onTap: () => _detail(view.film),
                     ),

@@ -269,7 +269,8 @@ void main() {
     expect(find.text('已看完'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
     expect(find.byType(MobileCover), findsWidgets);
-    await tap(tester, historyRow('看过的影片'));
+    await tester.tapAt(tester.getRect(historyRow('看过的影片')).centerRight - const Offset(24, 0));
+    await tester.pumpAndSettle();
     expect(find.byType(MobileDetail), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -322,16 +323,21 @@ void main() {
     expect(library.profile.last(other)?.position, 31);
   });
 
-  testWidgets('看过支持菜单移除和撤销，快速左滑后要点移除才删除单条进度', (tester) async {
-    final film = Film(id: 'history-menu', title: '待移除的影片');
+  testWidgets('看过快速左滑后要点移除才删除单条进度，撤销可恢复进度', (tester) async {
+    final film = Film(id: 'history-remove', title: '待移除的影片');
     final other = Film(id: 'history-retained', title: '保留的影片');
     library.profile.record(other, 31, 120);
     library.profile.record(film, 45, 120);
     addTearDown(library.profile.clearProgress);
     await launch(tester, size: const Size(320, 640), sources: {});
     await tap(tester, find.widgetWithText(InkWell, '看过'));
-    await tap(tester, find.descendant(of: historyRow(film.title), matching: find.byTooltip('管理观看记录')));
-    await tap(tester, find.widgetWithText(PopupMenuItem<String>, '移出历史'));
+    final remove = find.widgetWithText(FilledButton, '移除');
+    await tester.fling(historyRow(film.title), const Offset(-270, 0), 1800);
+    await tester.pumpAndSettle();
+    expect(library.profile.last(film)?.position, 45);
+    expect(historyRow(film.title), findsOneWidget);
+    expect(find.text('已移出历史'), findsNothing);
+    await tap(tester, remove);
     await waitForDiskUpdate(tester, '已移出历史');
     expect(historyRow(film.title), findsNothing);
     expect(historyRow(other.title), findsOneWidget);
@@ -341,12 +347,9 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(library.profile.last(film)?.position, 45);
-    await tester.fling(historyRow(film.title), const Offset(-270, 0), 1800);
+    await tester.drag(historyRow(film.title), const Offset(-100, 0));
     await tester.pumpAndSettle();
-    expect(library.profile.last(film)?.position, 45);
-    expect(historyRow(film.title), findsOneWidget);
-    expect(find.text('已移出历史'), findsNothing);
-    await tap(tester, find.widgetWithText(FilledButton, '移除'));
+    await tap(tester, remove);
     await waitForDiskUpdate(tester, '已移出历史');
     expect(library.profile.history.single.film.id, other.id);
     await tap(tester, find.text('清空'));
