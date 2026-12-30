@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
-import '../catalog/network_rules.dart';
 import '../desk.dart';
 import '../desktop.dart';
 import '../grade_index.dart';
@@ -15,7 +14,8 @@ import '../profile.dart';
 import '../sync/settings.dart' show showSyncSettings;
 import '../update.dart';
 import 'api.dart';
-import 'bt_network.dart';
+import 'network_settings.dart';
+import 'settings_ui.dart';
 import 'theme.dart';
 
 Future<bool?> showSites(BuildContext context, FilmDesk desk, {List<SourceRule> additions = const []}) =>
@@ -79,8 +79,11 @@ class _SitesState extends State<_Sites> {
           ? '先选几个片源'
           : '选择片源',
       [
-        Row(
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            Text('已选 $count / ${rules.length}', style: TextStyle(color: context.muted)),
+            const SizedBox(width: 14),
             TextButton(onPressed: () => _selectAll(true), child: const Text('全选')),
             TextButton(onPressed: () => _selectAll(false), child: const Text('清空')),
           ],
@@ -88,16 +91,18 @@ class _SitesState extends State<_Sites> {
         for (final rule in rules) ...[
           if (widget.additions.isNotEmpty && rule == rules.first) const Section('待导入'),
           if (widget.additions.isNotEmpty && rule == desk.catalog.rules.first) const Section('已有片源'),
-          ActionRow(
+          SettingsRow(
             rule.name,
-            chosen: active.contains(rule.id),
             detail: sentence([
               Uri.parse(rule.url).host,
               if (desk.catalog.directoryCount(rule) > 0) '${desk.catalog.directoryCount(rule)} 部已编目',
             ]),
-            trailing: active.contains(rule.id)
-                ? Icon(Icons.check_rounded, color: context.accent, size: 20)
-                : const SizedBox.shrink(),
+            trailing: Semantics(
+              checked: active.contains(rule.id),
+              child: active.contains(rule.id)
+                  ? Icon(Icons.check_rounded, color: context.accent, size: 20)
+                  : Icon(Icons.circle_outlined, color: context.muted, size: 18),
+            ),
             onTap: () => setState(() {
               if (!active.remove(rule.id)) active.add(rule.id);
               problem = '';
@@ -123,15 +128,13 @@ class _SitesState extends State<_Sites> {
             const SizedBox(width: 12),
           ],
           Expanded(
-            child: FilledButton(
+            child: SettingsButton(
+              saving
+                  ? '保存中…'
+                  : count == 0
+                  ? '不启用在线片源'
+                  : '${first ? '开始使用' : '保存选择'}    ·    $count 个来源',
               onPressed: saving ? null : _apply,
-              child: Text(
-                saving
-                    ? '保存中…'
-                    : count == 0
-                    ? '不启用在线片源'
-                    : '${first ? '开始使用' : '保存选择'}    ·    $count 个来源',
-              ),
             ),
           ),
         ],
@@ -290,67 +293,98 @@ class _SettingsState extends State<Settings> {
   });
 
   List<Widget> _projection() => [
-    ActionRow(
-      '首选画质',
-      detail: !prefs.qualityPicked
-          ? '默认优先 1080p'
-          : prefs.locked
-          ? qualityName(prefs.tier)
-          : '自动',
-      onTap: () => Navigator.pop(context, 'quality'),
+    SettingsGroup(
+      children: [
+        SettingsSwitch(
+          '提前准备片头',
+          value: prefs.warmup,
+          onChanged: (on) {
+            _set(() => prefs.warmup = on);
+            if (!on) unawaited(desk.cancelWarmup());
+          },
+          detail: '停在海报上时，预读一部影片的片头。HLS 最多预读前两个分片。',
+        ),
+      ],
     ),
-    Toggle('提前准备片头', prefs.warmup, (on) {
-      _set(() => prefs.warmup = on);
-      if (!on) unawaited(desk.cancelWarmup());
-    }, detail: '停在海报上时，预读一部影片的片头。HLS 最多预读前两个分片。'),
     const Section('字幕与翻译'),
-    Toggle(
-      '自动选择字幕',
-      prefs.showChineseSubtitles,
-      (on) => _set(() => prefs.showChineseSubtitles = on),
-    ),
-    Toggle(
-      '文字字幕自动翻译',
-      prefs.translateCaptions,
-      (on) => _set(() => prefs.translateCaptions = on),
-    ),
-    ActionRow(
-      '字幕翻译 API',
-      detail: '配置或管理服务商、模型和密钥。',
-      icon: Icons.translate,
-      onTap: () => _act(() => showApiSettings(context, Vault(desk.paths, widget.desktop.protect))),
+    SettingsGroup(
+      children: [
+        SettingsSwitch(
+          '自动选择字幕',
+          value: prefs.showChineseSubtitles,
+          onChanged: (on) => _set(() => prefs.showChineseSubtitles = on),
+        ),
+        SettingsSwitch(
+          '文字字幕自动翻译',
+          value: prefs.translateCaptions,
+          onChanged: (on) => _set(() => prefs.translateCaptions = on),
+        ),
+        SettingsRow(
+          '字幕翻译 API',
+          value: '服务商、模型和密钥',
+          icon: Icons.translate,
+          onTap: () => _act(() => showApiSettings(context, Vault(desk.paths, widget.desktop.protect))),
+        ),
+      ],
     ),
   ];
 
   List<Widget> _sources() => [
-    ActionRow(
-      '网络加速',
-      detail: '选择片源、海报和视频线路，查看各站连接耗时。',
-      icon: Icons.route_outlined,
-      onTap: () => sideSheet<void>(context, (ctx) => _NetworkPanel(desk)),
-    ),
-    ActionRow('搜索片源', detail: '已选 ${desk.enabled.length} 个来源', onTap: () => Navigator.pop(context, 'sites')),
-    const Section('自定义来源'),
-    Row(
+    SettingsGroup(
       children: [
-        TextButton.icon(onPressed: _addSource, icon: const Icon(Icons.add), label: const Text('添加片源')),
-        TextButton(onPressed: () => Navigator.pop(context, 'import'), child: const Text('导入片源配置')),
+        SettingsRow(
+          '网络加速',
+          value: networkSummary(desk.net, prefs.btNetwork),
+          icon: Icons.route_outlined,
+          onTap: () async {
+            await sideSheet<void>(
+              context,
+              (_) => NetworkSettings(
+                net: desk.net,
+                profile: prefs,
+                desktop: true,
+                save: (draft, bt) => desk.saveNetworkRules({...draft.values}, bt: bt),
+              ),
+            );
+            if (mounted) setState(() {});
+          },
+        ),
+        SettingsRow(
+          '搜索片源',
+          icon: Icons.public,
+          value: '已启用 ${desk.enabled.length} 个',
+          onTap: () => Navigator.pop(context, 'sites'),
+        ),
       ],
     ),
-    for (final rule in prefs.custom)
-      ActionRow(
-        rule.name,
-        detail: Uri.parse(rule.url).host,
-        trailing: TextButton(
-          onPressed: busy
-              ? null
-              : () => _act(
-                  () =>
-                      desk.saveSources({...prefs.enabled}..remove(rule.id), [...prefs.custom]..remove(rule)),
-                ),
-          child: const Text('移除'),
-        ),
-      ),
+    const Section('自定义来源'),
+    SettingsGroup(
+      children: [
+        SettingsRow('添加片源', icon: Icons.add_rounded, onTap: _addSource),
+        SettingsRow('导入片源配置', icon: Icons.file_open_outlined, onTap: () => Navigator.pop(context, 'import')),
+        for (final rule in prefs.custom)
+          SettingsRow(
+            rule.name,
+            detail: Uri.parse(rule.url).host,
+            trailing: TextButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (await confirm(context, '移除「${rule.name}」？', '将从本机的自定义片源和已选来源中移除。', '移除') &&
+                          mounted) {
+                        await _act(
+                          () => desk.saveSources(
+                            {...prefs.enabled}..remove(rule.id),
+                            [...prefs.custom]..remove(rule),
+                          ),
+                        );
+                      }
+                    },
+              child: const Text('移除'),
+            ),
+          ),
+      ],
+    ),
   ];
 
   Future<void> _clearData() async {
@@ -361,17 +395,21 @@ class _SettingsState extends State<Settings> {
         builder: (ctx, set) => Panel.list(
           '选择清理内容',
           [
-            ActionRow(
-              '观看与搜索记录',
-              detail: '包括观看进度、最近搜索和留影时间标记。',
-              onTap: () => set(() => records = !records),
-              trailing: Checkbox(value: records, onChanged: (value) => set(() => records = value!)),
-            ),
-            ActionRow(
-              '封面缓存',
-              detail: '浏览片库时会重新加载封面。',
-              onTap: () => set(() => covers = !covers),
-              trailing: Checkbox(value: covers, onChanged: (value) => set(() => covers = value!)),
+            SettingsGroup(
+              children: [
+                CheckboxListTile(
+                  title: const Text('观看与搜索记录'),
+                  subtitle: const Text('包括观看进度、最近搜索和留影时间标记。'),
+                  value: records,
+                  onChanged: (value) => set(() => records = value!),
+                ),
+                CheckboxListTile(
+                  title: const Text('封面缓存'),
+                  subtitle: const Text('浏览片库时会重新加载封面。'),
+                  value: covers,
+                  onChanged: (value) => set(() => covers = value!),
+                ),
+              ],
             ),
             const Hint('保留影片、想看和截图原件。'),
           ],
@@ -403,21 +441,38 @@ class _SettingsState extends State<Settings> {
   }
 
   List<Widget> _privacy() => [
-    ActionRow(
-      '跨设备同步',
-      icon: Icons.sync_rounded,
-      onTap: () => _act(() async {
-        await showSyncSettings(context, prefs, desktop: widget.desktop);
-      }),
+    SettingsGroup(
+      children: [
+        SettingsRow(
+          '跨设备同步',
+          icon: Icons.sync_rounded,
+          onTap: () => _act(() => showSyncSettings(context, prefs, desktop: widget.desktop)),
+        ),
+        SettingsRow(
+          '迁移翻译 API',
+          value: '加密导入与导出',
+          icon: Icons.key_rounded,
+          onTap: () => _act(() => showPortableSettings(context, desk.paths, desktop: widget.desktop)),
+        ),
+      ],
     ),
-    ActionRow(
-      '迁移翻译 API',
-      icon: Icons.key_rounded,
-      onTap: () => _act(() => showPortableSettings(context, desk.paths, desktop: widget.desktop)),
+    const Section('本机数据'),
+    SettingsGroup(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('本机数据目录', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              SelectableText(desk.paths.profile, style: TextStyle(color: context.muted, fontSize: 13)),
+            ],
+          ),
+        ),
+        SettingsRow('清理记录与缓存', icon: Icons.delete_outline_rounded, onTap: () => _act(_clearData)),
+      ],
     ),
-    ActionRow('清理记录与缓存', icon: Icons.delete_outline_rounded, onTap: () => _act(_clearData)),
-    const Section('本机数据目录'),
-    SelectableText(desk.paths.profile),
   ];
 
   String get _updateLabel {
@@ -431,225 +486,106 @@ class _SettingsState extends State<Settings> {
   }
 
   List<Widget> _about() => [
-    Section('Togata ${update.currentVersion}'),
-    Hint(
-      desk.paths.macOS
-          ? 'macOS    /    Flutter、Rust、libmpv 与 VideoToolbox'
-          : 'Windows x64    /    Flutter、Rust、libmpv 与 D3D11',
-    ),
-    const Section('更新渠道'),
-    SegmentedButton<bool>(
-      segments: const [
-        ButtonSegment(value: false, label: Text('稳定版')),
-        ButtonSegment(value: true, label: Text('Beta')),
+    SettingsGroup(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Togata ${update.currentVersion}', style: headline(22)),
+              Hint(
+                desk.paths.macOS
+                    ? 'macOS    /    Flutter、Rust、libmpv 与 VideoToolbox'
+                    : 'Windows x64    /    Flutter、Rust、libmpv 与 D3D11',
+              ),
+              const Section('更新渠道'),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('稳定版')),
+                  ButtonSegment(value: true, label: Text('Beta')),
+                ],
+                selected: {prefs.betaUpdates},
+                onSelectionChanged: busy ? null : (values) => _changeUpdateChannel(values.single),
+              ),
+              const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
+              if (download != null) LinearProgressIndicator(value: download),
+              SettingsButton(
+                _updateLabel,
+                onPressed: savingChannel ? null : (busy ? update.cancel : () => _act(_update)),
+              ),
+              if (update.notes.isNotEmpty) Hint(update.notes),
+            ],
+          ),
+        ),
       ],
-      selected: {prefs.betaUpdates},
-      onSelectionChanged: busy ? null : (values) => _changeUpdateChannel(values.single),
     ),
-    const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
-    if (download != null) LinearProgressIndicator(value: download),
-    FilledButton(
-      onPressed: savingChannel ? null : (busy ? update.cancel : () => _act(_update)),
-      child: Text(_updateLabel),
-    ),
-    if (update.notes.isNotEmpty) Hint(update.notes),
     const Section('电影按键'),
     Hint(
       '${desktopModifier}K 或 / 搜索 · ${desktopModifier}B 片库 · ${desktopModifier}O 打开\n空格 暂停 · J / L 跳 10 秒 · ↑ / ↓ 音量 · M 静音\nF 全屏 · S 留影 · C 字幕 · I 信息 · , / . 倍速',
     ),
     const Section('内容与许可'),
-    for (final name in ['CREDITS.md', 'CATALOG-CREDITS.md', 'fonts/OFL.txt'])
-      ActionRow(
-        switch (name) {
-          'CREDITS.md' => '影片署名',
-          'CATALOG-CREDITS.md' => '片库与海报来源',
-          _ => '得意黑字体许可',
-        },
-        onTap: () => _act(() async {
-          final text = await File(desk.paths.asset(name)).readAsString();
-          if (mounted) await sideSheet<void>(context, (ctx) => Panel.list('内容与许可', [SelectableText(text)]));
-        }),
-      ),
+    SettingsGroup(
+      children: [
+        for (final name in ['CREDITS.md', 'CATALOG-CREDITS.md', 'fonts/OFL.txt'])
+          SettingsRow(
+            switch (name) {
+              'CREDITS.md' => '影片署名',
+              'CATALOG-CREDITS.md' => '片库与海报来源',
+              _ => '得意黑字体许可',
+            },
+            onTap: () => _act(() async {
+              final text = await File(desk.paths.asset(name)).readAsString();
+              if (mounted)
+                await sideSheet<void>(context, (ctx) => Panel.list('内容与许可', [SelectableText(text)]));
+            }),
+          ),
+      ],
+    ),
   ];
 
   @override
   Widget build(BuildContext context) {
     const tabs = ['放映', '片源', '存储与隐私', '关于'];
-    final panel = Panel.list('片源与设置', [
-      Row(
-        children: [
-          for (final (i, label) in tabs.indexed)
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: Pill(label, i == tab, () {
-                if (!busy)
-                  setState(() {
-                    tab = i;
-                    result = '';
-                  });
-              }),
-            ),
-        ],
+    final panel = Panel.list(
+      '片源与设置',
+      [
+        if (result.isNotEmpty) Hint(result, warning: !ok),
+        ...switch (tab) {
+          0 => _projection(),
+          1 => _sources(),
+          2 => _privacy(),
+          _ => _about(),
+        },
+      ],
+      header: Padding(
+        padding: const EdgeInsets.fromLTRB(30, 0, 30, 10),
+        child: SegmentedButton<int>(
+          showSelectedIcon: false,
+          expandedInsets: EdgeInsets.zero,
+          style: SegmentedButton.styleFrom(
+            selectedBackgroundColor: context.ink,
+            selectedForegroundColor: context.ground,
+            side: BorderSide(color: context.line),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          segments: [for (final (i, label) in tabs.indexed) ButtonSegment(value: i, label: Text(label))],
+          selected: {tab},
+          onSelectionChanged: busy
+              ? null
+              : (selection) => setState(() {
+                  tab = selection.single;
+                  result = '';
+                }),
+        ),
       ),
-      const SizedBox(height: 18),
-      if (result.isNotEmpty) Hint(result, warning: !ok),
-      ...switch (tab) {
-        0 => _projection(),
-        1 => _sources(),
-        2 => _privacy(),
-        _ => _about(),
+      onBack: () {
+        if (!savingChannel) Navigator.pop(context);
       },
-    ], onBack: () {
-      if (!savingChannel) Navigator.pop(context);
-    });
+    );
     return PopScope(canPop: !savingChannel, child: panel);
   }
-}
-
-class _NetworkPanel extends StatefulWidget {
-  const _NetworkPanel(this.desk);
-  final FilmDesk desk;
-  @override
-  State<_NetworkPanel> createState() => _NetworkPanelState();
-}
-
-class _NetworkPanelState extends State<_NetworkPanel> {
-  late final draft = NetworkRuleDraft(widget.desk.net);
-  late BtNetwork bt = widget.desk.profile.btNetwork;
-  final expanded = <String>{};
-  final failures = <String, String>{};
-  String? testing;
-  bool saving = false;
-  String? saveError;
-
-  Future<void> _test(String host) async {
-    setState(() {
-      testing = host;
-      failures.remove(host);
-    });
-    try {
-      await widget.desk.net.testDirect(host);
-    } on TlsException {
-      failures[host] = 'TLS 握手失败，未采用此地址。';
-    } catch (e) {
-      failures[host] = errorText(e);
-    } finally {
-      if (mounted) setState(() => testing = null);
-    }
-  }
-
-  Future<void> _save() async {
-    setState(() => saving = true);
-    try {
-      await widget.desk.saveNetworkRules({...draft.values}, bt: bt);
-      if (mounted) Navigator.pop(context);
-    } catch (e) {
-      if (mounted)
-        setState(() {
-          saving = false;
-          saveError = errorText(e);
-        });
-    }
-  }
-
-  Widget _row(String key, String label, {String? group}) {
-    final current = draft.mode(key, group: group);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 14, bottom: 8),
-          child: Text(
-            label,
-            style: group == null ? headline(19) : const TextStyle(fontWeight: FontWeight.w600),
-          ),
-        ),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final (i, value) in networkModeLabels.indexed)
-              Pill(value, current == i, () => setState(() => draft.select(key, i))),
-            if (group != null && draft.values.containsKey(key))
-              TextButton(onPressed: () => setState(() => draft.values.remove(key)), child: const Text('用分组')),
-            if (group != null && current != 0 && widget.desk.net.canTestDirect(key))
-              TextButton(
-                onPressed: testing == null && !saving ? () => _test(key) : null,
-                child: Text(testing == key ? '测试中…' : '测试直连'),
-              ),
-          ],
-        ),
-        if (group != null) Hint('已生效 · ' + widget.desk.net.reading(key)),
-        if (failures.containsKey(key)) Hint(failures[key]!, warning: true),
-      ],
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => Panel.list(
-    '网络加速',
-    [
-      networkModeHint,
-      networkGroupHint,
-      Wrap(
-        spacing: 6,
-        children: [
-          TextButton.icon(
-            onPressed: saving ? null : () => setState(() {
-              draft.automatic();
-              bt = bt.copyWith(autoPlayback: true);
-            }),
-            icon: const Icon(Icons.bolt_rounded),
-            label: const Text('全部自动择优'),
-          ),
-          TextButton(
-            onPressed: saving ? null : () => setState(() {
-              draft.restore();
-              bt = bt.copyWith(autoPlayback: false);
-            }),
-            child: const Text('恢复系统线路'),
-          ),
-          TextButton.icon(
-            onPressed: () => setState(() {}),
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('刷新读数'),
-          ),
-        ],
-      ),
-      _row(CatalogWeb.hlsRule, '普通 HLS 播放'),
-      networkHlsHint,
-      BtPlaybackAutoControl(
-        bt.autoPlayback,
-        saving ? null : (value) => setState(() => bt = bt.copyWith(autoPlayback: value)),
-      ),
-      for (final group in widget.desk.net.groups.entries) ...[
-        _row('group:${group.key}', group.key),
-        TextButton(
-          onPressed: () => setState(() {
-            if (!expanded.remove(group.key)) expanded.add(group.key);
-          }),
-          child: Text(expanded.contains(group.key) ? '收起域名' : '逐个域名设置 · ${group.value.length}'),
-        ),
-        if (expanded.contains(group.key)) ...[
-          networkReadingHint,
-          for (final host in group.value) _row(host, host, group: group.key),
-        ],
-      ],
-      const SizedBox(height: 12),
-      BtNetworkControls(bt, (value) => setState(() => bt = value), saving: saving),
-    ],
-    footer: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (saveError != null) Hint(saveError!, warning: true),
-        FilledButton(
-          onPressed: saving || testing != null ? null : _save,
-          child: Text(saving ? '正在保存…' : '保存线路规则'),
-        ),
-      ],
-    ),
-  );
 }
 
 class QualityPanel extends StatefulWidget {
@@ -710,26 +646,35 @@ class _QualityPanelState extends State<QualityPanel> {
   Widget build(BuildContext context) {
     final counts = desk.gradeShelves();
     return Panel.list('首选画质', [
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
+      if (!profile.qualityPicked) const Hint('默认优先 1080p，显示各档影片。'),
+      SettingsGroup(
         children: [
           for (final tier in [0, 2160, 1440, 1080, 720])
-            Pill(
+            SettingsRow(
               tier == 0 ? '自动' : qualityName(tier),
-              profile.qualityPicked && profile.tier == tier,
-              () => _choose(tier),
+              trailing: Icon(
+                profile.qualityPicked && profile.tier == tier
+                    ? Icons.check_circle_rounded
+                    : Icons.circle_outlined,
+                color: profile.qualityPicked && profile.tier == tier ? context.accent : context.muted,
+                size: 19,
+              ),
+              onTap: () => _choose(tier),
             ),
         ],
       ),
       TextButton(onPressed: () => _choose(1080, locked: false), child: const Text('恢复默认匹配')),
       const Section('按画质找片'),
-      for (final tier in [2160, 1440, 1080, 720])
-        ActionRow(
-          qualityName(tier),
-          detail: '${counts[tier]?.length ?? 0} 部在线影片',
-          onTap: () => widget.browse(tier),
-        ),
+      SettingsGroup(
+        children: [
+          for (final tier in [2160, 1440, 1080, 720])
+            SettingsRow(
+              qualityName(tier),
+              value: '${counts[tier]?.length ?? 0} 部在线影片',
+              onTap: () => widget.browse(tier),
+            ),
+        ],
+      ),
       if (status.isNotEmpty) Hint(status),
       if (desk.catalog.enabledRules(desk.enabled, custom: profile.custom).isNotEmpty)
         TextButton(

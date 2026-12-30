@@ -4,6 +4,8 @@ import 'dart:isolate';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
+import '../ui/settings_ui.dart';
+import '../ui/theme.dart';
 import 'imports.dart' show pickMobileText;
 import 'library.dart';
 
@@ -38,10 +40,15 @@ List<SourceRule> mobileSourceRules(String data) {
 Future<List<SourceRule>> _readRules(String data) => Isolate.run(() => mobileSourceRules(data));
 
 /// Only explicit confirmation changes the selected providers; opening does no lookup.
-Future<bool?> chooseMobileSources(BuildContext context, MobileLibrary library) => showModalBottomSheet<bool>(
+Future<bool?> chooseMobileSources(
+  BuildContext context,
+  MobileLibrary library,
+) => showModalBottomSheet<bool>(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
+  showDragHandle: true,
+  backgroundColor: context.ground,
   builder: (_) => _SourceChoices(library),
 );
 
@@ -66,12 +73,13 @@ class _SourceChoicesState extends State<_SourceChoices> {
       setState(() => error = '最多保存 40 个自定义片源，请先移除不用的站点。');
       return;
     }
-    final rule = await showDialog<SourceRule>(
-      context: context,
-      builder: (_) => _EditSource(previous, {
-        for (final row in [...rules, ...custom])
-          if (row != previous) row.id,
-      }),
+    final rule = await Navigator.of(context).push<SourceRule>(
+      MaterialPageRoute(
+        builder: (_) => _EditSource(previous, {
+          for (final row in [...rules, ...custom])
+            if (row != previous) row.id,
+        }),
+      ),
     );
     if (rule == null || !mounted) return;
     setState(() {
@@ -154,93 +162,131 @@ class _SourceChoicesState extends State<_SourceChoices> {
       } else {
         await widget.library.setSources(selected);
       }
-      if (mounted) Navigator.pop(context, true);
+      // The sheet can be dragged away before its exit animation disposes this state.
+      if (mounted && ModalRoute.isCurrentOf(context) == true) Navigator.pop(context, true);
     } catch (e) {
-      if (mounted)
-        setState(() {
-          saving = false;
-          error = e is FormatException ? e.message : '保存失败，请检查可用空间后重试。';
-        });
+      error = e is FormatException ? e.message : '保存失败，请检查可用空间后重试。';
+    } finally {
+      if (mounted) setState(() => saving = false);
     }
   }
+
+  Widget _sourceRow(SourceRule rule, {bool managed = false}) => Row(
+    key: ValueKey(rule.id),
+    children: [
+      Expanded(
+        child: CheckboxListTile(
+          controlAffinity: ListTileControlAffinity.leading,
+          value: selected.contains(rule.id),
+          title: Text(rule.name),
+          subtitle: Text('${pending.contains(rule.id) ? '待导入 · ' : ''}${Uri.parse(rule.url).host}'),
+          onChanged: saving ? null : (value) => check(rule.id, value),
+        ),
+      ),
+      if (managed)
+        PopupMenuButton<String>(
+          tooltip: '管理${rule.name}',
+          enabled: !saving,
+          onSelected: (action) {
+            if (action == 'edit') {
+              edit(rule);
+            } else {
+              remove(rule);
+            }
+          },
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'edit', child: Text('编辑')),
+            PopupMenuItem(value: 'delete', child: Text('删除')),
+          ],
+        ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !saving,
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height * .8,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 12, 4),
-            child: Row(
-              children: [
-                const Expanded(
-                  child: Text('选择片源', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                ),
-                TextButton(onPressed: saving ? null : () => Navigator.pop(context), child: const Text('取消')),
-              ],
-            ),
-          ),
-          Expanded(
-            child: ListView(
-              children: [
-                Wrap(
-                  children: [
-                    TextButton(
-                      onPressed: saving ? null : () => selectAll(true),
-                      child: const Text('全选'),
-                    ),
-                    TextButton(
-                      onPressed: saving ? null : () => selectAll(false),
-                      child: const Text('清空'),
-                    ),
-                    TextButton(onPressed: saving ? null : () => edit(), child: const Text('新增片源')),
-                    TextButton(onPressed: saving ? null : importConfig, child: const Text('导入配置')),
-                  ],
-                ),
-                for (final rule in custom)
-                  CheckboxListTile(
-                    controlAffinity: ListTileControlAffinity.leading,
-                    value: selected.contains(rule.id),
-                    title: Text(rule.name),
-                    subtitle: Text(
-                      '${pending.contains(rule.id) ? '待导入' : '自定义'} · ${Uri.parse(rule.url).host}',
-                    ),
-                    onChanged: saving ? null : (value) => check(rule.id, value),
-                    secondary: PopupMenuButton<String>(
-                      tooltip: '管理${rule.name}',
-                      enabled: !saving,
-                      onSelected: (action) {
-                        if (action == 'edit') {
-                          edit(rule);
-                        } else {
-                          remove(rule);
-                        }
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'edit', child: Text('编辑')),
-                        PopupMenuItem(value: 'delete', child: Text('删除')),
-                      ],
-                    ),
+    child: FractionallySizedBox(
+      heightFactor: .8,
+      child: SafeArea(
+        top: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text('选择片源', style: headline(22)),
+                      TextButton(
+                        onPressed: saving ? null : () => Navigator.pop(context),
+                        child: const Text('取消'),
+                      ),
+                    ],
                   ),
-                for (final rule in rules)
-                  CheckboxListTile(
-                    value: selected.contains(rule.id),
-                    title: Text(rule.name),
-                    subtitle: Text(Uri.parse(rule.url).host),
-                    onChanged: saving ? null : (value) => check(rule.id, value),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '已选 ${selected.length} / ${custom.length + rules.length}',
+                        style: TextStyle(color: context.muted),
+                      ),
+                      Wrap(
+                        children: [
+                          TextButton(
+                            onPressed: saving ? null : () => selectAll(true),
+                            child: const Text('全选'),
+                          ),
+                          TextButton(
+                            onPressed: saving ? null : () => selectAll(false),
+                            child: const Text('清空'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-              ],
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text('自定义片源', style: headline(18)),
+                      Wrap(
+                        children: [
+                          TextButton(
+                            onPressed: saving ? null : () => edit(),
+                            child: const Text('新增片源'),
+                          ),
+                          TextButton(
+                            onPressed: saving ? null : importConfig,
+                            child: const Text('导入配置'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (custom.isNotEmpty)
+                    SettingsGroup(children: [for (final rule in custom) _sourceRow(rule, managed: true)]),
+                  const Section('内置片源'),
+                  SettingsGroup(children: [for (final rule in rules) _sourceRow(rule)]),
+                ],
+              ),
             ),
-          ),
-          if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-            child: FilledButton(onPressed: saving ? null : save, child: const Text('保存')),
-          ),
-        ],
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (error.isNotEmpty) Hint(error, warning: true),
+                  SettingsButton('保存', onPressed: saving ? null : save),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -272,7 +318,11 @@ class _EditSourceState extends State<_EditSource> {
     try {
       rule = mobileSourceRules(
         jsonEncode([
-          {'name': name.text, 'url': address.text, 'featureOnly': widget.previous?.featureOnly == true},
+          {
+            'name': name.text,
+            'url': address.text,
+            'featureOnly': widget.previous?.featureOnly == true,
+          },
         ]),
       ).firstOrNull;
     } on FormatException {
@@ -288,34 +338,43 @@ class _EditSourceState extends State<_EditSource> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    scrollable: true,
-    title: Text(widget.previous == null ? '新增片源' : '编辑片源'),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        TextField(
-          controller: name,
-          maxLength: 50,
-          decoration: const InputDecoration(labelText: '片源名称'),
-        ),
-        TextField(
-          controller: address,
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          enableSuggestions: false,
-          decoration: const InputDecoration(labelText: 'HTTPS API 地址'),
-        ),
-        if (error.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ),
-      ],
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(
+        widget.previous == null ? '新增片源' : '编辑片源',
+        style: headline(22),
+      ),
     ),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-      FilledButton(onPressed: submit, child: Text(widget.previous == null ? '添加并选择' : '完成')),
-    ],
+    body: SafeArea(
+      top: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              TextField(
+                controller: name,
+                maxLength: 50,
+                decoration: const InputDecoration(labelText: '片源名称'),
+              ),
+              TextField(
+                controller: address,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(labelText: 'HTTPS API 地址'),
+              ),
+              if (error.isNotEmpty) Hint(error, warning: true),
+              const SizedBox(height: 16),
+              SettingsButton(
+                widget.previous == null ? '添加并选择' : '完成',
+                onPressed: submit,
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
   );
 }

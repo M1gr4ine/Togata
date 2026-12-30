@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../player/translation.dart';
+import 'settings_ui.dart';
 import 'theme.dart';
 
 Future<void> showApiSettings(BuildContext context, Vault vault) {
@@ -52,50 +53,76 @@ class _ApiListState extends State<_ApiList> {
   }
 
   @override
-  Widget build(BuildContext context) => Panel.list(
-    '字幕翻译 API',
-    [
+  Widget build(BuildContext context) {
+    final visible = vault.profiles
+        .where((item) => [item.name, item.vendor, item.model].any((s) => s.toLowerCase().contains(term)))
+        .toList();
+    return Panel.list('字幕翻译 API', [
       if (vault.profiles.isNotEmpty)
         TextField(
           onChanged: (input) => setState(() => term = input.toLowerCase().trim()),
           decoration: const InputDecoration(hintText: '搜索名称、供应商或模型', prefixIcon: Icon(Icons.search_rounded)),
         ),
       Section('配置 · ${vault.profiles.length} / 20'),
-      if (vault.profiles.isEmpty) const Hint('还没有配置。'),
-      for (final item in vault.profiles.where(
-        (item) => [item.name, item.vendor, item.model].any((s) => s.toLowerCase().contains(term)),
-      ))
-        Column(
+      if (visible.isEmpty)
+        Hint(vault.profiles.isEmpty ? '还没有配置。' : '没有匹配的配置。')
+      else
+        SettingsGroup(
           children: [
-            ActionRow(
-              item.name,
-              detail: sentence([item.enabled ? '已启用' : '未启用', item.vendor, item.model, item.mask]),
-              chosen: item.id == vault.currentId,
-              onTap: () => _edit(item),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (item.id == vault.currentId)
-                  const Hint('默认配置')
-                else
-                  TextButton(
-                    onPressed: saving ? null : () => _store(vault.profiles, item.id),
-                    child: const Text('设为默认'),
-                  ),
-                TextButton(onPressed: saving ? null : () => _edit(item), child: const Text('编辑')),
-                TextButton(onPressed: saving ? null : () => _remove(item), child: const Text('删除')),
-              ],
-            ),
+            for (final item in visible)
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final isDefault = item.id == vault.currentId;
+                  final info = ListTile(
+                    minTileHeight: 48,
+                    title: Text(item.name),
+                    subtitle: Text(
+                      sentence([
+                        if (isDefault) '默认配置',
+                        item.enabled ? '已启用' : '未启用',
+                        item.vendor,
+                        item.model,
+                        item.mask,
+                      ]),
+                    ),
+                    selected: isDefault,
+                    onTap: saving ? null : () => _edit(item),
+                  );
+                  final actions = Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      children: [
+                        if (!isDefault)
+                          TextButton(
+                            onPressed: saving ? null : () => _store(vault.profiles, item.id),
+                            child: const Text('设为默认'),
+                          ),
+                        TextButton(onPressed: saving ? null : () => _edit(item), child: const Text('编辑')),
+                        TextButton(onPressed: saving ? null : () => _remove(item), child: const Text('删除')),
+                      ],
+                    ),
+                  );
+                  return constraints.maxWidth >= 540
+                      ? Row(
+                          children: [
+                            Expanded(child: info),
+                            actions,
+                          ],
+                        )
+                      : Column(
+                          children: [
+                            info,
+                            Align(alignment: Alignment.centerRight, child: actions),
+                          ],
+                        );
+                },
+              ),
           ],
         ),
       if (error.isNotEmpty) Hint(error, warning: true),
-    ],
-    footer: FilledButton(
-      onPressed: saving || vault.profiles.length >= 20 ? null : _edit,
-      child: const Text('新建配置'),
-    ),
-  );
+    ], footer: SettingsButton('新建配置', onPressed: saving || vault.profiles.length >= 20 ? null : _edit));
+  }
 }
 
 class _ApiEditor extends StatefulWidget {
@@ -267,57 +294,83 @@ class _ApiEditorState extends State<_ApiEditor> {
     }
   }
 
+  Widget _fields(List<Widget> fields) => SettingsGroup(
+    children: [
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: fields),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) => Panel.list(widget.entry == null ? '新建配置' : '编辑配置', [
-    TextField(
-      controller: name,
-      decoration: const InputDecoration(labelText: '名称', hintText: '例如：电影字幕'),
-    ),
-    const SizedBox(height: 16),
-    ActionRow(preset?.name ?? '自定义地址', key: _providerAnchor, detail: '模型供应商', onTap: busy ? null : _provider),
-    const SizedBox(height: 12),
-    TextField(
-      controller: address,
-      enabled: !busy && preset == null,
-      keyboardType: TextInputType.url,
-      decoration: const InputDecoration(labelText: '服务地址', hintText: 'https://…/v1'),
-      onChanged: (_) {
-        fetched = [];
-        secret.clear();
-      },
-    ),
-    const SizedBox(height: 14),
-    TextField(
-      controller: model,
-      decoration: InputDecoration(
-        labelText: '模型 ID',
-        suffixIcon: IconButton(
-          key: _modelAnchor,
-          onPressed: busy ? null : _models,
-          tooltip: '选择模型',
-          icon: const Icon(Icons.expand_more),
+    _fields([
+      ActionRow(
+        preset?.name ?? '自定义地址',
+        key: _providerAnchor,
+        detail: '模型供应商',
+        onTap: busy ? null : _provider,
+      ),
+      const SizedBox(height: 8),
+      TextField(
+        controller: name,
+        decoration: const InputDecoration(labelText: '名称', hintText: '例如：电影字幕'),
+      ),
+      const SizedBox(height: 8),
+      TextField(
+        controller: address,
+        enabled: !busy && preset == null,
+        keyboardType: TextInputType.url,
+        decoration: const InputDecoration(labelText: '服务地址', hintText: 'https://…/v1'),
+        onChanged: (_) {
+          fetched = [];
+          secret.clear();
+        },
+      ),
+    ]),
+    const SizedBox(height: 10),
+    _fields([
+      TextField(
+        controller: model,
+        decoration: InputDecoration(
+          labelText: '模型 ID',
+          suffixIcon: IconButton(
+            key: _modelAnchor,
+            onPressed: busy ? null : _models,
+            tooltip: '选择模型',
+            icon: const Icon(Icons.expand_more),
+          ),
         ),
       ),
-    ),
-    const SizedBox(height: 14),
-    TextField(
-      controller: secret,
-      enabled: !busy,
-      obscureText: true,
-      enableSuggestions: false,
-      autocorrect: false,
-      decoration: InputDecoration(
-        labelText: 'API 密钥',
-        hintText: widget.entry == null ? '粘贴密钥' : '留空沿用原地址的 ${widget.entry!.mask}',
+      Wrap(
+        spacing: 8,
+        children: [
+          TextButton(onPressed: busy ? null : () => _request(true), child: const Text('获取模型')),
+          TextButton(onPressed: busy ? null : () => _request(false), child: const Text('测试连接')),
+        ],
       ),
-    ),
-    Row(
+      if (result.isNotEmpty) Hint(result, warning: failed),
+    ]),
+    const SizedBox(height: 10),
+    _fields([
+      TextField(
+        controller: secret,
+        enabled: !busy,
+        obscureText: true,
+        enableSuggestions: false,
+        autocorrect: false,
+        decoration: InputDecoration(
+          labelText: 'API 密钥',
+          hintText: widget.entry == null ? '粘贴密钥' : '留空沿用原地址的 ${widget.entry!.mask}',
+        ),
+      ),
+    ]),
+    const SizedBox(height: 10),
+    SettingsGroup(
       children: [
-        TextButton(onPressed: busy ? null : () => _request(true), child: const Text('获取模型')),
-        TextButton(onPressed: busy ? null : () => _request(false), child: const Text('测试连接')),
+        SettingsSwitch('对文字字幕使用 API 翻译', value: enabled, onChanged: (on) => setState(() => enabled = on)),
       ],
     ),
-    if (result.isNotEmpty) Hint(result, warning: failed),
-    Toggle('对文字字幕使用 API 翻译', enabled, (on) => setState(() => enabled = on)),
-  ], footer: FilledButton(onPressed: busy ? null : _save, child: const Text('保存并设为默认')));
+  ], footer: SettingsButton('保存并设为默认', onPressed: busy ? null : _save));
 }

@@ -11,6 +11,7 @@ import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/translation.dart';
 import 'package:togata/player/caption_project.dart' show TranslationMode;
 import 'package:togata/player/translation.dart';
+import 'package:togata/ui/theme.dart';
 
 const sample = '''1
 00:00:01,000 --> 00:00:04,000
@@ -157,18 +158,63 @@ void main() {
     return captions;
   }
 
-  Future<void> openSettings(WidgetTester tester) async {
+  Future<void> openSettings(WidgetTester tester, {bool largeText = false}) async {
     final previousHttp = HttpOverrides.current;
     HttpOverrides.global = OfflineHttp();
     addTearDown(() => HttpOverrides.global = previousHttp);
-    tester.view.physicalSize = const Size(450, 1100);
+    tester.view.physicalSize = largeText ? const Size(320, 640) : const Size(450, 1100);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(MaterialApp(home: MobileTranslationSettings(library)));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        builder: (context, child) => largeText
+            ? MediaQuery(
+                data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.6)),
+                child: child!,
+              )
+            : child!,
+        home: MobileTranslationSettings(library),
+      ),
+    );
     await waitForWidget(tester, find.text('添加 API 配置'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('窄屏大字可填写密钥、查看模型并保存配置', (tester) async {
+    await openSettings(tester, largeText: true);
+    await tester.tap(find.text('添加 API 配置'));
+    await tester.pumpAndSettle();
+
+    final scrollable = find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first;
+    final key = editorField('API 密钥');
+    await tester.scrollUntilVisible(key, 120, scrollable: scrollable);
+    await tester.enterText(key, 'new-fixture-key');
+    expect(tester.widget<TextField>(key).obscureText, isTrue);
+    await tester.tap(find.byTooltip('显示输入的密钥'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(key).obscureText, isFalse);
+    await tester.tap(find.byTooltip('隐藏密钥'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(key).obscureText, isTrue);
+
+    final chooseModel = find.byTooltip('选择模型');
+    await tester.scrollUntilVisible(chooseModel, 120, scrollable: scrollable);
+    await tester.tap(chooseModel);
+    await tester.pumpAndSettle();
+    final model = providers.first.models[1];
+    await tester.tap(find.text(model));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('保存'), 120, scrollable: scrollable);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    await waitForWidget(tester, find.textContaining(model));
+    await tester.runAsync(store.load);
+    expect(store.current?.model, model);
+    expect(store.current?.key, 'new-fixture-key');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('new API editor presets, model search, manual model and provider secret reset', (tester) async {
     await openSettings(tester);

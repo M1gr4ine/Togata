@@ -160,15 +160,25 @@ void main() {
   });
 
   testWidgets('全选内置和自定义片源，取消不保存，确认前不联网', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
     const custom = SourceRule(name: '测试站', url: 'https://film.example.org/vod');
     library.profile.custom.add(custom);
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
         home: Scaffold(
           body: Builder(
-            builder: (context) =>
-                TextButton(onPressed: () => chooseMobileSources(context, fixture), child: const Text('打开')),
+            builder: (context) => TextButton(
+              onPressed: () => chooseMobileSources(context, fixture),
+              child: const Text('打开'),
+            ),
           ),
         ),
       ),
@@ -176,14 +186,26 @@ void main() {
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
     expect(fetches, 0);
+    final total = fixture.catalog.rules.length + 1;
+    expect(find.text('已选 0 / $total'), findsOneWidget);
     expect(find.byType(CheckboxListTile), findsWidgets);
     expect(
-      tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile)).every((item) => item.value == false),
+      tester
+          .widgetList<CheckboxListTile>(find.byType(CheckboxListTile))
+          .every((item) => item.value == false),
       isTrue,
     );
     await tester.tap(find.text('全选'));
     await tester.pump();
-    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, custom.name)).value, isTrue);
+    expect(find.text('已选 $total / $total'), findsOneWidget);
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, custom.name),
+          )
+          .value,
+      isTrue,
+    );
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(library.profile.selectedSites, isNull);
@@ -192,9 +214,13 @@ void main() {
     await tester.tap(find.text('全选'));
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
-    expect(library.profile.selectedSites, {custom.id, ...fixture.catalog.rules.map((rule) => rule.id)});
+    expect(library.profile.selectedSites, {
+      custom.id,
+      ...fixture.catalog.rules.map((rule) => rule.id),
+    });
     expect(fetches, 0);
     expect(mediaCalls, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('全选超过启用上限时不保存，清空后可重新选择', (tester) async {
@@ -217,6 +243,10 @@ void main() {
     await tester.tap(find.text('站点0'));
     await tester.pump();
     expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile).first).value, isTrue);
+    final position = tester.getCenter(find.text('保存'));
+    await tester.drag(find.byType(ListView), const Offset(0, -260));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('保存')), position);
   });
 
   testWidgets('详情保存已勾选片源后直接查询，取消不请求', (tester) async {

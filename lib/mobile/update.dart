@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/settings_ui.dart';
 import '../ui/theme.dart';
 import '../update.dart';
 import 'library.dart';
@@ -187,54 +188,85 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
     };
     return PopScope(
       canPop: !installing && !savingChannel,
-      child: AlertDialog(
-        scrollable: true,
-        title: Text(title, style: headline(23)),
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (update?.currentVersion case final current?)
-              Text(
-                version == null
-                    ? '当前版本 $current'
-                    : '$current → $version${update is AndroidUpdate ? '  ·  ${readableBytes(size)}' : ''}',
-              ),
-            const SizedBox(height: 10),
-            const Text('更新渠道'),
-            const SizedBox(height: 6),
-            SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(value: false, label: Text('稳定版')),
-                ButtonSegment(value: true, label: Text('Beta')),
-              ],
-              selected: {widget.library.profile.betaUpdates},
-              onSelectionChanged: busy ? null : (values) => _run(includeBeta: values.single),
-            ),
-            const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
-            if (busy) ...[
-              const SizedBox(height: 16),
-              LinearProgressIndicator(value: downloading ? received / size : null, semanticsLabel: title),
-              if (downloading)
-                Hint(
-                  '${(100 * received / size).floor()}%  ·  ${readableBytes(received)} / ${readableBytes(size)}',
+      child: Material(
+        color: context.panel,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        child: SafeArea(
+          top: false,
+          minimum: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(title, style: headline(23)),
+                      const SizedBox(height: 8),
+                      if (update?.currentVersion case final current?)
+                        Text(
+                          version == null
+                              ? '当前版本 $current'
+                              : '$current → $version${update is AndroidUpdate ? '  ·  ${readableBytes(size)}' : ''}',
+                        ),
+                      const Section('更新渠道'),
+                      SegmentedButton<bool>(
+                        showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          selectedBackgroundColor: context.ink,
+                          selectedForegroundColor: context.ground,
+                          side: BorderSide(color: context.line),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        segments: const [
+                          ButtonSegment(value: false, label: Text('稳定版')),
+                          ButtonSegment(value: true, label: Text('Beta')),
+                        ],
+                        selected: {widget.library.profile.betaUpdates},
+                        onSelectionChanged: busy ? null : (values) => _run(includeBeta: values.single),
+                      ),
+                      const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
+                      if (busy) ...[
+                        const SizedBox(height: 16),
+                        LinearProgressIndicator(
+                          value: downloading ? received / size : null,
+                          semanticsLabel: title,
+                        ),
+                        if (downloading)
+                          Hint(
+                            '${(100 * received / size).floor()}%  ·  ${readableBytes(received)} / ${readableBytes(size)}',
+                          ),
+                      ],
+                      if (failure != null) Hint(failure!, warning: true),
+                      if (step == _Step.permission)
+                        const Hint('在系统设置里打开「允许来自此来源的应用」，返回后继续安装。')
+                      else if ((step == _Step.releasePage || step == _Step.download && !busy) &&
+                          update!.notes.trim().isNotEmpty)
+                        Hint(update!.notes.trim()),
+                    ],
+                  ),
                 ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  if (!installing && !savingChannel)
+                    TextButton(
+                      onPressed: downloading ? update!.cancel : () => Navigator.pop(context),
+                      child: Text(downloading ? '取消下载' : '关闭'),
+                    ),
+                  if (!busy && action != null) SettingsButton(action, onPressed: _run),
+                ],
+              ),
             ],
-            if (failure != null) Hint(failure!, warning: true),
-            if (step == _Step.permission)
-              const Hint('在系统设置里打开「允许来自此来源的应用」，返回后继续安装。')
-            else if ((step == _Step.releasePage || step == _Step.download && !busy) &&
-                update!.notes.trim().isNotEmpty)
-              Hint(update!.notes.trim()),
-          ],
+          ),
         ),
-        actions: [
-          if (!installing && !savingChannel)
-            TextButton(
-              onPressed: downloading ? update!.cancel : () => Navigator.pop(context),
-              child: Text(downloading ? '取消下载' : '关闭'),
-            ),
-          if (!busy && action != null) FilledButton(onPressed: _run, child: Text(action)),
-        ],
       ),
     );
   }

@@ -218,10 +218,17 @@ void main() {
     expect(fetches, 0);
   });
 
-  testWidgets('画质设置只保留首选画质和默认关闭的普通线路预读', (tester) async {
+  testWidgets('大字窄屏可即时选画质并恢复默认', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
         home: Scaffold(
           body: Builder(
             builder: (context) =>
@@ -234,9 +241,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('首选画质'), findsOneWidget);
     expect(find.textContaining('核验'), findsNothing);
-    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isFalse);
+    expect(find.byIcon(Icons.check_rounded), findsNothing);
+    Future<void> select(String label) async {
+      await tester.ensureVisible(find.text(label));
+      await tester.runAsync(() async {
+        await tester.tap(find.text(label));
+        await profile.settle();
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await select('4K');
+    expect(profile.filterTier, 2160);
+    expect(
+      find.descendant(of: find.widgetWithText(ListTile, '4K'), matching: find.byIcon(Icons.check_rounded)),
+      findsOneWidget,
+    );
+    await select('恢复默认匹配');
+    expect(profile.filterTier, 0);
+    expect(find.byIcon(Icons.check_rounded), findsNothing);
     expect(fetches, 0);
     expect(library.requests, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('已固定画质的普通片库会显示刚实测的同剪辑线路，未核实的标称不能加入', (tester) async {

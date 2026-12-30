@@ -6,7 +6,8 @@ import 'package:qr/qr.dart';
 
 import '../desktop.dart';
 import '../profile.dart';
-import '../ui/theme.dart' show ActionRow, confirm;
+import '../ui/settings_ui.dart';
+import '../ui/theme.dart' show Hint, Palette, Section, confirm, headline;
 import 'merge.dart';
 import 'pairing.dart';
 import 'session.dart';
@@ -103,11 +104,13 @@ Future<void> showSyncSettings(
   MethodChannel? mobile,
   Desktop? desktop,
   String cloudOrigin = const String.fromEnvironment('TOGATA_SYNC_ORIGIN'),
-}) => showDialog<void>(
-  context: context,
-  barrierDismissible: false,
-  builder: (_) => _SyncDialog(profile, mobile, desktop, cloudOrigin),
-);
+}) {
+  final screen = _SyncDialog(profile, mobile, desktop, cloudOrigin);
+  if (mobile != null) {
+    return Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => screen));
+  }
+  return showDialog<void>(context: context, barrierDismissible: false, builder: (_) => screen);
+}
 
 enum _Provider { webdav, cloudflare }
 
@@ -329,24 +332,32 @@ class _SyncDialogState extends State<_SyncDialog> with WidgetsBindingObserver {
     child: Text(value, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, height: 1.5)),
   );
 
-  List<Widget> _providers() => [
-    ActionRow(
-      'WebDAV',
-      icon: Icons.dns_outlined,
-      detail: '手动填写网盘文件地址',
-      chosen: _sessions[widget.profile]?.provider == _Provider.webdav,
-      onTap: pending ? null : () => _run(() => _select(_Provider.webdav)),
-    ),
-    ActionRow(
-      'Cloudflare',
-      icon: Icons.qr_code_scanner_rounded,
-      detail: widget.mobile == null ? '显示配对二维码和手填配置' : '扫码配对或手动输入配置',
-      chosen: _sessions[widget.profile]?.provider == _Provider.cloudflare,
-      onTap: pending ? null : () => _run(() => _select(_Provider.cloudflare)),
-    ),
-  ];
+  List<Widget> _providers() {
+    final mobile = widget.mobile != null;
+    final active = _sessions[widget.profile]?.provider;
+    Widget option(_Provider next, String label, IconData icon, String detail) {
+      final onTap = pending ? null : () => _run(() => _select(next));
+      return SettingsRow(label, icon: icon, value: active == next ? '使用中' : '', detail: detail, onTap: onTap);
+    }
+
+    final rows = [
+      option(_Provider.webdav, 'WebDAV', Icons.dns_outlined, '手动填写网盘文件地址'),
+      option(
+        _Provider.cloudflare,
+        'Cloudflare',
+        Icons.qr_code_scanner_rounded,
+        mobile ? '扫码配对或手动输入配置' : '显示配对二维码和手填配置',
+      ),
+    ];
+    return [
+      const Hint('同步想看、观看进度、外观、首选画质和字幕偏好。'),
+      const Section('同步方式'),
+      SettingsGroup(children: mobile ? rows.reversed.toList() : rows),
+    ];
+  }
 
   List<Widget> _webdav() => [
+    const Section('连接配置'),
     _field(address, 'HTTPS WebDAV 文件地址'),
     _field(user, '用户名（可选）'),
     _field(password, '应用密码（可选）', secret: true),
@@ -356,14 +367,17 @@ class _SyncDialogState extends State<_SyncDialog> with WidgetsBindingObserver {
   List<Widget> _connected(SyncSession session) => [
     if (pair == null) Text(session.host, style: const TextStyle(fontWeight: FontWeight.bold)),
     if (session.confirmed)
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: Text(pair == null ? '本次解锁期间自动同步' : '自动同步'),
-        subtitle: Text(pair == null ? '看完或退出播放时同步' : '启动时拉取，看完或退出播放时同步'),
-        value: session.automatic,
-        onChanged: pending || session.busy || session.plan != null
-            ? null
-            : (value) => _run(() => _automatic(value)),
+      SettingsGroup(
+        children: [
+          SettingsSwitch(
+            pair == null ? '本次解锁期间自动同步' : '自动同步',
+            detail: pair == null ? '看完或退出播放时同步' : '启动时拉取，看完或退出播放时同步',
+            value: session.automatic,
+            onChanged: pending || session.busy || session.plan != null
+                ? null
+                : (value) => _run(() => _automatic(value)),
+          ),
+        ],
       ),
     if (session.plan case final plan?) ..._details(session, plan),
     if (session.canUndo && session.plan == null)
@@ -398,50 +412,55 @@ class _SyncDialogState extends State<_SyncDialog> with WidgetsBindingObserver {
     final rows = plan.changes.where((c) => c.conflict || c.deletion).toList();
     final deleted = rows.where((c) => c.deletion).length;
     final conflicts = rows.where((c) => c.conflict).length;
+    final summary = [if (deleted > 0) '删除 $deleted 项', if (conflicts > 0) '冲突 $conflicts 项'].join(' · ');
+    Widget changes(SyncChange row) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(row.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+        Text('本机 · ${row.local}\n远端 · ${row.remote}'),
+        if (row.conflict)
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final local in [true, false])
+                ChoiceChip(
+                  label: Text(local ? '保留本机' : '保留远端'),
+                  selected: row.upload == local,
+                  onSelected: session.busy
+                      ? null
+                      : (_) {
+                          choices[row.key] = local;
+                          session.choose(choices);
+                        },
+                ),
+            ],
+          )
+        else
+          _description(
+            row.upload && row.download
+                ? '移除两端的较早记录'
+                : row.upload
+                ? '从远端移除'
+                : '从本机移除',
+          ),
+      ],
+    );
+
     return [
-      const Divider(),
-      _description([if (deleted > 0) '删除 $deleted 项', if (conflicts > 0) '冲突 $conflicts 项'].join(' · ')),
+      const Section('待确认变更'),
+      Hint(summary),
       SizedBox(
         height: 220,
-        child: ListView.separated(
-          primary: false,
-          itemCount: rows.length,
-          separatorBuilder: (_, _) => const Divider(),
-          itemBuilder: (_, i) {
-            final row = rows[i];
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(row.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                Text('本机 · ${row.local}\n远端 · ${row.remote}'),
-                if (row.conflict)
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final local in [true, false])
-                        ChoiceChip(
-                          label: Text(local ? '保留本机' : '保留远端'),
-                          selected: row.upload == local,
-                          onSelected: session.busy
-                              ? null
-                              : (_) {
-                                  choices[row.key] = local;
-                                  session.choose(choices);
-                                },
-                        ),
-                    ],
-                  )
-                else
-                  _description(
-                    row.upload && row.download
-                        ? '移除两端的较早记录'
-                        : row.upload
-                        ? '从远端移除'
-                        : '从本机移除',
-                  ),
-              ],
-            );
-          },
+        child: Material(
+          color: context.night ? context.ink.withValues(alpha: .06) : context.panel,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: ListView.separated(
+            primary: false,
+            itemCount: rows.length,
+            separatorBuilder: (_, _) => const Divider(height: 1, thickness: .5, indent: 16, endIndent: 16),
+            itemBuilder: (_, i) => Padding(padding: const EdgeInsets.all(16), child: changes(rows[i])),
+          ),
         ),
       ),
     ];
@@ -449,104 +468,169 @@ class _SyncDialogState extends State<_SyncDialog> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final mobile = widget.mobile != null;
     final choosing = provider == null;
     final session = choosing ? null : sync;
     final busy = session?.busy ?? false;
-    final creating = provider == _Provider.cloudflare && pair == null && widget.mobile == null && !manual;
+    final creating = provider == _Provider.cloudflare && pair == null && !mobile && !manual;
+    final title = switch (provider) {
+      _Provider.webdav => 'WebDAV 同步',
+      _Provider.cloudflare => 'Cloudflare 同步',
+      null => '跨设备同步',
+    };
+    final status = [
+      if (session != null) _description(session.status),
+      if (pairingStatus.isNotEmpty) _description(pairingStatus),
+      if (busy || mobile && pending && pairingStatus.isNotEmpty && review == null)
+        const LinearProgressIndicator(),
+      if (error.isNotEmpty && error != session?.status)
+        Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+    ];
+    final content = [
+      if (choosing) ..._providers(),
+      if (provider == _Provider.cloudflare && session?.plan == null) ...[
+        const Section('同步空间'),
+        ..._cloudPanel(),
+      ],
+      if (provider == _Provider.cloudflare && session == null && !creating && !unreadable)
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: SettingsGroup(
+            children: [
+              SettingsSwitch(
+                '自动同步',
+                detail: '启动时拉取，看完或退出播放时同步',
+                value: automatic,
+                onChanged: pending ? null : (value) => setState(() => automatic = value),
+              ),
+            ],
+          ),
+        ),
+      if (provider == _Provider.webdav && session == null) ..._webdav(),
+      if (session != null) ..._connected(session),
+      if (!choosing && !widget.profile.remember) _description('需先开启「记住观看进度」才能同步。'),
+    ];
+    final close = TextButton(
+      onPressed: pending || busy ? null : () => Navigator.pop(context),
+      child: const Text('关闭'),
+    );
+    final back = TextButton(onPressed: pending || busy ? null : _back, child: const Text('返回'));
+    final actions = [
+      if (pending && invite != null && pairingStatus.isNotEmpty)
+        TextButton(onPressed: _cancelExchange, child: const Text('取消配对同步'))
+      else if (busy)
+        TextButton(onPressed: session!.interrupt, child: const Text('取消本次同步'))
+      else ...[
+        if (!mobile) ...[if (!choosing) back, if (choosing || session != null) close],
+        if (creating && !unreadable)
+          SettingsButton('创建空间', onPressed: pending ? null : () => _run(_createSpace))
+        else if (!choosing && !unreadable)
+          SettingsButton(
+            session?.plan != null ? '确认同步' : '立即同步',
+            onPressed: pending || !widget.profile.remember
+                ? null
+                : session?.plan != null
+                ? () => _run(_confirmPlan)
+                : () => _run(_manualSync),
+          ),
+      ],
+      if (review != null)
+        SettingsButton(
+          '确认同步',
+          onPressed: () {
+            if (review?.isCompleted == false) review!.complete();
+          },
+        ),
+    ];
+
     return PopScope(
       canPop: !busy && !pending && choosing,
       onPopInvokedWithResult: (popped, _) {
         if (!popped && !busy && !pending) _back();
       },
-      child: Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 540, maxHeight: 720),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 18, 22, 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(switch (provider) {
-                  _Provider.webdav => 'WebDAV 同步',
-                  _Provider.cloudflare => 'Cloudflare 同步',
-                  null => '跨设备同步',
-                }, style: Theme.of(context).textTheme.titleLarge),
-                if (session != null) _description(session.status),
-                if (pairingStatus.isNotEmpty) _description(pairingStatus),
-                if (busy) const LinearProgressIndicator(),
-                if (error.isNotEmpty && error != session?.status)
-                  Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                const SizedBox(height: 8),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (choosing) ..._providers(),
-                        if (provider == _Provider.cloudflare && session?.plan == null) ..._cloudPanel(),
-                        if (provider == _Provider.cloudflare && session == null && !creating && !unreadable)
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('自动同步'),
-                            subtitle: const Text('启动时拉取，看完或退出播放时同步'),
-                            value: automatic,
-                            onChanged: pending ? null : (value) => setState(() => automatic = value),
-                          ),
-                        if (provider == _Provider.webdav && session == null) ..._webdav(),
-                        if (session != null) ..._connected(session),
-                        if (!choosing && !widget.profile.remember) _description('需先开启「记住观看进度」才能同步。'),
-                      ],
+      child: mobile
+          ? Scaffold(
+              key: const ValueKey('mobile-sync-settings'),
+              appBar: AppBar(
+                title: Text(title, style: headline(22), overflow: TextOverflow.ellipsis),
+                backgroundColor: context.ground,
+                surfaceTintColor: Colors.transparent,
+                leadingWidth: 68,
+                leading: choosing ? null : back,
+                automaticallyImplyLeading: false,
+                actions: [if (choosing || session != null) close],
+              ),
+              body: SafeArea(
+                top: false,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 680),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final pinActions = constraints.maxHeight >= 220;
+                        final controls = [
+                          if (status.isNotEmpty)
+                            Semantics(
+                              liveRegion: true,
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: status),
+                            ),
+                          if (status.isNotEmpty && actions.isNotEmpty) const SizedBox(height: 8),
+                          ...actions,
+                        ];
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: ListView(
+                                key: ValueKey(provider),
+                                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                                children: [...content, if (!pinActions) ...controls],
+                              ),
+                            ),
+                            if (pinActions && controls.isNotEmpty)
+                              ConstrainedBox(
+                                constraints: BoxConstraints(maxHeight: constraints.maxHeight * .48),
+                                child: SingleChildScrollView(
+                                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: controls,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ),
-                const SizedBox(height: 10),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (pending && invite != null && pairingStatus.isNotEmpty)
-                      TextButton(onPressed: _cancelExchange, child: const Text('取消配对同步'))
-                    else if (busy)
-                      TextButton(onPressed: session!.interrupt, child: const Text('取消本次同步'))
-                    else ...[
-                      if (!choosing) TextButton(onPressed: pending ? null : _back, child: const Text('返回')),
-                      if (choosing || session != null)
-                        TextButton(
-                          onPressed: pending ? null : () => Navigator.pop(context),
-                          child: const Text('关闭'),
+              ),
+            )
+          : Dialog(
+              insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 540, maxHeight: 720),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 18, 22, 12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(title, style: headline(22)),
+                      ...status,
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: content),
                         ),
-                      if (creating && !unreadable)
-                        FilledButton(
-                          onPressed: pending ? null : () => _run(_createSpace),
-                          child: const Text('创建空间'),
-                        )
-                      else if (!choosing && !unreadable)
-                        FilledButton(
-                          onPressed: pending || !widget.profile.remember
-                              ? null
-                              : session?.plan != null
-                              ? () => _run(_confirmPlan)
-                              : () => _run(_manualSync),
-                          child: Text(session?.plan != null ? '确认同步' : '立即同步'),
-                        ),
-                    ],
-                    if (review != null)
-                      FilledButton(
-                        onPressed: () {
-                          if (review?.isCompleted == false) review!.complete();
-                        },
-                        child: const Text('确认同步'),
                       ),
-                  ],
+                      const SizedBox(height: 10),
+                      Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 6, children: actions),
+                    ],
+                  ),
                 ),
-              ],
+              ),
             ),
-          ),
-        ),
-      ),
     );
   }
 }

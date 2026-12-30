@@ -10,6 +10,7 @@ import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/network_settings.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/ui/theme.dart';
 
 class _Library extends ChangeNotifier implements MobileLibrary {
   _Library(this.profile);
@@ -453,14 +454,18 @@ void main() {
     });
   });
 
-  testWidgets('窄屏设置页，展开域名、查看读数、改单站并保存', (tester) async {
-    final profile = _Profile();
+  Future<_Library> openSettings(WidgetTester tester, _Profile profile, {double scale = 1}) async {
     final library = _Library(profile);
     addTearDown(library.dispose);
     await tester.binding.setSurfaceSize(const Size(340, 740));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
+        theme: magazineTheme(false),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
         home: Builder(
           builder: (context) => Scaffold(
             body: TextButton(
@@ -473,27 +478,43 @@ void main() {
     );
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
+    return library;
+  }
+
+  Future<void> back(WidgetTester tester) async {
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('窄屏网络总览进入分组，改单站后保留草稿，统一保存', (tester) async {
+    final profile = _Profile();
+    final library = await openSettings(tester, profile);
+    expect(find.text('跟随系统'), findsNWidgets(4));
+    expect(find.byType(Switch), findsOneWidget);
     await tester.tap(find.text('全部自动择优'));
     await tester.pumpAndSettle();
     expect(find.textContaining('尚未保存'), findsOneWidget);
     expect(profile.networkRules, isEmpty);
     expect(profile.btNetwork.autoPlayback, isFalse);
-    final expand = find.text('逐个域名设置 · 11');
-    await tester.ensureVisible(expand);
-    await tester.pumpAndSettle();
-    await tester.tap(expand);
+    await tester.tap(find.text('普通片源'));
     await tester.pumpAndSettle();
     expect(find.textContaining('TLS 握手'), findsOneWidget);
     expect(find.text('api.ffzyapi.com'), findsOneWidget);
     expect(find.textContaining('已生效 · 跟随系统'), findsWidgets);
-    final host = find.byKey(const ValueKey('api.ffzyapi.com/2'));
-    await tester.ensureVisible(host);
+    await tester.tap(find.text('跟随分组').first);
     await tester.pumpAndSettle();
-    await tester.tap(host);
+    await tester.tap(find.byKey(const ValueKey('api.ffzyapi.com/2')));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('刷新读数'));
     await tester.pumpAndSettle();
-    expect(find.text('用分组'), findsOneWidget);
+    expect(find.text('清除 1 项单站设置'), findsOneWidget);
+    await tester.tap(find.text('跟随系统'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await back(tester);
+    expect(find.text('1 项单站设置'), findsOneWidget);
+    expect(profile.networkRules, isEmpty);
     await tester.tap(find.text('保存线路规则'));
     await tester.pumpAndSettle();
     expect(find.text('打开'), findsOneWidget);
@@ -503,5 +524,65 @@ void main() {
     expect(library.net.mediaRoute('https://cdn.example/movie.m3u8', true), 'auto');
     expect(profile.btNetwork.autoPlayback, isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('海报分组覆盖需确认，恢复线路后保留 BT 进阶开关，返回总览可弃稿', (tester) async {
+    final profile = _Profile()
+      ..networkRules.addAll({'image.tmdb.org': 2, 'group:海报': 1})
+      ..btNetwork = const BtNetwork(autoPlayback: true);
+    final library = await openSettings(tester, profile);
+    Future<void> tap(String label) async {
+      final item = find.text(label);
+      await tester.ensureVisible(item);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('海报');
+    await tap('跟随系统');
+    await tap('统一线路');
+    await back(tester);
+    await back(tester);
+    expect(profile.saves, 0);
+    expect(library.net.mode('image.tmdb.org'), 'direct');
+    await tap('打开');
+    await tap('BT 进阶设置');
+    await tap('入站监听');
+    await back(tester);
+    expect(find.text('已开启 1 项'), findsOneWidget);
+    await tap('恢复系统线路');
+    await tap('恢复');
+    await tap('保存线路规则');
+    expect(profile.saves, 1);
+    expect(profile.networkRules, isEmpty);
+    expect(profile.btNetwork, const BtNetwork(listen: true));
+  });
+
+  testWidgets('大字模式能修改 HLS 与海报线路，单站可重新跟随分组', (tester) async {
+    final profile = _Profile()..networkRules['image.tmdb.org'] = 2;
+    final library = await openSettings(tester, profile, scale: 1.65);
+    await tester.tap(find.text('普通 HLS 播放'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('${CatalogWeb.hlsRule}/1')));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('海报'), 160);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('海报'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('image.tmdb.org'), 160);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('image.tmdb.org'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '跟随分组'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, 700));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('自动择优'));
+    await tester.pumpAndSettle();
+    await back(tester);
+    await tester.tap(find.text('保存线路规则'));
+    await tester.pumpAndSettle();
+    expect(profile.networkRules, {CatalogWeb.hlsRule: 1, 'group:海报': 1});
+    expect(library.net.mode('image.tmdb.org'), 'auto');
   });
 }

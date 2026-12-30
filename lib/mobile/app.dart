@@ -9,6 +9,8 @@ import '../portable/settings.dart' show showPortableSettings;
 import '../sync/settings.dart' show showSyncSettings, startProfileSync, profileSyncChanges, stopProfileSync;
 import '../ui/artwork.dart' show Wordmark;
 import '../ui/episodes.dart';
+import '../ui/network_settings.dart' show networkSummary;
+import '../ui/settings_ui.dart';
 import '../ui/startup_update.dart';
 import '../ui/theme.dart';
 import '../update.dart' show PackageUpdate;
@@ -20,7 +22,7 @@ import 'imports.dart' show showMobileImports;
 import 'library.dart';
 import 'network_settings.dart' show showMobileNetworkSettings;
 import 'player.dart';
-import 'quality.dart' show mobileQuality, showMobileQuality;
+import 'quality.dart' show mobileQuality;
 import 'sources.dart';
 import 'translation.dart';
 import 'update.dart';
@@ -70,6 +72,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
   String lastInput = '';
   int tab = 0;
   int? searchOrigin;
+  bool savingWarmup = false;
   static const destinations = [
     ('发现', Icons.explore_outlined, Icons.explore),
     ('片库', Icons.video_library_outlined, Icons.video_library),
@@ -645,144 +648,254 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
 
   Future<void> _showUpdate([PackageUpdate? checked]) {
     if (checked == null) widget.startupUpdate?.cancel();
-    return showDialog<void>(
+    return showModalBottomSheet<void>(
       context: context,
-      barrierDismissible: false,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      useSafeArea: true,
+      backgroundColor: context.panel,
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
       builder: (_) => MobileUpdateDialog(library, request: widget.startupUpdate?.request, checked: checked),
     );
   }
 
-  Widget _settings() => ListenableBuilder(
-    listenable: library,
-    builder: (context, _) => ListView(
-      controller: settingsScroll,
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
-      children: [
-        Text('我的', style: headline(26)),
-        const SizedBox(height: 18),
-        ActionRow(
-          '在线片源',
-          detail: library.enabled.isEmpty ? '' : '已启用 ${library.enabled.length} 个片源',
-          icon: Icons.public,
-          onTap: () => chooseMobileSources(context, library),
-        ),
-        ActionRow(
-          '字幕翻译 API',
-          detail: '文字字幕预译、模型和服务测试',
-          icon: Icons.translate,
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute<void>(builder: (_) => MobileTranslationSettings(library)),
+  Future<void> _openedHistory() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (page) => ListenableBuilder(
+        listenable: library,
+        builder: (context, _) => Scaffold(
+          appBar: AppBar(
+            title: Text('外部播放记录', style: headline(22)),
+            backgroundColor: context.ground,
+            actions: [
+              if (library.opened.isNotEmpty)
+                TextButton(
+                  onPressed: () async {
+                    final clear = await showDialog<bool>(
+                      context: page,
+                      builder: (dialog) => AlertDialog(
+                        title: const Text('清空外部播放记录？'),
+                        content: const Text('「看过」里的观看历史会保留。'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('取消')),
+                          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('清空')),
+                        ],
+                      ),
+                    );
+                    if (clear == true && mounted) await _action(library.clearOpened);
+                  },
+                  child: const Text('清空'),
+                ),
+            ],
+          ),
+          body: SafeArea(
+            child: library.opened.isEmpty
+                ? const Center(child: Text('暂无外部播放记录'))
+                : ListView.builder(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: library.opened.length,
+                    itemBuilder: (context, i) {
+                      final film = library.opened[i];
+                      return SettingsRow(
+                        film.title,
+                        value: film.year > 0 ? '${film.year}' : '',
+                        onTap: () => _detail(film),
+                      );
+                    },
+                  ),
           ),
         ),
-        ActionRow(
-          '检查更新',
-          detail: defaultTargetPlatform == TargetPlatform.iOS ? 'Togata · iOS' : 'Togata · Android',
-          icon: Icons.system_update_rounded,
-          onTap: _showUpdate,
-        ),
-        const SizedBox(height: 16),
-        Text('片库与播放', style: headline(20)),
-        const SizedBox(height: 8),
-        ActionRow(
-          '打开与导入',
-          icon: Icons.create_new_folder_outlined,
-          onTap: () => _action(() => showMobileImports(context, library)),
-        ),
-        ListenableBuilder(
-          listenable: library.downloads,
-          builder: (context, _) {
-            final status = library.downloads.status;
-            return ActionRow(
-              '影片下载',
-              detail: status,
-              icon: Icons.download_outlined,
-              onTap: () => showMobileDownloadStatus(context, library),
-            );
-          },
-        ),
-        ActionRow(
-          '画质设置',
-          detail: '首选画质和片头预读',
-          icon: Icons.high_quality_outlined,
-          onTap: () => _action(() => showMobileQuality(context, library)),
-        ),
-        ActionRow(
-          '网络加速',
-          detail: '分组线路、域名规则和连接读数',
-          icon: Icons.route_outlined,
-          onTap: () => _action(() => showMobileNetworkSettings(context, library)),
-        ),
-        ActionRow(
+      ),
+    ),
+  );
+
+  Widget _shortcuts() {
+    final downloads = library.downloads;
+    Widget card(String label, String value, IconData icon, VoidCallback open, {bool active = false}) =>
+        Material(
+          color: context.panel,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: open,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+                      ),
+                      Icon(icon, color: active ? context.accent : context.muted, size: 20),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(value, style: TextStyle(fontSize: 13, color: active ? context.accent : context.muted)),
+                ],
+              ),
+            ),
+          ),
+        );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final frames = card(
           '我的留影',
-          detail: '${library.profile.frames.length} 张',
-          icon: Icons.photo_library_outlined,
-          onTap: () =>
-              Navigator.push<void>(context, MaterialPageRoute<void>(builder: (_) => MobileFrames(library))),
-        ),
-        const SizedBox(height: 16),
-        Text('设备与资料', style: headline(20)),
-        const SizedBox(height: 8),
-        ActionRow(
-          '跨设备同步',
-          icon: Icons.sync_rounded,
-          onTap: () => _action(() => showSyncSettings(context, library.profile, mobile: library.channel)),
-        ),
-        ActionRow(
-          '迁移翻译 API',
-          icon: Icons.key_rounded,
-          onTap: () => _action(() => showPortableSettings(context, library.paths)),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('浅色外观'),
-          value: library.profile.light,
-          onChanged: (v) => _action(() => library.setLight(v)),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('在线海报'),
-          value: library.coversEnabled,
-          onChanged: (v) => _action(() => library.setCovers(v)),
-        ),
-        if (library.coversEnabled) ...[
-          const SizedBox(height: 8),
-          Text('海报线路', style: headline(18)),
-          const SizedBox(height: 8),
-          SegmentedButton<int>(
-            showSelectedIcon: false,
-            segments: const [
-              ButtonSegment(value: 0, label: Text('默认')),
-              ButtonSegment(value: 1, label: Text('自动择优')),
-              ButtonSegment(value: 2, label: Text('直连')),
+          '${library.profile.frames.where((f) => f.valid).length} 张',
+          Icons.photo_library_outlined,
+          () => Navigator.push<void>(context, MaterialPageRoute<void>(builder: (_) => MobileFrames(library))),
+        );
+        final tasks = ListenableBuilder(
+          listenable: downloads,
+          builder: (_, _) => card(
+            '影片下载',
+            downloads.active
+                ? downloads.progress == null
+                      ? '正在下载'
+                      : '下载中 · ${(downloads.progress! * 100).floor()}%'
+                : downloads.status.isEmpty
+                ? '暂无任务'
+                : '查看结果',
+            Icons.download_outlined,
+            () => showMobileDownloadStatus(context, library),
+            active: downloads.active,
+          ),
+        );
+        if (constraints.maxWidth < 19 * MediaQuery.textScalerOf(context).scale(14)) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [frames, const SizedBox(height: 10), tasks],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: frames),
+            const SizedBox(width: 10),
+            Expanded(child: tasks),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _settings() => ListenableBuilder(
+    listenable: Listenable.merge([library, mobileQuality(library)]),
+    builder: (context, _) {
+      final profile = library.profile;
+      final quality = mobileQuality(library);
+      return ListView(
+        controller: settingsScroll,
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        children: [
+          Text('我的', style: headline(24)),
+          const SizedBox(height: 14),
+          _shortcuts(),
+          const Section('播放与片源'),
+          SettingsGroup(
+            children: [
+              SettingsRow(
+                '打开与导入',
+                value: '链接、种子、本机视频',
+                icon: Icons.folder_open_rounded,
+                onTap: () => _action(() => showMobileImports(context, library)),
+              ),
+              SettingsRow(
+                '在线片源',
+                value: '已启用 ${library.enabled.length} 个',
+                icon: Icons.public,
+                onTap: () => chooseMobileSources(context, library),
+              ),
+              SettingsRow(
+                '网络加速',
+                value: networkSummary(library.net, profile.btNetwork),
+                icon: Icons.route_outlined,
+                onTap: () async {
+                  await showMobileNetworkSettings(context, library);
+                  if (mounted) setState(() {});
+                },
+              ),
+              SettingsRow(
+                '字幕翻译 API',
+                icon: Icons.translate,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(builder: (_) => MobileTranslationSettings(library)),
+                ),
+              ),
+              SettingsSwitch(
+                '候选预读',
+                detail: '停留时预读普通线路的片头或清单，每 30 秒至多一次，会消耗流量。',
+                value: quality.warmup,
+                onChanged: savingWarmup
+                    ? null
+                    : (value) async {
+                        setState(() => savingWarmup = true);
+                        await _action(() => quality.setWarmup(value));
+                        if (mounted) setState(() => savingWarmup = false);
+                      },
+              ),
             ],
-            selected: {library.coverRoute},
-            onSelectionChanged: (selection) => _action(() => library.setCoverRoute(selection.single)),
+          ),
+          const Section('记录'),
+          SettingsGroup(
+            children: [
+              SettingsRow(
+                '观看历史',
+                value: '${profile.history.length} 部',
+                icon: Icons.history_rounded,
+                onTap: () => _select(3),
+              ),
+              if (library.opened.isNotEmpty)
+                SettingsRow(
+                  '外部播放记录',
+                  value: '${library.opened.length} 条',
+                  icon: Icons.open_in_new_rounded,
+                  onTap: _openedHistory,
+                ),
+            ],
+          ),
+          const Section('外观与显示'),
+          SettingsGroup(
+            children: [
+              SettingsSwitch(
+                '浅色外观',
+                value: profile.light,
+                onChanged: (v) => _action(() => library.setLight(v)),
+              ),
+              SettingsSwitch(
+                '在线海报',
+                value: library.coversEnabled,
+                onChanged: (v) => _action(() => library.setCovers(v)),
+              ),
+            ],
+          ),
+          const Section('数据与版本'),
+          SettingsGroup(
+            children: [
+              SettingsRow(
+                '跨设备同步',
+                icon: Icons.sync_rounded,
+                onTap: () => _action(() => showSyncSettings(context, profile, mobile: library.channel)),
+              ),
+              SettingsRow(
+                '迁移翻译 API',
+                value: '加密导入与导出',
+                icon: Icons.key_rounded,
+                onTap: () => _action(() => showPortableSettings(context, library.paths)),
+              ),
+              SettingsRow(
+                '检查更新',
+                value: defaultTargetPlatform == TargetPlatform.iOS ? 'Togata · iOS' : 'Togata · Android',
+                icon: Icons.system_update_rounded,
+                onTap: _showUpdate,
+              ),
+            ],
           ),
         ],
-        const Divider(height: 32),
-        ActionRow(
-          '观看历史',
-          detail: '${library.profile.history.length} 部',
-          icon: Icons.history_rounded,
-          onTap: () => _select(3),
-        ),
-        if (library.opened.isNotEmpty)
-          Row(
-            children: [
-              Expanded(child: Text('外部播放记录', style: headline(20))),
-              TextButton(onPressed: () => _action(library.clearOpened), child: const Text('清空')),
-            ],
-          ),
-        for (final film in library.opened)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(film.title),
-            subtitle: Text(film.year > 0 ? '${film.year}' : '已打开'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _detail(film),
-          ),
-      ],
-    ),
+      );
+    },
   );
 }

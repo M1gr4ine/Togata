@@ -217,6 +217,12 @@ void main() {
 
     await tester.tap(find.widgetWithText(InkWell, '我的'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('检查更新'),
+      250,
+      scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).last,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('Togata · iOS'), findsOneWidget);
     final requests = <String>[];
     await HttpOverrides.runZoned(

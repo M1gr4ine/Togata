@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:togata/catalog/catalog.dart';
@@ -6,6 +7,7 @@ import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/ui/settings.dart';
+import 'package:togata/ui/settings_ui.dart';
 import 'package:togata/ui/theme.dart';
 
 class _Desktop extends Fake implements Desktop {}
@@ -29,7 +31,7 @@ void main() {
     addTearDown(desk.shutdown);
     await tester.pumpWidget(
       MaterialApp(
-        theme: magazineTheme(false),
+        theme: magazineTheme(false).copyWith(platform: TargetPlatform.windows),
         home: Scaffold(body: Settings(desk, _Desktop(), quit: () async {})),
       ),
     );
@@ -38,16 +40,19 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    expect(find.text('首选画质'), findsOneWidget);
-    expect(find.text('按画质找片'), findsNothing);
+    expect(find.widgetWithText(SettingsSwitch, '提前准备片头'), findsOneWidget);
     expect(find.textContaining('停在海报上时'), findsOneWidget);
-    final api = find.widgetWithText(ActionRow, '字幕翻译 API');
+    final api = find.widgetWithText(SettingsRow, '字幕翻译 API');
     expect(find.descendant(of: api, matching: find.byIcon(Icons.translate)), findsOneWidget);
     expect(find.descendant(of: api, matching: find.textContaining('服务商、模型和密钥')), findsOneWidget);
     await tap('片源');
     await tap('网络加速');
     expect(find.textContaining('直连出口 IP'), findsOneWidget);
-    expect(find.textContaining('单站设置'), findsOneWidget);
+    await tester.drag(find.text('普通 HLS 播放'), const Offset(0, -280));
+    await tester.pumpAndSettle();
+    expect(find.text('1 项单站设置'), findsOneWidget);
+    await tester.drag(find.text('海报'), const Offset(0, 320));
+    await tester.pumpAndSettle();
     await tap('全部自动择优');
     expect(desk.net.mode('suoniapi.com'), 'system');
     expect(profile.btNetwork.autoPlayback, isFalse);
@@ -65,17 +70,21 @@ void main() {
     expect(profile.btNetwork.autoPlayback, isTrue);
     await tap('网络加速');
     await tap('恢复系统线路');
+    await tap('恢复');
     await tap('保存线路规则');
     expect(profile.networkRules, isEmpty);
     expect(profile.btNetwork.autoPlayback, isFalse);
     await tap('网络加速');
-    final hls = find.text('自动择优').first;
-    await tester.ensureVisible(hls);
-    await tester.tap(hls);
+    await tap('普通 HLS 播放');
+    await tester.tap(find.byKey(const ValueKey('${CatalogWeb.hlsRule}/1')));
+    await tester.pumpAndSettle();
     final bt = find.text('BT 播放择优');
     await tester.ensureVisible(bt);
     await tester.tap(bt);
-    await tap('保存线路规则');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
     expect(profile.networkRules, {CatalogWeb.hlsRule: 1});
     expect(profile.btNetwork.autoPlayback, isTrue);
     expect(tester.takeException(), isNull);

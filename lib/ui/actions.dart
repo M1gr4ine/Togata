@@ -286,8 +286,6 @@ extension StudioActions on StudioState {
     switch (selection) {
       case 'sites':
         await _sites();
-      case 'quality':
-        await _quality();
       case 'import':
         await _import();
     }

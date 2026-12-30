@@ -14,6 +14,8 @@ import '../player/engine.dart' show MediaTrack;
 import '../player/subtitles.dart';
 import '../player/translation.dart';
 import '../profile.dart' show atomicWrite;
+import '../ui/settings_ui.dart';
+import '../ui/theme.dart';
 import 'library.dart';
 
 part 'subtitle_session.dart';
@@ -160,135 +162,136 @@ class _MobileTranslationSettingsState extends State<MobileTranslationSettings> {
   bool get _canAdd =>
       !loading && !saving && !readFailed && store.profiles.length < MobileTranslationStore.maxProfiles;
 
+  Future<void> _manage(ApiProfile item, String action) async {
+    switch (action) {
+      case 'select':
+        await _save(store.profiles, item.id);
+      case 'toggle':
+        if (!item.enabled && item.key.isEmpty) {
+          setState(() => error = '请先编辑配置并填写 API 密钥。');
+          return;
+        }
+        final changed = ApiProfile(
+          name: item.name,
+          endpoint: item.endpoint,
+          model: item.model,
+          key: item.key,
+          id: item.id,
+          enabled: !item.enabled,
+        );
+        await _save([
+          for (final old in store.profiles) old.id == item.id ? changed : old,
+        ], store.currentId.isEmpty ? item.id : store.currentId);
+      case 'delete':
+        final yes = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: const Text('删除此 API 配置？'),
+            content: Text(item.name),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('删除')),
+            ],
+          ),
+        );
+        if (yes == true && mounted) {
+          await _save(
+            store.profiles.where((entry) => entry.id != item.id).toList(),
+            store.currentId == item.id ? '' : store.currentId,
+          );
+        }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('字幕 API 预译'),
-      actions: [
-        if (store.profiles.isNotEmpty)
-          IconButton(
-            tooltip: '添加 API 配置',
-            onPressed: _canAdd ? () => _edit() : null,
-            icon: const Icon(Icons.add),
-          ),
-      ],
+      title: Text('字幕翻译 API', style: headline(22)),
+      backgroundColor: context.ground,
     ),
     body: loading
         ? const Center(child: CircularProgressIndicator())
-        : ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('播放时自动预译'),
-                value: widget.library.profile.translateCaptions,
-                onChanged: saving
-                    ? null
-                    : (value) async {
-                        final previous = widget.library.profile.translateCaptions;
-                        setState(() => widget.library.profile.translateCaptions = value);
-                        try {
-                          await widget.library.profile.save();
-                        } catch (_) {
-                          if (!mounted) return;
-                          setState(() {
-                            widget.library.profile.translateCaptions = previous;
-                            error = '保存字幕设置失败。';
-                          });
-                        }
-                      },
-              ),
-              if (error.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        : SafeArea(
+            top: false,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: [
+                SettingsGroup(
+                  children: [
+                    SettingsSwitch(
+                      '播放时自动预译',
+                      detail: '使用当前启用的 API 预译文字字幕',
+                      value: widget.library.profile.translateCaptions,
+                      onChanged: saving
+                          ? null
+                          : (value) async {
+                              final previous = widget.library.profile.translateCaptions;
+                              setState(() => widget.library.profile.translateCaptions = value);
+                              try {
+                                await widget.library.profile.save();
+                              } catch (_) {
+                                if (!mounted) return;
+                                setState(() {
+                                  widget.library.profile.translateCaptions = previous;
+                                  error = '保存字幕设置失败。';
+                                });
+                              }
+                            },
+                    ),
+                  ],
                 ),
-              if (readFailed)
-                OutlinedButton.icon(
-                  onPressed: _load,
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('重试读取'),
-                ),
-              const Divider(),
-              if (store.profiles.isEmpty && !readFailed)
-                const ListTile(title: Text('尚未配置 API')),
-              for (final item in store.profiles)
-                ListTile(
-                  title: Row(
+                const Section('API 配置'),
+                if (error.isNotEmpty) Hint(error, warning: true),
+                if (readFailed)
+                  OutlinedButton.icon(
+                    onPressed: _load,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('重试读取'),
+                  )
+                else if (store.profiles.isEmpty)
+                  const Hint('尚未配置 API')
+                else
+                  SettingsGroup(
                     children: [
-                      Expanded(child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                      if (item.id == store.currentId)
-                        Text(
-                          '当前',
-                          style: TextStyle(color: Theme.of(context).colorScheme.primary, fontSize: 13),
+                      for (final item in store.profiles)
+                        ListTile(
+                          minTileHeight: 56,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                          title: Text(item.name),
+                          subtitle: Text(
+                            [
+                              if (item.id == store.currentId) '当前',
+                              item.enabled ? '已启用' : '已停用',
+                              if (item.name != item.vendor) item.vendor,
+                              item.model,
+                            ].join(' · '),
+                          ),
+                          selected: item.id == store.currentId,
+                          onTap: saving || readFailed ? null : () => _edit(item),
+                          trailing: PopupMenuButton<String>(
+                            tooltip: '管理 ${item.name}',
+                            enabled: !saving && !readFailed,
+                            onSelected: (action) => _manage(item, action),
+                            itemBuilder: (_) => [
+                              if (item.id != store.currentId)
+                                const PopupMenuItem(value: 'select', child: Text('设为当前')),
+                              PopupMenuItem(value: 'toggle', child: Text(item.enabled ? '停用' : '启用')),
+                              const PopupMenuItem(value: 'delete', child: Text('删除')),
+                            ],
+                          ),
                         ),
                     ],
                   ),
-                  subtitle: Text(
-                    '${item.enabled ? '已启用' : '未启用'} · ${item.name == item.vendor ? '' : '${item.vendor} · '}${item.model}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  onTap: saving || readFailed ? null : () => _edit(item),
-                  trailing: PopupMenuButton<String>(
-                    enabled: !saving && !readFailed,
-                    onSelected: (action) async {
-                      if (action == 'select') await _save(store.profiles, item.id);
-                      if (action == 'toggle') {
-                        if (!item.enabled && item.key.isEmpty) {
-                          setState(() => error = '请先编辑配置并填写 API 密钥。');
-                          return;
-                        }
-                        final changed = ApiProfile(
-                          name: item.name,
-                          endpoint: item.endpoint,
-                          model: item.model,
-                          key: item.key,
-                          id: item.id,
-                          enabled: !item.enabled,
-                        );
-                        await _save([
-                          for (final old in store.profiles) old.id == item.id ? changed : old,
-                        ], store.currentId.isEmpty ? item.id : store.currentId);
-                      }
-                      if (action == 'delete') {
-                        final yes = await showDialog<bool>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                            title: const Text('删除此 API 配置？'),
-                            content: Text(item.name),
-                            actions: [
-                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-                              TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('删除')),
-                            ],
-                          ),
-                        );
-                        if (yes == true)
-                          await _save(
-                            store.profiles.where((entry) => entry.id != item.id).toList(),
-                            store.currentId == item.id ? '' : store.currentId,
-                          );
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      if (item.id != store.currentId)
-                        const PopupMenuItem(value: 'select', child: Text('设为当前')),
-                      PopupMenuItem(value: 'toggle', child: Text(item.enabled ? '停用' : '启用')),
-                      const PopupMenuItem(value: 'delete', child: Text('删除')),
-                    ],
-                  ),
-                ),
-              const SizedBox(height: 10),
-              FilledButton.icon(
-                onPressed: _canAdd ? () => _edit() : null,
-                icon: const Icon(Icons.add),
-                label: Text(
+                const SizedBox(height: 12),
+                SettingsButton(
                   store.profiles.length >= MobileTranslationStore.maxProfiles
                       ? '已达到 ${MobileTranslationStore.maxProfiles} 个配置上限'
                       : '添加 API 配置',
+                  onPressed: _canAdd ? () => _edit() : null,
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
   );
 }
@@ -318,6 +321,7 @@ class _ApiEditorState extends State<_ApiEditor> {
   final modelFocus = FocusNode();
   final keyInput = TextEditingController();
   late bool enabled = widget.item?.enabled ?? false;
+  bool hideKey = true;
   String error = '', message = '';
   List<String> fetched = const [];
   CaptionService? request;
@@ -351,6 +355,7 @@ class _ApiEditorState extends State<_ApiEditor> {
       endpoint.text = next?.endpoint ?? '';
       model.text = next?.models.first ?? '';
       keyInput.clear();
+      hideKey = true;
       fetched = const [];
       message = error = '';
     });
@@ -370,6 +375,7 @@ class _ApiEditorState extends State<_ApiEditor> {
       useSafeArea: true,
       isScrollControlled: true,
       showDragHandle: true,
+      backgroundColor: context.panel,
       builder: (context) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
         child: SafeArea(
@@ -524,100 +530,140 @@ class _ApiEditorState extends State<_ApiEditor> {
     }
   }
 
+  Widget _formGroup(List<Widget> fields) => SettingsGroup(
+    children: [
+      Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: fields),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.item == null ? '添加 API 配置' : '编辑 API 配置')),
-    body: ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        DropdownButtonFormField<int>(
-          initialValue: _presetIndex,
-          isExpanded: true,
-          decoration: const InputDecoration(labelText: '服务商预设'),
-          items: [
-            for (final (i, provider) in providers.indexed)
-              DropdownMenuItem(value: i, child: Text(provider.name)),
-            const DropdownMenuItem(value: -1, child: Text('自定义')),
-          ],
-          onChanged: busy ? null : _chooseProvider,
-        ),
-        TextField(
-          controller: name,
-          enabled: !busy,
-          decoration: const InputDecoration(labelText: '配置名称'),
-          onChanged: (_) {
-            if (error.isNotEmpty) setState(() => error = '');
-          },
-        ),
-        TextField(
-          controller: endpoint,
-          enabled: !busy,
-          decoration: const InputDecoration(labelText: 'HTTPS 服务地址'),
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          onChanged: (_) => setState(() {
-            keyInput.clear();
-            fetched = const [];
-            message = error = '';
-          }),
-        ),
-        TextField(
-          controller: model,
-          enabled: !busy,
-          focusNode: modelFocus,
-          onChanged: (_) => setState(() => message = error = ''),
-          decoration: InputDecoration(
-            labelText: '模型 ID',
-            suffixIcon: IconButton(
-              tooltip: '选择模型',
-              onPressed: busy ? null : _chooseModel,
-              icon: const Icon(Icons.expand_more),
+    appBar: AppBar(
+      title: Text(widget.item == null ? '添加 API 配置' : '编辑 API 配置', style: headline(22)),
+      backgroundColor: context.ground,
+    ),
+    body: SafeArea(
+      top: false,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        children: [
+          const Section('服务'),
+          _formGroup([
+            DropdownButtonFormField<int>(
+              initialValue: _presetIndex,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '服务商预设'),
+              items: [
+                for (final (i, provider) in providers.indexed)
+                  DropdownMenuItem(value: i, child: Text(provider.name)),
+                const DropdownMenuItem(value: -1, child: Text('自定义')),
+              ],
+              onChanged: busy ? null : _chooseProvider,
             ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: name,
+              enabled: !busy,
+              decoration: const InputDecoration(labelText: '配置名称'),
+              onChanged: (_) {
+                if (error.isNotEmpty) setState(() => error = '');
+              },
+            ),
+            TextField(
+              controller: endpoint,
+              enabled: !busy,
+              decoration: const InputDecoration(labelText: 'HTTPS 服务地址'),
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              onChanged: (_) => setState(() {
+                keyInput.clear();
+                fetched = const [];
+                message = error = '';
+              }),
+            ),
+          ]),
+          const Section('密钥'),
+          _formGroup([
+            TextField(
+              controller: keyInput,
+              enabled: !busy,
+              decoration: InputDecoration(
+                labelText: 'API 密钥',
+                helperText: widget.item == null
+                    ? null
+                    : widget.item!.address == _address
+                    ? '留空保留现有密钥'
+                    : '地址已更改，请重新填写密钥',
+                helperMaxLines: 3,
+                suffixIcon: IconButton(
+                  tooltip: hideKey ? '显示输入的密钥' : '隐藏密钥',
+                  onPressed: busy ? null : () => setState(() => hideKey = !hideKey),
+                  icon: Icon(hideKey ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                ),
+              ),
+              obscureText: hideKey,
+              onChanged: (_) => setState(() {
+                fetched = const [];
+                message = error = '';
+              }),
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+            ),
+          ]),
+          const Section('模型'),
+          _formGroup([
+            TextField(
+              controller: model,
+              enabled: !busy,
+              focusNode: modelFocus,
+              onChanged: (_) => setState(() => message = error = ''),
+              decoration: InputDecoration(
+                labelText: '模型 ID',
+                suffixIcon: IconButton(
+                  tooltip: '选择模型',
+                  onPressed: busy ? null : _chooseModel,
+                  icon: const Icon(Icons.expand_more),
+                ),
+              ),
+              autocorrect: false,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton(
+                  onPressed: busy ? null : () => _request(discovery: true),
+                  child: const Text('获取模型'),
+                ),
+                TextButton(
+                  onPressed: busy ? null : () => _request(discovery: false),
+                  child: const Text('测试连接'),
+                ),
+                if (busy) TextButton(onPressed: () => setState(_cancelRequest), child: const Text('取消请求')),
+              ],
+            ),
+            if (message.isNotEmpty) Hint(message),
+          ]),
+          const SizedBox(height: 16),
+          SettingsGroup(
+            children: [
+              SettingsSwitch(
+                '启用此 API',
+                value: enabled,
+                onChanged: busy ? null : (value) => setState(() => enabled = value),
+              ),
+            ],
           ),
-          autocorrect: false,
-        ),
-        TextField(
-          controller: keyInput,
-          enabled: !busy,
-          decoration: InputDecoration(
-            labelText: 'API 密钥',
-            helperText: widget.item == null
-                ? null
-                : widget.item!.address == _address
-                ? '留空保留现有密钥'
-                : '地址已更改，请重新填写密钥',
-          ),
-          obscureText: true,
-          onChanged: (_) => setState(() {
-            fetched = const [];
-            message = error = '';
-          }),
-          autocorrect: false,
-          enableSuggestions: false,
-        ),
-        Wrap(
-          spacing: 8,
-          children: [
-            TextButton(onPressed: busy ? null : () => _request(discovery: true), child: const Text('获取模型')),
-            TextButton(onPressed: busy ? null : () => _request(discovery: false), child: const Text('测试连接')),
-            if (busy) TextButton(onPressed: () => setState(_cancelRequest), child: const Text('取消请求')),
-          ],
-        ),
-        if (message.isNotEmpty) Text(message),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('启用此 API'),
-          value: enabled,
-          onChanged: busy ? null : (value) => setState(() => enabled = value),
-        ),
-        if (error.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ),
-        const SizedBox(height: 16),
-        FilledButton(onPressed: busy ? null : _finish, child: const Text('保存')),
-      ],
+          if (error.isNotEmpty) Hint(error, warning: true),
+          const SizedBox(height: 16),
+          SettingsButton('保存', onPressed: busy ? null : _finish),
+        ],
+      ),
     ),
   );
 }

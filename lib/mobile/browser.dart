@@ -558,7 +558,7 @@ class _LibraryPageState extends State<_LibraryPage> with AutomaticKeepAliveClien
                           if (grades)
                             TextButton(
                               onPressed: () => Navigator.pop(context, const {'首选画质'}),
-                              child: const Text('固定首选画质和设置预读'),
+                              child: const Text('固定首选画质'),
                             ),
                         ],
                       ),

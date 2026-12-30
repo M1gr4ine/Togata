@@ -252,22 +252,19 @@ void main() {
     expect(jsonEncode(profile.toJson()), isNot(contains('example.org')));
   });
 
-  testWidgets('共用设置初始折叠，未监听时不能映射，重新开启也不恢复映射', (tester) async {
+  testWidgets('BT 进阶设置未监听时不能映射，重新开启也不恢复映射', (tester) async {
     var draft = const BtNetwork();
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
             child: StatefulBuilder(
-              builder: (_, update) => BtNetworkControls(draft, (v) => update(() => draft = v), saving: false),
+              builder: (_, update) => BtConnectionOptions(draft, (v) => update(() => draft = v)),
             ),
           ),
         ),
       ),
     );
-    expect(find.byType(Switch), findsNothing);
-    await tester.tap(find.text('BT 播放'));
-    await tester.pumpAndSettle();
     expect(tester.widget<Switch>(find.byType(Switch).at(1)).onChanged, isNull);
     for (final name in ['入站监听', 'UPnP 端口映射', '入站监听', '入站监听']) {
       await tester.tap(find.text(name));

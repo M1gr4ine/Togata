@@ -4,6 +4,7 @@ import '../desktop.dart';
 import '../environment.dart';
 import '../mobile/translation.dart' show MobileTranslationStore;
 import '../player/translation.dart' show Vault;
+import '../ui/settings_ui.dart';
 import '../ui/theme.dart';
 import 'api.dart';
 import 'codec.dart';
@@ -14,11 +15,7 @@ Future<void> showPortableSettings(BuildContext context, Paths paths, {Desktop? d
   if (desktop != null) {
     await centeredPanel<void>(context, (_) => screen, width: 598, maxHeight: 660);
   } else {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => Scaffold(body: SafeArea(child: screen)),
-      ),
-    );
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => screen));
   }
 }
 
@@ -172,50 +169,65 @@ class _SettingsState extends State<_Settings> {
     final exporting = step == _Step.export;
     final full = list.capacity == 0;
     return [
-      if (list.skipped > 0)
-        Hint(exporting ? '已跳过 ${list.skipped} 个不适合迁移的配置。' : '已跳过 ${list.skipped} 个相同配置。'),
+      if (list.skipped > 0) Hint(exporting ? '已跳过 ${list.skipped} 个不适合迁移的配置。' : '已跳过 ${list.skipped} 个相同配置。'),
       if (list.rows.isEmpty)
         Hint(exporting ? '没有可导出的配置。' : '没有需要新增的配置。')
       else if (full)
         const Hint('本机已有 20 个配置，无法新增。', warning: true)
       else ...[
         Section(exporting ? '选择要导出的配置' : '选择要导入的配置 · 还可添加 ${list.capacity} 个'),
-        for (final (index, row) in list.rows.indexed)
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            title: Text(row.renamed ? '${row.name} · 已改名' : row.name),
-            subtitle: Text(
-              '${row.endpoint}\n${row.model} · ${row.keyOnly
-                  ? "仅密钥不同"
-                  : row.hasKey
-                  ? "有密钥"
-                  : "无密钥"}',
-            ),
-            value: selected.contains(index),
-            onChanged: busy || (!selected.contains(index) && selected.length >= list.capacity)
-                ? null
-                : (checked) => setState(() {
-                    if (checked == true) {
-                      selected.add(index);
-                    } else {
-                      selected.remove(index);
-                    }
-                    // A changed set of credentials needs fresh consent.
-                    includeKeys = false;
-                  }),
-          ),
+        SettingsGroup(
+          children: [
+            for (final (index, row) in list.rows.indexed)
+              CheckboxListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(row.renamed ? '${row.name} · 已改名' : row.name),
+                subtitle: Text(
+                  '${row.endpoint}\n${row.model} · ${row.keyOnly
+                      ? "仅密钥不同"
+                      : row.hasKey
+                      ? "有密钥"
+                      : "无密钥"}',
+                ),
+                value: selected.contains(index),
+                onChanged: busy || (!selected.contains(index) && selected.length >= list.capacity)
+                    ? null
+                    : (checked) => setState(() {
+                        if (checked == true) {
+                          selected.add(index);
+                        } else {
+                          selected.remove(index);
+                        }
+                        // A changed set of credentials needs fresh consent.
+                        includeKeys = false;
+                      }),
+              ),
+          ],
+        ),
         if (selected.any((i) => list.rows[i].hasKey))
-          Toggle(
-            exporting ? '同时导出所选配置的密钥' : '同时导入所选配置的密钥',
-            includeKeys,
-            (value) => setState(() => includeKeys = value),
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: SettingsGroup(
+              children: [
+                SettingsSwitch(
+                  exporting ? '同时导出所选配置的密钥' : '同时导入所选配置的密钥',
+                  detail: exporting ? '持有迁移内容和口令的人可以使用这些密钥。' : '',
+                  value: includeKeys,
+                  onChanged: busy ? null : (value) => setState(() => includeKeys = value),
+                ),
+              ],
+            ),
           ),
         if (!includeKeys && selected.any((i) => list.rows[i].keyOnly))
           const Hint('勾选的配置中有仅密钥不同的项目，请取消勾选或选择同时导入密钥。', warning: true),
         if (exporting) ...[
+          const Section('加密口令'),
           _field(password, '迁移口令（至少 8 个字符）'),
           _field(repeat, '再次输入口令'),
+          const Hint('口令无法找回，请与加密内容分开传递。'),
+        ] else ...[
+          const Hint('新配置默认停用，现有的默认配置保持原样。'),
         ],
       ],
     ];
@@ -227,64 +239,89 @@ class _SettingsState extends State<_Settings> {
     final canSubmit =
         step == _Step.unlock ||
         selected.isNotEmpty && (includeKeys || !selected.any((i) => selection!.rows[i].keyOnly));
+    final title = switch (step) {
+      _Step.home => '迁移翻译 API',
+      _Step.export => '加密导出',
+      _Step.unlock => '解锁迁移文件',
+      _Step.preview => '预览导入',
+      _Step.done => '迁移结果',
+    };
+    final content = [
+      if (step == _Step.home)
+        SettingsGroup(
+          children: [
+            SettingsRow(
+              '导出本机配置',
+              detail: desktop ? '加密所选配置并复制' : '加密所选配置并保存为文件',
+              icon: Icons.upload_file_outlined,
+              onTap: () => _run(_choose),
+            ),
+            SettingsRow(
+              desktop ? '从剪贴板导入' : '选择迁移文件',
+              detail: '输入迁移口令，核对配置后导入',
+              icon: Icons.file_download_outlined,
+              onTap: () => _run(_read),
+            ),
+          ],
+        )
+      else if (step == _Step.unlock) ...[
+        const Hint('请输入导出时设置的口令。解锁后可预览并选择要导入的配置。'),
+        _field(password, '迁移口令'),
+      ] else if (step == _Step.done)
+        SettingsGroup(children: [SettingsRow(outcome, icon: Icons.check_circle_outline)])
+      else
+        ..._choices(selection!),
+      if (error.isNotEmpty) Hint(error, warning: true),
+    ];
+    final actions = [
+      if (busy)
+        const LinearProgressIndicator()
+      else if (step == _Step.done)
+        SettingsButton('完成', onPressed: () => Navigator.pop(context))
+      else if (step != _Step.home) ...[
+        if (step == _Step.unlock || selection!.rows.isNotEmpty && selection!.capacity > 0)
+          SettingsButton(switch (step) {
+            _Step.unlock => '解锁并预览',
+            _Step.export => desktop ? '加密并复制' : '加密并保存',
+            _ => '确认导入 ${selected.length} 个配置',
+          }, onPressed: canSubmit ? () => _run(_submit) : null),
+        TextButton(
+          onPressed: () => setState(() {
+            _clear();
+            step = _Step.home;
+          }),
+          child: const Text('取消'),
+        ),
+      ],
+    ];
+
     return PopScope(
       canPop: !busy,
       child: AbsorbPointer(
         absorbing: busy,
         child: KeyedSubtree(
           key: ValueKey(step),
-          child: Panel.list(
-            switch (step) {
-              _Step.home => '迁移翻译 API',
-              _Step.export => '加密导出',
-              _Step.unlock => '解锁迁移文件',
-              _Step.preview => '预览导入',
-              _Step.done => '迁移结果',
-            },
-            [
-              if (step == _Step.home) ...[
-                ActionRow(
-                  '导出本机配置',
-                  icon: Icons.lock_outline_rounded,
-                  onTap: () => _run(_choose),
-                ),
-                ActionRow(
-                  desktop ? '从剪贴板导入' : '选择迁移文件',
-                  icon: Icons.file_download_outlined,
-                  onTap: () => _run(_read),
-                ),
-              ] else if (step == _Step.unlock) ...[
-                _field(password, '迁移口令'),
-              ] else if (step == _Step.done)
-                Hint(outcome)
-              else
-                ..._choices(selection!),
-              if (error.isNotEmpty) Hint(error, warning: true),
-              const SizedBox(height: 14),
-              if (busy)
-                const LinearProgressIndicator()
-              else if (step == _Step.done)
-                FilledButton(onPressed: () => Navigator.pop(context), child: const Text('完成'))
-              else if (step != _Step.home) ...[
-                if (step == _Step.unlock || selection!.rows.isNotEmpty && selection!.capacity > 0)
-                  FilledButton(
-                    onPressed: canSubmit ? () => _run(_submit) : null,
-                    child: Text(switch (step) {
-                      _Step.unlock => '解锁并预览',
-                      _Step.export => desktop ? '加密并复制' : '加密并保存',
-                      _ => '确认导入 ${selected.length} 个配置',
-                    }),
+          child: desktop
+              ? Panel.list(title, [...content, const SizedBox(height: 16), ...actions])
+              : Scaffold(
+                  appBar: AppBar(
+                    title: Text(title, style: headline(22), overflow: TextOverflow.ellipsis),
+                    backgroundColor: context.ground,
+                    surfaceTintColor: Colors.transparent,
                   ),
-                TextButton(
-                  onPressed: () => setState(() {
-                    _clear();
-                    step = _Step.home;
-                  }),
-                  child: const Text('取消'),
+                  body: SafeArea(
+                    top: false,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 680),
+                        child: ListView(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                          children: [...content, const SizedBox(height: 16), ...actions],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ],
-            ],
-          ),
         ),
       ),
     );

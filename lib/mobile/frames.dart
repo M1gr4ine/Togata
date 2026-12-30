@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../profile.dart' show Frame;
+import '../ui/settings_ui.dart';
+import '../ui/theme.dart';
 import 'library.dart';
 import 'widgets.dart';
 
@@ -17,55 +19,80 @@ class MobileFrames extends StatelessWidget {
   Widget build(BuildContext context) {
     final items = library.profile.frames.where((frame) => frame.valid).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('我的留影')),
+      appBar: AppBar(
+        title: Text('我的留影', style: headline(22)),
+        backgroundColor: context.ground,
+        actions: [Padding(padding: const EdgeInsets.only(right: 16), child: Hint('${items.length} 张'))],
+      ),
       body: SafeArea(
         child: items.isEmpty
-            ? const Center(child: Text('在播放时留影，画面和时间标记会出现在这里。'))
-            : GridView.builder(
-                padding: const EdgeInsets.all(16),
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 360,
-                  mainAxisSpacing: 16,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 1.24,
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.photo_library_outlined, size: 38, color: context.muted),
+                      const SizedBox(height: 12),
+                      const Hint('播放时点「留影」，在这里查看画面和时间标记。'),
+                    ],
+                  ),
                 ),
-                itemCount: items.length,
-                itemBuilder: (context, index) {
-                  final frame = items[index];
-                  final label = _label(frame);
-                  return InkWell(
-                    onTap: () => Navigator.push<void>(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (detail) => Scaffold(
-                          appBar: AppBar(title: Text(label, overflow: TextOverflow.ellipsis)),
-                          body: Center(
-                            child: InteractiveViewer(maxScale: 6, child: _image(frame, thumbnail: false)),
-                          ),
-                          bottomNavigationBar: SafeArea(
-                            minimum: const EdgeInsets.all(12),
-                            child: FilledButton.icon(
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              label: const Text('选线路回到这一刻'),
-                              onPressed: () => _returnToFilm(detail, frame),
+              )
+            : LayoutBuilder(
+                builder: (context, bounds) {
+                  final textSize = MediaQuery.textScalerOf(context).scale(14);
+                  final columns = textSize > 19 && bounds.maxWidth < 480
+                      ? 1
+                      : (bounds.maxWidth / 260).ceil().clamp(2, 6);
+                  final width = (bounds.maxWidth - 32 - 8 * (columns - 1)) / columns;
+                  return GridView.builder(
+                    padding: const EdgeInsets.all(16),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      mainAxisSpacing: 16,
+                      crossAxisSpacing: 8,
+                      mainAxisExtent: width * 9 / 16 + textSize * 3 + 6,
+                    ),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final frame = items[index];
+                      final label = _label(frame);
+                      return InkWell(
+                        onTap: () => Navigator.push<void>(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (detail) => Scaffold(
+                              appBar: AppBar(title: Text(label, overflow: TextOverflow.ellipsis)),
+                              body: Center(
+                                child: InteractiveViewer(maxScale: 6, child: _image(frame, thumbnail: false)),
+                              ),
+                              bottomNavigationBar: SafeArea(
+                                minimum: const EdgeInsets.all(12),
+                                child: SettingsButton(
+                                  '选线路回到这一刻',
+                                  onPressed: () => _returnToFilm(detail, frame),
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
-                            child: _image(frame, thumbnail: true),
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: _image(frame, thumbnail: true),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(frame.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            Text(_time(frame), style: TextStyle(fontSize: 12, color: context.muted)),
+                          ],
                         ),
-                        const SizedBox(height: 6),
-                        Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      ],
-                    ),
+                      );
+                    },
                   );
                 },
               ),
@@ -93,11 +120,13 @@ class MobileFrames extends StatelessWidget {
     );
   }
 
-  String _label(Frame frame) {
+  String _label(Frame frame) => '${frame.title} · ${_time(frame)}';
+
+  String _time(Frame frame) {
     final seconds = frame.position.floor();
     String two(int value) => value.toString().padLeft(2, '0');
     final time = '${two(seconds ~/ 3600)}:${two(seconds ~/ 60 % 60)}:${two(seconds % 60)}';
-    return '${frame.title} · $time';
+    return time;
   }
 
   Widget _image(Frame frame, {required bool thumbnail}) {

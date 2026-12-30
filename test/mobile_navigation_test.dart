@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,6 +11,7 @@ import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/browser.dart';
 import 'package:togata/mobile/discovery.dart';
 import 'package:togata/mobile/library.dart';
+import 'package:togata/mobile/quality.dart';
 import 'package:togata/mobile/widgets.dart';
 import 'package:togata/sync/pairing.dart';
 
@@ -65,6 +67,47 @@ void main() {
   Film currentHero(WidgetTester tester) =>
       tester.widget<MobileCover>(find.descendant(of: hero, matching: find.byType(MobileCover))).film;
 
+  testWidgets('我的 → 候选预读可直接开关，不改变片库画质', (tester) async {
+    await launch(tester, sources: {});
+    await tap(tester, find.widgetWithText(InkWell, '我的'));
+    final quality = mobileQuality(library);
+    final before = (library.profile.tier, library.profile.qualityPicked);
+    final tile = find.widgetWithText(SwitchListTile, '候选预读');
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    for (final enabled in [true, false]) {
+      await tester.runAsync(() async {
+        final saved = Completer<void>();
+        quality.addListener(saved.complete);
+        await tester.tap(tile);
+        await saved.future;
+        quality.removeListener(saved.complete);
+      });
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(tile).value, enabled);
+      expect(MobileQuality(library).warmup, enabled);
+      expect((library.profile.tier, library.profile.qualityPicked), before);
+    }
+  });
+
+  testWidgets('我的 → 网络加速，只改 BT 播放择优也会刷新线路摘要', (tester) async {
+    await launch(tester, size: const Size(360, 720), sources: {});
+    final profile = library.profile;
+    final previous = profile.btNetwork;
+    addTearDown(() => profile.btNetwork = previous);
+    await tap(tester, find.widgetWithText(InkWell, '我的'));
+    expect(find.text('跟随系统'), findsOneWidget);
+    await tap(tester, find.text('网络加速'));
+    await tap(tester, find.text('BT 播放择优'));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('保存线路规则'));
+      await profile.settle();
+    });
+    await tester.pumpAndSettle();
+    expect(profile.btNetwork.autoPlayback, isTrue);
+    expect(profile.networkRules, isEmpty);
+    expect(find.text('自定义'), findsOneWidget);
+  });
+
   testWidgets('我的 → 跨设备同步，仅 Cloudflare 唤起扫码，支持手填、取消、拒绝授权和核对配置', (tester) async {
     await launch(tester, size: const Size(360, 720));
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -97,7 +140,7 @@ void main() {
     await tap(tester, find.text('跨设备同步'));
     await tap(tester, find.text('WebDAV'));
     expect(find.text('HTTPS WebDAV 文件地址'), findsOneWidget);
-    final fields = find.descendant(of: find.byType(Dialog), matching: field);
+    final fields = find.descendant(of: find.byKey(const ValueKey('mobile-sync-settings')), matching: field);
     await tester.enterText(fields.at(2), '仅供测试');
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

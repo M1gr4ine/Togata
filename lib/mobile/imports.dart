@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../ui/bt_network.dart';
+import '../ui/settings_ui.dart';
+import '../ui/theme.dart';
 import 'library.dart';
 import 'player.dart';
 
@@ -238,80 +240,123 @@ class _ImportsState extends State<_Imports> {
   Widget build(BuildContext context) {
     final movies = library.profile.imports.toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('打开影片与片单')),
+      appBar: AppBar(
+        title: Text('打开与导入', style: headline(22)),
+        backgroundColor: context.ground,
+      ),
+      bottomNavigationBar: status.isNotEmpty || (busy && ModalRoute.isCurrentOf(context) == true)
+          ? SafeArea(
+              top: false,
+              minimum: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: status.isNotEmpty
+                  ? Semantics(liveRegion: true, child: Hint(status))
+                  : const LinearProgressIndicator(),
+            )
+          : null,
       body: SafeArea(
+        top: false,
         child: ListView.builder(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
           itemCount: movies.length + 1,
           itemBuilder: (context, index) {
             if (index > 0) {
               final movie = movies[index - 1];
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(movie.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-                subtitle: Text(movie.sources.firstOrNull?.label ?? '暂无线路', maxLines: 1),
-                leading: const Icon(Icons.play_circle_outline),
-                trailing: IconButton(
-                  tooltip: '从片库移除',
-                  onPressed: busy ? null : () => _run(() => _remove(movie)),
-                  icon: const Icon(Icons.delete_outline),
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: SettingsGroup(
+                  children: [
+                    ListTile(
+                      minTileHeight: 56,
+                      title: Text(movie.title),
+                      subtitle: Text(movie.sources.firstOrNull?.label ?? '暂无线路'),
+                      leading: const Icon(Icons.play_circle_outline),
+                      trailing: IconButton(
+                        tooltip: '从片库移除',
+                        onPressed: busy ? null : () => _run(() => _remove(movie)),
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                      onTap: busy
+                          ? null
+                          : () => _run(() => playMobile(context, library, movie, movie.sources)),
+                    ),
+                  ],
                 ),
-                onTap: busy ? null : () => _run(() => playMobile(context, library, movie, movie.sources)),
               );
             }
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                TextField(
-                  controller: link,
-                  enabled: !busy,
-                  minLines: 1,
-                  maxLines: 3,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  enableIMEPersonalizedLearning: false,
-                  keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(labelText: '磁力链接或 HTTPS 视频网址'),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 12,
+                const Section('链接直开'),
+                SettingsGroup(
                   children: [
-                    FilledButton.icon(
-                      onPressed: busy ? null : () => _run(() => _openLink(save: false)),
-                      icon: const Icon(Icons.play_arrow),
-                      label: const Text('播放'),
-                    ),
-                    OutlinedButton(
-                      onPressed: busy ? null : () => _run(() => _openLink(save: true)),
-                      child: const Text('保存视频网址'),
+                    Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextField(
+                            controller: link,
+                            enabled: !busy,
+                            minLines: 1,
+                            maxLines: 3,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            enableIMEPersonalizedLearning: false,
+                            keyboardType: TextInputType.url,
+                            decoration: const InputDecoration(
+                              labelText: '播放地址',
+                              helperText: '磁力链接或 HTTPS 视频网址',
+                              helperMaxLines: 2,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 6,
+                            children: [
+                              SettingsButton(
+                                '播放',
+                                onPressed: busy ? null : () => _run(() => _openLink(save: false)),
+                              ),
+                              OutlinedButton(
+                                style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+                                onPressed: busy ? null : () => _run(() => _openLink(save: true)),
+                                child: const Text('保存视频网址'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
-                const Divider(height: 32),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.video_file_outlined),
-                  title: const Text('添加本机视频'),
-                  onTap: busy ? null : () => _run(() => _local(torrent: false)),
+                const Section('本地导入'),
+                SettingsGroup(
+                  children: [
+                    ListTile(
+                      minTileHeight: 56,
+                      leading: const Icon(Icons.video_file_outlined),
+                      title: const Text('添加本机视频'),
+                      onTap: busy ? null : () => _run(() => _local(torrent: false)),
+                    ),
+                    ListTile(
+                      minTileHeight: 56,
+                      leading: const Icon(Icons.file_open_outlined),
+                      title: const Text('打开种子文件'),
+                      onTap: busy ? null : () => _run(() => _local(torrent: true)),
+                    ),
+                    ListTile(
+                      minTileHeight: 56,
+                      leading: const Icon(Icons.playlist_add),
+                      title: const Text('导入片单'),
+                      subtitle: const Text('M3U / JSON / TXT'),
+                      onTap: busy ? null : () => _run(_playlist),
+                    ),
+                  ],
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.file_open_outlined),
-                  title: const Text('打开种子文件'),
-                  onTap: busy ? null : () => _run(() => _local(torrent: true)),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.playlist_add),
-                  title: const Text('导入片单'),
-                  subtitle: const Text('M3U / JSON / TXT'),
-                  onTap: busy ? null : () => _run(_playlist),
-                ),
-                if (busy && ModalRoute.isCurrentOf(context) == true) const LinearProgressIndicator(),
-                if (status.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(status)),
-                const Divider(height: 32),
-                Text('个人片库 · ${movies.length}', style: Theme.of(context).textTheme.titleMedium),
+                Section('个人片库 · ${movies.length}'),
+                if (movies.isEmpty) const Hint('添加的视频和保存的网址会出现在这里。'),
               ],
             );
           },

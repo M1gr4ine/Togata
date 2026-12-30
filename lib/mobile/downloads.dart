@@ -126,28 +126,42 @@ Future<int?> _chooseDownloadQuality(BuildContext context, List<HlsDownloadVarian
 
 Future<void> showMobileDownloadStatus(BuildContext context, MobileLibrary library) {
   final downloads = library.downloads;
-  return showDialog<void>(
+  return showModalBottomSheet<void>(
     context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
+    backgroundColor: context.panel,
     builder: (dialog) => ListenableBuilder(
       listenable: downloads,
-      builder: (context, _) => AlertDialog(
-        title: const Text('影片下载'),
-        scrollable: true,
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(downloads.status.isEmpty ? '当前没有下载任务。' : downloads.status),
-            if (downloads.active) ...[
-              const SizedBox(height: 12),
-              LinearProgressIndicator(value: downloads.progress),
+      builder: (context, _) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('影片下载', style: headline(22)),
+              const SizedBox(height: 14),
+              Text(downloads.status.isEmpty ? '当前没有下载任务。' : downloads.status),
+              if (downloads.active) ...[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(value: downloads.progress, minHeight: 3),
+              ],
+              const SizedBox(height: 16),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 12,
+                children: [
+                  if (downloads.active) TextButton(onPressed: downloads.cancel, child: const Text('取消下载')),
+                  TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('关闭')),
+                ],
+              ),
             ],
-          ],
+          ),
         ),
-        actions: [
-          if (downloads.active) TextButton(onPressed: downloads.cancel, child: const Text('取消下载')),
-          FilledButton(onPressed: () => Navigator.pop(dialog), child: const Text('关闭')),
-        ],
       ),
     ),
   );

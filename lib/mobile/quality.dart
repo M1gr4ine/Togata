@@ -8,6 +8,7 @@ import '../catalog/catalog.dart';
 import '../grade_index.dart';
 import '../profile.dart';
 import '../transport.dart';
+import '../ui/settings_ui.dart';
 import '../ui/theme.dart';
 import 'library.dart';
 
@@ -297,14 +298,15 @@ class _MobileWarmCandidateState extends State<MobileWarmCandidate> with WidgetsB
   Widget build(BuildContext context) => widget.child;
 }
 
-Future<void> showMobileQuality(BuildContext context, MobileLibrary library) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  showDragHandle: true,
-  backgroundColor: context.panel,
-  builder: (_) => _QualitySheet(mobileQuality(library)),
-);
+Future<void> showMobileQuality(BuildContext context, MobileLibrary library) =>
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: context.ground,
+      builder: (_) => _QualitySheet(mobileQuality(library)),
+    );
 
 class _QualitySheet extends StatefulWidget {
   const _QualitySheet(this.quality);
@@ -339,39 +341,48 @@ class _QualitySheetState extends State<_QualitySheet> {
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('首选画质', style: headline(23)),
-            const SizedBox(height: 12),
             Wrap(
-              spacing: 8,
-              runSpacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('首选画质', style: headline(22)),
+                TextButton(
+                  onPressed: saving || !profile.qualityPicked
+                      ? null
+                      : () => _save(() => quality.choose(null)),
+                  child: const Text('恢复默认匹配'),
+                ),
+              ],
+            ),
+            if (!profile.qualityPicked) const Hint('默认优先 1080p，显示各档影片。'),
+            SettingsGroup(
               children: [
                 for (final tier in [0, 2160, 1440, 1080, 720])
-                  ChoiceChip(
-                    label: Text(tier == 0 ? '自动' : qualityName(tier)),
-                    selected: profile.qualityPicked && profile.tier == tier,
-                    onSelected: saving ? null : (_) => _save(() => quality.choose(tier)),
+                  Semantics(
+                    checked: profile.qualityPicked && profile.tier == tier,
+                    inMutuallyExclusiveGroup: true,
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                      ),
+                      minTileHeight: 48,
+                      title: Text(tier == 0 ? '自动' : qualityName(tier)),
+                      trailing: profile.qualityPicked && profile.tier == tier
+                          ? Icon(Icons.check_rounded, color: context.accent)
+                          : null,
+                      enabled: !saving,
+                      onTap: saving
+                          ? null
+                          : () => _save(() => quality.choose(tier)),
+                    ),
                   ),
               ],
             ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                onPressed: saving ? null : () => _save(() => quality.choose(null)),
-                child: const Text('恢复默认匹配'),
-              ),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('候选预读'),
-              subtitle: const Text('在推荐或详情停留时，预读一条普通线路的片头或清单。每 30 秒至多一次，会消耗流量，不连接 BT。'),
-              value: quality.warmup,
-              onChanged: saving ? null : (value) => _save(() => quality.setWarmup(value)),
-            ),
-            if (failed) const Text('保存失败，请重试。'),
+            if (failed) const Hint('保存失败，请重试。', warning: true),
           ],
         ),
       ),
