@@ -1,6 +1,6 @@
 # Togata · 构建与测试
 
-> 本文对应 Togata 3.2.5 Beta 1。[3.2.4 构建说明](https://github.com/M1gr4ine/Togata/blob/v3.2.4/BUILDING.md)仍在正式标签下。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
+> 本文对应 Togata 3.2.5 Beta 2。[3.2.4 构建说明](https://github.com/M1gr4ine/Togata/blob/v3.2.4/BUILDING.md)仍在正式标签下。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
 
 四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。下文平台章节的输出路径以稳定版为例。稳定版 Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
@@ -23,7 +23,7 @@ python tool/version.py --set 3.2.4
 | 环节 | 操作 |
 |---|---|
 | 本地试用 | 版本带 `-beta.N` 时，Windows 直接执行 `./build.ps1`，程序在 `outputs/Togata-Beta`，`./package.ps1` 写入 `outputs/Togata-Beta-Windows-x64`。显式 `-Folder` 会覆盖程序目录选择。Android、iOS 和 macOS 包在 `outputs/Beta`。测试时将 `TOGATA_TEST_INSTALL` 对准实际构建目录。 |
-| 公开试用 | 需要分发时才为实测提交打 `vX.Y.Z-beta.N` 标签。安装包只选 `Togata-Windows-x64.zip`、`Togata-Android-arm64-v8a.apk` 和 `Togata-Android-x86_64.apk`。按本次附件生成独立的摘要清单，勾选 GitHub **Pre-release**，保留原 Latest。修复后递增序号，保留原标签和包。 |
+| 公开试用 | 需要分发时才为实测提交打 `vX.Y.Z-beta.N` 标签。安装包只选 `Togata-Windows-x64.zip`、`Togata-Android-arm64-v8a.apk` 和 `Togata-Android-x86_64.apk`。按本次附件生成独立的摘要清单，勾选 GitHub **Pre-release**，保留原 Latest。修复后递增序号，试用期间保留各次发布包。转正并验证升级后，按[发布流程](AGENTS.md#发布流程)清理本轮 Beta 发布页及附件，永久保留标签。 |
 | 转正式 | 按[自测卡](docs/发布自测.md)复测。从通过的 Beta 提交升为 `X.Y.Z`，用同一提交重新构建并验证四端。对照实测提交，若还有功能改动，先回到试用。只将通过的候选合入 `main`，核对提交和包，再发 `vX.Y.Z` 正式版并核对 Latest。将正式版同步回 `dev` 后再开始下一版。 |
 
 每个分发包沿用正式文件名，`SHA256SUMS.txt` 每行用两个半角空格分隔摘要和文件名。稳定渠道只查询最新正式版。Beta 渠道比较正式版与本平台可用的 Beta，同版本按 `beta.2 < beta.10 < 正式版` 排序。没有本平台安装包的 Beta 会跳过，iOS 和 macOS 仍能找到正式版。安装包内版本必须跟标签去掉 `v` 后一致。

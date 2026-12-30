@@ -33,7 +33,7 @@ final class UpdateHttpException extends HttpException {
   String toString() => message;
 }
 
-const desktopVersion = '3.2.5-beta.1';
+const desktopVersion = '3.2.5-beta.2';
 
 sealed class PackageUpdate {
   PackageUpdate(this._assetName, this._maxSize, this.currentVersion, this._requestOverride);

@@ -14,8 +14,8 @@ android {
         applicationId 'app.togata'
         minSdk 26
         targetSdk 35
-        versionCode 40
-        versionName '3.2.5-beta.1'
+        versionCode 41
+        versionName '3.2.5-beta.2'
     }
     splits {
         abi {
