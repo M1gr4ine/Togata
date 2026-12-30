@@ -673,6 +673,94 @@ void main() {
     expect(directions, isEmpty);
   });
 
+  testWidgets('长按切速不额外轮询，横屏提示避开顶部，竖屏优先利用画面上方黑边', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.padding = const FakeViewPadding(left: 44, top: 12);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final speeds = <double>[];
+    var reads = 0;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      switch (call.method) {
+        case 'open':
+          return 710;
+        case 'state':
+          reads++;
+          return {'playing': true, 'durationMs': 60000, 'aspect': 16 / 9};
+        case 'speed':
+          speeds.add(call.arguments['speed']);
+      }
+      return null;
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(library: fake, film: short, routes: [short.sources.first]),
+      ),
+    );
+    await tester.pump();
+    final hint = find.text('2×  快进中');
+    final surface = find.byKey(const ValueKey('player-surface'));
+    final press = await tester.startGesture(tester.getCenter(surface));
+    await tester.pump(const Duration(milliseconds: 480));
+    final before = reads;
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(speeds, [2.0]);
+    expect(tester.getCenter(hint).dx, 422);
+    expect(find.byType(Slider), findsOneWidget);
+    expect(tester.getTopLeft(hint).dy, greaterThan(tester.getBottomLeft(find.byTooltip('返回')).dy));
+    await press.up();
+    await tester.pump();
+    expect(reads, before);
+    expect(speeds, [2.0, 1.0]);
+    expect(hint, findsNothing);
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.padding = const FakeViewPadding(top: 47);
+    await tester.pump();
+    final portrait = await tester.startGesture(tester.getCenter(surface));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.getCenter(hint).dx, 195);
+    final pictureTop = tester.getTopLeft(find.byType(Texture)).dy;
+    expect(tester.getBottomLeft(hint).dy, inInclusiveRange(pictureTop - 36, pictureTop - 6));
+    await portrait.up();
+    await tester.pump();
+    await tester.tap(find.text('画面'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('铺满裁切'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1×'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2×'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.byType(Slider), findsNothing);
+    speeds.clear();
+    final filled = await tester.startGesture(tester.getCenter(surface));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.getCenter(hint).dx, 195);
+    expect(tester.getTopLeft(hint).dy, inInclusiveRange(47, 83));
+    await filled.up();
+    await tester.pump();
+    expect(speeds, isEmpty);
+
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.padding = const FakeViewPadding(left: 44, top: 12);
+    await tester.pump();
+    final wide = await tester.startGesture(tester.getCenter(surface));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.getCenter(hint).dx, 422);
+    expect(tester.getTopLeft(hint).dy, inInclusiveRange(12, 48));
+    await wide.up();
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('画面手势：轻点显隐、双击暂停，横滑松手定位，左右竖滑调节，长按或取消恢复原速', (tester) async {
     final fake = _TestLibrary(library);
     addTearDown(fake.dispose);

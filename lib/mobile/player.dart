@@ -126,7 +126,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   bool savedEnd = false;
   bool controls = true, playing = false, buffering = true, ended = false, started = false;
   bool busy = false, fill = false, menu = false;
-  bool landscape = false, forcedLandscape = false, holding = false, leftSide = false;
+  bool landscape = false, forcedLandscape = false, leftSide = false;
+  final holding = ValueNotifier(false);
   int? preview;
   double? brightness, volume;
   double drag = 0, speed = 1, aspect = 16 / 9;
@@ -195,7 +196,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       RustRelay.prefetch(active, enabled: foreground);
     }
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
-      _stopHold();
+      _hold(false);
       if (texture != null) unawaited(_call('pause'));
       _save();
     }
@@ -297,6 +298,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     unawaited(_closeSource(normal: true));
     captions.dispose();
     details.dispose();
+    holding.dispose();
     final id = texture;
     if (id != null) unawaited(_close(id));
     if (landscape) _applyBars(false);
@@ -412,7 +414,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       hlsSize = null;
       embeddedTrack = null;
       preparingCaptions = false;
-      holding = false;
+      holding.value = false;
       hint = '';
       audioTracks = textTracks = const [];
       buffering = controls = true;
@@ -765,7 +767,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     if (id == null) return;
     try {
       await _control(id, name, args);
-      if (mounted && id == texture) await _poll();
+      // Speed is local. Let the regular ticker refresh playback and BT stats.
+      if (name != 'speed' && mounted && id == texture) await _poll();
     } on WorkerProblem catch (e) {
       if (mounted && id == texture) _failPlayback(e.message);
     } on PlatformException catch (e) {
@@ -817,10 +820,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     unawaited(_call(playing ? 'pause' : 'play'));
   }
 
-  void _stopHold() {
-    if (!holding) return;
-    setState(() => holding = false);
-    unawaited(_call('speed', {'speed': speed}));
+  void _hold(bool active) {
+    if (active == holding.value || active && !playing) return;
+    holding.value = active;
+    if (speed != 2) unawaited(_call('speed', {'speed': active ? 2.0 : speed}));
   }
 
   Future<void> _adjustLevel(bool screen, double delta) async {
@@ -852,7 +855,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   double _sideWidth(Size size) => (size.width * .56).clamp(230, 320);
 
   Future<T?> _sheet<T>(String title, List<Widget> children, {bool subtitles = false}) async {
-    _stopHold();
+    _hold(false);
     hide?.cancel();
     setState(() => menu = true);
     final value = await showGeneralDialog<T>(
@@ -1063,7 +1066,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       if (width > 0 && height > 0) '实测 $width × $height',
       if (duration > 0) '片长 ${mobileTime(duration)}   ·   ${_speedText(speed)}',
       '已缓冲 $seconds 秒${recovery > 0 ? '   ·   恢复目标 ${recovery.toStringAsFixed(1)} 秒' : ''}',
-      if (transfer != null) mobileTransferDetails(btInfo, duration, holding ? 2 : speed),
+      if (transfer != null) mobileTransferDetails(btInfo, duration, holding.value ? 2 : speed),
     ].join('\n');
   }
 
@@ -1564,11 +1567,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   Widget _status(bool offerRetry) {
     final failed = error.isNotEmpty;
-    final notice = preview != null
-        ? '${mobileTime(preview!)}  /  ${mobileTime(duration)}'
-        : holding
-        ? '2×  快进中'
-        : hint;
+    final notice = preview != null ? '${mobileTime(preview!)}  /  ${mobileTime(duration)}' : hint;
     if (notice.isNotEmpty && !failed) {
       return DecoratedBox(
         decoration: BoxDecoration(color: const Color(0xbb111110), borderRadius: BorderRadius.circular(5)),
@@ -1650,9 +1649,31 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     );
   }
 
-  Widget _caption(bool show) {
+  Widget _holdNotice(MediaQueryData media, double letterbox, bool show) {
+    const style = TextStyle(fontSize: 14, height: 1.25, fontWeight: FontWeight.w600, color: paper);
+    const padding = EdgeInsets.symmetric(horizontal: 12, vertical: 5);
+    final height = media.textScaler.scale(style.fontSize!) * style.height! + padding.vertical;
+    final toolbarInset = media.padding.top + (show ? 52 : 12);
+    final top = max(toolbarInset, landscape ? 0.0 : letterbox - height - 12);
+    return IgnorePointer(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: EdgeInsets.only(top: top),
+          child: const DecoratedBox(
+            decoration: ShapeDecoration(color: Color(0xb3111110), shape: StadiumBorder()),
+            child: Padding(
+              padding: padding,
+              child: Text('2×  快进中', style: style),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _caption(bool show, double letterbox) {
     final media = MediaQuery.of(context);
-    final letterbox = fill ? 0.0 : (media.size.height - media.size.width / aspect) / 2;
     final pictureInset = letterbox - media.padding.bottom + 12;
     final toolbarInset = show ? 80.0 : 16.0;
     return SafeArea(
@@ -1706,7 +1727,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final canSeek = ready && duration > 0;
     return Listener(
       onPointerCancel: (_) {
-        _stopHold();
+        _hold(false);
         if (preview != null) {
           setState(() => preview = null);
           if (controls) _show();
@@ -1725,12 +1746,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           }
         },
         onDoubleTap: ready ? _toggle : null,
-        onLongPressStart: (_) {
-          if (!playing) return;
-          setState(() => holding = true);
-          unawaited(_call('speed', {'speed': 2.0}));
-        },
-        onLongPressEnd: (_) => _stopHold(),
+        onLongPressStart: (_) => _hold(true),
+        onLongPressEnd: (_) => _hold(false),
         onHorizontalDragStart: canSeek
             ? (_) {
                 hide?.cancel();
@@ -1757,6 +1774,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final media = MediaQuery.of(context);
     final compact = media.size.width - media.padding.horizontal < 370;
     final show = !menu && (controls || !started || error.isNotEmpty);
+    final letterbox = fill ? 0.0 : (media.size.height - media.size.width / aspect) / 2;
     // Keep listening for late peers while the user decides whether to retry.
     final offerRetry = _offerBtRetry;
     return PopScope<void>(
@@ -1782,7 +1800,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                   ),
                 ),
               _surface(media.size),
-              IgnorePointer(child: _caption(show)),
+              IgnorePointer(child: _caption(show, letterbox)),
               Column(
                 children: [
                   if (show) _header(compact),
@@ -1797,6 +1815,12 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                   if (show) _bar(compact),
                 ],
               ),
+              if (error.isEmpty && !ended && preview == null)
+                ValueListenableBuilder<bool>(
+                  valueListenable: holding,
+                  builder: (_, active, _) =>
+                      active ? _holdNotice(media, letterbox, show) : const SizedBox.shrink(),
+                ),
             ],
           ),
         ),

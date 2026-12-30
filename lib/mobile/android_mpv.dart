@@ -93,6 +93,9 @@ class AndroidMpv {
         'hwdec-codecs': 'h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1',
         'hwdec-software-fallback': 'yes',
         'ao': 'audiotrack,opensles',
+        // Limit queued audio at the old speed and spread the A/V correction over several frames.
+        'audio-buffer': '0.12',
+        'autosync': '30',
         'volume-max': '100',
         'demuxer-max-bytes': '64MiB',
         'demuxer-max-back-bytes': '16MiB',
