@@ -299,21 +299,24 @@ final class BtTitle implements CatalogItem {
     required this.year,
     required List<BtListing> listings,
     Set<String>? normalizedNames,
+    this.directoryNames = const [],
     this.region = '',
     List<String> genres = const [],
     this.poster = '',
     this.backdrop = '',
-  }) : searchKey = {
-         ...?normalizedNames,
-         if (normalizedNames == null)
-           for (final name in [
-             title,
-             originalTitle,
-             ...listings.expand((row) => [row.title, row.originalTitle]),
-           ])
-             if (name.isNotEmpty) displayKey(name),
-         ...listings.map((row) => row.imdb),
-       }.join('|'),
+  }) : searchKey = [
+         searchTitleKeys(
+           normalizedNames != null
+               ? const []
+               : [
+                   title,
+                   originalTitle,
+                   ...listings.expand((row) => [row.title, row.originalTitle]),
+                 ],
+           normalized: [...?normalizedNames, ...directoryNames],
+         ),
+         ...listings.map((row) => row.imdb).toSet(),
+       ].join('|'),
        listings = List.unmodifiable(listings),
        genres = List.unmodifiable(genres),
        grades = listings.fold(0, (mask, row) => mask | row.grades),
@@ -329,7 +332,13 @@ final class BtTitle implements CatalogItem {
   final List<String> genres;
 
   final String searchKey;
+  final List<String> directoryNames;
+  late final String identity = '${displayKey(title)}:$year';
+  late final Set<String> directoryIdentities = {for (final name in directoryNames) '$name:$year'};
   late final String imdb = _uniqueImdb();
+
+  bool linkedById(Film film) =>
+      imdb.isNotEmpty && (film.imdb == imdb || directoryNames.contains(film.titleKey));
 
   int get minutes => durationSeconds ~/ 60;
   String get id => 'bt-film:${stableId(listings.first.url)}';
@@ -340,6 +349,7 @@ final class BtTitle implements CatalogItem {
     year: year,
     indexed: true,
     imdb: imdb,
+    linkedIdentities: directoryIdentities,
     durationSeconds: durationSeconds,
     origin: 'Community',
     region: region,
@@ -920,6 +930,8 @@ final class BtCatalog {
     this.measurements,
     this._series,
     this._byYear,
+    this._movieIds,
+    this._byImdb,
     this._byUrl,
     this._postings,
     this._library,
@@ -931,6 +943,8 @@ final class BtCatalog {
   final List<BtMeasurement> measurements;
   final Map<String, (String, int)> _series;
   final Map<int, Map<String, List<BtTitle>>> _byYear;
+  final Map<(String, int), String> _movieIds;
+  final Map<(String, int), BtTitle> _byImdb;
   final Map<String, BtTitle> _byUrl;
   final TitlePostings<BtTitle> _postings;
   final List<Film> _library;
@@ -953,6 +967,8 @@ final class BtCatalog {
       data.measurements,
       data.series,
       data.index,
+      data.movieIds,
+      data.byImdb,
       data.urls,
       data.postings,
       library,
@@ -963,6 +979,14 @@ final class BtCatalog {
 
   List<BtTitle> browse([BtFilter filter = const BtFilter()]) => _browse(filter, null);
 
+  // Find the ordinary cards for a BT-only spelling, without adding any
+  // providers or bypassing the ordinary catalogue's visibility filters.
+  Map<(String, int), BtTitle> linkedNames(TitleQuery query) => {
+    for (final title in _postings.candidates(query))
+      if (title.directoryNames.isNotEmpty && query.matches(title.searchKey))
+        for (final name in title.directoryNames) (name, title.year): title,
+  };
+
   /// Pair catalogue cards for display only. A name match with unknown runtime
   /// does not verify a cut, a playback route, or a resume position.
   BtTitle? directoryMatch(Film film) {
@@ -970,12 +994,17 @@ final class BtCatalog {
     if (film.id.startsWith('bt-')) return titleForBookmark(film);
     final year = _byYear[film.year];
     if (year == null) return null;
+    final mapped = _movieIds[(film.titleKey, film.year)];
+    if (mapped != null && (mapped.isEmpty || film.imdb.isNotEmpty && film.imdb != mapped)) return null;
+    final id = mapped ?? film.imdb;
+    final identified = _byImdb[(id, film.year)];
     final primary = year[film.titleKey];
     final original = film.originalKey.isEmpty ? null : year[film.originalKey];
-    if (primary == null && original == null) return null;
+    if (identified == null && primary == null && original == null) return null;
     BtTitle? match;
-    for (final candidate in {...?primary, ...?original}) {
-      if (film.imdb.isNotEmpty && candidate.imdb.isNotEmpty && film.imdb != candidate.imdb) continue;
+    for (final candidate in {if (identified != null) identified, ...?primary, ...?original}) {
+      if (candidate.imdb.isEmpty && candidate.listings.any((row) => _imdb.hasMatch(row.imdb))) continue;
+      if (id.isNotEmpty && candidate.imdb.isNotEmpty && id != candidate.imdb) continue;
       if (film.durationSeconds > 0 &&
           candidate.listings.any(
             (row) => row.durationSeconds > 0 && (row.durationSeconds - film.durationSeconds).abs() > 90,
@@ -1031,14 +1060,15 @@ final class BtCatalog {
         !filter.recent)
       return titles;
     final query = splitTitle(filter.query);
-    final key = displayKey(query.title);
+    final search = TitleQuery(query.title);
+    final key = search.key;
     final yearOnly = RegExp(r'^[1-9][0-9]{3}$').hasMatch(key) ? int.parse(key) : null;
     final advertised = filter.hasTier ? _tiers.where(filter.acceptsTier).toList() : null;
     final candidates = measured != null && advertised == null
         ? measured.keys
         : yearOnly != null || key == '阿凡达2' || key == '阿凡达3'
         ? titles
-        : _postings.candidates(key);
+        : _postings.candidates(search);
     final matches = filter.metadataPredicate(ratings, requireKnownRegion: true);
     bool matchesGrade(BtTitle title) {
       if (advertised == null) return measured != null || filter._advertised(title, 0);
@@ -1059,7 +1089,7 @@ final class BtCatalog {
               (query.year == 0 || query.year == title.year) &&
               (filter.query.trim().isEmpty ||
                   key.isNotEmpty &&
-                      (title.searchKey.contains(key) ||
+                      (search.matches(title.searchKey) ||
                           yearOnly == title.year ||
                           (key == '阿凡达2' && title.year == 2022 || key == '阿凡达3' && title.year == 2025) &&
                               title.title.startsWith('阿凡达'))) &&
@@ -1068,6 +1098,9 @@ final class BtCatalog {
               matchesGrade(title),
         )
         .toList();
+    if (key.isNotEmpty && filter.sort == CatalogSort.recommended && yearOnly == null) {
+      return search.ranked(filtered, (title) => search.rank(title.searchKey));
+    }
     return filter.sort.order(
       filtered,
       qualityOf: (title) => measured?[title] ?? title.grades,
@@ -1319,6 +1352,8 @@ typedef _BtData = ({
   List<BtMeasurement> measurements,
   Map<String, (String, int)> series,
   Map<int, Map<String, List<BtTitle>>> index,
+  Map<(String, int), String> movieIds,
+  Map<(String, int), BtTitle> byImdb,
   Map<String, BtTitle> urls,
   TitlePostings<BtTitle> postings,
 });
@@ -1462,13 +1497,27 @@ _BtData _loadBt(String root, List<Film> library) {
   // Four independent ranking flags. Appending within a bin preserves source
   // order on ties and avoids re-reading every listing in a sort comparator.
   final ranked = List.generate(16, (_) => <BtTitle>[]);
+  final movieIds = <(String, int), String>{};
+  if (File(p.join(root, 'stations', 'movie-ids.json')).existsSync()) {
+    for (final row in rows('movie-ids', 8388608)) {
+      if (row case [String title, int year, String id] when _imdb.hasMatch(id)) {
+        movieIds.update((nameKey(title), year), (old) => old == id ? id : '', ifAbsent: () => id);
+      }
+    }
+  }
+  final namesById = <(String, int), List<String>>{};
+  for (final MapEntry(key: (name, year), value: id) in movieIds.entries) {
+    if (imdbCount[id] == 1) namesById.putIfAbsent((id, year), () => []).add(name);
+  }
+  final byImdb = <(String, int), BtTitle>{};
   final index = <int, Map<String, List<BtTitle>>>{};
   final urls = <String, BtTitle>{};
   for (final listings in groups.values) {
     final first = listings.first;
     final title = listings.where((row) => row.title != row.originalTitle).firstOrNull?.title ?? first.title;
     final ids = listings.map((row) => row.imdb).where(_imdb.hasMatch).toSet();
-    final tag = ids.length == 1 && imdbCount[ids.single] == 1 ? tags[ids.single] : null;
+    final unique = ids.length == 1 && imdbCount[ids.single] == 1;
+    final tag = unique ? tags[ids.single] : null;
     final matched = matches[listings];
     final film = matched != null && cardCount[matched.identity] == 1 ? matched : null;
     final names = {
@@ -1477,6 +1526,7 @@ _BtData _loadBt(String root, List<Film> library) {
     final entry = BtTitle(
       title: title,
       normalizedNames: names,
+      directoryNames: unique ? namesById[(ids.single, first.year)] ?? const [] : const [],
       originalTitle: first.originalTitle,
       year: first.year,
       listings: listings,
@@ -1485,6 +1535,7 @@ _BtData _loadBt(String root, List<Film> library) {
       poster: film?.poster ?? '',
       backdrop: film?.backdrop ?? '',
     );
+    if (unique) byImdb[(ids.single, first.year)] = entry;
     final year = index.putIfAbsent(entry.year, () => {});
     for (final alias in names) {
       year.putIfAbsent(alias, () => []).add(entry);
@@ -1509,6 +1560,8 @@ _BtData _loadBt(String root, List<Film> library) {
     series: series,
     measurements: List.unmodifiable(measurements),
     index: index,
+    movieIds: movieIds,
+    byImdb: byImdb,
     urls: urls,
     postings: TitlePostings(sorted, (title) => title.searchKey),
   );

@@ -89,88 +89,86 @@ Film mergeDuringPlayback(Film current, Film incoming) {
   return current.copyWith(sources: [...current.sources, ...incoming.sources.where((s) => urls.add(s.url))]);
 }
 
+Film mergeFilmGroup(List<Film> group) {
+  if (group.length == 1) return group.single;
+  final ranked = group.indexed.toList()
+    ..sort((a, b) {
+      final x = a.$2, y = b.$2;
+      int weight(Film film) =>
+          (film.poster.startsWith('images/') || film.backdrop.startsWith('images/') ? 4 : 0) +
+          (film.id.startsWith('feature:') ? 2 : 0) +
+          (film.poster.isNotEmpty ? 1 : 0);
+      final order = weight(y) - weight(x);
+      if (order != 0) return order;
+      final length = y.description.length - x.description.length;
+      return length != 0 ? length : a.$1 - b.$1;
+    });
+  final rows = ranked.map((value) => value.$2).toList();
+  final best = rows.first;
+  final indexed = rows.every((film) => film.indexed);
+  final sources = <String, MovieSource>{};
+  for (final route in rows.where((film) => indexed || !film.indexed).expand((film) => film.sources)) {
+    final old = sources[route.url];
+    int evidence(MovieSource value) =>
+        (value.knownSize ? 100000 : 0) + (value.verified ? 50000 : 0) + value.width;
+    if (old == null || evidence(route) > evidence(old)) sources[route.url] = route;
+  }
+  final runtimes = sources.values.map((s) => s.durationSeconds).where((s) => s > 0).toList();
+  final curated = rows
+      .where((film) => film.durationSeconds > 0 && film.id.startsWith('feature:'))
+      .firstOrNull;
+  final duration =
+      curated?.durationSeconds ??
+      (runtimes.isEmpty
+          ? rows.where((film) => film.durationSeconds > 0).firstOrNull?.durationSeconds ?? 0
+          : ([
+              for (final value in runtimes) (value, runtimes.where((other) => sameCut(value, other)).length),
+            ]..sort((a, b) => a.$2 == b.$2 ? a.$1 - b.$1 : b.$2 - a.$2)).first.$1);
+  final seen = <String>{};
+  String fill(String Function(Film) field) => rows.map(field).where((s) => s.isNotEmpty).firstOrNull ?? '';
+  final imdb = rows.map((f) => f.imdb).where((v) => v.isNotEmpty).toSet();
+  final douban = rows.map((f) => f.doubanId).where((v) => v.isNotEmpty).toSet();
+  final scores = rows.map((f) => f.doubanScore).nonNulls.toSet();
+  return best.copyWith(
+    indexed: indexed,
+    sources: sources.values.toList(),
+    durationSeconds: duration,
+    subtitles: rows
+        .where((film) => identical(film, best) || matchingTimeline(duration, film.durationSeconds))
+        .expand((film) => film.subtitles)
+        .where((s) => seen.add(s.url))
+        .toList(),
+    originalTitle: fill((film) => film.originalTitle),
+    poster: fill((film) => film.poster),
+    backdrop: fill((film) => film.backdrop),
+    region: fill((film) => film.region),
+    director: fill((film) => film.director),
+    description: fill((film) => film.description),
+    imdb: imdb.length == 1 ? imdb.single : '',
+    doubanId: douban.length == 1 ? douban.single : '',
+    doubanScore: douban.length == 1 && scores.length == 1 ? scores.single : null,
+    genres: rows.expand((film) => film.genres).toSet().take(6).toList(),
+  );
+}
+
 List<Film> mergeFilms(Iterable<Film> films, {String query = ''}) {
   final groups = <String, List<Film>>{};
   for (final film in films) {
     if (film.indexed || film.sources.isNotEmpty) groups.putIfAbsent(film.identity, () => []).add(film);
   }
-  final merged = groups.values.map((group) {
-    if (group.length == 1) return group.single;
-    final ranked = group.indexed.toList()
-      ..sort((a, b) {
-        final x = a.$2, y = b.$2;
-        int weight(Film film) =>
-            (film.poster.startsWith('images/') || film.backdrop.startsWith('images/') ? 4 : 0) +
-            (film.id.startsWith('feature:') ? 2 : 0) +
-            (film.poster.isNotEmpty ? 1 : 0);
-        final order = weight(y) - weight(x);
-        if (order != 0) return order;
-        final length = y.description.length - x.description.length;
-        return length != 0 ? length : a.$1 - b.$1;
-      });
-    final rows = ranked.map((value) => value.$2).toList();
-    final best = rows.first;
-    final indexed = rows.every((film) => film.indexed);
-    final sources = <String, MovieSource>{};
-    for (final route in rows.where((film) => indexed || !film.indexed).expand((film) => film.sources)) {
-      final old = sources[route.url];
-      int evidence(MovieSource value) =>
-          (value.knownSize ? 100000 : 0) + (value.verified ? 50000 : 0) + value.width;
-      if (old == null || evidence(route) > evidence(old)) sources[route.url] = route;
-    }
-    final runtimes = sources.values.map((s) => s.durationSeconds).where((s) => s > 0).toList();
-    final curated = rows
-        .where((film) => film.durationSeconds > 0 && film.id.startsWith('feature:'))
-        .firstOrNull;
-    final duration =
-        curated?.durationSeconds ??
-        (runtimes.isEmpty
-            ? rows.where((film) => film.durationSeconds > 0).firstOrNull?.durationSeconds ?? 0
-            : ([
-                for (final value in runtimes)
-                  (value, runtimes.where((other) => sameCut(value, other)).length),
-              ]..sort((a, b) => a.$2 == b.$2 ? a.$1 - b.$1 : b.$2 - a.$2)).first.$1);
-    final seen = <String>{};
-    String fill(String Function(Film) field) => rows.map(field).where((s) => s.isNotEmpty).firstOrNull ?? '';
-    final imdb = rows.map((f) => f.imdb).where((v) => v.isNotEmpty).toSet();
-    final douban = rows.map((f) => f.doubanId).where((v) => v.isNotEmpty).toSet();
-    final scores = rows.map((f) => f.doubanScore).nonNulls.toSet();
-    return best.copyWith(
-      indexed: indexed,
-      sources: sources.values.toList(),
-      durationSeconds: duration,
-      subtitles: rows
-          .where((film) => identical(film, best) || matchingTimeline(duration, film.durationSeconds))
-          .expand((film) => film.subtitles)
-          .where((s) => seen.add(s.url))
-          .toList(),
-      originalTitle: fill((film) => film.originalTitle),
-      poster: fill((film) => film.poster),
-      backdrop: fill((film) => film.backdrop),
-      region: fill((film) => film.region),
-      director: fill((film) => film.director),
-      description: fill((film) => film.description),
-      imdb: imdb.length == 1 ? imdb.single : '',
-      doubanId: douban.length == 1 ? douban.single : '',
-      doubanScore: douban.length == 1 && scores.length == 1 ? scores.single : null,
-      genres: rows.expand((film) => film.genres).toSet().take(6).toList(),
-    );
-  }).toList();
+  final merged = groups.values.map(mergeFilmGroup).toList();
   if (query.isEmpty) return merged;
-  final key = displayKey(splitTitle(query).title);
-  return merged.indexed.toList().sortedByRelevance(key).map((entry) => entry.$2).toList();
-}
-
-extension _RelevantFilms on List<(int, Film)> {
-  List<(int, Film)> sortedByRelevance(String key) => this
-    ..sort((a, b) {
-      int weight(Film film) => (film.titleKey == key || film.originalKey == key ? 1 : 0);
-      final x = a.$2, y = b.$2;
-      final order = weight(y) - weight(x);
-      if (order != 0) return order;
-      final routes = y.sources.length - x.sources.length;
-      if (routes != 0) return routes;
-      final year = y.year - x.year;
-      return year != 0 ? year : a.$1 - b.$1;
-    });
+  final lookup = TitleQuery(splitTitle(query).title);
+  final ranked =
+      merged.indexed.map((entry) => (entry.$1, entry.$2, lookup.rank(entry.$2.searchNames))).toList()
+        ..sort((a, b) {
+          final x = a.$2, y = b.$2;
+          final order = a.$3 - b.$3;
+          if (order != 0) return order;
+          final routes = y.sources.length - x.sources.length;
+          if (routes != 0) return routes;
+          final year = y.year - x.year;
+          return year != 0 ? year : a.$1 - b.$1;
+        });
+  return [for (final entry in ranked) entry.$2];
 }

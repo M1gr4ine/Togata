@@ -200,6 +200,32 @@ void main() {
     expect(find.text('在线线路'), findsNothing);
   });
 
+  testWidgets('输入电锯人即显示 BT，提交原词后普通线路和 BT 共用一张可打开的海报', (tester) async {
+    Film? opened;
+    BtTitle? bt;
+    await launch(tester, (film, {torrent}) {
+      opened = film;
+      bt = torrent;
+    });
+    input.text = '电锯人';
+    key.currentState!.search();
+    await tester.pump();
+    expect(requests, isEmpty);
+    expect(tester.widget<MobilePoster>(find.byType(MobilePoster)).film.imdb, 'tt30472557');
+    key.currentState!.submitOnline();
+    await tester.pump();
+    expect(pending.keys, ['电锯人']);
+    const name = '链锯人剧场版：蕾塞篇';
+    pending['电锯人']!.complete(_response(name, year: 2025, original: '剧场版链锯人蕾洁篇,ChainsawMan-TheMovie:RezeArc'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MobilePoster), findsOneWidget);
+    await tester.tap(find.byType(MobilePoster));
+    expect(opened!.title, name);
+    expect(opened!.sources.single.verified, isTrue);
+    expect(bt!.imdb, 'tt30472557');
+    expect(bt!.tiers, [2160]);
+  });
+
   testWidgets('在线线路与本地同片合并，局部范围和离开片库清除联网结果', (tester) async {
     await launch(tester, (_, {torrent}) {});
     input.text = 'Interstellar';

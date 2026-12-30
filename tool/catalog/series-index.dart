@@ -90,7 +90,7 @@ final class SeriesBuilder {
     }
     final catalog = SeriesDirectory(_ordered, seriesRules());
     final enabled = seriesRules().map((rule) => rule.id).toSet();
-    final cards = catalog.cards('', enabled).length;
+    final cards = catalog.cards(TitleQuery(''), enabled).length;
     if (cards != _ordered.length || _counts.length != seriesCategories.length) throw StateError('目录不完整');
     final text = '[\n${_ordered.map((row) => '  ${jsonEncode(row)}').join(',\n')}\n]\n';
     if (utf8.encode(text).length > 16777216) throw StateError('目录过大');

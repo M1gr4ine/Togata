@@ -45,28 +45,48 @@ final class SiteRow {
   final int year;
   final List<int> ids;
   final List<String> genres;
+  late final String searchNames = searchTitleKeys([title]);
   String get identity => '$key:$year';
 }
 
 final class SiteRows {
-  SiteRows(this.rows) {
+  SiteRows(this.rows) : _postings = TitlePostings(rows, (row) => row.searchNames) {
     for (final row in rows) {
       _exact.putIfAbsent(row.key, () => []).add(row);
     }
   }
   final List<SiteRow> rows;
+  final TitlePostings<SiteRow> _postings;
   final _exact = <String, List<SiteRow>>{};
 
-  List<SiteRow> matching(String title, int year, {required bool exact}) {
+  List<SiteRow> matching(
+    String title,
+    int year, {
+    required bool exact,
+    required Map<(String, int), String> aliases,
+  }) {
     final key = displayKey(title);
-    final more = !exact && key.runes.length >= 2
-        ? (_exact.keys.where((entry) => entry != key && entry.contains(key)).toList()
-            ..sort((a, b) => a.length - b.length))
-        : const <String>[];
-    return [
-      ...?_exact[key],
-      ...more.expand((entry) => _exact[entry]!),
-    ].where((row) => year == 0 || year == row.year).take(12).toList();
+    bool inYear(SiteRow row) => year == 0 || year == row.year;
+    final direct = [
+      ...?_exact[key]?.where(inYear),
+      for (final (name, date) in aliases.keys)
+        if (name != key && (year == 0 || date == year)) ...?_exact[name]?.where((row) => row.year == date),
+    ];
+    if (exact || key.runes.length < 2) return direct.take(12).toList();
+    final query = TitleQuery(title);
+    final more =
+        _postings
+            .candidates(query)
+            .where(
+              (row) =>
+                  row.key != key &&
+                  inYear(row) &&
+                  !aliases.containsKey((row.key, row.year)) &&
+                  query.matches(row.searchNames),
+            )
+            .toList()
+          ..sort((a, b) => a.key.length - b.key.length);
+    return direct.followedBy(query.ranked(more, (row) => query.rank(row.searchNames))).take(12).toList();
   }
 }
 
@@ -582,15 +602,27 @@ final class _Slots {
 }
 
 final class OnlineCatalog {
-  OnlineCatalog(this._fetch, this._probe, this._sites, this._ensureSites, this._arrivals, this._series);
+  OnlineCatalog(
+    this._fetch,
+    this._probe,
+    this._sites,
+    this._ensureSites,
+    this._arrivals,
+    this._series,
+    this._aliases,
+  );
 
+  final Map<(String, int), String> Function(String, Film?) _aliases;
   final SeriesDirectory Function() _series;
   final CatalogArrivals _arrivals;
   final CatalogFetch? _fetch;
   final MediaProbe? _probe;
   final Map<String, SiteRows> _sites;
   final Future<void> Function() _ensureSites;
-  final _searches = _Shared<(String, String, int, bool, int), List<Film>>(const Duration(minutes: 3), 64);
+  final _searches = _Shared<(String, String, int, bool, int, String), List<Film>>(
+    const Duration(minutes: 3),
+    64,
+  );
   final _checks = _Shared<(String, int), MovieSource>(const Duration(seconds: 55), 256);
   final _categories = _Shared<String, Map<String, int>>(const Duration(minutes: 4), 48);
   final _pages = _Shared<(String, String, int, int), FeedPage>(const Duration(minutes: 4), 72);
@@ -605,14 +637,17 @@ final class OnlineCatalog {
     if (!isSearchTerm(query)) return const Stream.empty();
     if (exact != null && (exact.isSeries || exact.isEpisode))
       return _resolveEpisode(exact, rules, targetHeight);
+    final names = _aliases(query, exact);
     return _combine([
-      for (final rule in rules) (emit, live) => _searchOne(query, rule, exact, targetHeight, emit, live),
+      for (final rule in rules)
+        (emit, live) => _searchOne(query, rule, exact, targetHeight, emit, live, names),
     ]);
   }
 
   Stream<OnlineUpdate> resolve(Film film, List<SourceRule> rules, {int targetHeight = 0}) {
     if (!film.indexed) return const Stream.empty();
     if (film.isSeries || film.isEpisode) return _resolveEpisode(film, rules, targetHeight);
+    final names = _aliases(film.title, film);
     Future<void> resolveOne(SourceRule rule, void Function(OnlineUpdate) emit, bool Function() live) async {
       final provider = rule.id;
       final name = rule.name;
@@ -632,7 +667,7 @@ final class OnlineCatalog {
       }
       if (!live()) return;
       if (valid == 0)
-        await _searchOne(film.title, rule, film, targetHeight, emit, live);
+        await _searchOne(film.title, rule, film, targetHeight, emit, live, names);
       else
         emit(OnlineUpdate(name, done: true, matched: matched, valid: valid));
     }
@@ -665,6 +700,7 @@ final class OnlineCatalog {
     int targetHeight,
     void Function(OnlineUpdate) emit,
     bool Function() live,
+    Map<(String, int), String> aliases,
   ) async {
     final name = rule.name;
     int matched = 0, checked = 0;
@@ -681,14 +717,14 @@ final class OnlineCatalog {
       final index = _sites[rule.url];
       final mac = _MacCms(fetch, rule);
       Future<List<Film>> lookup(String title) => _searches.get(
-        (rule.id, title, year, exact != null, _arrivals._revision),
+        (rule.id, title, year, exact != null, _arrivals._revision, aliases.keys.join('|')),
         () => _lookupSlots.run(() async {
           final byNumber = index != null || rule.directoryOnly;
           if (!byNumber && exact == null) return mac.search(title);
           final wanted = <String, SiteRow>{};
           for (final row in [
-            ...?_arrivals._indices[rule.id]?.matching(title, year, exact: exact != null),
-            ...?index?.matching(title, year, exact: exact != null),
+            ...?_arrivals._indices[rule.id]?.matching(title, year, exact: exact != null, aliases: aliases),
+            ...?index?.matching(title, year, exact: exact != null, aliases: aliases),
           ]) {
             for (final id in row.ids) {
               if (wanted.length < 12) wanted.putIfAbsent('$id', () => row);
@@ -704,13 +740,18 @@ final class OnlineCatalog {
       );
       final found = await lookup(term.title);
       if (!live()) return;
+      final search = TitleQuery(term.title);
       final key = displayKey(term.title);
-      bool matches(Film film) =>
-          (year == 0 || film.year == year) &&
-          (exact != null
-              ? sameTitle(film, exact)
-              : film.titleKey.contains(key) || film.originalKey.contains(key));
+      bool matches(Film film) {
+        if (year != 0 && film.year != year) return false;
+        if (exact == null && search.matches(film.searchNames)) return true;
+        final id = aliases[(film.titleKey, film.year)];
+        if (id != null && film.imdb.isNotEmpty && film.imdb != id) return false;
+        return exact != null && sameTitle(film, exact) || index != null && id != null;
+      }
+
       var candidates = found.where(matches).toList();
+      if (exact == null) candidates = search.ranked(candidates, (film) => search.rank(film.searchNames));
       final original = exact?.originalTitle ?? '';
       if (candidates.isEmpty && exact != null && isSearchTerm(original) && displayKey(original) != key) {
         candidates = (await lookup(original)).where(matches).toList();

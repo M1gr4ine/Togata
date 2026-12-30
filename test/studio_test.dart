@@ -1501,13 +1501,14 @@ void main() {
       expect(studio.mode, PageMode.search);
       expect(studio.search.text, '流浪地球');
       expect(studio.movies.map((film) => film.title), contains('流浪地球'));
-      // The first film is online only. The sequel is present in both catalogues.
+      // The BT catalogue lists the first film under its romanized title.
       void checkEarth() {
         final first = studio.movies.indexWhere((f) => f.title == '流浪地球' && f.year == 2019);
         final sequel = studio.movies.indexWhere((f) => f.title == '流浪地球2' && f.year == 2023);
         expect(first, greaterThanOrEqualTo(0));
         expect(sequel, greaterThanOrEqualTo(0));
-        expect(studio.movies.titleAt(first), isNull);
+        expect(studio.movies[first].id.startsWith('bt-'), isFalse);
+        expect(studio.movies.titleAt(first)?.imdb, 'tt7605074');
         expect(studio.movies[sequel].id.startsWith('bt-'), isFalse);
         expect(studio.movies.titleAt(sequel)?.imdb, 'tt13539646');
         expect(studio.movies.where((film) => film.title == '流浪地球2' && film.year == 2023), hasLength(1));
@@ -1516,7 +1517,7 @@ void main() {
       await tester.tap(find.text('搜索片源'));
       await tester.pumpAndSettle();
       checkEarth();
-      expect(find.textContaining('BT 目录 1 部'), findsOneWidget);
+      expect(find.textContaining('BT 目录 2 部'), findsOneWidget);
       profile.online = false;
       profile.selectedSites = {};
       await tester.tap(find.byTooltip('清空搜索'));

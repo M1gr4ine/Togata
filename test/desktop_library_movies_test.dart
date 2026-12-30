@@ -1,15 +1,18 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/environment.dart';
+import 'package:togata/profile.dart';
 import 'package:togata/ui/library_movies.dart';
 
 void main() {
+  late Catalog catalog;
   late BtCatalog bt;
   late Film interstellar, dunePartTwo;
   late BtTitle interstellarBt, dune1984, dune2024;
 
   setUpAll(() async {
-    final catalog = await Catalog.load(p.absolute('content'));
+    catalog = await Catalog.load(p.absolute('content'));
     bt = await catalog.loadBt();
     interstellar = catalog.search('Interstellar 2014').first;
     dunePartTwo = catalog.search('Dune Part Two 2024').first;
@@ -24,6 +27,81 @@ void main() {
     String query = '',
     CatalogSort sort = CatalogSort.recommended,
   }) => LibraryMovies.combine(films, bt, titles, query: query, sort: sort, grades: verifiedGrades);
+
+  test('随包普通目录与 BT 互通中外文片名，不依赖评分下载', () {
+    const name = '链锯人剧场版：蕾塞篇';
+    final ordinary = catalog.directoryCards().singleWhere((film) => film.title == name);
+    final torrent = bt.browse(const BtFilter(query: 'tt30472557')).single;
+    expect(bt.directoryMatch(ordinary), same(torrent));
+    for (final term in [
+      '电锯人',
+      '鏈鋸人',
+      '蕾塞',
+      '蕾潔篇',
+      '蕾塞 电锯人',
+      '电锯人蕾塞篇',
+      'reze 2025',
+      'Chenso Man',
+      'Chainsaw Man',
+      'tt30472557',
+    ]) {
+      final movies = combine(catalog.search(term), bt.browse(BtFilter(query: term)), query: term);
+      final index = movies.indexWhere((film) => film.title == name);
+      expect(index, isNonNegative, reason: term);
+      expect(movies.titleAt(index), same(torrent), reason: term);
+      expect(movies.where((film) => film.id == torrent.id), isEmpty, reason: term);
+    }
+    expect(catalog.search('电锯人 2024'), isEmpty);
+    expect(bt.browse(const BtFilter(query: '电锯人 2024')), isEmpty);
+    expect(bt.browse(const BtFilter(query: '电锯人', russian: true)), isEmpty);
+  });
+
+  test('已有 BT 想看和观看进度跟随异名合卡，仍用原版指纹', () {
+    final profile = Profile(Paths('_work/test', '_work/test'));
+    final torrent = bt.browse(const BtFilter(query: 'tt30472557')).single;
+    final saved = torrent.film;
+    final route = MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'A' * 40}');
+    final source = HistorySource.capture(route)!;
+    profile.toggle(saved);
+    profile.record(saved, 325, 6000, source: source);
+    final ordinary = catalog.search('电锯人').single;
+    final movies = combine([saved, ordinary], [torrent], query: 'reze');
+    final card = movies.single;
+    expect(card.id, ordinary.id);
+    expect(card.identity, ordinary.identity);
+    expect(movies.titleAt(0), same(torrent));
+    expect(profile.saved(card), isTrue);
+    expect(profile.last(card)!.position, 325);
+    expect(profile.resumeSource(card)!.fingerprint, source.fingerprint);
+    profile.record(card, 330, 6000, source: source);
+    expect(profile.history, hasLength(1));
+    expect(profile.last(torrent.film)!.position, 330);
+    expect(profile.resumeSource(torrent.film)!.fingerprint, source.fingerprint);
+    expect(profile.toggle(card), isFalse);
+    expect(profile.watchlist, isEmpty);
+    expect(profile.toggle(card), isTrue);
+    expect(profile.saved(torrent.film), isTrue);
+    expect(profile.toggle(torrent.film), isFalse);
+    final conflict = saved.copyWith(imdb: 'tt0000001');
+    profile.toggle(conflict);
+    profile.clearProgress();
+    profile.record(conflict, 20, 6000, source: source);
+    expect(profile.saved(card), isFalse);
+    expect(profile.last(card), isNull);
+    expect(combine([saved, ordinary.copyWith(durationSeconds: 6300)], [torrent]), hasLength(2));
+  });
+
+  test('只给长片名容错，完整命中优先，不改编号、年份和片源核验', () {
+    expect(catalog.search('星際穿躍 2014').first.title, '星际穿越');
+    expect(bt.browse(const BtFilter(query: 'interstelar 2014')).first, same(interstellarBt));
+    expect(bt.browse(const BtFilter(query: 'tt0816699')).contains(interstellarBt), isFalse);
+    final similar = Film(title: '星际穿跃', year: 2025, indexed: true);
+    final ranked = catalog.search('星际穿越', additions: [similar]);
+    expect(ranked.first.title, '星际穿越');
+    expect(ranked, contains(similar));
+    expect(bt.directoryMatch(similar.copyWith(year: 2014)), isNull);
+    expect(sameTitle(interstellar, similar.copyWith(year: 2014)), isFalse);
+  });
 
   test('同片合并后保留在线线路和 BT 目录原条目，BT 独有影片仍可选', () {
     final route = MovieSource(url: 'https://fixture.invalid/movie.m3u8', provider: 'Fixture');

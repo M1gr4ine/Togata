@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+part 'search.dart';
+part 'search_folding.dart';
+
 final _nonAlphanumeric = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
 final _fullWidth = RegExp(r'[\uff01-\uff5e]');
 final _controls = RegExp(r'[\x00-\x1f\x7f-\x9f]');
@@ -109,15 +112,24 @@ final class TitlePostings<T> {
   final List<T> entries;
   late final Map<int, Uint32List> _postings;
 
-  Iterable<T> candidates(String key) {
-    if (key.length < 2) return entries;
+  Uint32List? _rarest(String key) {
     Uint32List? smallest;
     for (var i = 1; i < key.length; i++) {
       final rows = _postings[key.codeUnitAt(i - 1) << 16 | key.codeUnitAt(i)];
-      if (rows == null) return const [];
+      if (rows == null) return null;
       if (smallest == null || rows.length < smallest.length) smallest = rows;
     }
-    return smallest!.map((i) => entries[i]);
+    return smallest;
+  }
+
+  Iterable<T> candidates(TitleQuery query) {
+    if (query.key.length < 2) return entries;
+    final anchors = query.anchors;
+    if (anchors.length == 1) {
+      return _rarest(anchors.first)?.map((i) => entries[i]) ?? const [];
+    }
+    final positions = {for (final anchor in anchors) ...?_rarest(anchor)};
+    return (positions.toList()..sort()).map((i) => entries[i]);
   }
 }
 
@@ -325,6 +337,7 @@ final class Film implements CatalogItem {
     this.credit = '',
     this.language = '',
     String? identity,
+    this.linkedIdentities = const {},
     List<MovieSource> sources = const [],
     List<Caption> subtitles = const [],
     this.imdb = '',
@@ -367,6 +380,8 @@ final class Film implements CatalogItem {
   final List<MovieSource> sources;
   final List<Caption> subtitles;
   final bool indexed, personal;
+  // Display-only links on a combined card. Never write them to a profile.
+  final Set<String> linkedIdentities;
 
   bool get isSeries => id.startsWith('series:');
   bool get isEpisode => id.startsWith('episode:');
@@ -375,7 +390,10 @@ final class Film implements CatalogItem {
 
   late final String titleKey = displayKey(title);
   late final String originalKey = displayKey(originalTitle);
-  late final String searchKey = displayKey([title, originalTitle, director, '$year', ...genres].join(' '));
+  late final String searchNames = searchTitleKeys([title, originalTitle]);
+  late final String searchKey =
+      '$searchNames|${foldSearchKey(titleKey)}$year|'
+      '${foldSearchKey(displayKey([title, originalTitle, director, '$year', ...genres].join(' ')))}';
 
   factory Film.fromJson(JsonMap json) => Film(
     id: jsonText(json['id']),
@@ -448,6 +466,7 @@ final class Film implements CatalogItem {
     String? credit,
     String? language,
     String? identity,
+    Set<String>? linkedIdentities,
     List<MovieSource>? sources,
     List<Caption>? subtitles,
     String? imdb,
@@ -473,6 +492,7 @@ final class Film implements CatalogItem {
     language: language ?? this.language,
     identity:
         identity ?? (id == null && title == null && year == null && personal == null ? this.identity : null),
+    linkedIdentities: linkedIdentities ?? this.linkedIdentities,
     sources: sources ?? this.sources,
     subtitles: subtitles ?? this.subtitles,
     imdb: imdb ?? this.imdb,

@@ -14,7 +14,12 @@ import 'grade_index.dart';
 
 const qualityModes = [0, 1080, 720, 1440, 2160];
 
-bool sameFilm(Film a, Film b) => a.id == b.id || a.identity == b.identity;
+bool sameFilm(Film a, Film b) {
+  if (a.id == b.id || a.identity == b.identity) return true;
+  if (!a.linkedIdentities.contains(b.identity) && !b.linkedIdentities.contains(a.identity)) return false;
+  if (a.imdb.isNotEmpty && b.imdb.isNotEmpty && a.imdb != b.imdb) return false;
+  return a.durationSeconds <= 0 || b.durationSeconds <= 0 || (a.durationSeconds - b.durationSeconds).abs() <= 90;
+}
 
 // Mobile playback converts saved times in seconds to integer milliseconds.
 bool _hasFiniteMilliseconds(double seconds) => (seconds * 1000).isFinite;
@@ -294,7 +299,8 @@ class Profile {
   final _history = <Viewed>[];
   late final watchlist = UnmodifiableListView(_watchlist);
   late final history = UnmodifiableListView(_history);
-  final _savedIds = <String>{}, _savedIdentities = <String>{};
+  final _savedIds = <String>{};
+  final _savedIdentities = <String, Film>{};
   // 普通片库和 BT 片库共用剧目 ID，只在本机记住从哪个片库加入想看。
   final _btSeries = <String>{};
   final _viewedIds = <String, int>{}, _viewedIdentities = <String, int>{};
@@ -458,9 +464,9 @@ class Profile {
   // A session relay, a signed third-party URL or a magnet is not a library entry.
   static Film _portable(Film f) {
     if (f.origin == 'Community' || f.id.startsWith('bt-film:')) {
-      return f.copyWith(indexed: true, sources: [], website: '', subtitles: []);
+      return f.copyWith(indexed: true, sources: [], website: '', subtitles: [], linkedIdentities: const {});
     }
-    return f.copyWith(sources: f.sources.where((s) => s.provider != 'BT').toList());
+    return f.copyWith(sources: f.sources.where((s) => s.provider != 'BT').toList(), linkedIdentities: const {});
   }
 
   /// Merge an already validated snapshot without changing timestamps or replaying
@@ -486,7 +492,7 @@ class Profile {
     _btSeries.retainAll(_savedIds);
     _savedIdentities
       ..clear()
-      ..addAll(_watchlist.map((m) => m.identity));
+      ..addEntries(_watchlist.map((m) => MapEntry(m.identity, m)));
   }
 
   void _invalidateProgress() {
@@ -502,10 +508,14 @@ class Profile {
         _viewedIdentities.putIfAbsent(item.film.identity, () => i);
       }
     }
-    final i = min(
+    var i = min(
       _viewedIds[film.id] ?? _history.length,
       _viewedIdentities[film.identity] ?? _history.length,
     );
+    for (final identity in film.linkedIdentities) {
+      final linked = _viewedIdentities[identity];
+      if (linked != null && linked < i && sameFilm(film, _history[linked].film)) i = linked;
+    }
     return i < _history.length ? _history[i] : null;
   }
 
@@ -586,7 +596,14 @@ class Profile {
     _invalidateProgress();
   }
 
-  bool saved(Film film) => _savedIds.contains(film.id) || _savedIdentities.contains(film.identity);
+  bool saved(Film film) {
+    if (_savedIds.contains(film.id) || _savedIdentities.containsKey(film.identity)) return true;
+    for (final identity in film.linkedIdentities) {
+      final linked = _savedIdentities[identity];
+      if (linked != null && sameFilm(film, linked)) return true;
+    }
+    return false;
+  }
 
   bool savedFromBt(Film film) => film.isSeries && _btSeries.contains(film.id);
 
@@ -598,7 +615,7 @@ class Profile {
     } else {
       _watchlist.insert(0, _portable(film));
       _savedIds.add(film.id);
-      _savedIdentities.add(film.identity);
+      _savedIdentities[film.identity] = _watchlist.first;
       if (btSeries && film.isSeries) _btSeries.add(film.id);
     }
     return !had;
@@ -704,7 +721,7 @@ class Profile {
       if (saved(movie)) continue;
       _watchlist.add(movie);
       _savedIds.add(movie.id);
-      _savedIdentities.add(movie.identity);
+      _savedIdentities[movie.identity] = movie;
       if (old.savedFromBt(movie)) _btSeries.add(movie.id);
     }
     for (final movie in old.imports) {

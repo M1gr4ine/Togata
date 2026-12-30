@@ -4,11 +4,99 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/ui/library_movies.dart';
 
 Uint8List _json(Object value) => Uint8List.fromList(utf8.encode(jsonEncode(value)));
 
 void main() {
   final root = p.absolute(p.join('.', 'content'));
+  test('异名搜索发站内编号，合卡后两个站点仍各自核验对应正片', () async {
+    final requests = <String>[];
+    var selected = '';
+    final catalog = await Catalog.load(
+      root,
+      fetch: (uri, _) async {
+        final id = uri.queryParameters['ids']!;
+        requests.add(id);
+        final (title, year) = switch (id) {
+          '126450' => ('链锯人剧场版：蕾塞篇', 2025),
+          '121763' => ('逆岭', 2024),
+          '86655' => ('叛军岭', 2024),
+          _ => throw StateError(id),
+        };
+        return _json({
+          'code': 1,
+          'list': [
+            {
+              'vod_id': id,
+              'vod_name': title,
+              'vod_year': year,
+              if (selected.isNotEmpty && title != selected) ...{
+                'vod_original_title': selected,
+                'vod_imdb_id': 'tt0000001',
+              },
+              'vod_play_url': 'https://example.org/$id.mp4',
+            },
+          ],
+        });
+      },
+      probe: (source, _) async => source.copyWith(width: 1920, height: 1080, measured: true),
+    );
+    final bt = await catalog.loadBt();
+    final enabled = catalog.rules
+        .where((rule) => ['索尼资源', '闪电资源'].contains(rule.name))
+        .map((rule) => rule.id)
+        .toSet();
+    final found = await catalog.searchOnline('Chenso Man 2025', enabled: enabled).toList();
+    expect(found.map((event) => event.film).nonNulls.single.title, '链锯人剧场版：蕾塞篇');
+    expect(requests, ['126450']);
+    requests.clear();
+    const query = 'tt11301886';
+    final cards = LibraryMovies.combine(
+      catalog.search(query, enabled: enabled),
+      bt,
+      bt.browse(const BtFilter(query: query)),
+      query: query,
+      grades: verifiedGrades,
+    );
+    expect(cards.titleAt(0)!.imdb, query);
+    final updates = await catalog.resolve(cards.single, enabled: enabled).toList();
+    expect(requests, unorderedEquals(['121763', '86655']));
+    expect(
+      updates.map((event) => event.film).nonNulls.expand((f) => f.sources).map((route) => route.provider),
+      unorderedEquals(enabled),
+    );
+    selected = cards.single.title;
+    catalog.clearOnlineObservations();
+    final checked = await catalog.resolve(cards.single, enabled: enabled).toList();
+    final route = checked.map((event) => event.film).nonNulls.single.sources.single;
+    expect(route.url, endsWith(selected == '逆岭' ? '/121763.mp4' : '/86655.mp4'));
+  });
+
+  test('站点先回八部近似片名时，精确片名仍优先核验', () async {
+    const rule = SourceRule(name: '测试站', url: 'https://vod.example.org/api');
+    final catalog = await Catalog.open(
+      root,
+      fetch: (uri, _) async => _json({
+        'code': 1,
+        'list': [
+          for (final (id, suffix) in '甲乙丙丁戊己庚辛越'.split('').indexed)
+            {
+              'vod_id': id + 1,
+              'vod_name': '星际穿$suffix',
+              'vod_year': 2014,
+              'vod_play_url': 'https://example.org/$id.mp4',
+            },
+        ],
+      }),
+      probe: (route, _) async => route.copyWith(width: 1920, height: 1080, measured: true),
+    );
+    final result = await catalog.searchOnline('星际穿越', enabled: {rule.id}, custom: [rule]).toList();
+    final hits = result.map((e) => e.film).nonNulls;
+    expect(hits, hasLength(8));
+    expect(hits.map((film) => film.title), contains('星际穿越'));
+  });
+
   test('MacCMS search and detail requests pass the real public URL guard', () async {
     final requests = <Uri>[];
     final web = CatalogWeb(

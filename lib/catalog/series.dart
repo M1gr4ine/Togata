@@ -94,10 +94,7 @@ final class SeriesDirectory {
       );
       _shows[card.id] = _Show(card, listings, labels is int ? labels : jsonStrings(labels));
     }
-    _index = TitlePostings(
-      _shows.values.toList(),
-      (show) => '${show.card.searchKey}|${show.card.titleKey}${show.card.year}',
-    );
+    _index = TitlePostings(_shows.values.toList(), (show) => show.card.searchKey);
   }
 
   final _shows = <String, _Show>{};
@@ -106,7 +103,7 @@ final class SeriesDirectory {
 
   bool available(Set<String> enabled) => _providers.any(enabled.contains);
 
-  Iterable<Film> btCards(String key) => _index.candidates(key).map((show) => show.card);
+  Iterable<Film> btCards(TitleQuery key) => _index.candidates(key).map((show) => show.card);
 
   List<Film> btEpisodes(Film card) {
     final show = _shows[card.id];
@@ -116,7 +113,7 @@ final class SeriesDirectory {
 
   Iterable<String> get covers => _shows.values.expand((s) => s.listings.map((l) => l.poster));
 
-  Iterable<Film> cards(String key, Set<String> enabled) sync* {
+  Iterable<Film> cards(TitleQuery key, Set<String> enabled) sync* {
     if (!available(enabled)) return;
     for (final show in _index.candidates(key)) {
       final site = show.listings.where((s) => enabled.contains(s.provider)).firstOrNull;
