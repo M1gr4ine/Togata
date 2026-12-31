@@ -755,7 +755,7 @@ class _EngineHost {
           !api.flag('current-tracks/video/albumart') &&
           !api.flag('current-tracks/video/image');
     }
-    final subtitle = mobile && _tracks.any((track) => track.text && track.selected) ? _text('sub-text') : '';
+    final subtitle = _tracks.any((track) => track.text && track.selected) ? _text('sub-text') : '';
     int cueTime(String property) {
       if (subtitle.isEmpty) return 0;
       final value = api.number(property);

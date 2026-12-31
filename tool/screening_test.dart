@@ -546,7 +546,7 @@ void main() {
     expect(session.state.paused, isTrue);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('预译等候到上限仍开播，慢回复保留本句原文，定位后按时间复用译文', () async {
+  test('预译等候到上限仍开播，慢回复、字幕空档和回跳都保持原生字幕隐藏', () async {
     final caption = File(p.setExtension(sources.first.url, '.en.srt'));
     await caption.writeAsString(
       '1\n00:00:00,000 --> 00:00:03,000\nSlow first line.\n\n'
@@ -566,19 +566,23 @@ void main() {
     expect(inputs.first, contains('Slow first line.'));
     expect(session.ready, isFalse);
     expect(session.state.paused, isTrue);
+    final engine = await session.engine;
+    expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '开场预译时不提前显示原生字幕');
     await waitFor(() => session.at > .2, '首句原文开始播放');
     await loading;
     final ai = session.captions!;
-    final engine = await session.engine;
     expect(ai.status.startsWith('已预译'), isFalse);
-    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
+    expect(session.state.subtitle, 'Slow first line.');
     release.complete();
     await waitFor(() => ai.status.startsWith('已预译'), '慢速预译完成');
-    expect(await engine.call('get', 'sub-visibility'), isTrue, reason: '首句已显示原文，不中途切译文');
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
     await session.seek(4);
     await waitFor(() => !session.seeking && session.at >= 4, '跳转到字幕空档');
-    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
     expect(await engine.call('get', 'sub-text'), isIn([null, '']));
+    await waitFor(() => session.state.subtitle == 'Second line.', '空档后继续解码第二句');
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
     await session.seek(1);
     await waitFor(() => !session.seeking && session.at >= 1.2 && session.at < 3, '跳回首条字幕');
     expect(await engine.call('get', 'sub-visibility'), isFalse, reason: '跳转后仍处于预译模式');
@@ -602,7 +606,7 @@ void main() {
     final (:profile, :inputs) = await translationStub(statusCode: HttpStatus.internalServerError);
     await ai.changeApi(profile);
     await ai.select(session.state.selected('sub'), translate: true);
-    expect(await engine.call('get', 'sub-visibility'), isTrue);
+    expect(await engine.call('get', 'sub-visibility'), isFalse);
     await session.toggle();
     await waitFor(() => ai.mode == CaptionMode.original && ai.status.contains('失败'), '预译失败回退');
     expect(inputs.first, contains('Failure fixture.'));

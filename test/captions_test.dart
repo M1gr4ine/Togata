@@ -43,6 +43,11 @@ class _CaptionEngine extends Fake implements Engine {
   final List<Map<String, dynamic>> lines = [], tracks = [];
   final commands = <List<String>>[];
   final changes = <(String, Object)>[];
+  List<Object> get visibility => [
+    for (final (key, value) in changes)
+      if (key == 'sub-visibility') value,
+  ];
+  int? unavailableTrack;
   Completer<Object?>? pendingCues;
   @override
   Future<Object?> call(String action, [Object? data]) async => switch (action) {
@@ -51,7 +56,11 @@ class _CaptionEngine extends Fake implements Engine {
     _ => throw StateError('Unexpected engine request: $action'),
   };
   @override
-  Future<void> set(String key, Object value) async => changes.add((key, value));
+  Future<void> set(String key, Object value) async {
+    if (key == 'sid' && value == unavailableTrack) throw StateError('字幕轨已失效');
+    changes.add((key, value));
+  }
+
   @override
   Future<void> command(List<String> arguments) async {
     commands.add(arguments);
@@ -311,6 +320,64 @@ void main() {
       expect(notices, isEmpty);
     });
 
+    test('开场预译、句间空档、下一句和回跳都不短暂开启原生字幕', () async {
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      session.onState(
+        PlaybackSnapshot(position: .5, paused: true, tracks: [sub], subtitle: 'Hello', subtitleEndMs: 1000),
+      );
+      await session.prefetch();
+      expect(engine.commands.single[3], contains(r'译 Hello\N'));
+      session.onState(PlaybackSnapshot(position: 1.5, tracks: [sub]));
+      expect(engine.commands.last[2], 'none');
+      session.onState(PlaybackSnapshot(position: 2, tracks: [sub]));
+      expect(engine.commands.last[3], contains(r'译World\N'));
+      await session.reset(cancelFull: false);
+      session.onState(playing);
+      expect(engine.commands.last[3], contains(r'译 Hello\N'));
+      expect(engine.visibility, [false]);
+      expect(engine.changes.first, ('sub-visibility', false));
+      await session.setTranslationEnabled(false);
+      expect(engine.commands.last[2], 'none');
+      expect(engine.changes.last, ('sub-visibility', true));
+    });
+
+    test('暂停跳转时等待首批译文，回包慢时下一次刷新仍能看到原文', () async {
+      await session.changeApi(api);
+      await session.select(sub, translate: true);
+      await session.reset(cancelFull: false);
+      final paused = PlaybackSnapshot(
+        position: 2.5,
+        paused: true,
+        tracks: [sub],
+        subtitle: 'World',
+        subtitleStartMs: 2000,
+        subtitleEndMs: 3000,
+      );
+      service.pending = Completer<List<String>>();
+      session.onState(paused);
+      final reading = session.prefetch();
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.commands, isEmpty);
+      session.onState(paused);
+      expect(engine.commands.single[3], endsWith('World'));
+      service.pending!.complete(['世界']);
+      await reading;
+      expect(engine.commands.last[3], contains(r'世界\N'));
+      expect(engine.visibility, [false]);
+    });
+
+    test('切换到已失效的文字轨后恢复原轨可见性', () async {
+      session.onState(playing);
+      await session.select(sub);
+      await session.changeApi(api);
+      engine.unavailableTrack = 2;
+      await expectLater(session.select(track(2, 'en', '失效'), translate: true), throwsStateError);
+      expect(session.mode, CaptionMode.original);
+      expect(engine.visibility.last, isTrue);
+      expect(service.requests, isEmpty);
+    });
+
     test('播放中从快速切到智能，旧请求被关闭，新请求携带当前电影的 IMDb', () async {
       await session.begin(playing, const [], film: movie, route: 'one');
       await session.changeApi(api);
@@ -347,15 +414,21 @@ void main() {
       service.pendingSmart = Completer<List<String>>();
       session.onState(playing);
       await Future<void>.delayed(Duration.zero);
-      expect(engine.commands, isEmpty);
+      final waiting = engine.commands.single[3];
+      expect(waiting, contains(r'\fs22'));
+      expect(waiting, isNot(contains(r'\N')));
+      expect(waiting, endsWith('Yes｛＼an8｝'));
       service.pendingSmart!.complete([r'好的{\b0}', r'好的{\b0}']);
       await Future<void>.delayed(Duration.zero);
       final overlay = engine.commands.last[3];
       expect(overlay, contains(r'好的｛＼b0｝\N'));
-      expect(overlay, endsWith('Yes｛＼an8｝'));
+      expect(overlay, endsWith(waiting.substring(waiting.indexOf(r'\fs22'))));
+      for (final line in [waiting, overlay]) {
+        expect(line, contains(r'\an2\pos(640,662)'));
+      }
       final sizes = RegExp(r'\\fs(\d+)').allMatches(overlay).map((m) => int.parse(m[1]!));
       expect(sizes.first, greaterThan(sizes.last));
-      expect(engine.changes.last, ('sub-visibility', false));
+      expect(engine.visibility.last, isFalse);
       session.onState(PlaybackSnapshot(position: 2, duration: 30, tracks: [sub]));
       expect(engine.commands.last[3], endsWith('Sure'));
       session.viewport(1280, 720, 120, 0);
@@ -378,8 +451,9 @@ void main() {
       session.onState(PlaybackSnapshot(position: 2.5, duration: 30, tracks: [sub]));
       service.pendingSmart!.complete(['过去了', '世界']);
       await Future<void>.delayed(Duration.zero);
-      expect(engine.commands.single[3], contains(r'世界\N'));
-      expect(engine.commands.single[3], endsWith('World'));
+      expect(engine.commands.last[3], contains(r'世界\N'));
+      expect(engine.commands.last[3], endsWith('World'));
+      expect(engine.commands.map((c) => c[3]), everyElement(isNot(contains('过去了'))));
     });
 
     test('外部字幕播放中切模式，保留已上屏的本句译文', () async {
@@ -397,7 +471,7 @@ void main() {
       await session.prefetch();
       expect(service.contextual.single.context['film'], containsPair('imdb', movie.imdb));
       expect(engine.commands, hasLength(overlays));
-      expect(engine.changes.last, ('sub-visibility', false));
+      expect(engine.visibility.last, isFalse);
     });
 
     test('快速翻译返回原文时不重复显示，切到智能后仍能补上当前句', () async {
@@ -408,12 +482,13 @@ void main() {
       service.pending = Completer<List<String>>()..complete(['Hello', 'World']);
       await session.prefetch();
       session.onState(playing);
-      expect(engine.commands, isEmpty);
+      expect(engine.commands.single[3], endsWith('Hello'));
+      expect(engine.commands.single[3], isNot(contains(r'\N')));
       service.pendingSmart = Completer<List<String>>()..complete(['你好', '世界']);
       await session.changeTranslationMode(TranslationMode.smart);
       await Future<void>.delayed(Duration.zero);
-      expect(engine.commands.single[3], contains(r'你好\N'));
-      expect(engine.commands.single[3], endsWith('Hello'));
+      expect(engine.commands.last[3], contains(r'你好\N'));
+      expect(engine.commands.last[3], endsWith('Hello'));
     });
 
     test('精译通读实际挂载的外挂字幕，定位和播完后继续校对并保存完整时间轴', () async {
@@ -468,17 +543,17 @@ void main() {
       await session.select(sub, translate: true);
       session.onState(PlaybackSnapshot(position: .8, delay: .3, duration: 30, tracks: [sub]));
       await Future<void>.delayed(Duration.zero);
-      expect(engine.changes, contains(('sub-visibility', true)));
+      expect(engine.commands.single[3], endsWith('Hello'));
       service.pending!.complete(['迟到译文', '第二句译文']);
       await Future<void>.delayed(Duration.zero);
+      expect(engine.commands, hasLength(1), reason: '已经显示原文，本句不再插入迟到的快速译文');
       session.onState(PlaybackSnapshot(position: 2.299, delay: .3, duration: 30, tracks: [sub]));
-      expect(engine.commands, isEmpty);
+      expect(engine.commands.last[2], 'none');
       session.onState(PlaybackSnapshot(position: 2.3, delay: .3, duration: 30, tracks: [sub]));
       expect(engine.commands.last[3], contains('第二句译文'));
-      expect(engine.changes.last, ('sub-visibility', false));
       session.onState(PlaybackSnapshot(position: 3.3, delay: .3, duration: 30, tracks: [sub]));
       expect(engine.commands.last[2], 'none');
-      expect(engine.changes.last, ('sub-visibility', true));
+      expect(engine.visibility, [false]);
     });
 
     test('无轨时打开翻译，选文字轨即预取，关字幕保留意愿，关翻译恢复原文', () async {
@@ -494,12 +569,43 @@ void main() {
       expect(session.translationEnabled, isTrue);
       expect(session.mode, CaptionMode.original);
       expect(service.requests, hasLength(1));
+      expect(engine.changes.sublist(engine.changes.length - 2), [('sid', 2), ('sub-visibility', true)]);
       await session.select(null);
       expect(session.translationEnabled, isTrue);
       expect(session.mode, CaptionMode.original);
       await session.setTranslationEnabled(false);
       expect(session.translationEnabled, isFalse);
-      expect(engine.changes, contains(('sub-visibility', true)));
+      expect(engine.visibility.last, isFalse);
+    });
+
+    test('内封字幕预读还在等待上一批时，下句原文按时间兜底，过期后清除', () async {
+      final embedded = MediaTrack({...subData, 'external': false});
+      await session.changeApi(api);
+      await session.select(embedded, translate: true);
+      engine.lines.removeRange(1, engine.lines.length);
+      service.pending = Completer<List<String>>();
+      session.onState(PlaybackSnapshot(position: .5, tracks: [embedded]));
+      await Future<void>.delayed(Duration.zero);
+      PlaybackSnapshot next(double position) => PlaybackSnapshot(
+        position: position,
+        delay: .3,
+        tracks: [embedded],
+        subtitle: r'Second{\an8}',
+        subtitleStartMs: 2000,
+        subtitleEndMs: 3000,
+      );
+      session.onState(next(2.29));
+      expect(engine.commands.last[2], 'none');
+      session.onState(next(2.5));
+      expect(engine.commands.last[3], endsWith('Second｛＼an8｝'));
+      expect(engine.commands.last[3], contains(r'\fs22'));
+      service.pending!.complete(['迟到的第一句']);
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.commands.last[3], endsWith('Second｛＼an8｝'));
+      session.onState(next(3.3));
+      expect(engine.commands.last[2], 'none');
+      expect(engine.visibility, [false]);
+      expect(service.requests.single, [' Hello ']);
     });
 
     test('跳转后按时间使用已翻译的字幕', () async {
@@ -526,8 +632,9 @@ void main() {
       service.pending!.complete(['过期一', '过期二']);
       await Future<void>.delayed(Duration.zero);
       expect(session.status, contains('等待'));
-      expect(engine.changes.where((entry) => entry.$1 == 'sub-visibility'), [('sub-visibility', true)]);
-      expect(engine.commands.where((args) => args.contains('ass-events')), isEmpty);
+      expect(engine.visibility, [false]);
+      expect(engine.commands.last[2], 'none');
+      expect(engine.commands.map((c) => c[3]), everyElement(isNot(contains('过期'))));
     });
 
     test('读取字幕期间切换轨道不会发送旧轨内容', () async {
@@ -557,7 +664,8 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       session.onState(changed);
       expect(session.status, isNot(contains('已预译')));
-      expect(engine.commands.where((args) => args.contains('ass-events')), isEmpty);
+      expect(engine.commands.last[2], 'none');
+      expect(engine.commands.map((c) => c[3]), everyElement(isNot(contains('旧轨'))));
     });
 
     test('回复格式异常只重试一次，保留已译字幕并继续预译后续字幕', () async {
@@ -575,7 +683,8 @@ void main() {
       session.onState(pausedAt(3.5));
       await session.prefetch();
       expect(session.mode, CaptionMode.text);
-      expect(engine.changes.last, ('sub-visibility', true));
+      expect(engine.visibility, [false]);
+      expect(engine.commands.last[3], endsWith('Bad line'));
       expect(session.status, contains('模拟格式错误'));
 
       engine.lines.add({'start': 4.0, 'end': 5.0, 'text': 'Next line'});

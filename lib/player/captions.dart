@@ -45,17 +45,19 @@ CaptionLines captionLines(
   Iterable<TimedCaption> cues,
   String Function(TimedCaption) displayed, {
   bool translating = true,
+  bool originalBelow = false,
 }) {
   if (!translating) return (text: cues.map(displayed).join('\n'), original: '');
   final primary = <String>[], originals = <String>[];
   for (final cue in cues) {
     final line = _reflowCaption(displayed(cue).trim());
     final source = _reflowCaption(cue.text.trim());
-    if (line == source) {
+    if (line != source) {
+      primary.add(line.replaceAll(_finalPeriod, ''));
+    } else if (!originalBelow) {
       primary.add(source);
       continue;
     }
-    primary.add(line.replaceAll(_finalPeriod, ''));
     originals.add(source);
   }
   return (text: primary.join('\n'), original: originals.join('\n'));
@@ -213,6 +215,7 @@ class CaptionSession {
   EpisodeRef? _episode;
   String status = '';
   CaptionLines? _display;
+  bool _firstState = true;
   Future<void>? _pendingWindow;
   bool _configuring = false;
   bool? _manualApi;
@@ -507,10 +510,27 @@ class CaptionSession {
               : '等待可读取的文字字幕'
         : '';
     if (!sameTrack) {
-      await engine.set('sub-visibility', true);
+      // mpv can draw the selected track before its first property event reaches
+      // us. Keep it hidden for the entire translation session, including gaps.
+      await engine.set('sub-visibility', false);
       if (current != _choice) return;
-      await engine.set('sid', track?.id ?? 'no');
+      try {
+        await engine.set('sid', track?.id ?? 'no');
+      } catch (_) {
+        // The requested track may have disappeared since the menu opened.
+        if (current == _choice) {
+          _track = _state.selected('sub');
+          mode = CaptionMode.original;
+          status = '';
+          await engine.set('sub-visibility', _track != null);
+        }
+        rethrow;
+      }
       if (current != _choice) return;
+      if (!translating && track != null) {
+        await engine.set('sub-visibility', true);
+        if (current != _choice) return;
+      }
     }
     if (manual) _selection = (mode: mode, track: track, route: _route);
     if (translating && translationMode == TranslationMode.full) {
@@ -632,6 +652,7 @@ class CaptionSession {
     _client = null;
     try {
       if (!keepPresentation) {
+        _firstState = true;
         _displayedCues.clear();
         await _show(null);
       }
@@ -649,7 +670,10 @@ class CaptionSession {
       if (_display != null) unawaited(_show(null));
       return;
     }
-    _paintCurrent();
+    // Paused seeks deliver a snapshot just before prefetch. Give that read
+    // the first chance to fill both lines. A slow reply falls back next tick.
+    _paintCurrent(deferOriginal: _firstState && state.paused);
+    _firstState = false;
     if (translationMode == TranslationMode.full || _idle) return;
     if (_pendingWindow != null || _clock.elapsedMilliseconds < _next) return;
     unawaited(_translateWindow());
@@ -664,7 +688,7 @@ class CaptionSession {
     }
   }
 
-  void _paintCurrent() {
+  void _paintCurrent({bool deferOriginal = false}) {
     final at = _positionMs;
     bool activeAt(TimedCaption cue) => cue.start <= at && at < cue.end;
     final active = _translationMode == TranslationMode.full
@@ -673,7 +697,7 @@ class CaptionSession {
     if (active.isEmpty) active.addAll(_translated.keys.where(activeAt));
     active.addAll(_displayedCues.keys.where((cue) => activeAt(cue) && !active.contains(cue)));
     _displayedCues.removeWhere((cue, _) => !active.contains(cue));
-    final lines = captionLines(active, (cue) {
+    String displayed(TimedCaption cue) {
       if (_fullJob?.skipped.contains(cue) ?? _skipped.contains(cue)) return cue.text;
       // Smart replies can replace the original mid-cue, including after a mode switch.
       final shown = _displayedCues[cue];
@@ -682,8 +706,21 @@ class CaptionSession {
       final translated = _fullJob?.displayText(cue) ?? _translated[cue];
       if (translated != null || _track!.external && !_state.paused) _displayedCues[cue] = translated;
       return translated ?? cue.text;
-    });
-    final label = lines.original.isEmpty ? null : lines;
+    }
+
+    final lines = captionLines(active, displayed, originalBelow: true);
+    CaptionLines? label;
+    if (lines.text.isNotEmpty || !deferOriginal && lines.original.isNotEmpty) {
+      label = lines;
+    } else if (!deferOriginal && active.isEmpty && _state.subtitle.isNotEmpty) {
+      // A slow request can outlive the last readable embedded cue. Use mpv's
+      // current text for display only, never as input to the translation API.
+      final start = _state.subtitleStartMs, end = _state.subtitleEndMs;
+      final text = _state.subtitle.trim();
+      if (text.isNotEmpty && start <= at && (end == 0 || at < end)) {
+        label = (text: '', original: _reflowCaption(text));
+      }
+    }
     if (label != _display) unawaited(_show(label));
   }
 
@@ -710,10 +747,9 @@ class CaptionSession {
 
   Future<void> _show(CaptionLines? label, {bool reposition = false}) async {
     if (_display == label && !reposition) return;
-    final changeVisibility = (_display == null) != (label == null);
     _display = label;
     String safe(String text) =>
-        String.fromCharCodes(text.runes.take(230))
+        String.fromCharCodes(text.runes.take(4096))
             .replaceAll('\\', '＼')
             .replaceAll('{', '｛')
             .replaceAll('}', '｝')
@@ -721,16 +757,33 @@ class CaptionSession {
             .replaceAll('\n', r'\N');
     final font = Platform.isMacOS ? 'PingFang SC' : 'Microsoft YaHei';
     final originalFont = Platform.isMacOS ? 'Helvetica Neue' : 'Segoe UI';
-    final line = label == null
-        ? ''
-        : '{\\an2\\pos($_x,$_y)\\q0\\fn$font'
-              r'\fs32\b600\bord1.6\shad1\blur0.5\1c&HF4FAFF&\3c&H101010&\4a&H60&}'
-              '${safe(label.text)}\\N{\\fn$originalFont'
-              r'\fs22\b400\bord1.2\shad0.8\1c&HEDE7E0&}'
-              '${safe(label.original)}';
-    await Future.wait([
-      engine.command(['osd-overlay', '73', line.isEmpty ? 'none' : 'ass-events', line, '1280', '720', '10']),
-      if (changeVisibility) engine.set('sub-visibility', label == null),
+    final line = StringBuffer();
+    if (label != null) {
+      line.write(
+        '{\\an2\\pos($_x,$_y)\\q0'
+        r'\blur0.5\3c&H101010&\4a&H60&}',
+      );
+      if (label.text.isNotEmpty) {
+        line.write(
+          '{\\fn$font'
+          r'\fs32\b600\bord1.6\shad1\1c&HF4FAFF&}'
+          '${safe(label.text)}\\N',
+        );
+      }
+      line.write(
+        '{\\fn$originalFont'
+        r'\fs22\b400\bord1.2\shad0.8\1c&HEDE7E0&}'
+        '${safe(label.original)}',
+      );
+    }
+    await engine.command([
+      'osd-overlay',
+      '73',
+      line.isEmpty ? 'none' : 'ass-events',
+      line.toString(),
+      '1280',
+      '720',
+      '10',
     ]);
   }
 
@@ -842,7 +895,8 @@ class CaptionSession {
         )
         .toList();
     _window = lines;
-    if (_state.selected('sub')?.id == _track?.id) _paintCurrent();
+    // During paused preroll let the first reply paint both lines together.
+    if (!_state.paused && _state.selected('sub')?.id == _track?.id) _paintCurrent();
     final batch = smart
         ? smartCaptionBatch(lines, _positionMs, _translated, skipped: _skipped)
         : captionBatch(lines, (at * 1000).round(), {..._translated.keys, ..._skipped});
@@ -881,7 +935,6 @@ class CaptionSession {
       _client = null;
     }
     if (!prefetch && _state.selected('sub')?.id != _track?.id) return;
-    if (!smart && _state.selected('sub')?.id == _track?.id) _paintCurrent();
     for (final (i, cue) in batch.indexed) {
       _translated[cue] = translated[i];
     }
