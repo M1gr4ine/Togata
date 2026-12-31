@@ -5,45 +5,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
 import '../ui/settings_ui.dart';
+import '../ui/source_protection_hint.dart';
 import '../ui/theme.dart';
 import 'imports.dart' show pickMobileText;
 import 'library.dart';
 
-List<SourceRule> mobileSourceRules(String data) {
-  if (data.length > 4000000) throw const FormatException('片源配置过大。');
-  // Imported sources must be ordinary public MacCMS APIs.
-  final raw = jsonDecode(data);
-  final rows = raw is JsonMap ? raw['sources'] ?? raw['sites'] : raw;
-  if (rows is! List) throw const FormatException('请选择 JSON 片源配置。');
-  final candidates = rows
-      .take(200)
-      .whereType<JsonMap>()
-      .where((row) => row['kind'] == null || row['kind'] == 'vod');
-  final rules = importRules(jsonEncode(candidates.toList()));
-  return rules.where((rule) {
-    if (rule.directoryOnly || RegExp(r'[\u202a-\u202e\u2066-\u2069]').hasMatch(rule.name)) return false;
-    final uri = Uri.parse(rule.url);
-    return !uri.queryParameters.keys.any(
-      (key) => const {
-        'key',
-        'apikey',
-        'token',
-        'password',
-        'secret',
-        'authorization',
-        'accesstoken',
-      }.contains(key.toLowerCase().replaceAll(RegExp('[-_]'), '')),
-    );
-  }).toList();
-}
+List<SourceRule> mobileSourceRules(String data) => importRules(data, allowDirectoryOnly: false);
 
 Future<List<SourceRule>> _readRules(String data) => Isolate.run(() => mobileSourceRules(data));
 
 /// Only explicit confirmation changes the selected providers; opening does no lookup.
-Future<bool?> chooseMobileSources(
-  BuildContext context,
-  MobileLibrary library,
-) => showModalBottomSheet<bool>(
+Future<bool?> chooseMobileSources(BuildContext context, MobileLibrary library) => showModalBottomSheet<bool>(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
@@ -145,7 +117,11 @@ class _SourceChoicesState extends State<_SourceChoices> {
 
   void selectAll(bool value) {
     setState(() {
-      selected = value ? {for (final rule in [...custom, ...rules]) rule.id} : {};
+      selected = value
+          ? {
+              for (final rule in [...custom, ...rules]) rule.id,
+            }
+          : {};
       error = '';
     });
   }
@@ -256,18 +232,13 @@ class _SourceChoicesState extends State<_SourceChoices> {
                       Text('自定义片源', style: headline(18)),
                       Wrap(
                         children: [
-                          TextButton(
-                            onPressed: saving ? null : () => edit(),
-                            child: const Text('新增片源'),
-                          ),
-                          TextButton(
-                            onPressed: saving ? null : importConfig,
-                            child: const Text('导入配置'),
-                          ),
+                          TextButton(onPressed: saving ? null : () => edit(), child: const Text('新增片源')),
+                          TextButton(onPressed: saving ? null : importConfig, child: const Text('导入配置')),
                         ],
                       ),
                     ],
                   ),
+                  if (pending.isNotEmpty) SourceProtectionHint(pending: pending.length),
                   if (custom.isNotEmpty)
                     SettingsGroup(children: [for (final rule in custom) _sourceRow(rule, managed: true)]),
                   const Section('内置片源'),
@@ -318,11 +289,7 @@ class _EditSourceState extends State<_EditSource> {
     try {
       rule = mobileSourceRules(
         jsonEncode([
-          {
-            'name': name.text,
-            'url': address.text,
-            'featureOnly': widget.previous?.featureOnly == true,
-          },
+          {'name': name.text, 'url': address.text, 'featureOnly': widget.previous?.featureOnly == true},
         ]),
       ).firstOrNull;
     } on FormatException {
@@ -339,12 +306,7 @@ class _EditSourceState extends State<_EditSource> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: Text(
-        widget.previous == null ? '新增片源' : '编辑片源',
-        style: headline(22),
-      ),
-    ),
+    appBar: AppBar(title: Text(widget.previous == null ? '新增片源' : '编辑片源', style: headline(22))),
     body: SafeArea(
       top: false,
       child: Center(
@@ -365,12 +327,10 @@ class _EditSourceState extends State<_EditSource> {
                 enableSuggestions: false,
                 decoration: const InputDecoration(labelText: 'HTTPS API 地址'),
               ),
+              const SourceProtectionHint(),
               if (error.isNotEmpty) Hint(error, warning: true),
               const SizedBox(height: 16),
-              SettingsButton(
-                widget.previous == null ? '添加并选择' : '完成',
-                onPressed: submit,
-              ),
+              SettingsButton(widget.previous == null ? '添加并选择' : '完成', onPressed: submit),
             ],
           ),
         ),

@@ -147,6 +147,7 @@ void main() {
           ),
         );
       },
+      probe: (source, _) async => source.copyWith(width: 1920, height: 1080, measured: true),
       rememberOnline: false,
     );
     fixture = _FixtureLibrary(library, catalog);
@@ -269,6 +270,70 @@ void main() {
     expect(fetches, 1);
     expect(find.text('示例站：测试片源未连接。'), findsOneWidget);
     expect(mediaCalls, isEmpty);
+  });
+
+  testWidgets('详情查到线路后清空片源，旧结果不能再播放、续播或下载', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1050);
+    addTearDown(tester.view.reset);
+    const rule = SourceRule(name: '测试站', url: 'https://fixture.example.org/vod');
+    library.profile.custom.add(rule);
+    await fixture.setSources({rule.id});
+    final source = MovieSource(
+      provider: rule.id,
+      url: 'https://media.example.org/movie.mp4',
+      label: '旧站线路',
+      verified: true,
+      durationSeconds: 5400,
+    );
+    final film = Film(
+      id: 'fixture:old',
+      title: '片源切换',
+      origin: 'Community',
+      durationSeconds: 5400,
+      indexed: true,
+      sources: [source],
+    );
+    library.profile.record(film, 90, 5400, source: HistorySource.capture(source));
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(fixture, film)));
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('查找线路');
+    expect(find.text('已找到 1 条可播放线路'), findsOneWidget);
+    expect(find.text('旧站线路'), findsOneWidget);
+    await tap('选择片源');
+    await tap('清空');
+    await tap('保存');
+    expect(library.enabled, isEmpty);
+    expect(find.text('旧站线路'), findsNothing);
+    expect(find.text('请先勾选片源，再查找线路。'), findsOneWidget);
+    await tap('继续播放');
+    expect(find.byType(MobilePlayerPage), findsNothing);
+    expect(find.text('上次的线路不可用，请重新选择播放线路。'), findsOneWidget);
+    await tap('下载');
+    expect(find.text('选择在线片源'), findsOneWidget);
+    expect(find.textContaining('旧站线路'), findsNothing);
+    expect(fetches, 0);
+    expect(mediaCalls, isEmpty);
+  });
+
+  test('删除自定义站后撤销其核验线路，保留已选内置站和无来源直链', () async {
+    const custom = SourceRule(name: '自定义', url: 'https://custom.example.org/api');
+    final bundled = library.catalog.rules.first;
+    final film = Film(id: 'fixture', title: '测试影片');
+    final source = MovieSource(provider: custom.id, url: 'https://media.example.org/one.mp4', verified: true);
+    await library.saveMobileSources({custom.id, bundled.id}, [custom]);
+    expect(library.playbackUrl(film, source), source.url);
+    expect(library.playableUrl(film, source), source.url);
+    await library.saveMobileSources({bundled.id}, []);
+    expect(library.playbackUrl(film, source), isNull);
+    expect(library.playableUrl(film, source), isNull);
+    expect(library.playbackUrl(film, source.copyWith(provider: bundled.id)), source.url);
+    expect(library.playbackUrl(film, source.copyWith(provider: '')), source.url);
   });
 
   testWidgets('无已选片源时查找只提示勾选，不发出请求', (tester) async {
@@ -647,6 +712,7 @@ void main() {
       if (op == 'btMetadata') replies.add(body);
       return {};
     });
+    fixture.profile.basicProtection = false;
     for (final mode in ['ok', 'timeout', 'io', 'invalid', 'webSeed', 'cancel']) {
       opens.clear();
       replies.clear();
@@ -817,6 +883,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
+    fixture.profile.basicProtection = false;
     fixture.profile.btNetwork = fixture.profile.btNetwork.copyWith(autoPlayback: true);
     await switchTo('版本二');
     expect(transfers.first.closed, isTrue);

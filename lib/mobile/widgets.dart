@@ -399,13 +399,21 @@ class _MobileDetailState extends State<MobileDetail> {
     final custom = library.profile.custom;
     final target = forDownload ? 0 : library.profile.filterTier;
     final rules = library.catalog.enabledRules(active, custom: custom);
+    final current = ++revision;
+    if (looking) {
+      await _search?.cancel();
+      await cancelMobileProbes();
+      if (!mounted || current != revision) return;
+      _search = null;
+    }
     if (rules.isEmpty) {
-      _updateVersions(() => sourceStatus = '请先勾选片源，再查找线路。');
+      _updateVersions(() {
+        found.clear();
+        looking = false;
+        sourceStatus = '请先勾选片源，再查找线路。';
+      });
       return;
     }
-    final current = ++revision;
-    await _search?.cancel();
-    if (!mounted || current != revision) return;
     _updateVersions(() {
       looking = true;
       sourceStatus = '正在查找和核验线路…';
@@ -607,7 +615,7 @@ class _MobileDetailState extends State<MobileDetail> {
               ? () async {
                   if (library.enabled.isEmpty) {
                     final saved = await chooseMobileSources(sheet, library);
-                    if (saved != true || !sheet.mounted || !mounted || library.enabled.isEmpty) return;
+                    if (saved != true || !sheet.mounted || !mounted) return;
                   }
                   await _lookupSources(forDownload: true);
                 }
@@ -889,7 +897,7 @@ class _MobileDetailState extends State<MobileDetail> {
               TextButton(
                 onPressed: () async {
                   final saved = await chooseMobileSources(context, library);
-                  if (saved == true && mounted && library.enabled.isNotEmpty) await _lookupSources();
+                  if (saved == true && mounted) await _lookupSources();
                 },
                 child: const Text('选择片源'),
               ),

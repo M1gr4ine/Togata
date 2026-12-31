@@ -16,6 +16,7 @@ import '../update.dart';
 import 'api.dart';
 import 'network_settings.dart';
 import 'settings_ui.dart';
+import 'source_protection_hint.dart';
 import 'theme.dart';
 
 Future<bool?> showSites(BuildContext context, FilmDesk desk, {List<SourceRule> additions = const []}) =>
@@ -88,6 +89,7 @@ class _SitesState extends State<_Sites> {
             TextButton(onPressed: () => _selectAll(false), child: const Text('清空')),
           ],
         ),
+        if (widget.additions.isNotEmpty) SourceProtectionHint(pending: widget.additions.length),
         for (final rule in rules) ...[
           if (widget.additions.isNotEmpty && rule == rules.first) const Section('待导入'),
           if (widget.additions.isNotEmpty && rule == desk.catalog.rules.first) const Section('已有片源'),
@@ -224,8 +226,11 @@ class _SettingsState extends State<Settings> {
             const SizedBox(height: 16),
             TextField(
               onChanged: (value) => address = value,
+              autocorrect: false,
+              enableSuggestions: false,
               decoration: const InputDecoration(labelText: 'HTTPS API 地址'),
             ),
+            const SourceProtectionHint(),
             if (error.isNotEmpty) Hint(error, warning: true),
           ],
           footer: FilledButton(
@@ -236,7 +241,7 @@ class _SettingsState extends State<Settings> {
                 ]),
               ).firstOrNull;
               if (row == null) {
-                set(() => error = '请填写名称和有效的 HTTPS 片源地址。');
+                set(() => error = '请填写名称和公开的 HTTPS 接口地址，请勿附带密钥。');
               } else if ([...desk.catalog.rules, ...prefs.custom].any((r) => row.id == r.id)) {
                 set(() => error = '该地址已在来源列表里。');
               } else {

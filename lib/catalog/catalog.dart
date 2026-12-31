@@ -824,7 +824,7 @@ List<Film> _readFeatured(String root) {
 
 _Ordinary _readOrdinary(String root) {
   final featured = _readFeatured(root);
-  final rules = importRules(_readCatalogFile(root, 'sources.json'));
+  final rules = importRules(_readCatalogFile(root, 'sources.json'), bundled: true);
   final samples = _catalogRows(root, 'stations/quality.json', max: 1048576);
   _primeKeys(featured);
   return (

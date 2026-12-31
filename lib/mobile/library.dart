@@ -344,16 +344,16 @@ class MobileLibrary extends ChangeNotifier {
       if (magnet != null) return film.personal ? source.url : magnet;
       return film.personal ? importedMediaPath(source.url, torrent: true) : null;
     }
-    if (film.personal && source.provider.isEmpty) {
-      if (source.url.startsWith('imports/')) {
+    if (source.provider.isEmpty) {
+      if (film.personal && source.url.startsWith('imports/')) {
         return source.hls ? null : importedMediaPath(source.url);
       }
-      if (mobileVideoLink(source.url)) return source.url;
+      if (!film.personal && (film.isEpisode || !source.verified)) return null;
+      return mobileVideoLink(source.url) ? source.url : null;
     }
-    if (film.isEpisode && !enabled.contains(source.provider)) return null;
-    if (source.verified && publicWeb(source.url)?.scheme == 'https' && isProviderMedia(source.url))
-      return source.url;
-    if (!enabled.contains(source.provider)) return null;
+    if (source.verified) {
+      return enabled.contains(source.provider) && isProviderMedia(source.url) ? source.url : null;
+    }
     return playableUrl(film, source);
   }
 
@@ -480,6 +480,7 @@ class MobileLibrary extends ChangeNotifier {
 
   String? playableUrl(Film film, MovieSource source) {
     if (film.origin == 'Community' || source.hls) return null;
+    if (source.provider.isNotEmpty && !enabled.contains(source.provider)) return null;
     final url = source.url;
     final uri = publicWeb(url);
     if (uri == null || uri.scheme != 'https') return null;

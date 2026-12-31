@@ -61,12 +61,12 @@ final class SourceRule {
   String get id => stableId(url);
   int get minimumSeconds => featureOnly ? 3600 : 1200;
 
-  factory SourceRule.fromJson(JsonMap row) {
+  factory SourceRule.fromJson(JsonMap row, {bool bundled = false}) {
     final url = jsonText(row['url']).trim();
     return SourceRule(
       name: jsonText(row['name']).trim(),
       url: url.isEmpty ? jsonText(row['api']).trim() : url,
-      recommended: row['recommended'] == true,
+      recommended: bundled && row['recommended'] == true,
       directoryOnly: row['directoryOnly'] == true || jsonText(row['indexCategory']).isNotEmpty,
       featureOnly: row['featureOnly'] == true,
     );
@@ -81,28 +81,48 @@ final class SourceRule {
   };
 }
 
-List<SourceRule> importRules(String data) {
+final _sourceBidi = RegExp(r'[\u202a-\u202e\u2066-\u2069]');
+final _scriptPath = RegExp(r'\.(?:[cm]?js|jar)(?:[/;]|$)', caseSensitive: false);
+const _secretParameters = {'key', 'apikey', 'token', 'password', 'secret', 'authorization', 'accesstoken'};
+
+List<SourceRule> importRules(String data, {bool bundled = false, bool allowDirectoryOnly = true}) {
+  if (data.length > 4000000) throw const FormatException('片源配置过大。');
   final raw = jsonDecode(data);
   final rows = raw is JsonMap ? raw['sources'] ?? raw['sites'] : raw;
   if (rows is! List) throw const FormatException('应为 JSON 片源数组或包含 sources 的配置。');
+  return readSourceRules(rows, bundled: bundled, allowDirectoryOnly: allowDirectoryOnly);
+}
+
+List<SourceRule> readSourceRules(List rows, {bool bundled = false, bool allowDirectoryOnly = true}) {
   final seen = <String>{};
-  return rows
-      .take(200)
-      .whereType<JsonMap>()
-      .where((row) => row['type'] == null || {'0', '1', 'vod', 'api'}.contains('${row['type']}'))
-      .map(SourceRule.fromJson)
-      .where((rule) {
-        final uri = publicWeb(rule.url);
-        return rule.name.isNotEmpty &&
-            rule.name.length <= 50 &&
-            !_control.hasMatch(rule.name) &&
-            uri != null &&
-            uri.scheme == 'https' &&
-            !['.js', '.jar'].contains(p.posix.extension(uri.path).toLowerCase()) &&
-            seen.add(rule.id);
-      })
-      .take(siteLimit)
-      .toList();
+  final result = <SourceRule>[];
+  for (final row in rows.take(200).whereType<JsonMap>()) {
+    if (row['kind'] != null && row['kind'] != 'vod' ||
+        row['type'] != null && !const {'0', '1', 'vod', 'api'}.contains('${row['type']}'))
+      continue;
+    final rule = SourceRule.fromJson(row, bundled: bundled);
+    if (!allowDirectoryOnly && rule.directoryOnly ||
+        rule.name.isEmpty ||
+        rule.name.length > 50 ||
+        _control.hasMatch(rule.name) ||
+        _sourceBidi.hasMatch(rule.name))
+      continue;
+    final uri = publicWeb(rule.url);
+    if (uri == null || uri.scheme != 'https') continue;
+    try {
+      if (_scriptPath.hasMatch(uri.pathSegments.join('/')) ||
+          uri.queryParameters.keys.any(
+            (key) => _secretParameters.contains(key.toLowerCase().replaceAll(RegExp('[-_]'), '')),
+          ))
+        continue;
+    } on FormatException {
+      // A malformed UTF-8 escape in one endpoint must not discard the other sites.
+      continue;
+    }
+    if (seen.add(rule.id)) result.add(rule);
+    if (result.length == siteLimit) break;
+  }
+  return result;
 }
 
 bool isMoviePath(String path) =>

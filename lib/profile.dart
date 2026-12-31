@@ -320,6 +320,7 @@ class Profile {
   Set<String>? selectedSites;
   Set<String> get enabled => online ? selectedSites ?? const {} : const {};
   final custom = <SourceRule>[];
+  final _disabledCustom = <SourceRule>[];
   final imports = <Film>[], _watchlist = <Film>[];
   final _history = <Viewed>[];
   late final watchlist = UnmodifiableListView(_watchlist);
@@ -440,7 +441,20 @@ class Profile {
             btNetwork == const BtNetwork() &&
             !(warmup && mobileWarmupOptIn));
     Iterable<JsonMap> rows(String name) => (data[name] as List? ?? []).cast<JsonMap>();
-    custom.addAll(importRules(jsonEncode(rows('custom').toList())));
+    final configured = data['custom'] as List? ?? const [];
+    custom.addAll(readSourceRules(configured));
+    // A routine progress save must not erase a previously saved source that now fails validation.
+    final known = custom.map((rule) => rule.id).toSet();
+    final disabled = data['disabledCustom'] as List? ?? const [];
+    for (final row in disabled.followedBy(configured).take(200).whereType<JsonMap>()) {
+      if (row['url'] is! String) continue;
+      final rule = SourceRule.fromJson(row);
+      if (rule.name.isEmpty || !rule.url.startsWith('https://') || !known.add(rule.id)) continue;
+      selectedSites?.remove(rule.id);
+      selectedSites?.remove(rule.url);
+      _disabledCustom.add(rule);
+      if (_disabledCustom.length == siteLimit) break;
+    }
     Film decode(JsonMap row) {
       final film = Film.fromJson(row);
       if (film.id.isEmpty ||
@@ -920,6 +934,7 @@ class Profile {
       while (_dirty) {
         _dirty = false;
         final snapshot = toJson();
+        if (_disabledCustom.isNotEmpty) snapshot['disabledCustom'] = _disabledCustom;
         if (_networkWrite case final draft?) snapshot.addAll(draft);
         final bytes = await Isolate.run(() => utf8.encode(jsonEncode(snapshot)));
         await atomicWrite(paths.library, bytes);
