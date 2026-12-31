@@ -377,7 +377,7 @@ class _SettingsState extends State<Settings> {
       children: [
         SettingsRow(
           '网络加速',
-          value: networkSummary(desk.net, prefs.btNetwork),
+          value: prefs.basicProtection ? '基础防护' : networkSummary(desk.net, prefs.effectiveBtNetwork),
           icon: Icons.route_outlined,
           onTap: () async {
             await sideSheet<void>(
@@ -386,7 +386,8 @@ class _SettingsState extends State<Settings> {
                 net: desk.net,
                 profile: prefs,
                 desktop: true,
-                save: (draft, bt) => desk.saveNetworkRules({...draft.values}, bt: bt),
+                save: (draft, bt, basic) =>
+                    desk.saveNetworkRules({...draft.values}, bt: bt, basicProtection: basic),
               ),
             );
             if (mounted) setState(() {});

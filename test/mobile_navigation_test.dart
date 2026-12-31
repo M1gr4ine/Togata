@@ -90,7 +90,19 @@ void main() {
   Film currentHero(WidgetTester tester) =>
       tester.widget<MobileCover>(find.descendant(of: hero, matching: find.byType(MobileCover))).film;
 
-  testWidgets('我的 → 候选预读可直接开关，不改变片库画质', (tester) async {
+  testWidgets('我的 → 基础防护显示生效摘要并禁用候选预读', (tester) async {
+    await launch(tester, size: const Size(360, 720), sources: {});
+    await tap(tester, find.widgetWithText(InkWell, '我的'));
+    expect(find.text('基础防护'), findsOneWidget);
+    final tile = tester.widget<SwitchListTile>(find.widgetWithText(SwitchListTile, '候选预读'));
+    expect(tile.value, isFalse);
+    expect(tile.onChanged, isNull);
+    expect(find.textContaining('切换到自定义'), findsOneWidget);
+  });
+
+  testWidgets('我的 → 自定义时可直接开关候选预读，不改变片库画质', (tester) async {
+    library.profile.basicProtection = false;
+    addTearDown(() => library.profile.basicProtection = true);
     await launch(tester, sources: {});
     await tap(tester, find.widgetWithText(InkWell, '我的'));
     final quality = mobileQuality(library);
@@ -112,20 +124,32 @@ void main() {
     }
   });
 
-  testWidgets('我的 → 网络加速，只改 BT 播放择优也会刷新线路摘要', (tester) async {
+  testWidgets('我的 → 网络加速，切换到自定义、只改 BT 播放择优都会刷新线路摘要', (tester) async {
     await launch(tester, size: const Size(360, 720), sources: {});
     final profile = library.profile;
-    final previous = profile.btNetwork;
-    addTearDown(() => profile.btNetwork = previous);
+    final previous = (profile.basicProtection, profile.btNetwork);
+    addTearDown(() {
+      profile.basicProtection = previous.$1;
+      profile.btNetwork = previous.$2;
+    });
+    Future<void> save() async {
+      await tester.runAsync(() async {
+        await tester.tap(find.text('保存线路规则'));
+        await profile.settle();
+      });
+      await tester.pumpAndSettle();
+    }
+
     await tap(tester, find.widgetWithText(InkWell, '我的'));
-    expect(find.text('跟随系统'), findsOneWidget);
+    expect(find.text('基础防护'), findsOneWidget);
+    await tap(tester, find.text('网络加速'));
+    await tap(tester, find.text('自定义'));
+    await save();
+    expect(find.text('自定义 · 跟随系统'), findsOneWidget);
+    expect(profile.basicProtection, isFalse);
     await tap(tester, find.text('网络加速'));
     await tap(tester, find.text('BT 播放择优'));
-    await tester.runAsync(() async {
-      await tester.tap(find.text('保存线路规则'));
-      await profile.settle();
-    });
-    await tester.pumpAndSettle();
+    await save();
     expect(profile.btNetwork.autoPlayback, isTrue);
     expect(profile.networkRules, isEmpty);
     expect(find.text('自定义'), findsOneWidget);

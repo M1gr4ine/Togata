@@ -18,8 +18,8 @@ String networkSummary(CatalogWeb net, BtNetwork bt) {
   if (modes.length != 1 || net.groups.values.expand((hosts) => hosts).any(net.rules.containsKey)) {
     return '自定义';
   }
-  if (bt.autoPlayback != (modes.single == 1)) return '自定义';
-  return networkModeLabels[modes.single];
+  if (bt != BtNetwork(autoPlayback: modes.single == 1)) return '自定义';
+  return '自定义 · ${networkModeLabels[modes.single]}';
 }
 
 class NetworkSettings extends StatefulWidget {
@@ -35,7 +35,7 @@ class NetworkSettings extends StatefulWidget {
   final Profile profile;
   final bool desktop;
   final Listenable? changes;
-  final Future<void> Function(NetworkRuleDraft, BtNetwork) save;
+  final Future<void> Function(NetworkRuleDraft, BtNetwork, bool) save;
 
   @override
   State<NetworkSettings> createState() => _NetworkSettingsState();
@@ -48,12 +48,14 @@ class _NetworkSettingsState extends State<NetworkSettings> {
   Key? _anchor(String rule) => widget.desktop ? anchors.putIfAbsent(rule, GlobalKey.new) : null;
   late final draft = NetworkRuleDraft(net);
   late BtNetwork bt = widget.profile.btNetwork;
+  late bool basic = widget.profile.basicProtection;
   final testing = ValueNotifier<String?>(null);
   late final readings = Listenable.merge([widget.changes, testing]);
   final failures = <String, String>{};
   String? saveError;
   bool saving = false;
-  bool get changed => draft.changed || bt != widget.profile.btNetwork;
+  bool get changed =>
+      draft.changed || bt != widget.profile.btNetwork || basic != widget.profile.basicProtection;
 
   @override
   void dispose() {
@@ -68,7 +70,7 @@ class _NetworkSettingsState extends State<NetworkSettings> {
       saveError = null;
     });
     try {
-      await widget.save(draft, bt);
+      await widget.save(draft, bt, basic);
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (!mounted) return;
@@ -101,7 +103,12 @@ class _NetworkSettingsState extends State<NetworkSettings> {
   }
 
   Future<void> _restore() async {
-    final restore = await _confirmChange(context, '恢复系统线路？', '将清除单站设置和固定直连，关闭 BT 播放择优。BT 进阶设置不变。', '恢复');
+    final restore = await _confirmChange(
+      context,
+      '恢复系统线路？',
+      '将清除单站设置和固定直连，关闭 BT 播放择优。切网选项和 BT 进阶设置不变。',
+      '恢复',
+    );
     if (restore && mounted) {
       setState(() {
         draft.restore();
@@ -193,14 +200,7 @@ class _NetworkSettingsState extends State<NetworkSettings> {
         SegmentedButton<int>(
           direction: MediaQuery.textScalerOf(context).scale(14) >= 18 ? Axis.vertical : Axis.horizontal,
           showSelectedIcon: false,
-          style: SegmentedButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            selectedBackgroundColor: context.ink,
-            selectedForegroundColor: context.ground,
-            side: BorderSide(color: context.line),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
+          style: _segmentStyle(context),
           segments: [
             for (final (i, name) in networkModeLabels.indexed) ButtonSegment(value: i, label: Text(name)),
           ],
@@ -376,6 +376,38 @@ class _NetworkSettingsState extends State<NetworkSettings> {
     },
   );
 
+  ButtonStyle _segmentStyle(BuildContext context) => SegmentedButton.styleFrom(
+    minimumSize: const Size(0, 48),
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    selectedBackgroundColor: context.ink,
+    selectedForegroundColor: context.ground,
+    side: BorderSide(color: context.line),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+  );
+
+  Widget _privacyMode(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const Section('网络隐私模式'),
+      SegmentedButton<bool>(
+        style: _segmentStyle(context),
+        showSelectedIcon: false,
+        segments: const [
+          ButtonSegment(value: true, label: Text('基础防护')),
+          ButtonSegment(value: false, label: Text('自定义')),
+        ],
+        selected: {basic},
+        onSelectionChanged: saving ? null : (selected) => setState(() => basic = selected.single),
+      ),
+      const SizedBox(height: 10),
+      Text(
+        basic ? '跟随系统，不额外尝试直连。暂停候选预读、BT 择优和进阶连接。检测到切网后停止 BT 传输。' : '按下方规则连接。切回基础防护时会保留自定义设置。',
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.4),
+      ),
+      const Hint('跟随系统仍可能直连。BT 节点能看到出口 IP。切网保护不能替代系统 VPN。'),
+    ],
+  );
+
   Widget _overview() {
     final active = BtConnectionOptions.enabledCount(bt);
     return ListView(
@@ -383,52 +415,61 @@ class _NetworkSettingsState extends State<NetworkSettings> {
           ? const EdgeInsets.fromLTRB(30, 0, 30, 16)
           : const EdgeInsets.fromLTRB(16, 8, 16, 16),
       children: [
-        _presets(),
-        if (draft.values.containsValue(2) ||
-            net.groups.values.expand((hosts) => hosts).any(draft.values.containsKey))
-          const Hint('全部自动择优会保留固定直连和单站设置。'),
-        const Section('播放'),
-        SettingsGroup(
-          children: [
-            SettingsRow(
-              '普通 HLS 播放',
-              key: _anchor(CatalogWeb.hlsRule),
-              value: networkModeLabels[draft.mode(CatalogWeb.hlsRule)],
-              onTap: saving ? null : () => _chooseMode(context, setState, '普通 HLS 播放', CatalogWeb.hlsRule),
-            ),
-            SettingsSwitch(
-              'BT 播放择优',
-              detail: 'V1 磁力提前找节点，卡顿时优先重连',
-              value: bt.autoPlayback,
-              onChanged: saving ? null : (v) => setState(() => bt = bt.copyWith(autoPlayback: v)),
-            ),
-          ],
-        ),
-        const Section('目录与资源'),
-        SettingsGroup(
-          children: [
-            for (final group in net.groups.entries)
+        _privacyMode(context),
+        if (!basic) ...[
+          _presets(),
+          if (draft.values.containsValue(2) ||
+              net.groups.values.expand((hosts) => hosts).any(draft.values.containsKey))
+            const Hint('全部自动择优会保留固定直连和单站设置。'),
+          const Section('播放'),
+          SettingsGroup(
+            children: [
               SettingsRow(
-                group.key,
-                value: networkModeLabels[draft.mode('group:${group.key}')],
-                onTap: saving ? null : () => _detail(group.key, hosts: group.value),
-                detail: switch (group.value.where(draft.values.containsKey).length) {
-                  0 => '',
-                  final count => '$count 项单站设置',
-                },
+                '普通 HLS 播放',
+                key: _anchor(CatalogWeb.hlsRule),
+                value: networkModeLabels[draft.mode(CatalogWeb.hlsRule)],
+                onTap: saving ? null : () => _chooseMode(context, setState, '普通 HLS 播放', CatalogWeb.hlsRule),
               ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        SettingsGroup(
-          children: [
-            SettingsRow(
-              'BT 进阶设置',
-              value: active == 0 ? '全部关闭' : '已开启 $active 项',
-              onTap: saving ? null : () => _detail('BT 进阶设置'),
-            ),
-          ],
-        ),
+              SettingsSwitch(
+                'BT 播放择优',
+                detail: 'V1 磁力提前找节点，卡顿时优先重连',
+                value: bt.autoPlayback,
+                onChanged: saving ? null : (v) => setState(() => bt = bt.copyWith(autoPlayback: v)),
+              ),
+            ],
+          ),
+          const Section('目录与资源'),
+          SettingsGroup(
+            children: [
+              for (final group in net.groups.entries)
+                SettingsRow(
+                  group.key,
+                  value: networkModeLabels[draft.mode('group:${group.key}')],
+                  onTap: saving ? null : () => _detail(group.key, hosts: group.value),
+                  detail: switch (group.value.where(draft.values.containsKey).length) {
+                    0 => '',
+                    final count => '$count 项单站设置',
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          SettingsGroup(
+            children: [
+              SettingsSwitch(
+                '切网后继续 BT 传输',
+                detail: '默认关闭。开启后可在新网络上继续连接，其他节点能看到新的出口 IP。仅对新传输生效。',
+                value: bt.allowNetworkChange,
+                onChanged: saving ? null : (v) => setState(() => bt = bt.copyWith(allowNetworkChange: v)),
+              ),
+              SettingsRow(
+                'BT 进阶设置',
+                value: active == 0 ? '全部关闭' : '已开启 $active 项',
+                onTap: saving ? null : () => _detail('BT 进阶设置'),
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -446,10 +487,10 @@ class _NetworkSettingsState extends State<NetworkSettings> {
             Hint(saveError!, warning: true)
           else if (testing.value != null)
             const Hint('正在测试直连，完成后可保存。')
-          else if (draft.values.values.any((mode) => mode != 0))
+          else if (!basic && draft.values.values.any((mode) => mode != 0))
             const Hint(_ipNotice)
           else if (changed)
-            const Hint('保存后对新请求和下次播放生效'),
+            const Hint('保存后仅对新请求和新连接生效'),
           SizedBox(
             width: 648,
             child: SettingsButton(saving ? '正在保存…' : '保存线路规则', onPressed: canSave ? _save : null),

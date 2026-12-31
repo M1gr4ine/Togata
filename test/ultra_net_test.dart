@@ -18,7 +18,11 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   @override
   final Profile profile;
   @override
-  late final net = CatalogWeb(profile.networkRules, profile.paths.cache);
+  late final net = CatalogWeb(
+    profile.networkRules,
+    profile.paths.cache,
+    basicProtection: () => profile.basicProtection,
+  );
   int resets = 0;
 
   @override
@@ -41,10 +45,12 @@ class _Library extends ChangeNotifier implements MobileLibrary {
 class _Profile extends Profile {
   _Profile() : super(Paths('offline', 'offline'));
   bool refuse = false;
+  Completer<void>? pending;
   int saves = 0;
 
   @override
   Future<void> save() async {
+    if (pending case final gate?) await gate.future;
     if (refuse) throw const FileSystemException('offline');
     saves++;
   }
@@ -158,7 +164,7 @@ void main() {
     draft.select('suoniapi.com', 2);
     draft.select(CatalogWeb.hlsRule, 2);
     expect(draft.changed, isTrue);
-    await draft.save(library);
+    await draft.save(library, basicProtection: false);
     expect(library.resets, 1);
     expect(draft.changed, isFalse);
     expect(Profile.read(paths).networkRules, draft.values);
@@ -178,16 +184,28 @@ void main() {
     expect(route('https://cdn.example/list', true), 'system');
   });
 
-  test('存储失败还原已生效规则，保留未保存草稿供重试', () async {
-    final profile = _Profile()..refuse = true;
+  test('保存完成前沿用基础防护，写入失败不暴露直连或 BT 草稿', () async {
+    final profile = _Profile()
+      ..pending = Completer<void>()
+      ..refuse = true;
     final library = _Library(profile);
     addTearDown(library.dispose);
     final draft = NetworkRuleDraft(library.net)..select('group:海报', 2);
-    await expectLater(draft.save(library), throwsA(isA<FileSystemException>()));
+    const bt = BtNetwork(allowNetworkChange: true);
+    final saving = draft.save(library, basicProtection: false, bt: bt);
+    expect(library.net.mode('image.tmdb.org'), 'system');
     expect(library.net.rules, isEmpty);
+    expect(profile.effectiveBtNetwork.allowNetworkChange, isFalse);
+    profile.pending!.complete();
+    await expectLater(saving, throwsA(isA<FileSystemException>()));
+    expect(library.resets, 0);
+    expect(library.net.rules, isEmpty);
+    expect(profile.basicProtection, isTrue);
     expect(draft.changed, isTrue);
     profile.refuse = false;
-    await draft.save(library);
+    await draft.save(library, basicProtection: false, bt: bt);
+    expect(profile.effectiveBtNetwork.allowNetworkChange, isTrue);
+    expect(library.resets, 1);
     expect(profile.saves, 1);
     expect(library.net.mode('image.tmdb.org'), 'direct');
     expect(() => draft.select('group:海报', 3), throwsRangeError);
@@ -489,13 +507,21 @@ void main() {
   testWidgets('窄屏网络总览进入分组，改单站后保留草稿，统一保存', (tester) async {
     final profile = _Profile();
     final library = await openSettings(tester, profile);
+    expect(find.text('基础防护'), findsOneWidget);
+    expect(find.textContaining('出口 IP'), findsOneWidget);
+    expect(find.textContaining('VPN'), findsOneWidget);
+    expect(find.text('全部自动择优'), findsNothing);
+    await tester.tap(find.text('自定义'));
+    await tester.pumpAndSettle();
+    expect(profile.basicProtection, isTrue);
     expect(find.text('跟随系统'), findsNWidgets(4));
-    expect(find.byType(Switch), findsOneWidget);
     await tester.tap(find.text('全部自动择优'));
     await tester.pumpAndSettle();
     expect(find.textContaining('尚未保存'), findsOneWidget);
     expect(profile.networkRules, isEmpty);
     expect(profile.btNetwork.autoPlayback, isFalse);
+    await tester.ensureVisible(find.text('普通片源'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('普通片源'));
     await tester.pumpAndSettle();
     expect(find.textContaining('TLS 握手'), findsOneWidget);
@@ -519,6 +545,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('打开'), findsOneWidget);
     expect(profile.saves, 1);
+    expect(profile.basicProtection, isFalse);
     expect(library.net.mode('api.ffzyapi.com'), 'direct');
     expect(library.net.mode('www.mdzyapi.com'), 'auto');
     expect(library.net.mediaRoute('https://cdn.example/movie.m3u8', true), 'auto');
@@ -526,43 +553,93 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  Future<void> tapSetting(WidgetTester tester, String label, {double? scroll}) async {
+    final item = find.text(label);
+    if (scroll != null) {
+      await tester.scrollUntilVisible(item, scroll);
+    } else {
+      await tester.ensureVisible(item);
+    }
+    await tester.pumpAndSettle();
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('只改 BT 切网选项不重置线路，基础防护暂停自定义且保存失败可重试', (tester) async {
+    final profile = _Profile()
+      ..basicProtection = false
+      ..warmup = true
+      ..networkRules['image.tmdb.org'] = 2
+      ..btNetwork = const BtNetwork(autoPlayback: true);
+    final library = await openSettings(tester, profile);
+    const allow = '切网后继续 BT 传输';
+    await tapSetting(tester, allow, scroll: 160);
+    expect(profile.btNetwork.allowNetworkChange, isFalse);
+    await tapSetting(tester, '保存线路规则');
+    expect(profile.effectiveBtNetwork.allowNetworkChange, isTrue);
+    expect(library.resets, 0);
+
+    await tapSetting(tester, '打开');
+    await tapSetting(tester, '基础防护');
+    expect(find.text(allow), findsNothing);
+    expect(find.textContaining('自动择优和直连'), findsNothing);
+    profile.refuse = true;
+    await tapSetting(tester, '保存线路规则');
+    expect(find.textContaining('线路保存失败'), findsOneWidget);
+    expect(profile.basicProtection, isFalse);
+    expect(library.net.canTestDirect('image.tmdb.org'), isTrue);
+    expect(profile.effectiveBtNetwork.allowNetworkChange, isTrue);
+    profile.refuse = false;
+    await tapSetting(tester, '保存线路规则');
+    expect(profile.basicProtection, isTrue);
+    expect(library.net.canTestDirect('image.tmdb.org'), isFalse);
+    expect(profile.effectiveBtNetwork, const BtNetwork());
+    expect(profile.effectiveWarmup, isFalse);
+
+    await tapSetting(tester, '打开');
+    await tapSetting(tester, '自定义');
+    await tapSetting(tester, '海报', scroll: 160);
+    expect(find.text('测试直连'), findsNothing);
+    await back(tester);
+    await tapSetting(tester, '保存线路规则');
+    expect(library.net.mode('image.tmdb.org'), 'direct');
+    expect(profile.effectiveBtNetwork.allowNetworkChange, isTrue);
+    expect(profile.effectiveBtNetwork.autoPlayback, isTrue);
+    expect(profile.effectiveWarmup, isTrue);
+  });
+
   testWidgets('海报分组覆盖需确认，恢复线路后保留 BT 进阶开关，返回总览可弃稿', (tester) async {
     final profile = _Profile()
+      ..basicProtection = false
       ..networkRules.addAll({'image.tmdb.org': 2, 'group:海报': 1})
       ..btNetwork = const BtNetwork(autoPlayback: true);
     final library = await openSettings(tester, profile);
-    Future<void> tap(String label) async {
-      final item = find.text(label);
-      await tester.ensureVisible(item);
-      await tester.tap(item);
-      await tester.pumpAndSettle();
-    }
-
-    await tap('海报');
-    await tap('跟随系统');
-    await tap('统一线路');
+    await tapSetting(tester, '海报', scroll: 160);
+    await tapSetting(tester, '跟随系统');
+    await tapSetting(tester, '统一线路');
     await back(tester);
     await back(tester);
     expect(profile.saves, 0);
     expect(library.net.mode('image.tmdb.org'), 'direct');
-    await tap('打开');
-    await tap('BT 进阶设置');
-    await tap('入站监听');
+    await tapSetting(tester, '打开');
+    await tapSetting(tester, 'BT 进阶设置', scroll: 160);
+    await tapSetting(tester, '入站监听');
     await back(tester);
     expect(find.text('已开启 1 项'), findsOneWidget);
-    await tap('恢复系统线路');
-    await tap('恢复');
-    await tap('保存线路规则');
+    await tapSetting(tester, '恢复系统线路', scroll: -160);
+    await tapSetting(tester, '恢复');
+    await tapSetting(tester, '保存线路规则');
     expect(profile.saves, 1);
     expect(profile.networkRules, isEmpty);
     expect(profile.btNetwork, const BtNetwork(listen: true));
   });
 
   testWidgets('大字模式能修改 HLS 与海报线路，单站可重新跟随分组', (tester) async {
-    final profile = _Profile()..networkRules['image.tmdb.org'] = 2;
+    final profile = _Profile()
+      ..basicProtection = false
+      ..networkRules['image.tmdb.org'] = 2;
     final library = await openSettings(tester, profile, scale: 1.65);
-    await tester.tap(find.text('普通 HLS 播放'));
-    await tester.pumpAndSettle();
+    await tapSetting(tester, '普通 HLS 播放', scroll: 160);
     await tester.tap(find.byKey(const ValueKey('${CatalogWeb.hlsRule}/1')));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(find.text('海报'), 160);
