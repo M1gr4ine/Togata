@@ -101,6 +101,31 @@ void main() {
     expect(find.textContaining('切换到自定义'), findsOneWidget);
   });
 
+  testWidgets('我的 → 自动换线可保存，严格防护期间暂停', (tester) async {
+    final profile = library.profile;
+    final previous = profile.networkPolicy;
+    addTearDown(() => profile.networkPolicy = previous);
+    await launch(tester, sources: {});
+    await tap(tester, find.widgetWithText(InkWell, '我的'));
+    final tile = find.widgetWithText(SwitchListTile, '自动换线');
+    for (final enabled in [false, true]) {
+      await tap(tester, tile);
+      await waitForDiskUpdate(tester);
+      expect(tester.widget<SwitchListTile>(tile).value, enabled);
+      expect(profile.autoSwitchMobile, enabled);
+    }
+    await tap(tester, find.text('网络加速'));
+    await tap(tester, find.text('严格防护'));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('保存线路规则'));
+      await profile.settle();
+    });
+    await tester.pumpAndSettle();
+    expect(profile.strictProtection, isTrue);
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(tester.widget<SwitchListTile>(tile).onChanged, isNull);
+  });
+
   testWidgets('我的 → 自定义时可直接开关候选预读，不改变片库画质', (tester) async {
     library.profile.networkPolicy = NetworkPolicy.custom;
     addTearDown(() => library.profile.networkPolicy = NetworkPolicy.basic);

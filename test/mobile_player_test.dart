@@ -12,6 +12,7 @@ import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/media.dart';
 import 'package:togata/mobile/player.dart';
 import 'package:togata/mobile/translation.dart';
+import 'package:togata/mobile/widgets.dart';
 import 'package:togata/player/translation.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/transport.dart';
@@ -495,6 +496,69 @@ void main() {
     expect(find.byType(MobilePlayerPage), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  for (final action in ['播放', '手选首条', '备线停用']) {
+    testWidgets('从详情页$action，提前结束只自动接续已核验且仍启用的同档同剪辑线路', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final site = library.catalog.rules.first.id;
+      library.profile
+        ..remember = false
+        ..online = true
+        ..selectedSites = {site};
+      final first = short.sources.first.copyWith(url: 'https://example.org/start.m3u8', label: '主线路');
+      final backup = first.copyWith(url: 'https://example.org/backup.m3u8', label: '备用线路', provider: site);
+      final movie = short.copyWith(
+        sources: [
+          first,
+          first.copyWith(url: 'https://example.org/cut.m3u8', label: '另一剪辑', durationSeconds: 70),
+          first.copyWith(url: 'https://example.org/unknown.m3u8', label: '时长未知', durationSeconds: 0),
+          first.copyWith(url: 'https://example.org/low.m3u8', label: '标称画质', measured: false),
+          first.copyWith(url: 'https://example.org/720.m3u8', label: '另一档位', width: 1280, height: 720),
+          backup,
+        ],
+      );
+      var ended = false;
+      final opens = <Map>[];
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        if (call.method == 'open') {
+          opens.add(call.arguments as Map);
+          ended = false;
+          return opens.length;
+        }
+        if (call.method == 'state') {
+          return {
+            'durationMs': 60000,
+            'positionMs': 23000,
+            'playing': !ended,
+            'frameReady': true,
+            'ended': ended,
+            'width': 1920,
+            'height': 1080,
+          };
+        }
+        return null;
+      });
+      await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: MobileDetail(library, movie)));
+      await tester.pumpAndSettle();
+      final button = find.text(action == '手选首条' ? '主线路' : '播放');
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(opens.single['url'], first.url);
+      if (action == '备线停用') library.profile.selectedSites = {};
+      ended = true;
+      await tester.pump(const Duration(milliseconds: 240));
+      await tester.pump(const Duration(milliseconds: 240));
+      if (action == '播放') {
+        expect(opens.map((open) => open['url']), [first.url, backup.url]);
+        expect(opens.last['positionMs'], 23000);
+      } else {
+        expect(opens, hasLength(1));
+        expect(find.textContaining('提前结束'), findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('HLS 首轮缺时钟不能用续播目标确认完播，短版按自己的片长结束', (tester) async {
     final fake = _TestLibrary(library);

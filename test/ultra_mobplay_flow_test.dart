@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/domain_rules.dart';
 import 'package:togata/catalog/protection.dart';
 import 'package:togata/download_hls.dart' show HlsDownloadVariant;
 import 'package:togata/downloads.dart';
@@ -13,6 +14,7 @@ import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/player.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/transport.dart';
 import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
 
@@ -112,6 +114,26 @@ class _Library extends ChangeNotifier implements MobileLibrary {
 
 class _Native {
   final gestures = <String>[];
+  final relayUrls = <String>[];
+  bool segmentFailed = false, policyBlocked = false;
+
+  Message relay(String op, Message body) {
+    switch (op) {
+      case 'relayOpen':
+        relayUrls.add(body['url']);
+        segmentFailed = policyBlocked = false;
+        return {'url': 'http://127.0.0.1:41022/session/${relayUrls.length}.m3u8'};
+      case 'relayPlaybackIssue':
+        return {'failed': segmentFailed, 'policyBlocked': policyBlocked};
+      case 'relayClose':
+      case 'relaySeek':
+      case 'relayPrefetch':
+        return {};
+      default:
+        fail('意外的中继命令 $op');
+    }
+  }
+
   final opens = <Map>[];
   final closes = <int>[];
   final seeks = <int>[];
@@ -258,7 +280,9 @@ void main() {
     int? positionMs,
     Film? movie,
     bool withPip = false,
+    bool withRelay = false,
   }) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 860);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -271,6 +295,7 @@ void main() {
           film: movie ?? film,
           routes: routes,
           positionMs: positionMs,
+          relayCommand: withRelay ? native.relay : null,
           pip: withPip ? pip : null,
         ),
       ),
@@ -477,6 +502,201 @@ void main() {
       native.position += advance;
       await tester.pump(const Duration(milliseconds: 240));
     }
+  }
+
+  final primary = hls.copyWith(
+    verified: true,
+    measured: true,
+    width: 1920,
+    height: 1080,
+    durationSeconds: 600,
+  );
+  final backup = primary.copyWith(url: 'https://example.com/backup.m3u8', label: '备用线路');
+
+  for (final (rule, target, mode, allowed) in [
+    (DomainAction.proxy, null, 0, false),
+    (DomainAction.proxy, DomainAction.proxy, 0, true),
+    (DomainAction.system, null, 1, false),
+    (DomainAction.system, null, 2, false),
+    (DomainAction.system, DomainAction.block, 0, false),
+  ]) {
+    testWidgets('自动换线遵守域名和媒体路由限制 $rule → $target / $mode', (tester) async {
+      library.profile.networkPolicy = NetworkPolicy(NetworkProtection.custom, {
+        'example.com': rule,
+        if (target != null) 'backup.example.org': target,
+      });
+      library.profile.networkRules[CatalogWeb.hlsRule] = mode;
+      final candidate = backup.copyWith(url: 'https://backup.example.org/film.m3u8');
+      await start(tester, [primary, candidate], positionMs: beforeAdSeek, withRelay: true);
+      native.segmentFailed = true;
+      await sampleSeek(tester, 3);
+      expect(native.relayUrls, [primary.url, if (allowed) candidate.url]);
+      expect(find.text('重试'), allowed ? findsNothing : findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      library.net.dispose();
+    });
+  }
+
+  testWidgets('分片故障优先于跳过缺片后的片尾，保留原断点、倍速和同名字幕，单场不循环换线', (tester) async {
+    await library.remember(film, 28234, 600000);
+    final file = MovieSource(
+      url: 'https://example.com/earlier.mp4',
+      verified: true,
+      measured: true,
+      width: 1920,
+      height: 1080,
+      durationSeconds: 600,
+    );
+    await start(tester, [primary, file, backup], withRelay: true);
+    await tap(tester, find.text('1×'));
+    await tap(tester, find.byTooltip('加速'));
+    await tap(tester, find.byTooltip('关闭'));
+    await tap(tester, find.byTooltip('字幕'));
+    await tap(tester, find.text('#2 · 英语'));
+    native.segmentFailed = native.ended = true;
+    native.position = 600000;
+    native.frame = false;
+    await sampleSeek(tester, 2);
+    expect(native.relayUrls, [primary.url, backup.url]);
+    expect(native.opens.last['positionMs'], 23234);
+    expect(native.opens.last['speed'], 1.25);
+    expect(native.paused, isTrue);
+    expect(find.text('正在自动换线'), findsOneWidget);
+    expect(library.profile.last(film)?.resume, 28.234);
+    native.frame = true;
+    await sampleSeek(tester, 3);
+    expect(native.paused, isFalse);
+    expect(native.subtitles, ['2', '8']);
+    expect(find.textContaining('已自动换线'), findsOneWidget);
+    native.position = 42912;
+    await sampleSeek(tester, 1);
+    native.segmentFailed = true;
+    await sampleSeek(tester, 2);
+    expect(native.relayUrls, hasLength(2));
+    expect(find.text('重试'), findsOneWidget);
+    expect(library.profile.last(film)?.resume, 42.912);
+    expect(library.profile.last(film)?.source?.matchesRoute(backup), isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final reason in ['网络防护', '严格防护', '暂停', '后台暂停', '手选', '拖动', '换网', '关闭设置', '个人片库']) {
+    testWidgets('HLS 分片失败时尊重$reason，不自动换线', (tester) async {
+      if (reason == '关闭设置') await library.profile.setAutoSwitchMobile(false);
+      if (reason == '严格防护') library.profile.networkPolicy = NetworkPolicy.strict;
+      await start(
+        tester,
+        [primary, backup],
+        withRelay: true,
+        movie: film.copyWith(personal: reason == '个人片库'),
+        positionMs: beforeAdSeek,
+      );
+      switch (reason) {
+        case '网络防护':
+          native.policyBlocked = true;
+        case '暂停':
+          await tap(tester, find.byTooltip('暂停'));
+        case '后台暂停':
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          await tester.pump();
+          expect(native.paused, isTrue);
+          native.segmentFailed = true;
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        case '手选':
+          await tap(tester, find.text('1080p'));
+          await tap(tester, find.text('备用线路'));
+        case '拖动':
+          await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+        case '换网':
+          RustBt.networkChanged();
+      }
+      native.segmentFailed = true;
+      await sampleSeek(tester, 2);
+      expect(find.text('重试'), findsOneWidget);
+      if (reason == '网络防护') expect(find.textContaining('防护拦截'), findsOneWidget);
+      expect(native.relayUrls, [primary.url, if (reason == '手选') backup.url]);
+      expect(library.profile.last(film)?.resume, beforeAdSeek / 1000);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('自动换线等待首帧时手选第三条线路，取消等待且不再切回', (tester) async {
+    final chosen = primary.copyWith(url: 'https://example.com/chosen.m3u8', label: '手选线路');
+    await start(tester, [primary, backup, chosen], positionMs: beforeAdSeek);
+    native.ended = true;
+    native.frame = false;
+    await sampleSeek(tester, 2);
+    expect(find.text('正在自动换线'), findsOneWidget);
+    await tester.tap(find.text('1080p'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    native.frame = true;
+    await tester.tap(find.text('手选线路'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 21));
+    expect(native.opens.map((open) => open['url']), [primary.url, backup.url, chosen.url]);
+    expect(native.opens.last['positionMs'], beforeAdSeek);
+    expect(native.paused, isFalse);
+    expect(find.text('重试'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('换线等待期间打开线路页，超时后手选原线路可以继续播放', (tester) async {
+    await start(tester, [primary, backup], positionMs: beforeAdSeek);
+    native.frame = false;
+    native.ended = true;
+    await sampleSeek(tester, 2);
+    expect(find.text('正在自动换线'), findsOneWidget);
+    await tester.tap(find.text('1080p'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 21));
+    expect(find.textContaining('自动换线失败'), findsOneWidget);
+    native.frame = true;
+    await tap(tester, find.text(primary.label));
+    expect(native.opens.map((open) => open['url']), [primary.url, backup.url, primary.url]);
+    expect(native.opens.last['positionMs'], beforeAdSeek);
+    expect(find.text('重试'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final outcome in ['片长变化', '画质变化', '错误落点', '超时', '切到后台', '启用严格防护']) {
+    testWidgets('HLS 提前结束后备用线路$outcome，保留原断点，手动重试仍在原线路', (tester) async {
+      await start(tester, [primary, backup], positionMs: beforeAdSeek);
+      switch (outcome) {
+        case '片长变化':
+          native.lengths[2] = 745000;
+        case '画质变化':
+          native.dimensions[2] = (1280, 720);
+        case '错误落点':
+          native.openPositions[2] = 0;
+        default:
+          native.frame = false;
+      }
+      native.ended = true;
+      await sampleSeek(tester, 2);
+      if (outcome == '超时') await tester.pump(const Duration(seconds: 21));
+      if (outcome == '启用严格防护') {
+        library.profile.networkPolicy = NetworkPolicy.strict;
+        native.frame = true;
+        await sampleSeek(tester, 2);
+      }
+      if (outcome == '切到后台') {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+      }
+      expect(native.opens.map((open) => open['url']), [primary.url, backup.url]);
+      expect(native.paused, isTrue);
+      expect(find.textContaining('提前结束'), findsOneWidget);
+      expect(find.textContaining('自动换线失败'), findsOneWidget);
+      expect(library.profile.last(film)?.resume, beforeAdSeek / 1000);
+      expect(library.profile.last(film)?.source?.matchesRoute(primary), isTrue);
+      native.frame = true;
+      await tap(tester, find.text('重试'));
+      expect(native.opens.last['url'], primary.url);
+      expect(native.opens.last['positionMs'], beforeAdSeek);
+      await tester.pumpWidget(const SizedBox());
+    });
   }
 
   testWidgets('HLS 续播回看期间提前结束，重试按中断位置，追上原进度后才更新记录', (tester) async {

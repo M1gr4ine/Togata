@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
+import '../catalog/domain_rules.dart';
 import '../catalog/protection.dart';
 import '../player/bt_protection.dart';
 import '../player/bt_stats.dart';
@@ -22,6 +23,7 @@ import '../ui/subtitle_controls.dart';
 import '../ui/theme.dart';
 import '../worker.dart';
 import 'android_mpv.dart';
+import 'auto_switch.dart';
 import 'downloads.dart';
 import 'library.dart';
 import 'media.dart';
@@ -36,6 +38,7 @@ Future<void> playMobile(
   Film film,
   List<MovieSource> routes, {
   int index = 0,
+  bool manualRoute = false,
   List<BtOption> versions = const [],
   int? networkRevision,
   int? positionMs,
@@ -58,6 +61,7 @@ Future<void> playMobile(
         film: film,
         routes: routes,
         index: index,
+        manualRoute: manualRoute,
         versions: versions,
         networkRevision: startNetwork,
         positionMs: positionMs,
@@ -80,6 +84,8 @@ class MobilePlayerPage extends StatefulWidget {
     required this.routes,
     this.pip,
     this.index = 0,
+    this.manualRoute = false,
+    this.relayCommand,
     this.versions = const [],
     this.networkRevision,
     this.positionMs,
@@ -93,6 +99,8 @@ class MobilePlayerPage extends StatefulWidget {
   final List<BtOption> versions;
   final int? networkRevision;
   final int index;
+  final bool manualRoute;
+  final Message Function(String, Message)? relayCommand;
 
   /// An explicit time (including zero) bypasses the saved history lead-in.
   final int? positionMs, previousDurationMs;
@@ -151,6 +159,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   int? lastCaptionRead;
   late final choices = _MobileChoices(widget);
   late int index = widget.index;
+  late bool _allowSwitch = !widget.manualRoute;
+  String? _interruption;
+  Timer? _switchTimeout;
   MovieSource get route => choices.routes[index];
   final details = ValueNotifier<String>('');
   Message btInfo = const {};
@@ -175,7 +186,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   DateTime? _btDeadline;
   bool _btSuspended = false;
   bool _btNetworkChanged = false;
-  late int _btNetworkRevision;
+  late int _networkRevision;
   bool _locked = false;
   bool _pipAvailable = false, _pipEntering = false, _pipActive = false;
   ({bool auto, double aspect})? _pipConfig;
@@ -358,6 +369,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   void _backgroundSession({bool inactive = false}) {
     if (foreground) {
       foreground = false;
+      if (_interruption != null) _failPlayback('已退出前台，自动换线已停止。');
       _hlsSeek?.reset();
       if (relay != null) RustRelay.prefetch(relay!, enabled: false);
       if (texture != null) unawaited(_call('pause'));
@@ -461,6 +473,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   void dispose() {
     ++epoch;
     ticker?.cancel();
+    _switchTimeout?.cancel();
     hide?.cancel();
     clearHint?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -517,10 +530,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     bool saved = false,
     bool restart = false,
     bool automaticRetry = false,
+    String? interruption,
     int? startNetwork,
     _HlsSeek? reopeningSeek,
   }) async {
-    if (!automaticRetry && reopeningSeek == null) {
+    if (!automaticRetry && reopeningSeek == null && interruption == null) {
       hadFrame = false;
       retriedBt = false;
     }
@@ -540,12 +554,19 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       }
       return;
     }
-    fallbackIndex = !restart && !ended && next != index && position > 0 ? index : null;
-    if (!automaticRetry) _btNetworkRevision = startNetwork ?? RustBt.networkRevision;
-    final networkRevision = _btNetworkRevision;
+    final previous = _interruption == null ? index : fallbackIndex!;
+    fallbackIndex = !restart && !ended && next != previous && position > 0 ? previous : null;
+    if (!automaticRetry) _networkRevision = startNetwork ?? RustBt.networkRevision;
+    final networkRevision = _networkRevision;
     final revision = ++epoch;
     ticker?.cancel();
     hide?.cancel();
+    _switchTimeout?.cancel();
+    _interruption = interruption;
+    if (interruption != null) {
+      _allowSwitch = false;
+      _switchTimeout = Timer(const Duration(seconds: 20), () => _failPlayback('备用线路打开超时。'));
+    }
     final old = texture;
     // Rebuilding a live relay can re-fetch a different ad splice from the same URL.
     final closing = reopeningSeek != null && relay != null
@@ -676,14 +697,19 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         } else {
           btInfo = {'bytes': torrentBytes};
         }
-      } else if ((Platform.isAndroid || Platform.isIOS) && publicWeb(url)?.scheme == 'https') {
-        final nextRelay = relay ??= RustRelay.open(url, hls: route.hls);
+      } else if ((Platform.isAndroid || Platform.isIOS || widget.relayCommand != null) &&
+          publicWeb(url)?.scheme == 'https') {
+        final command = widget.relayCommand;
+        final nextRelay = relay ??= command == null
+            ? RustRelay.open(url, hls: route.hls)
+            : RustRelay.open(url, hls: route.hls, command: command);
         if (locating != null) RustRelay.seek(nextRelay);
         if (foreground) RustRelay.prefetch(nextRelay, enabled: true);
         address = nextRelay.uri.toString();
       }
       preparingCaptions = !initializedCaptions && !paused && foreground && captions.canPreload;
-      final startPaused = paused || target?.deferred == true || !foreground || preparingCaptions;
+      final startPaused =
+          paused || interruption != null || target?.deferred == true || !foreground || preparingCaptions;
       final options = <String, Object>{
         'url': address,
         if (transfer != null) 'bt': true,
@@ -780,7 +806,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         if (RustRelay.policyBlocked(relay!)) {
           _failPlayback('分片请求已被网络防护拦截。');
         } else {
-          _failPlayback(hlsSegmentFailure);
+          _interruptHls(hlsSegmentFailure);
         }
         return;
       }
@@ -802,7 +828,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         if (checkHls &&
             (!started && (rawEndedAt ?? 0) <= 0 || earlyHlsEnd(endedAt / 1000, endDuration / 1000))) {
           if (started) position = endedAt;
-          _failPlayback(hlsEarlyEnd);
+          _interruptHls(hlsEarlyEnd);
           return;
         }
         if (!checkHls && endedAt <= 0) {
@@ -816,6 +842,39 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         }
       }
       final target = pendingStart;
+      if (_interruption != null) {
+        if (isEnded) {
+          _failPlayback('备用线路在续播前已结束。');
+          return;
+        }
+        if (!_switchPermitted(choices.routes[fallbackIndex!], route)) {
+          _failPlayback('网络或线路设置已更改，请手动选择线路。');
+          return;
+        }
+        if (menu || state['buffering'] == true || state['frameReady'] != true) return;
+        // Inspect the paused frame before playing a previously measured URL.
+        if (target != null) {
+          final clock = state.containsKey('actualPositionMs')
+              ? state['actualPositionMs']
+              : state['positionMs'];
+          final tier = videoTier(state['width'] ?? 0, state['height'] ?? 0);
+          if (length <= target.targetMs ||
+              !matchingTimeline((target.previousMs / 1000).round(), (length / 1000).round()) ||
+              tier != route.tier) {
+            _failPlayback('备用线路的实测片长或画质不符，请手动选择线路。');
+          } else if (clock is! int || (clock - target.targetMs).abs() > _HlsSeek.toleranceMs) {
+            _failPlayback('无法确认备用线路的续播位置。');
+          } else {
+            await _control(id, 'play');
+            if (current()) pendingStart = null;
+          }
+          return;
+        }
+        if (state['playing'] != true) return;
+        _switchTimeout?.cancel();
+        _interruption = null;
+        _message('已自动换线，从 ${mobileTime(position)} 继续播放。');
+      }
       if (target != null && (state['buffering'] == true || state['frameReady'] == false)) {
         _updateDetails(state);
         if (transfer != null) setState(() {});
@@ -1034,6 +1093,63 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
+  bool _switchPermitted(MovieSource original, MovieSource backup) {
+    final library = widget.library;
+    if (!library.profile.autoSwitchMobile ||
+        _networkRevision != RustBt.networkRevision ||
+        library.playbackUrl(widget.film, original) == null ||
+        library.playbackUrl(widget.film, backup) == null) {
+      return false;
+    }
+    final policy = library.profile.networkPolicy;
+    final from = policy.action(Uri.parse(original.url).host);
+    final to = policy.action(Uri.parse(backup.url).host);
+    if (from == DomainAction.block || to == DomainAction.block) return false;
+    if (from == DomainAction.proxy) return to == DomainAction.proxy;
+    // Both automatic and direct routing can connect outside the system proxy.
+    return library.net.mediaMode(original) != 'system' || library.net.mediaMode(backup) == 'system';
+  }
+
+  void _interruptHls(String message) {
+    final size = hlsSize;
+    if (_allowSwitch &&
+        !widget.film.personal &&
+        route.verified &&
+        route.provider != 'BT' &&
+        !route.local &&
+        size != null &&
+        position > 0 &&
+        started &&
+        !paused &&
+        !menu &&
+        !preparingCaptions &&
+        preview == null &&
+        seekingTo == null &&
+        pendingStart == null &&
+        !_pipActive &&
+        !_pipEntering &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      final tier = videoTier(size.$1, size.$2);
+      final seconds = (duration / 1000).round();
+      for (final (i, backup) in choices.routes.indexed) {
+        if (backup.url != route.url &&
+            backup.hls &&
+            backup.provider != 'BT' &&
+            !backup.local &&
+            backup.verified &&
+            backup.knownSize &&
+            backup.tier == tier &&
+            matchingTimeline(seconds, backup.durationSeconds) &&
+            position < backup.durationSeconds * 1000 &&
+            _switchPermitted(route, backup)) {
+          unawaited(_open(i, interruption: message));
+          return;
+        }
+      }
+    }
+    _failPlayback(message);
+  }
+
   void _failPlayback(String message, {bool retryable = false, String? code}) {
     if (retryable && foreground && route.provider == 'BT' && started && !ended && !retriedBt) {
       retriedBt = true;
@@ -1054,6 +1170,12 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       widget.library.profile.recordProtection(ProtectionEvent.networkChanged);
     }
     setState(() {
+      if (_interruption case final failure?) {
+        _switchTimeout?.cancel();
+        index = fallbackIndex!;
+        message = '$failure 自动换线失败。$message';
+        _interruption = null;
+      }
       _pipAvailable = _pipActive = _pipEntering = _locked = false;
       playing = buffering = false;
       _btNetworkChanged = code == BtStats.networkChangedCode;
@@ -1082,6 +1204,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   Future<void> _call(String name, [Map<String, Object> args = const {}]) async {
     final id = texture;
     if (id == null) return;
+    // On resume the first poll can report a segment failure before a paused frame.
+    if (name == 'pause') paused = true;
     final revision = epoch, seek = name == 'seek' ? seekRevision : null;
     final locating = seek != null ? _hlsSeek : null;
     bool current() => mounted && revision == epoch && (seek == null || seek == seekRevision);
@@ -1459,7 +1583,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final next = await _sheet<int>('画质与线路', [
       _MobileRoutePicker(widget.library, widget.film, choices, index),
     ]);
-    if (!mounted || next == null || next == index || revision != epoch) return;
+    if (!mounted || next == null || revision != epoch && error.isEmpty) return;
+    if (next == index && _interruption == null && error.isEmpty) {
+      _allowSwitch = false;
+      return;
+    }
     final source = choices.routes[next];
     final reference = duration > 0 ? (duration / 1000).round() : route.durationSeconds;
     final restart =
@@ -1469,8 +1597,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         (!sameRendition(reference, source.durationSeconds) || position >= source.durationSeconds * 1000);
     if (restart) {
       final accepted = await _confirmSwitch();
-      if (!mounted || !accepted || revision != epoch) return;
+      if (!mounted || !accepted || revision != epoch && error.isEmpty) return;
     }
+    _allowSwitch = false;
     await _open(next, restart: restart);
   }
 
@@ -2149,7 +2278,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                 ),
                 const SizedBox(height: 10),
               ],
-              if (route.hls &&
+              if (_interruption != null)
+                AutoSwitchNotice(time: mobileTime(position))
+              else if (route.hls &&
                   !route.local &&
                   started &&
                   buffering &&
@@ -2441,7 +2572,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (texture != null && error.isEmpty)
+              if (texture != null && error.isEmpty && _interruption == null)
                 FittedBox(
                   fit: fill ? BoxFit.cover : BoxFit.contain,
                   clipBehavior: Clip.hardEdge,

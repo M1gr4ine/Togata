@@ -16,6 +16,7 @@ import '../ui/settings_ui.dart';
 import '../ui/startup_update.dart';
 import '../ui/theme.dart';
 import '../update.dart' show PackageUpdate;
+import 'auto_switch.dart';
 import 'browser.dart';
 import 'discovery.dart';
 import 'downloads.dart';
@@ -225,7 +226,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
   int tab = 0;
   int? searchOrigin;
   bool searchSeries = false;
-  bool savingWarmup = false, savingPip = false;
+  bool savingWarmup = false, savingPip = false, savingAutoSwitch = false;
   static const destinations = [
     ('发现', Icons.explore_outlined, Icons.explore),
     ('片库', Icons.video_library_outlined, Icons.video_library),
@@ -1117,6 +1118,17 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                         setState(() => savingWarmup = true);
                         await _action(() => quality.setWarmup(value));
                         if (mounted) setState(() => savingWarmup = false);
+                      },
+              ),
+              MobileAutoSwitchSetting(
+                value: profile.autoSwitchMobile,
+                strict: profile.strictProtection,
+                onChanged: savingAutoSwitch
+                    ? null
+                    : (enabled) async {
+                        setState(() => savingAutoSwitch = true);
+                        await _action(() => profile.setAutoSwitchMobile(enabled));
+                        if (mounted) setState(() => savingAutoSwitch = false);
                       },
               ),
             ],

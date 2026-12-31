@@ -318,6 +318,8 @@ class Profile {
   bool betaUpdates = false;
   WindowCloseAction closeAction = WindowCloseAction.ask;
   bool autoPip = false;
+  bool _autoSwitchMobile = true;
+  bool get autoSwitchMobile => !strictProtection && _autoSwitchMobile;
   bool railRight = false;
   String? downloadDirectory;
   // Beta 渠道也会收到正式版，按实际版本分别记住本机跳过的两个版本。
@@ -426,6 +428,7 @@ class Profile {
     betaUpdates = flag('betaUpdates', false);
     closeAction = WindowCloseAction.values.byName(data['closeAction'] as String? ?? 'ask');
     autoPip = flag('autoPip', false);
+    _autoSwitchMobile = flag('autoSwitchMobile', true);
     railRight = flag('railRight', false);
     downloadDirectory = data['downloadDirectory'] as String?;
     for (final version in jsonStrings(data['skippedUpdates'])) {
@@ -826,6 +829,7 @@ class Profile {
     'betaUpdates': betaUpdates,
     if (closeAction != WindowCloseAction.ask) 'closeAction': closeAction.name,
     if (autoPip) 'autoPip': true,
+    if (!_autoSwitchMobile) 'autoSwitchMobile': false,
     if (railRight) 'railRight': true,
     if (downloadDirectory != null) 'downloadDirectory': downloadDirectory,
     if (_skippedUpdates.isNotEmpty) 'skippedUpdates': _skippedUpdates.values.toList(),
@@ -896,6 +900,17 @@ class Profile {
       await save();
     } catch (_) {
       autoPip = previous;
+      rethrow;
+    }
+  }
+
+  Future<void> setAutoSwitchMobile(bool enabled) async {
+    final previous = _autoSwitchMobile;
+    _autoSwitchMobile = enabled;
+    try {
+      await save();
+    } catch (_) {
+      _autoSwitchMobile = previous;
       rethrow;
     }
   }

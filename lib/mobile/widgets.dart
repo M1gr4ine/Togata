@@ -374,7 +374,7 @@ class _MobileDetailState extends State<MobileDetail> {
 
   Future<void> _startPlayer(
     List<MovieSource> sources, {
-    int index = 0,
+    int? index,
     List<BtOption> versions = const [],
     int? networkRevision,
   }) async {
@@ -392,13 +392,19 @@ class _MobileDetailState extends State<MobileDetail> {
       library,
       film,
       sources,
-      index: index,
+      index: index ?? 0,
+      manualRoute: index != null || frame != null,
       versions: versions,
       networkRevision: startNetwork,
       positionMs: frame == null ? null : (frame.position * 1000).round(),
       previousDurationMs: frame == null ? null : (frame.duration * 1000).round(),
     );
   }
+
+  // Film sources are already included by the player. Keep the other routes
+  // resolved on this detail page when resuming the saved one.
+  Future<void> _resumeRoute(MovieSource source) =>
+      _startPlayer([source, ...found.where((other) => other.url != source.url)]);
 
   Future<void> _lookupSources({bool forDownload = false, HistorySource? resume}) async {
     final active = library.enabled;
@@ -473,7 +479,7 @@ class _MobileDetailState extends State<MobileDetail> {
           }
         });
         if (previousRoute != null && ModalRoute.isCurrentOf(context) == true) {
-          unawaited(_startPlayer([previousRoute]));
+          unawaited(_resumeRoute(previousRoute));
         }
       },
     );
@@ -678,7 +684,7 @@ class _MobileDetailState extends State<MobileDetail> {
         }
         return;
       }
-      await _startPlayer([source]);
+      await _resumeRoute(source);
       return;
     }
     if (library.profile.btRestriction() case final reason?) {

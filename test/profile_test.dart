@@ -60,17 +60,32 @@ void main() {
     expect(reset.railRight, isTrue);
   });
 
-  test('保存关闭方式和自动小窗失败会恢复原偏好', () async {
+  test('手机自动换线默认开启，关闭后重启或迁移其他设备的设置仍保留本机选择', () async {
+    await File(data.library).writeAsString('{}');
+    final profile = Profile.read(data);
+    expect(profile.autoSwitchMobile, isTrue);
+    await profile.setAutoSwitchMobile(false);
+    final reopened = Profile.read(data);
+    expect(reopened.autoSwitchMobile, isFalse);
+    await reopened.importSettings(Profile(data));
+    expect(Profile.read(data).autoSwitchMobile, isFalse);
+    await reopened.setAutoSwitchMobile(true);
+    expect(Profile.read(data).autoSwitchMobile, isTrue);
+  });
+
+  test('保存关闭方式、小窗和自动换线失败会恢复原偏好', () async {
     final profile = Profile(data)
       ..closeAction = WindowCloseAction.tray
       ..autoPip = true;
     await Directory(data.library).create();
     await expectLater(profile.setCloseAction(WindowCloseAction.quit), throwsA(isA<FileSystemException>()));
     await expectLater(profile.setAutoPip(false), throwsA(isA<FileSystemException>()));
+    await expectLater(profile.setAutoSwitchMobile(false), throwsA(isA<FileSystemException>()));
     await expectLater(profile.setRailRight(true), throwsA(isA<FileSystemException>()));
     expect(profile.railRight, isFalse);
     expect(profile.closeAction, WindowCloseAction.tray);
     expect(profile.autoPip, isTrue);
+    expect(profile.autoSwitchMobile, isTrue);
   });
 
   test('更新渠道默认稳定版，重开保留本机选择，导入设置后仍沿用本机渠道', () async {
@@ -560,7 +575,7 @@ void main() {
     }
   });
 
-  test('严格模式和域名规则重开仍生效，删除的规则不回流', () async {
+  test('严格模式和域名规则重开仍生效，退出严格模式时恢复自动换线、删除的规则不回流', () async {
     final profile = Profile(data)..warmup = true;
     final protected = NetworkPolicy(NetworkProtection.strict, {
       '*.example.org': DomainAction.block,
@@ -570,6 +585,7 @@ void main() {
     final local = Profile.read(data);
     expect(local.strictProtection, isTrue);
     expect(local.effectiveWarmup, isFalse);
+    expect(local.autoSwitchMobile, isFalse);
     expect(local.networkPolicy.action('media.example.org'), DomainAction.block);
     expect(local.networkPolicy.action('cdn.example.net'), DomainAction.proxy);
     expect(local.networkPolicy.action('unknown.example.com'), DomainAction.proxy);
@@ -577,6 +593,7 @@ void main() {
     await local.saveNetworkSettings({}, const BtNetwork(), NetworkPolicy.basic, mediaActive: false);
     final cleared = Profile.read(data);
     expect(cleared.networkPolicy.sameAs(NetworkPolicy.basic), isTrue);
+    expect(cleared.autoSwitchMobile, isTrue);
     expect(cleared.networkPolicy.mediaOptions, isEmpty);
   });
 
