@@ -40,6 +40,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
     private final AudioManager audio;
     private final TextureRegistry textures;
     private final MethodChannel channel;
+    private final MethodChannel pipChannel;
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
         @Override public void onReceive(Context ignored, Intent intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())
@@ -61,6 +62,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
         audio = context.getSystemService(AudioManager.class);
         textures = engine.getRenderer();
         channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "app.togata/player");
+        pipChannel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "app.togata/pip");
 
         IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
         if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(noisy, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -85,7 +87,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
                     }
                     Number brightness = call.argument("brightness");
                     if (brightness != null) finite(brightness);
-                    Session session = new Session(bt, brightness);
+                    Session session = new Session(brightness);
                     active = session;
 
                     Map<String, Object> opened = new HashMap<>();
@@ -171,17 +173,30 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
         event("pause", session);
     }
 
-    public void onPause() {
-        foreground = false;
-        if (active != null) pause(active);
+    public void onUserLeaveHint() {
+        if (active != null && active.focusGranted) active.pip.onUserLeaveHint();
+    }
+
+    public void onPipStarted() {
+        if (active != null) active.pip.started();
+    }
+
+    // PiP is visible while paused. Only onStop makes the player lose visibility.
+    public void onStart() {
+        foreground = true;
+        if (activity.isInPictureInPictureMode()) onPipStarted();
     }
 
     public void onResume() {
-        foreground = true;
+        if (active != null) active.pip.stopped(false);
     }
 
     public void onStop() {
-        if (active != null && active.bt) event("stopBt", active);
+        foreground = false;
+        if (active != null) {
+            pause(active);
+            active.pip.stopped(true);
+        }
     }
 
     private void closeCurrent() {
@@ -198,7 +213,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
     }
 
     private final class Session {
-        final boolean bt;
+        final MobilePip pip;
         final TextureRegistry.SurfaceProducer texture;
         final long wid;
         final float originalBrightness;
@@ -207,8 +222,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
         boolean focusRequestActive;
         boolean focusGranted;
 
-        Session(boolean bt, Number brightness) {
-            this.bt = bt;
+        Session(Number brightness) {
             originalBrightness = activity.getWindow().getAttributes().screenBrightness;
             texture = textures.createSurfaceProducer(TextureRegistry.SurfaceLifecycle.manual);
             long window = 0;
@@ -229,6 +243,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
                     .setOnAudioFocusChangeListener(this::onAudioFocusChange, MAIN)
                     .build();
                 if (brightness != null) setBrightness(brightness.doubleValue());
+                pip = new MobilePip(activity, pipChannel, texture.id());
                 wid = window;
             } catch (RuntimeException e) {
                 if (window != 0) releaseSurface(window);
@@ -302,6 +317,7 @@ public final class MobilePlayer implements MethodChannel.MethodCallHandler {
             try {
                 focus(false);
                 setWindowBrightness(originalBrightness);
+                pip.close();
             } finally {
                 try {
                     releaseSurface(wid);

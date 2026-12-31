@@ -29,6 +29,47 @@ void main() {
     durationSeconds: 5400,
   );
 
+  test('关闭方式、侧边按键和自动小窗只改变各自的本机偏好，重开后能读回', () async {
+    await File(data.library).writeAsString('{}');
+    final profile = Profile.read(data);
+    expect(profile.closeAction, WindowCloseAction.ask);
+    expect(profile.autoPip, isFalse);
+    expect(profile.railRight, isFalse);
+
+    await profile.setCloseAction(WindowCloseAction.tray);
+    await profile.setRailRight(true);
+    final reopened = Profile.read(data);
+    expect(reopened.railRight, isTrue);
+    expect(reopened.closeAction, WindowCloseAction.tray);
+    expect(reopened.autoPip, isFalse);
+    await reopened.setAutoPip(true);
+    expect(Profile.read(data).autoPip, isTrue);
+    expect(Profile.read(data).closeAction, WindowCloseAction.tray);
+
+    await reopened.setCloseAction(WindowCloseAction.quit);
+    expect(Profile.read(data).closeAction, WindowCloseAction.quit);
+    expect(Profile.read(data).autoPip, isTrue);
+    await reopened.setCloseAction(WindowCloseAction.ask);
+    await reopened.setAutoPip(false);
+    final reset = Profile.read(data);
+    expect(reset.closeAction, WindowCloseAction.ask);
+    expect(reset.autoPip, isFalse);
+    expect(reset.railRight, isTrue);
+  });
+
+  test('保存关闭方式和自动小窗失败会恢复原偏好', () async {
+    final profile = Profile(data)
+      ..closeAction = WindowCloseAction.tray
+      ..autoPip = true;
+    await Directory(data.library).create();
+    await expectLater(profile.setCloseAction(WindowCloseAction.quit), throwsA(isA<FileSystemException>()));
+    await expectLater(profile.setAutoPip(false), throwsA(isA<FileSystemException>()));
+    await expectLater(profile.setRailRight(true), throwsA(isA<FileSystemException>()));
+    expect(profile.railRight, isFalse);
+    expect(profile.closeAction, WindowCloseAction.tray);
+    expect(profile.autoPip, isTrue);
+  });
+
   test('更新渠道默认稳定版，重开保留本机选择，导入设置后仍沿用本机渠道', () async {
     expect(Profile.read(data).betaUpdates, isFalse);
     await File(data.library).writeAsString('{}');

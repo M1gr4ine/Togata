@@ -338,15 +338,13 @@ void main() {
       expect(events.first.arguments['positionMs'], 0);
       expect(find.text('内封内容'), findsNothing);
       expect(tester.widget<Texture>(find.byType(Texture)).textureId, 707);
+      expect(find.byTooltip('留影').hitTestable(), findsOneWidget);
       await tap(find.byTooltip('暂停'));
       expect(playing, isFalse);
-      await tap(find.text('画面'));
-      await tap(find.byTooltip('前进 10 秒'));
-      expect(position, 15200);
-      expect(find.text('原比例'), findsNothing);
       await tester.dragFrom(Offset(50, size.height * .32), Offset(size.width * .3, 0));
       await tester.pump(const Duration(milliseconds: 260));
-      expect(position, greaterThan(15200));
+      expect(position, greaterThan(5200));
+      if (size.width < 360) await tap(find.byTooltip('更多操作'));
       await tap(find.text('1×'));
       await tap(find.byTooltip('加速'));
       expect(events.last.arguments['speed'], 1.25);
@@ -378,6 +376,7 @@ void main() {
       await tap(find.text('中文'));
       expect(events.last.arguments['id'], 't:1');
       expect(find.text('内封内容'), findsOneWidget);
+      if (size.width < size.height) await tap(find.byTooltip('更多操作'));
       await tap(find.byTooltip('音轨'));
       await tap(find.text('原声'));
       expect(events.last.arguments['id'], 'a:0');
@@ -392,7 +391,7 @@ void main() {
     });
   }
 
-  testWidgets('BT 片名紧贴标记，画面裁切与全屏独立，手动横屏返回先解锁方向', (tester) async {
+  testWidgets('BT 标记窄屏在菜单、横屏紧跟片名，裁切与全屏独立，手动横屏返回先解锁方向', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 640);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -437,14 +436,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    void checkTitle() {
-      final title = tester.getRect(find.text(film.title));
-      final bt = tester.getRect(find.text('BT'));
-      expect(bt.left - title.right, closeTo(8, 1));
-      expect(bt.right, lessThan(tester.view.physicalSize.width));
-    }
-
-    checkTitle();
+    expect(find.text(film.title), findsOneWidget);
+    expect(find.text('BT'), findsNothing);
     expect(find.text('1 个节点 · 1.00 MiB/s'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
     expect(find.byTooltip('播放'), findsNothing);
@@ -453,8 +446,9 @@ void main() {
 
     final frame = find.ancestor(of: find.byType(Texture), matching: find.byType(FittedBox)).first;
     expect(tester.widget<FittedBox>(frame).fit, BoxFit.contain);
-    await tester.tap(find.text('画面'));
+    await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
+    expect(find.text('播放设置 · BT'), findsOneWidget);
     expect(find.text('原比例'), findsOneWidget);
     await tester.tap(find.text('铺满裁切'));
     await tester.pumpAndSettle();
@@ -465,10 +459,13 @@ void main() {
     expect(orientations.single, ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight']);
     tester.view.physicalSize = const Size(890, 400);
     await tester.pump();
-    checkTitle();
+    final title = tester.getRect(find.text(film.title));
+    final bt = tester.getRect(find.text('BT'));
+    expect(bt.left - title.right, closeTo(13, 1));
+    expect(bt.right, lessThan(tester.view.physicalSize.width));
     expect(calls, [true]);
     expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
-    expect(find.byIcon(Icons.fullscreen_exit_rounded), findsNothing);
+    expect(find.byTooltip('退出全屏').hitTestable(), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pump();
     expect(orientations.last, isEmpty);
@@ -650,7 +647,7 @@ void main() {
     expect(bars, [true]);
     expect(tester.getTopLeft(find.byTooltip('返回')).dx, greaterThanOrEqualTo(36));
     expect(find.byTooltip('全屏'), findsNothing);
-    await tester.tap(find.text('画面'));
+    await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(find.text('原比例')).dx, greaterThan(200));
     expect(find.byTooltip('暂停'), findsNothing);
@@ -729,7 +726,7 @@ void main() {
     expect(tester.getBottomLeft(hint).dy, inInclusiveRange(pictureTop - 36, pictureTop - 6));
     await portrait.up();
     await tester.pump();
-    await tester.tap(find.text('画面'));
+    await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('铺满裁切'));
     await tester.pumpAndSettle();
@@ -740,6 +737,7 @@ void main() {
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
     expect(find.byType(Slider), findsNothing);
     speeds.clear();
     final filled = await tester.startGesture(tester.getCenter(surface));
@@ -799,6 +797,7 @@ void main() {
     const left = Offset(120, 300), right = Offset(690, 300);
     await tester.tapAt(left);
     await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
     expect(find.byType(Slider), findsNothing);
     await tester.tapAt(right);
     await tester.pump(const Duration(milliseconds: 350));

@@ -461,6 +461,11 @@ class MobileLibrary extends ChangeNotifier {
     await profile.save();
   }
 
+  Future<void> setAutoPip(bool enabled) async {
+    await profile.setAutoPip(enabled);
+    notifyListeners();
+  }
+
   Future<void> setCovers(bool enabled) async {
     if (!enabled) net.cancelCovers();
     _coversEnabled = enabled;

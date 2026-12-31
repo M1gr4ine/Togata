@@ -91,6 +91,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   int heroIndex = 0, searchIndex = -1;
   late ({int columns, double stride}) grid;
   bool quitting = false, thinking = false;
+  bool _choosingClose = false, _trayFailed = false;
   Timer? debounce, toastTimer, prepare, expiry;
   Ticket? watching;
   List<Film> focus = [], online = [];
@@ -254,6 +255,77 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     if (desk.loaded && watching == null) setState(_refresh);
   }
 
+  Future<void> requestClose() async {
+    if (quitting || _choosingClose) return;
+    _choosingClose = true;
+    try {
+      var action = prefs.closeAction;
+      if (action == WindowCloseAction.ask || action == WindowCloseAction.tray && _trayFailed) {
+        if (desktop.mini) desktop.miniPlayer(false);
+        var remember = false;
+        final tray = desk.paths.macOS ? '菜单栏' : '托盘';
+        final choice = await centeredPanel<WindowCloseAction>(
+          context,
+          (ctx) => StatefulBuilder(
+            builder: (ctx, set) => Panel.list(
+              '关闭 Togata？',
+              [
+                Text('收至${tray}后，影片暂停，下载继续。可从${tray}重新打开或退出。', style: const TextStyle(height: 1.6)),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('记住我的选择'),
+                  subtitle: const Text('可在「片源与设置 → 放映」中修改'),
+                  value: remember,
+                  onChanged: (value) => set(() => remember = value!),
+                ),
+              ],
+              footer: Row(
+                children: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                  const Spacer(),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: ctx.ink,
+                      overlayColor: const Color(0xffdc4328),
+                      minimumSize: const Size(78, 44),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                    ),
+                    onPressed: () => Navigator.pop(ctx, WindowCloseAction.quit),
+                    child: const Text('退出'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, WindowCloseAction.tray),
+                    child: Text('收至$tray'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          width: 410,
+        );
+        if (choice == null || !mounted || quitting) return;
+        action = choice;
+        if (remember) await prefs.setCloseAction(action);
+      }
+      if (action == WindowCloseAction.quit) {
+        await quit();
+      } else {
+        await playerKey.currentState?.session.pauseForTray();
+        if (!mounted || quitting) return;
+        _trayFailed = true;
+        await desktop.hideToTray();
+        _trayFailed = false;
+      }
+    } catch (e) {
+      report(e);
+    } finally {
+      _choosingClose = false;
+    }
+  }
+
   Future<void> quit() async {
     if (quitting) return;
     quitting = true;
@@ -266,6 +338,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       desktop.close();
     } catch (e) {
       quitting = false;
+      desktop.restoreFromTray();
       report(e);
     }
   }
@@ -364,7 +437,9 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       return;
     }
     if (watching != null) {
-      if (desktop.full) {
+      if (desktop.mini) {
+        desktop.miniPlayer(false);
+      } else if (desktop.full) {
         desktop.fullscreen();
       } else if (playerKey.currentState?.exiting == false) {
         _leave();
@@ -454,6 +529,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   }
 
   Future<void> _leave() async {
+    if (desktop.mini) desktop.miniPlayer(false);
     if (!desk.loaded) {
       await desk.load();
     }
@@ -588,7 +664,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
           padding: const EdgeInsets.symmetric(horizontal: 155),
           child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: _searchBox()),
         ),
-        if (!desk.paths.macOS) Positioned(right: 10, child: WindowButtons(desktop, quit)),
+        if (!desk.paths.macOS) Positioned(right: 10, child: WindowButtons(desktop, requestClose)),
       ],
     ),
   );
@@ -602,7 +678,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         desktop: desktop,
         ticket: ticket,
         leave: _leave,
-        exit: quit,
+        exit: requestClose,
         open: _import,
         changeMovie: _play,
         download: _download,

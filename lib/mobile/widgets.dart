@@ -9,7 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../profile.dart' show Frame, HistorySource;
-import '../ui/bt_versions_panel.dart' show btPlaybackNotice;
+import '../ui/bt_versions_panel.dart' show mobileBtBackgroundNotice, mobileBtPlaybackNotice;
 import '../ui/episode_bt.dart';
 import '../ui/imdb.dart';
 import '../ui/synopsis.dart';
@@ -665,7 +665,7 @@ class _MobileDetailState extends State<MobileDetail> {
         builder: (dialog) => AlertDialog(
           scrollable: true,
           title: const Text('确认 BT 播放'),
-          content: const Text('将连接 BT 节点，其他节点可看到你的 IP，可能上传分片并消耗流量。'),
+          content: const Text('将连接 BT 节点，其他节点可看到你的 IP，可能上传分片并消耗流量。$mobileBtBackgroundNotice'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('取消')),
             FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('开始播放')),
@@ -1005,7 +1005,10 @@ class _MobileDetailState extends State<MobileDetail> {
                     ],
                     _tools(routes, bt: bt),
                     if (resumeLast && historySource?.bt == true && !film.personal)
-                      Text('继续播放将连接 BT 节点，可能公开 IP 并上传分片。', style: TextStyle(color: context.muted)),
+                      Text(
+                        '继续播放将连接 BT 节点，可能公开 IP 并上传分片。$mobileBtBackgroundNotice',
+                        style: TextStyle(color: context.muted),
+                      ),
                     FilmSynopsis(
                       film.description,
                       key: ValueKey(film.id),
@@ -1033,7 +1036,7 @@ class _MobileDetailState extends State<MobileDetail> {
                       ),
                       if (btStatus.isNotEmpty) Text(btStatus, style: TextStyle(color: context.muted)),
                       if (btOpened && options.isNotEmpty) ...[
-                        Text(btPlaybackNotice, style: TextStyle(color: context.muted)),
+                        Text(mobileBtPlaybackNotice, style: TextStyle(color: context.muted)),
                         Wrap(
                           spacing: 5,
                           children: [

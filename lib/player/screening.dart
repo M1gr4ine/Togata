@@ -52,6 +52,7 @@ class Screening extends ChangeNotifier {
   Message stats = {};
   int _revision = 0, _generation = 0, _jump = 0;
   bool _closed = false, _active = false;
+  bool _pausedForTray = false;
   Future<void>? _stopping;
   BtStats? rates;
   final _clock = Stopwatch()..start();
@@ -124,13 +125,23 @@ class Screening extends ChangeNotifier {
           if (!_closed) notifyListeners();
         },
       );
-      await play(ticket);
+      await _play(ticket);
     } catch (e) {
       _fail(e);
     }
   }
 
-  Future<void> play(Ticket request) => _play(request);
+  Future<void> play(Ticket request) {
+    _pausedForTray = false;
+    return _play(request);
+  }
+
+  Future<void> pauseForTray() async {
+    // A pending open or subtitle preroll can finish after the window is hidden.
+    _pausedForTray = true;
+    if (_active && !finished) await _engine!.set('pause', true);
+    _savePosition();
+  }
 
   Future<void> _play(Ticket request, {bool automaticRetry = false}) async {
     if (_closed) return;
@@ -632,7 +643,7 @@ class Screening extends ChangeNotifier {
         url,
         generation: generation,
         start: start,
-        pause: request.paused || deferred || preroll,
+        pause: _pausedForTray || request.paused || deferred || preroll,
         hls: source!.hls,
         volume: prefs.volume,
         muted: prefs.muted,
@@ -680,7 +691,7 @@ class Screening extends ChangeNotifier {
           throw const WorkerProblem('无法定位到上次观看的位置。');
         }
       }
-      if (deferred && !request.paused && !preroll && generation == _generation) {
+      if (deferred && !request.paused && !preroll && !_pausedForTray && generation == _generation) {
         await _engine!.set('pause', false);
       }
       if (request.reopened && (decoded.position - correct).abs() > 1)
@@ -733,10 +744,10 @@ class Screening extends ChangeNotifier {
     _savedAt = _clock.elapsedMilliseconds;
     _lastUpdate = _savedAt;
     _longestUpdateGap = 0;
-    _wake(!state.paused);
+    _wake(!state.paused && !_pausedForTray);
     notifyListeners();
     desk.paths.log('player started ${state.width}x${state.height} ${state.decoder} pos=${state.position}');
-    if (preroll) await _engine!.set('pause', false);
+    if (preroll && !_pausedForTray) await _engine!.set('pause', false);
   }
 
   void _mediaEvent(Message event) {
@@ -884,6 +895,7 @@ class Screening extends ChangeNotifier {
         ),
       );
     } else if (ready) {
+      _pausedForTray = false;
       await _engine!.set('pause', !state.paused);
     }
   }
@@ -909,7 +921,7 @@ class Screening extends ChangeNotifier {
       _timeout = Timer(Duration(seconds: bt ? 90 : 15), () async {
         if (!seeking || jump != _jump || !_current(revision)) return;
         if (!bt && !source!.local) {
-          await play(
+          await _play(
             Ticket(
               film,
               route: source,

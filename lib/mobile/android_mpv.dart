@@ -192,8 +192,6 @@ class AndroidMpv {
         await _playing(session, false, transient: call.method == 'focusLost');
       case 'focusGained':
         if (session.resume) await _playing(session, true);
-      case 'stopBt':
-        await _release(session);
     }
   });
 

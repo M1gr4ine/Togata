@@ -19,14 +19,19 @@ Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final key = GlobalKey<StudioState>();
   late final Desktop desktop;
-  desktop = Desktop((file) => key.currentState?.open(file), (files) => key.currentState?.addFiles(files), () {
-    final studio = key.currentState;
-    if (studio == null) {
-      desktop.close();
-    } else {
-      unawaited(studio.quit());
-    }
-  }, () => key.currentState?.windowChanged());
+  desktop = Desktop(
+    (file) => key.currentState?.open(file),
+    (files) => key.currentState?.addFiles(files),
+    ({required quit}) {
+      final studio = key.currentState;
+      if (studio == null) {
+        desktop.close();
+      } else {
+        unawaited(quit ? studio.quit() : studio.requestClose());
+      }
+    },
+    () => key.currentState?.windowChanged(),
+  );
 
   try {
     final paths = Paths.fromArgs(args, macOSHome: Platform.isMacOS ? Platform.environment['HOME']! : null);

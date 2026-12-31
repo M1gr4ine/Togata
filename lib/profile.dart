@@ -276,6 +276,8 @@ final class BtNetwork {
   int get hashCode => Object.hash(listen, upnp, holepunch, webSeed, autoPlayback);
 }
 
+enum WindowCloseAction { ask, tray, quit }
+
 class Profile {
   Profile(this.paths);
   final Paths paths;
@@ -285,6 +287,9 @@ class Profile {
   bool translateCaptions = true, warmup = true, showChineseSubtitles = true, online = true, remember = true;
   bool light = false, muted = false;
   bool betaUpdates = false;
+  WindowCloseAction closeAction = WindowCloseAction.ask;
+  bool autoPip = false;
+  bool railRight = false;
   String? downloadDirectory;
   // Beta 渠道也会收到正式版，按实际版本分别记住本机跳过的两个版本。
   final _skippedUpdates = <bool, String>{};
@@ -378,6 +383,9 @@ class Profile {
     muted = flag('muted', false);
     light = data['appearance'] == 'editorial-light';
     betaUpdates = flag('betaUpdates', false);
+    closeAction = WindowCloseAction.values.byName(data['closeAction'] as String? ?? 'ask');
+    autoPip = flag('autoPip', false);
+    railRight = flag('railRight', false);
     downloadDirectory = data['downloadDirectory'] as String?;
     for (final version in jsonStrings(data['skippedUpdates'])) {
       _skippedUpdates[version.contains('-beta.')] = version;
@@ -755,6 +763,9 @@ class Profile {
     'muted': muted,
     'appearance': light ? 'editorial-light' : 'editorial',
     'betaUpdates': betaUpdates,
+    if (closeAction != WindowCloseAction.ask) 'closeAction': closeAction.name,
+    if (autoPip) 'autoPip': true,
+    if (railRight) 'railRight': true,
     if (downloadDirectory != null) 'downloadDirectory': downloadDirectory,
     if (_skippedUpdates.isNotEmpty) 'skippedUpdates': _skippedUpdates.values.toList(),
     'directVerifiedBt': directVerifiedBt,
@@ -781,6 +792,39 @@ class Profile {
 
   bool _dirty = false;
   Future<void>? _writer;
+
+  Future<void> setRailRight(bool right) async {
+    final previous = railRight;
+    railRight = right;
+    try {
+      await save();
+    } catch (_) {
+      railRight = previous;
+      rethrow;
+    }
+  }
+
+  Future<void> setAutoPip(bool enabled) async {
+    final previous = autoPip;
+    autoPip = enabled;
+    try {
+      await save();
+    } catch (_) {
+      autoPip = previous;
+      rethrow;
+    }
+  }
+
+  Future<void> setCloseAction(WindowCloseAction action) async {
+    final previous = closeAction;
+    closeAction = action;
+    try {
+      await save();
+    } catch (_) {
+      closeAction = previous;
+      rethrow;
+    }
+  }
 
   Future<void> setBetaUpdates(bool enabled) async {
     final previous = betaUpdates;

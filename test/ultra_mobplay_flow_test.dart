@@ -36,6 +36,13 @@ class _DownloadProbe extends MovieDownloads {
   }
 }
 
+class _Profile extends Profile {
+  _Profile(super.paths);
+
+  @override
+  Future<void> save() async {}
+}
+
 class _Library extends ChangeNotifier implements MobileLibrary {
   _Library(Directory temp) : paths = Paths(temp.path, temp.path);
 
@@ -44,13 +51,16 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   @override
   late final _DownloadProbe downloads = _DownloadProbe(paths.profile);
   @override
-  late final profile = Profile(paths)..showChineseSubtitles = false;
+  late final profile = _Profile(paths)..showChineseSubtitles = false;
   @override
   late final net = CatalogWeb(profile.networkRules, paths.cache);
   @override
   String get btCache => p.join(paths.profile, 'bt');
   @override
   final channel = const MethodChannel('app.togata/mobile');
+  @override
+  Future<void> setAutoPip(bool enabled) => profile.setAutoPip(enabled);
+
   final btCalls = <String>[];
   bool failed = false, headerReady = true;
 
@@ -98,7 +108,9 @@ class _Library extends ChangeNotifier implements MobileLibrary {
 }
 
 class _Native {
+  final gestures = <String>[];
   final opens = <Map>[];
+  final closes = <int>[];
   final seeks = <int>[];
   final subtitles = <String>[];
   final delays = <double>[];
@@ -112,12 +124,19 @@ class _Native {
   Future<Object?> call(MethodCall call) async {
     final args = call.arguments as Map;
     switch (call.method) {
+      case 'speed':
+      case 'brightness':
+      case 'volume':
+        gestures.add(call.method);
+        return .5;
       case 'open':
         opens.add(args);
         selected = '';
         position = args['positionMs'];
         paused = args['paused'] == true;
         return opens.length;
+      case 'close':
+        closes.add(args['textureId']);
       case 'seek':
         position = args['positionMs'];
         seeks.add(position);
@@ -161,6 +180,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   const bridge = MethodChannel('app.togata/player');
+  const pip = MethodChannel('app.togata/pip');
   final film = Film(id: 'test', title: '合成样片', durationSeconds: 600);
   final direct = MovieSource(url: 'videos/a.mp4', label: '普通甲', durationSeconds: 600);
   final next = MovieSource(url: 'videos/b.mp4', label: '普通乙', durationSeconds: 601);
@@ -178,24 +198,41 @@ void main() {
   late _Library library;
   late Directory temp;
   late _Native native;
+  late List<MethodCall> pipCalls;
 
   setUp(() async {
     final root = await Directory(p.absolute('_work', 'ultra-mobplay')).create(recursive: true);
     temp = await root.createTemp('flow-');
     library = _Library(temp);
     native = _Native();
+    pipCalls = [];
+    messenger.setMockMethodCallHandler(pip, (call) async {
+      pipCalls.add(call);
+      return switch (call.method) {
+        'prepare' || 'enter' => true,
+        'update' => null,
+        _ => fail('意外的小窗命令 ${call.method}'),
+      };
+    });
     messenger.setMockMethodCallHandler(bridge, native.call);
     messenger.setMockMethodCallHandler(library.channel, (_) async => null);
   });
 
   tearDown(() async {
     messenger.setMockMethodCallHandler(bridge, null);
+    messenger.setMockMethodCallHandler(pip, null);
     messenger.setMockMethodCallHandler(library.channel, null);
     library.dispose();
     await temp.delete(recursive: true);
   });
 
-  Future<void> start(WidgetTester tester, List<MovieSource> routes, {int? positionMs, Film? movie}) async {
+  Future<void> start(
+    WidgetTester tester,
+    List<MovieSource> routes, {
+    int? positionMs,
+    Film? movie,
+    bool withPip = false,
+  }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 860);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -203,7 +240,13 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
-        home: MobilePlayerPage(library: library, film: movie ?? film, routes: routes, positionMs: positionMs),
+        home: MobilePlayerPage(
+          library: library,
+          film: movie ?? film,
+          routes: routes,
+          positionMs: positionMs,
+          pip: withPip ? pip : null,
+        ),
       ),
     );
     await tester.pump();
@@ -217,6 +260,73 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> pipEvent(WidgetTester tester, String event, {bool? background}) async {
+    final args = {'textureId': 1, if (background != null) 'background': background};
+    final data = pip.codec.encodeMethodCall(MethodCall(event, args));
+    final result = await messenger.handlePlatformMessage(pip.name, data, null);
+    pip.codec.decodeEnvelope(result!);
+    await tester.pump();
+  }
+
+  testWidgets('锁定时隐藏其他控件，滑动、长按、双击和返回均不能解锁或影响播放', (tester) async {
+    await start(tester, [direct], withPip: true);
+    final lock = find.byTooltip('锁定'), unlock = find.byTooltip('解锁');
+    final origin = tester.getCenter(lock);
+    expect(tester.getSize(lock), const Size.square(40));
+    expect(origin.dx, lessThan(60));
+    native.gestures.clear();
+    await tap(tester, lock);
+    expect(tester.getCenter(unlock), origin);
+    expect(find.byTooltip('暂停'), findsNothing);
+    expect(find.byTooltip('留影'), findsNothing);
+    expect(find.byTooltip('更多操作'), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    const center = Offset(180, 400);
+    await tester.dragFrom(center, const Offset(120, 0));
+    await tester.dragFrom(center, const Offset(0, 100));
+    await tester.dragFrom(const Offset(300, 400), const Offset(0, -100));
+    await tester.longPressAt(center);
+    await tester.tapAt(center);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tapAt(center);
+    await tester.pump(const Duration(seconds: 4));
+    expect(unlock, findsNothing);
+    expect(native.seeks, isEmpty);
+    expect(native.gestures, isEmpty);
+    expect(native.paused, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(unlock), origin);
+    expect(native.closes, isEmpty);
+    expect(pipCalls.where((c) => c.method == 'enter'), isEmpty);
+    await tap(tester, unlock);
+    expect(find.byTooltip('暂停'), findsOneWidget);
+    await tester.dragFrom(center, const Offset(120, 0));
+    await tester.pumpAndSettle();
+    expect(native.seeks.single, greaterThan(0));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('播放设置可以把相机和锁一起移到右侧并开启自动小窗，转屏后位置保留', (tester) async {
+    await start(tester, [direct], withPip: true);
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.text('右侧'));
+    await tap(tester, find.text('自动小窗播放'));
+    await tap(tester, find.byTooltip('关闭'));
+    expect(library.profile.railRight, isTrue);
+    expect(library.profile.autoPip, isTrue);
+    expect(pipCalls.last.arguments['auto'], isTrue);
+    for (final size in [const Size(390, 860), const Size(860, 390)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final lock = tester.getCenter(find.byTooltip('锁定'));
+      final photo = tester.getCenter(find.byTooltip('留影'));
+      expect(lock.dx, greaterThan(size.width - 60));
+      expect(lock - photo, const Offset(0, 52));
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('播放器下载用换线后的 HLS 地址和实测分辨率，不重开播放', (tester) async {
     final first = MovieSource(url: 'https://example.com/first.m3u8', label: '主清单甲');
     final second = MovieSource(url: 'https://example.com/second.m3u8', label: '主清单乙');
@@ -225,6 +335,7 @@ void main() {
     await tap(tester, find.text('画质'));
     await tap(tester, find.text('主清单乙'));
     expect(native.opens.last['url'], second.url);
+    await tap(tester, find.byTooltip('更多操作'));
     await tap(tester, find.byTooltip('下载'));
     final source = library.downloads.requests.single;
     expect(source.url, second.url);
@@ -297,7 +408,8 @@ void main() {
     expect(find.text('确认 BT 播放'), findsNothing);
     expect(native.opens.last['positionMs'], 23456);
     expect(native.opens.last['torrentBytes'], 4194304);
-    await tap(tester, find.byTooltip('播放信息'));
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.text('播放信息'));
     expect(find.textContaining('有效握手 9'), findsOneWidget);
     await tap(tester, find.byTooltip('关闭'));
     await tap(tester, find.text('版本'));
@@ -318,17 +430,17 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('连续快速定位基于最近一次目标，忽略原生旧进度', (tester) async {
+  testWidgets('连续横滑基于最近一次目标，忽略原生旧进度', (tester) async {
     await start(tester, [direct], positionMs: 28345);
     native.reportedPosition = 28345;
     for (var i = 0; i < 2; i++) {
-      await tap(tester, find.text('画面'));
-      await tap(tester, find.byTooltip('前进 10 秒'));
+      await tester.dragFrom(const Offset(110, 400), const Offset(130, 0));
+      await tester.pump(const Duration(milliseconds: 300));
     }
-    expect(native.seeks, [38345, 48345]);
+    expect(native.seeks, [68345, 108345]);
     native.reportedPosition = null;
     await tester.pump(const Duration(milliseconds: 300));
-    expect(tester.widget<Slider>(find.byType(Slider)).value, 48345);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 108345);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -366,7 +478,135 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  for (final outcome in ['未出画', '未校验', '播放中断', '后台', '正常退出']) {
+  for (final source in [direct, bt]) {
+    testWidgets('${source.label} 短时切屏暂停，回前台沿用原画面和会话', (tester) async {
+      await start(tester, [source], positionMs: 27123);
+      final original = tester.widget<Texture>(find.byType(Texture)).textureId;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump(const Duration(seconds: 90));
+      expect(native.paused, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(native.paused, isTrue);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, original);
+      await tap(tester, find.byTooltip('播放'));
+      expect(native.paused, isFalse);
+      expect(native.position, 27123);
+      expect(native.opens, hasLength(1));
+      expect(native.closes, isEmpty);
+      if (source == bt) {
+        expect(library.btCalls.where((op) => op == 'btOpen'), hasLength(1));
+        expect(library.btCalls, isNot(contains('dispose')));
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('BT 后台超过两分钟释放，返回点继续播放从原进度重开', (tester) async {
+    await start(tester, [bt], positionMs: 27123);
+    native.position = 83456;
+    await tester.pump(const Duration(milliseconds: 300));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 121));
+    expect(native.closes, [1]);
+    expect(library.btCalls.last, 'dispose');
+    expect(library.btCalls, isNot(contains('btKeep')));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(find.byType(Texture), findsNothing);
+    expect(native.opens, hasLength(1));
+    await tap(tester, find.text('从 01:23 继续播放'));
+    expect(native.opens, hasLength(2));
+    expect(native.opens.last['positionMs'], 83456);
+    expect(native.paused, isFalse);
+    expect(library.btCalls.where((op) => op == 'btOpen'), hasLength(2));
+    expect(library.btCalls, isNot(contains('btKeep')));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('关闭自动小窗仍可手动进入，先失焦再进入和恢复全屏都不中断播放', (tester) async {
+    await start(tester, [direct], withPip: true);
+    expect(pipCalls.single.method, 'prepare');
+    expect(pipCalls.single.arguments, {'textureId': 1, 'auto': false, 'aspect': 16 / 9});
+    await tap(tester, find.byTooltip('小窗播放'));
+    expect(pipCalls.last.method, 'enter');
+    expect(pipCalls.last.arguments, {'textureId': 1, 'aspect': 16 / 9});
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(native.paused, isFalse);
+    await pipEvent(tester, 'started');
+    expect(find.byTooltip('返回'), findsNothing);
+    expect(tester.widget<Texture>(find.byType(Texture)).textureId, 1);
+    await pipEvent(tester, 'stopped', background: false);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(find.byTooltip('暂停'), findsOneWidget);
+    expect(native.paused, isFalse);
+    expect(native.opens, hasLength(1));
+    expect(native.closes, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('暂停后手动点小窗，系统确认进入才开始播放', (tester) async {
+    await start(tester, [direct], withPip: true);
+    await tap(tester, find.byTooltip('暂停'));
+    await tap(tester, find.byTooltip('小窗播放'));
+    expect(native.paused, isTrue);
+    await pipEvent(tester, 'started');
+    expect(native.paused, isFalse);
+    expect(native.opens, hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('自动小窗在菜单期间禁用，点返回进入小窗继续播放', (tester) async {
+    library.profile.autoPip = true;
+    await start(tester, [direct], withPip: true);
+    expect(pipCalls.single.arguments['auto'], isTrue);
+    await tap(tester, find.byTooltip('更多操作'));
+    expect(pipCalls.last.method, 'update');
+    expect(pipCalls.last.arguments['auto'], isFalse);
+    await tap(tester, find.byTooltip('关闭'));
+    expect(pipCalls.last.arguments['auto'], isTrue);
+    await tap(tester, find.byTooltip('返回'));
+    expect(pipCalls.last.method, 'enter');
+    await pipEvent(tester, 'started');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(native.paused, isFalse);
+    expect(find.byType(MobilePlayerPage), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pipEvent(tester, 'stopped', background: false);
+    expect(native.closes, isEmpty);
+    expect(find.byTooltip('暂停'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('切屏自动小窗持续播放 BT，关闭小窗才暂停并开始后台计时', (tester) async {
+    library.profile.autoPip = true;
+    await start(tester, [bt], withPip: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(native.paused, isFalse);
+    await pipEvent(tester, 'started');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 121));
+    expect(native.paused, isFalse);
+    expect(native.closes, isEmpty);
+    expect(library.btCalls, isNot(contains('dispose')));
+    await pipEvent(tester, 'stopped', background: true);
+    expect(native.paused, isTrue);
+    expect(native.closes, isEmpty);
+    await tester.pump(const Duration(seconds: 121));
+    expect(native.closes, [1]);
+    expect(library.btCalls.last, 'dispose');
+    expect(library.btCalls, isNot(contains('btKeep')));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final outcome in ['未出画', '未校验', '播放中断', '正常退出']) {
     testWidgets('BT 只在正常退出且通过核验后保留 · $outcome', (tester) async {
       native.frame = outcome != '未出画';
       library.headerReady = outcome != '未校验';
@@ -376,14 +616,6 @@ void main() {
         library.failed = true;
         await tester.pump(const Duration(milliseconds: 250));
         expect(find.text('连接意外终止'), findsOneWidget);
-      }
-      if (outcome == '后台') {
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-        await tester.pump();
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-        await tester.pump();
-        expect(find.textContaining('退到后台已停止'), findsOneWidget);
       }
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

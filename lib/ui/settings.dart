@@ -304,6 +304,37 @@ class _SettingsState extends State<Settings> {
           },
           detail: '停在海报上时，预读一部影片的片头。HLS 最多预读前两个分片。',
         ),
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('关闭窗口时', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 10),
+              SegmentedButton<WindowCloseAction>(
+                showSelectedIcon: false,
+                expandedInsets: EdgeInsets.zero,
+                style: SegmentedButton.styleFrom(
+                  selectedBackgroundColor: context.ink,
+                  selectedForegroundColor: context.ground,
+                  side: BorderSide(color: context.line),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                segments: [
+                  const ButtonSegment(value: WindowCloseAction.ask, label: Text('每次询问')),
+                  ButtonSegment(
+                    value: WindowCloseAction.tray,
+                    label: Text(desk.paths.macOS ? '收至菜单栏' : '收至托盘'),
+                  ),
+                  const ButtonSegment(value: WindowCloseAction.quit, label: Text('直接退出')),
+                ],
+                selected: {prefs.closeAction},
+                onSelectionChanged: busy ? null : (values) => _act(() => prefs.setCloseAction(values.single)),
+              ),
+            ],
+          ),
+        ),
       ],
     ),
     const Section('字幕与翻译'),

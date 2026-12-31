@@ -31,10 +31,17 @@ Listener listener = nullptr;
 bool fullscreen = false;
 bool background = false;
 WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
+bool compactWindow = false;
+bool restorePlacementFromTray = false;
+WINDOWPLACEMENT beforeCompact{sizeof(WINDOWPLACEMENT)};
 constexpr DWORD frameStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr UINT command = WM_APP + 1;
 constexpr UINT layout = WM_APP + 2;
 constexpr UINT networkChanged = WM_APP + 3;
+constexpr UINT trayMessage = WM_APP + 4;
+UINT taskbarCreated;
+NOTIFYICONDATA trayIcon{sizeof(NOTIFYICONDATA)};
+bool inTray = false;
 HANDLE interfaceChanges = nullptr, routeChanges = nullptr;
 
 void CALLBACK interfaceChanged(PVOID context, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) {
@@ -87,6 +94,50 @@ bool notify(int event, const wchar_t* text = nullptr) {
   return true;
 }
 
+bool addTrayIcon() {
+  if (!taskbarCreated || !trayIcon.hIcon || !Shell_NotifyIcon(NIM_ADD, &trayIcon)) return false;
+  if (Shell_NotifyIcon(NIM_SETVERSION, &trayIcon)) return true;
+  Shell_NotifyIcon(NIM_DELETE, &trayIcon);
+  return false;
+}
+
+void removeTrayIcon() {
+  if (std::exchange(inTray, false)) Shell_NotifyIcon(NIM_DELETE, &trayIcon);
+}
+
+void restoreWindow(HWND hwnd) {
+  if (background) return;
+  if (std::exchange(restorePlacementFromTray, false)) SetWindowPlacement(hwnd, &beforeCompact);
+  else ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  removeTrayIcon();
+  SetForegroundWindow(hwnd);
+}
+
+void trayMenu(HWND hwnd) {
+  enum { open = 1, quit };
+  auto menu = CreatePopupMenu();
+  if (!menu) return;
+  AppendMenu(menu, MF_STRING, open, L"打开 Togata");
+  AppendMenu(menu, MF_STRING, quit, L"退出 Togata");
+  SetMenuDefaultItem(menu, open, FALSE);
+  POINT point{};
+  NOTIFYICONIDENTIFIER icon{sizeof(NOTIFYICONIDENTIFIER)};
+  icon.hWnd = hwnd;
+  icon.uID = trayIcon.uID;
+  RECT bounds;
+  if (SUCCEEDED(Shell_NotifyIconGetRect(&icon, &bounds))) point = {bounds.left, bounds.top};
+  else GetCursorPos(&point);
+  SetForegroundWindow(hwnd);
+  const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                      point.x, point.y, 0, hwnd, nullptr);
+  // The menu owner must receive a message after the popup closes.
+  PostMessage(hwnd, WM_NULL, 0, 0);
+  DestroyMenu(menu);
+  if (selected == open) restoreWindow(hwnd);
+  else if (selected == quit) notify(16);
+  else if (inTray) Shell_NotifyIcon(NIM_SETFOCUS, &trayIcon);
+}
+
 void toggleFullscreen() {
   if (fullscreen) {
     fullscreen = false;
@@ -105,6 +156,43 @@ void toggleFullscreen() {
                  screen.right - screen.left, screen.bottom - screen.top, SWP_FRAMECHANGED);
   }
   notify(fullscreen ? 4 : 5);
+}
+
+void enterCompactWindow(HWND hwnd) {
+  if (compactWindow) {
+    notify(19);
+    return;
+  }
+  MONITORINFO monitor{sizeof(MONITORINFO)};
+  if (fullscreen || inTray || background || IsIconic(hwnd) ||
+      !GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor) ||
+      !GetWindowPlacement(hwnd, &beforeCompact)) {
+    notify(20);
+    return;
+  }
+  const int dpi = GetDpiForWindow(hwnd);
+  const int margin = MulDiv(24, dpi, 96);
+  const int width = MulDiv(480, dpi, 96);
+  const int height = MulDiv(270, dpi, 96);
+  const auto& area = monitor.rcWork;
+
+  compactWindow = true;
+  if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+  SetWindowLongPtr(hwnd, GWL_STYLE, GetWindowLongPtr(hwnd, GWL_STYLE) & ~WS_MAXIMIZEBOX);
+  SetWindowPos(hwnd, HWND_TOPMOST, area.right - width - margin, area.bottom - height - margin,
+               width, height, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  notify(19);
+}
+
+void leaveCompactWindow(HWND hwnd) {
+  if (std::exchange(compactWindow, false)) {
+    SetWindowLongPtr(hwnd, GWL_STYLE, GetWindowLongPtr(hwnd, GWL_STYLE) | WS_MAXIMIZEBOX);
+    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
+    if (inTray) restorePlacementFromTray = true;
+    else SetWindowPlacement(hwnd, &beforeCompact);
+  }
+  notify(20);
 }
 
 void browse(int operation) {
@@ -229,6 +317,15 @@ void arrange(const Bounds& bounds) {
 }
 
 LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (inTray && msg == taskbarCreated) {
+    // Explorer recreates its icons. A primary-display DPI change can also send this message.
+    Shell_NotifyIcon(NIM_DELETE, &trayIcon);
+    if (!addTrayIcon()) {
+      restoreWindow(hwnd);
+      notify(21);
+    }
+    return 0;
+  }
   switch (msg) {
     case WM_NCCALCSIZE:
       if (wp && !fullscreen && IsZoomed(hwnd)) {
@@ -240,9 +337,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCHITTEST: return edge(hwnd, lp);
     case WM_GETMINMAXINFO: {
       auto& minSize = reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize;
-      minSize = {MulDiv(800, GetDpiForWindow(hwnd), 96), MulDiv(530, GetDpiForWindow(hwnd), 96)};
+      const int dpi = GetDpiForWindow(hwnd);
+      minSize = {MulDiv(compactWindow ? 320 : 800, dpi, 96),
+                 MulDiv(compactWindow ? 180 : 530, dpi, 96)};
       return 0;
     }
+    case WM_SYSCOMMAND:
+      if (compactWindow && (wp & 0xFFF0) == SC_MAXIMIZE) return 0;
+      break;
     case WM_MOUSEACTIVATE:
       if (background) return MA_NOACTIVATE;
       break;
@@ -266,14 +368,24 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_ERASEBKGND: return 1;
     case WM_CLOSE:
-      if (!notify(2)) PostQuitMessage(0);
+      if (!notify(background ? 16 : 2)) PostQuitMessage(0);
+      else if (inTray || IsIconic(hwnd)) restoreWindow(hwnd);
       return 0;
     case WM_DESTROY:
+      removeTrayIcon();
       stopNetworkMonitor();
       PostQuitMessage(0);
       return 0;
     case networkChanged:
       notify(13);
+      return 0;
+    case trayMessage:
+      if (inTray) {
+        switch (LOWORD(lp)) {
+          case WM_LBUTTONUP: case NIN_SELECT: case NIN_KEYSELECT: restoreWindow(hwnd); break;
+          case WM_CONTEXTMENU: trayMenu(hwnd); break;
+        }
+      }
       return 0;
     case layout: {
       std::unique_ptr<Bounds> bounds(reinterpret_cast<Bounds*>(lp));
@@ -284,11 +396,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       switch (wp) {
         case 1: ShowWindow(hwnd, SW_MINIMIZE); break;
         case 2:
+          if (compactWindow) break;
           if (fullscreen) toggleFullscreen();
           else ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
           break;
         case 3: PostQuitMessage(0); break;
-        case 4: toggleFullscreen(); break;
+        case 4:
+          if (!compactWindow) toggleFullscreen();
+          break;
         case 5:
           if (!fullscreen) {
             ReleaseCapture();
@@ -300,6 +415,22 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           SetThreadExecutionState(ES_CONTINUOUS | (wp == 8 ? ES_DISPLAY_REQUIRED : 0));
           break;
         case 11: browseFolder(); break;
+        case 12:
+          if (!inTray) {
+            if (background || !addTrayIcon()) {
+              notify(17);
+              break;
+            }
+            inTray = true;
+            ShowWindow(hwnd, SW_HIDE);
+          }
+          notify(18);
+          break;
+        case 13:
+          if (inTray) restoreWindow(hwnd);
+          break;
+        case 14: enterCompactWindow(hwnd); break;
+        case 15: leaveCompactWindow(hwnd); break;
       }
       return 0;
   }
@@ -390,6 +521,14 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
       (area.left + area.right - width) / 2, (area.top + area.bottom - height) / 2,
       width, height, nullptr, nullptr, instance, nullptr);
   if (!window) return 2;
+  taskbarCreated = RegisterWindowMessage(L"TaskbarCreated");
+  trayIcon.hWnd = window;
+  trayIcon.uID = 1;
+  trayIcon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+  trayIcon.uCallbackMessage = trayMessage;
+  trayIcon.hIcon = wc.hIcon;
+  trayIcon.uVersion = NOTIFYICON_VERSION_4;
+  wcscpy_s(trayIcon.szTip, L"Togata");
   MARGINS shadow{1,1,1,1};
   DwmExtendFrameIntoClientArea(window, &shadow);
   DragAcceptFiles(window, TRUE);

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
+import android.content.res.Configuration;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Handler;
@@ -174,14 +175,24 @@ public final class MainActivity extends FlutterActivity {
         if (playerFullscreen) applyPlayerBars();
     }
 
+    @Override public void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (mobilePlayer != null) mobilePlayer.onUserLeaveHint();
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration config) {
+        super.onPictureInPictureModeChanged(inPip, config);
+        if (inPip && mobilePlayer != null) mobilePlayer.onPipStarted();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (mobilePlayer != null) mobilePlayer.onStart();
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if (mobilePlayer != null) mobilePlayer.onResume();
-    }
-
-    @Override protected void onPause() {
-        if (mobilePlayer != null) mobilePlayer.onPause();
-        super.onPause();
     }
 
     @Override protected void onStop() {

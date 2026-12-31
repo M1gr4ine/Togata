@@ -225,7 +225,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
   int tab = 0;
   int? searchOrigin;
   bool searchSeries = false;
-  bool savingWarmup = false;
+  bool savingWarmup = false, savingPip = false;
   static const destinations = [
     ('发现', Icons.explore_outlined, Icons.explore),
     ('片库', Icons.video_library_outlined, Icons.video_library),
@@ -1090,6 +1090,18 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
                   context,
                   MaterialPageRoute<void>(builder: (_) => MobileTranslationSettings(library)),
                 ),
+              ),
+              SettingsSwitch(
+                '自动小窗播放',
+                detail: '播放中返回或切到其他应用时，用系统画中画继续播放。暂停后返回可退出放映。',
+                value: profile.autoPip,
+                onChanged: savingPip
+                    ? null
+                    : (value) async {
+                        setState(() => savingPip = true);
+                          await _action(() => library.setAutoPip(value));
+                        if (mounted) setState(() => savingPip = false);
+                      },
               ),
               SettingsSwitch(
                 '候选预读',

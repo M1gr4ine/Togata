@@ -19,6 +19,12 @@ import UniformTypeIdentifiers
     playback.setMethodCallHandler { call, result in
       player.handle(call, result: result)
     }
+    let pictureInPicture = FlutterMethodChannel(name: "app.togata/pip", binaryMessenger: messenger)
+    pictureInPicture.setMethodCallHandler { call, result in
+      player.handlePictureInPicture(call, from: registrar.viewController, emit: { method, arguments in
+        pictureInPicture.invokeMethod(method, arguments: arguments)
+      }, result: result)
+    }
     let probes = MediaProbe()
     let media = FlutterMethodChannel(name: "app.togata/media", binaryMessenger: messenger)
     media.setMethodCallHandler { [weak self] call, result in

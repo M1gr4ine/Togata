@@ -1,4 +1,7 @@
+import AVFoundation
+import AVKit
 import CoreImage
+import CoreMedia
 import CoreVideo
 import Darwin
 import Flutter
@@ -307,6 +310,7 @@ private final class IOSMpvRenderer {
   private var pool: CVPixelBufferPool?
   private var width = 1280
   private var height = 720
+  private var poolLimit = 4
   private var failed = false
 
   init(texture: IOSVideoTexture, notify: @escaping () -> Void, failure: @escaping (String) -> Void) {
@@ -350,6 +354,11 @@ private final class IOSMpvRenderer {
     }
   }
 
+  func reservePictureInPictureBuffers() {
+    // The system display layer can retain frames independently of Flutter.
+    queue.async { self.poolLimit = 7 }
+  }
+
   func close() {
     queue.sync {
       if let context {
@@ -379,12 +388,12 @@ private final class IOSMpvRenderer {
     }
     guard let pool else { reportFailure(); return }
     var buffer: CVPixelBuffer?
-    let limit = [kCVPixelBufferPoolAllocationThresholdKey as String: 4]
+    let limit = [kCVPixelBufferPoolAllocationThresholdKey as String: poolLimit]
     let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
       kCFAllocatorDefault, pool, limit as CFDictionary, &buffer
     )
     if status == kCVReturnWouldExceedAllocationThreshold {
-      // Flutter can hold all pool buffers briefly; release this mpv frame without reusing one.
+      // The consumers can hold all pool buffers briefly; release this mpv frame without reusing one.
       var skip: Int32 = 1
       withUnsafeMutablePointer(to: &skip) { flag in
         var params = [
@@ -484,6 +493,13 @@ private struct IOSBTRecovery {
   }
 }
 
+private struct IOSPiPPlaybackState {
+  let position: Double
+  let duration: Double
+  let rate: Double
+  let paused: Bool
+}
+
 private final class IOSPlaybackSession {
   let texture = IOSVideoTexture()
   let bt: Bool
@@ -506,6 +522,7 @@ private final class IOSPlaybackSession {
   private var seekPreroll = 0
   private var interruptTicket: Int64?
   private let queue: DispatchQueue
+  private var pictureInPictureState: ((IOSPiPPlaybackState?) -> Void)?
 
   init(queue: DispatchQueue, bt: Bool) {
     self.queue = queue
@@ -553,6 +570,8 @@ private final class IOSPlaybackSession {
   }
 
   func close() {
+    pictureInPictureState?(nil)
+    pictureInPictureState = nil
     cancelSeeks()
     events?.cancel()
     events = nil
@@ -562,23 +581,44 @@ private final class IOSPlaybackSession {
     core = nil
   }
 
-  func suspend(endTransfer: Bool) {
+  func suspend() {
     guard let core else { return }
     do {
-      if endTransfer {
-        cancelSeeks()
-        error = "应用进入后台，BT 会话已停止，请重新打开。"
-        try core.command(["stop"])
-      } else {
-        try core.set("pause", "yes")
-      }
+      try core.set("pause", "yes")
     } catch let failure {
       if error.isEmpty { error = failure.localizedDescription }
     }
   }
 
+  func observePictureInPicture(_ update: @escaping (IOSPiPPlaybackState?) -> Void) {
+    pictureInPictureState = update
+    renderer?.reservePictureInPictureBuffers()
+    readEvents()
+  }
+
+  func pictureInPictureControl(playing: Bool) {
+    do {
+      _ = try control(playing ? "play" : "pause", [:])
+    } catch let failure {
+      error = failure.localizedDescription
+    }
+    readEvents()
+  }
+
   private func readEvents() {
     guard let core else { return }
+    defer {
+      if let update = pictureInPictureState {
+        if error.isEmpty, let position = core.number("time-pos") {
+          let paused = core.flag("pause") || core.flag("eof-reached") || core.flag("idle-active")
+          let stalled = core.flag("seeking") || core.flag("paused-for-cache")
+          update(IOSPiPPlaybackState(position: max(0, position), duration: core.number("duration") ?? 0,
+                                     rate: paused || stalled ? 0 : core.number("speed") ?? 1, paused: paused))
+        } else {
+          update(nil)
+        }
+      }
+    }
     core.forEachEvent { event in
       switch event.event_id {
       case MPV_EVENT_FILE_LOADED:
@@ -817,6 +857,240 @@ private final class IOSPlaybackSession {
   }
 }
 
+@MainActor
+private final class IOSPiPView: UIView {
+  override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+  var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+}
+
+@MainActor
+private final class IOSPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
+                                        @preconcurrency AVPictureInPictureSampleBufferPlaybackDelegate {
+  private let view = IOSPiPView()
+  private let timebase: CMTimebase
+  private var controller: AVPictureInPictureController!
+  private var startResult: FlutterResult?
+  private var starting = false
+  private var restoring = false
+  private var format: CMVideoFormatDescription?
+  private(set) var renderFailed = false
+  private(set) var automatic = false
+  private var aspect = 1.0
+  private var state: IOSPiPPlaybackState?
+  private let onStarted: () -> Void
+  private let onStopped: (Bool) -> Void
+  private let setPlaying: (Bool) -> Void
+
+  init(window: UIWindow, onStarted: @escaping () -> Void, onStopped: @escaping (Bool) -> Void,
+       setPlaying: @escaping (Bool) -> Void) throws {
+    var timebase: CMTimebase?
+    guard CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(),
+                                          timebaseOut: &timebase) == 0, let timebase else {
+      throw IOSPlaybackError("无法建立小窗播放时钟。")
+    }
+    self.timebase = timebase
+    self.onStarted = onStarted
+    self.onStopped = onStopped
+    self.setPlaying = setPlaying
+    super.init()
+    view.isUserInteractionEnabled = false
+    view.displayLayer.controlTimebase = timebase
+    view.displayLayer.videoGravity = .resizeAspect
+    // Flutter owns the visible picture. The layer below it is the in-window PiP source.
+    window.insertSubview(view, at: 0)
+    let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: view.displayLayer,
+                                                           playbackDelegate: self)
+    controller = AVPictureInPictureController(contentSource: source)
+    controller.delegate = self
+    // Seeking stays in the main player, which owns BT seek tickets and range interrupts.
+    controller.requiresLinearPlayback = true
+  }
+
+  var active: Bool { controller.isPictureInPictureActive }
+
+  var mayEnterBackground: Bool {
+    active || starting || (controller.canStartPictureInPictureAutomaticallyFromInline &&
+                           controller.isPictureInPicturePossible)
+  }
+
+  func configure(automatic: Bool, aspect: Double) {
+    self.automatic = automatic
+    controller.canStartPictureInPictureAutomaticallyFromInline = automatic && !renderFailed
+    self.aspect = aspect
+    layout()
+  }
+
+  private func layout() {
+    guard let window = view.window else { return }
+    let frame = AVMakeRect(aspectRatio: CGSize(width: aspect, height: 1), insideRect: window.bounds)
+    if frame != view.frame { view.frame = frame }
+  }
+
+  func enqueue(_ frame: CVPixelBuffer) {
+    guard !renderFailed else { return }
+    layout()
+    let layer = view.displayLayer
+    if layer.requiresFlushToResumeDecoding {
+      layer.flush()
+    } else if layer.status == .failed {
+      stopForRenderError(layer.error?.localizedDescription ?? "无法输出小窗画面。")
+      return
+    }
+    guard layer.isReadyForMoreMediaData else { return }
+    if format.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: frame) }) ?? true {
+      let result = CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: frame,
+                                                                formatDescriptionOut: &format)
+      guard result == 0 else {
+        stopForRenderError("无法创建小窗视频帧格式（\(result)）。")
+        return
+      }
+    }
+    var sample: CMSampleBuffer?
+    var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTimebaseGetTime(timebase),
+                                    decodeTimeStamp: .invalid)
+    guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: frame,
+                                                    formatDescription: format!, sampleTiming: &timing,
+                                                    sampleBufferOut: &sample) == 0, let sample,
+          let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) else {
+      stopForRenderError("无法封装小窗视频帧。")
+      return
+    }
+    // mpv has already scheduled the frame against audio, so AVKit displays it immediately.
+    let attachment = Unmanaged<CFMutableDictionary>.fromOpaque(CFArrayGetValueAtIndex(attachments, 0))
+      .takeUnretainedValue()
+    CFDictionarySetValue(attachment, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                         Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+    layer.enqueue(sample)
+  }
+
+  private func stopForRenderError(_ message: String) {
+    renderFailed = true
+    controller.canStartPictureInPictureAutomaticallyFromInline = false
+    NSLog("Togata PiP: %@", message)
+    if active { controller.stopPictureInPicture() }
+  }
+
+  func updatePlayback(_ state: IOSPiPPlaybackState?) {
+    let old = self.state
+    self.state = state
+    // Let the display clock run between updates. Re-anchor on seeks, rate changes or drift.
+    if let state, old?.rate != state.rate || abs(CMTimebaseGetTime(timebase).seconds - state.position) > 0.15 {
+      let time = CMTime(seconds: state.position, preferredTimescale: 1_000)
+      let clock = CMClockGetTime(CMClockGetHostTimeClock())
+      CMTimebaseSetRateAndAnchorTime(timebase, rate: state.rate, anchorTime: time, immediateSourceTime: clock)
+    }
+    if old?.paused != state?.paused || old?.rate != state?.rate || old?.duration != state?.duration {
+      controller.invalidatePlaybackState()
+    }
+    if state == nil, active { controller.stopPictureInPicture() }
+  }
+
+  func enter(aspect: Double, result: @escaping FlutterResult) {
+    if active {
+      result(true)
+      return
+    }
+    guard !renderFailed else {
+      result(FlutterError(code: "pip", message: "无法输出小窗画面，请重新打开视频。", details: nil))
+      return
+    }
+    guard !starting, controller.isPictureInPicturePossible else { result(false); return }
+    self.aspect = aspect
+    layout()
+    startResult = result
+    starting = true
+    controller.startPictureInPicture()
+  }
+
+  func stopWhenBackgroundStartFails() {
+    let result = startResult
+    startResult = nil
+    starting = false
+    result?(false)
+    onStopped(false)
+  }
+
+  func close() {
+    let wasShowing = active || starting
+    controller.delegate = nil
+    controller.canStartPictureInPictureAutomaticallyFromInline = false
+    if active { controller.stopPictureInPicture() }
+    controller.contentSource = nil
+    startResult?(false)
+    startResult = nil
+    view.displayLayer.flushAndRemoveImage()
+    view.removeFromSuperview()
+    if wasShowing { onStopped(false) }
+  }
+
+  func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+    starting = true
+    onStarted()
+  }
+
+  func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+    starting = false
+    let result = startResult
+    startResult = nil
+    result?(true)
+  }
+
+  func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                  failedToStartPictureInPictureWithError error: Error) {
+    NSLog("Togata PiP: %@", error.localizedDescription)
+    let result = startResult
+    startResult = nil
+    starting = false
+    result?(FlutterError(code: "pip", message: "系统无法打开小窗。", details: nil))
+    onStopped(false)
+  }
+
+  func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                  restoreUserInterfaceForPictureInPictureStopWithCompletionHandler complete: @escaping @Sendable (Bool) -> Void) {
+    restoring = view.window != nil
+    complete(restoring)
+  }
+
+  func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+    let restored = restoring
+    restoring = false
+    starting = false
+    let result = startResult
+    startResult = nil
+    result?(false)
+    onStopped(restored)
+  }
+
+  func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
+    setPlaying(playing)
+  }
+
+  func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
+    guard let state else { return .invalid }
+    let duration = state.duration > 0
+      ? CMTimeMaximum(CMTime(seconds: state.duration, preferredTimescale: 1_000), CMTimebaseGetTime(timebase))
+      : .positiveInfinity
+    return CMTimeRange(start: .zero, duration: duration)
+  }
+
+  func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool {
+    state?.paused ?? true
+  }
+
+  func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                  didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+
+  func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval interval: CMTime,
+                                  completion: @escaping @Sendable () -> Void) {
+    completion()
+  }
+
+  func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(_ controller: AVPictureInPictureController) -> Bool {
+    true
+  }
+}
+
+@MainActor
 final class MobilePlayer {
   private let registry: FlutterTextureRegistry
   private let queue = DispatchQueue(label: "app.togata.mpv.control", qos: .userInitiated)
@@ -824,6 +1098,8 @@ final class MobilePlayer {
   private var observers: [NSObjectProtocol] = []
   private var foreground = true
   private var idleTimerWasDisabled: Bool?
+  private var pictureInPicture: IOSPictureInPicture?
+  private var backgroundCheck: DispatchWorkItem?
 
   init(registry: FlutterTextureRegistry) {
     self.registry = registry
@@ -831,14 +1107,23 @@ final class MobilePlayer {
     let center = NotificationCenter.default
     observers = [
       center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-        self?.suspend(background: false)
+        MainActor.assumeIsolated { self?.suspend(background: false) }
       },
       center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-        self?.suspend(background: true)
+        MainActor.assumeIsolated { self?.suspend(background: true) }
       },
       center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-        self?.foreground = true
-        if let self, let session = self.current { self.applyBrightness(session) }
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          self.foreground = true
+          self.backgroundCheck?.cancel()
+          self.backgroundCheck = nil
+          if let session = self.current {
+            self.applyBrightness(session)
+            self.registry.textureFrameAvailable(session.id)
+            if let picture = self.pictureInPicture, let frame = session.texture.currentFrame() { picture.enqueue(frame) }
+          }
+        }
       },
     ]
   }
@@ -849,12 +1134,18 @@ final class MobilePlayer {
     current.frames.cancel()
     let registry = registry
     let idleTimerWasDisabled = idleTimerWasDisabled
+    let pictureInPicture = pictureInPicture
+    backgroundCheck?.cancel()
     DispatchQueue.main.async {
+      pictureInPicture?.close()
       registry.unregisterTexture(current.id)
       if let original = current.originalBrightness { UIScreen.main.brightness = original }
       if let idleTimerWasDisabled { UIApplication.shared.isIdleTimerDisabled = idleTimerWasDisabled }
     }
-    queue.async { current.close() }
+    queue.async {
+      current.close()
+      if pictureInPicture != nil { Self.deactivateAudio() }
+    }
   }
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -909,6 +1200,87 @@ final class MobilePlayer {
     }
   }
 
+  func handlePictureInPicture(_ call: FlutterMethodCall, from host: UIViewController?,
+                              emit: @escaping (String, [String: Any]) -> Void, result: @escaping FlutterResult) {
+    guard ["prepare", "update", "enter"].contains(call.method) else { result(FlutterMethodNotImplemented); return }
+    guard let args = call.arguments as? [String: Any], let session = current,
+          (args["textureId"] as? NSNumber)?.int64Value == session.id else {
+      result(FlutterError(code: "stale", message: "播放器会话已关闭或切换。", details: nil))
+      return
+    }
+    do {
+      let aspect = try Self.number(args, "aspect")
+      guard aspect > 0 else { throw IOSPlaybackError("小窗画幅无效。") }
+      if call.method == "enter" {
+        guard foreground, let pictureInPicture else { result(false); return }
+        pictureInPicture.enter(aspect: aspect, result: result)
+        return
+      }
+      guard let automatic = args["auto"] as? Bool else { throw IOSPlaybackError("缺少小窗自动播放设置。") }
+      if call.method == "update" {
+        pictureInPicture?.configure(automatic: automatic, aspect: aspect)
+        result(nil)
+        return
+      }
+      guard AVPictureInPictureController.isPictureInPictureSupported(), let window = host?.viewIfLoaded?.window else {
+        result(false)
+        return
+      }
+      if let pictureInPicture {
+        pictureInPicture.configure(automatic: automatic, aspect: aspect)
+        result(true)
+        return
+      }
+
+      let audio = AVAudioSession.sharedInstance()
+      try audio.setCategory(.playback, mode: .moviePlayback)
+      let picture = try IOSPictureInPicture(window: window, onStarted: {
+        emit("started", ["textureId": session.id])
+      }, onStopped: { [weak self] restored in
+        let background = !restored && UIApplication.shared.applicationState == .background
+        guard let self, self.current === session else {
+          emit("stopped", ["textureId": session.id, "background": background])
+          return
+        }
+        self.backgroundCheck?.cancel()
+        self.backgroundCheck = nil
+        if background {
+          self.queue.async {
+            session.suspend()
+            DispatchQueue.main.async { emit("stopped", ["textureId": session.id, "background": true]) }
+          }
+        } else {
+          emit("stopped", ["textureId": session.id, "background": false])
+        }
+      }, setPlaying: { [queue] playing in
+        queue.async { session.pictureInPictureControl(playing: playing) }
+      })
+      picture.configure(automatic: false, aspect: aspect)
+      if let frame = session.texture.currentFrame() { picture.enqueue(frame) }
+      guard !picture.renderFailed else {
+        picture.close()
+        throw IOSPlaybackError("无法输出小窗画面。")
+      }
+      do {
+        try audio.setActive(true)
+      } catch {
+        picture.close()
+        throw error
+      }
+      pictureInPicture = picture
+      picture.configure(automatic: automatic, aspect: aspect)
+      queue.async {
+        session.observePictureInPicture { [weak picture] state in
+          DispatchQueue.main.async { picture?.updatePlayback(state) }
+        }
+      }
+      result(true)
+    } catch {
+      NSLog("Togata PiP: %@", error.localizedDescription)
+      result(FlutterError(code: "pip", message: "无法准备小窗播放。", details: nil))
+    }
+  }
+
   private func open(_ args: [String: Any], result: @escaping FlutterResult) throws {
     guard foreground else { throw IOSPlaybackError("应用在后台，不能开始播放。") }
     guard let address = args["url"] as? String else { throw IOSPlaybackError("缺少视频地址。") }
@@ -923,8 +1295,11 @@ final class MobilePlayer {
     closeCurrent()
     let session = IOSPlaybackSession(queue: queue, bt: bt)
     session.frames.setEventHandler { [weak self, weak session] in
-      guard let self, let session, self.current === session else { return }
-      self.registry.textureFrameAvailable(session.id)
+      MainActor.assumeIsolated {
+        guard let self, let session, self.current === session else { return }
+        if self.foreground { self.registry.textureFrameAvailable(session.id) }
+        if let picture = self.pictureInPicture, let frame = session.texture.currentFrame() { picture.enqueue(frame) }
+      }
     }
     session.frames.activate()
     // FlutterEngine on iOS assigns the first texture ID 0 (nextTextureId++).
@@ -952,11 +1327,19 @@ final class MobilePlayer {
   private func closeCurrent() {
     guard let session = current else { return }
     current = nil
+    backgroundCheck?.cancel()
+    backgroundCheck = nil
+    let picture = pictureInPicture
+    pictureInPicture = nil
+    picture?.close()
     keepAwake(false)
     restoreBrightness(session)
     session.frames.cancel()
     registry.unregisterTexture(session.id)
-    queue.async { session.close() }
+    queue.async {
+      session.close()
+      if picture != nil { Self.deactivateAudio() }
+    }
   }
 
   private func suspend(background: Bool) {
@@ -964,7 +1347,27 @@ final class MobilePlayer {
     keepAwake(false)
     guard let session = current else { return }
     restoreBrightness(session)
-    queue.async { session.suspend(endTransfer: background && session.bt) }
+    if let picture = pictureInPicture, picture.mayEnterBackground {
+      if background, !picture.active {
+        // A swipe can deliver the background notification before AVKit starts PiP. Locking or
+        // disabling automatic PiP in iOS can also send this notification without a start callback.
+        let check = DispatchWorkItem { [weak self, weak picture] in
+          MainActor.assumeIsolated {
+            guard let self, let picture, self.pictureInPicture === picture,
+                  UIApplication.shared.applicationState == .background, !picture.active else { return }
+            picture.stopWhenBackgroundStartFails()
+          }
+        }
+        backgroundCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1), execute: check)
+      }
+      return
+    }
+    if background, let picture = pictureInPicture, picture.automatic {
+      picture.stopWhenBackgroundStartFails()
+    } else {
+      queue.async { session.suspend() }
+    }
   }
 
   private func applyBrightness(_ session: IOSPlaybackSession) {
@@ -990,15 +1393,23 @@ final class MobilePlayer {
     }
   }
 
-  fileprivate static func number(_ args: [String: Any], _ key: String) throws -> Double {
+  private nonisolated static func deactivateAudio() {
+    do {
+      try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    } catch {
+      NSLog("Togata PiP: 无法释放音频会话（%@）。", error.localizedDescription)
+    }
+  }
+
+  fileprivate nonisolated static func number(_ args: [String: Any], _ key: String) throws -> Double {
     guard let value = args[key] as? NSNumber, value.doubleValue.isFinite else {
       throw IOSPlaybackError("缺少或无效的 \(key)。")
     }
     return value.doubleValue
   }
 
-  fileprivate static func level(_ value: Double) -> Double { min(1, max(0, value)) }
-  fileprivate static func speed(_ value: Double) -> Double { min(3, max(0.5, value)) }
+  fileprivate nonisolated static func level(_ value: Double) -> Double { min(1, max(0, value)) }
+  fileprivate nonisolated static func speed(_ value: Double) -> Double { min(3, max(0.5, value)) }
 
   private static func failure(_ error: Error) -> FlutterError {
     FlutterError(code: "player", message: error.localizedDescription, details: nil)

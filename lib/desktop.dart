@@ -27,15 +27,18 @@ class Desktop {
 
   final void Function(String) onOpen;
   final void Function(List<String>) onImport;
-  final void Function() onClose, onWindowChanged;
+  final void Function({required bool quit}) onClose;
+  final void Function() onWindowChanged;
   void Function()? onNetworkChanged;
   Timer? _networkTimer;
   void Function(Object)? onVideoFailure;
   bool full = false, maximized = false;
+  bool mini = false;
   Rect? monitorFrame;
   final _host = DynamicLibrary.executable();
   late final NativeCallable<_WindowSignal> _signal;
   late Completer<String?> _folderPicker;
+  late Completer<void> _tray;
   late final _subscribe = _host
       .lookupFunction<
         Void Function(Pointer<NativeFunction<_WindowSignal>>),
@@ -93,8 +96,17 @@ class Desktop {
         _folderPicker.complete(path);
       case 15:
         _folderPicker.completeError(StateError('无法选择下载文件夹，请重试。'));
-      case 2:
-        onClose();
+      case 2 || 16:
+        onClose(quit: event == 16);
+      case 17:
+        _tray.completeError(StateError('无法创建后台图标，窗口已保留。请重新选择关闭方式。'));
+      case 18:
+        _tray.complete();
+      case 19 || 20:
+        mini = event == 19;
+        onWindowChanged();
+      case 21:
+        throw StateError('托盘图标无法恢复，已重新打开窗口。');
       case 4 || 5:
         full = event == 4;
         onWindowChanged();
@@ -117,6 +129,14 @@ class Desktop {
   }
 
   void minimize() => _command(1);
+  Future<void> hideToTray() {
+    _tray = Completer<void>();
+    _command(12);
+    return _tray.future;
+  }
+
+  void restoreFromTray() => _command(13);
+  void miniPlayer(bool enabled) => _command(enabled ? 14 : 15);
   void maximize() => _command(2);
   void fullscreen() => _command(4);
   void drag() => _command(5);

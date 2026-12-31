@@ -13,7 +13,7 @@ import '../player/caption_project.dart' show TranslationMode;
 import '../profile.dart' show Frame, HistorySource;
 import '../sync/settings.dart' show syncPlayback;
 import '../transport.dart';
-import '../ui/bt_versions_panel.dart' show btPlaybackNotice;
+import '../ui/bt_versions_panel.dart' show mobileBtPlaybackNotice;
 import '../ui/episode_bt.dart';
 import '../ui/subtitle_controls.dart';
 import '../ui/theme.dart';
@@ -49,6 +49,7 @@ Future<void> playMobile(
     MaterialPageRoute<void>(
       builder: (_) => MobilePlayerPage(
         library: library,
+        pip: Platform.isAndroid || Platform.isIOS ? const MethodChannel('app.togata/pip') : null,
         film: film,
         routes: routes,
         index: index,
@@ -71,6 +72,7 @@ class MobilePlayerPage extends StatefulWidget {
     required this.library,
     required this.film,
     required this.routes,
+    this.pip,
     this.index = 0,
     this.versions = const [],
     this.positionMs,
@@ -78,6 +80,7 @@ class MobilePlayerPage extends StatefulWidget {
     super.key,
   });
   final MobileLibrary library;
+  final MethodChannel? pip;
   final Film film;
   final List<MovieSource> routes;
   final List<BtOption> versions;
@@ -121,6 +124,13 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   MediaTransport? transfer;
   String? stream;
   Timer? ticker, hide, clearHint;
+  Timer? _btExpiry;
+  DateTime? _btDeadline;
+  bool _btSuspended = false;
+  bool _locked = false;
+  bool _pipAvailable = false, _pipEntering = false, _pipActive = false;
+  ({bool auto, double aspect})? _pipConfig;
+  bool get _autoPip => widget.library.profile.autoPip && playing && !menu && !ended;
   int epoch = 0, position = 0, duration = 0, buffered = 0, savedAt = 0;
   Future<bool>? progressSave;
   bool savedEnd = false;
@@ -140,6 +150,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.pip?.setMethodCallHandler(_pipEvent);
     final profile = widget.library.profile;
     final previous = profile.last(widget.film);
     final episodeBt = widget.film.isEpisode && route.provider == 'BT';
@@ -188,37 +199,135 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     _show();
   }
 
+  Future<void> _syncPip() async {
+    final channel = widget.pip, id = texture;
+    if (channel == null || id == null || !started || !foreground || _pipActive) return;
+    final config = (auto: _autoPip, aspect: aspect);
+    final prepare = _pipConfig == null;
+    if (!prepare && (!_pipAvailable || config == _pipConfig)) return;
+    _pipConfig = config;
+    final args = {'textureId': id, 'auto': config.auto, 'aspect': aspect};
+    try {
+      if (prepare) {
+        final available = await channel.invokeMethod<bool>('prepare', args);
+        if (!mounted || texture != id || available != true) return;
+        setState(() => _pipAvailable = true);
+        await _syncPip();
+      } else {
+        await channel.invokeMethod<void>('update', args);
+      }
+    } on PlatformException catch (e) {
+      if (!mounted || texture != id) return;
+      setState(() => _pipAvailable = false);
+      _message(e.message ?? '系统小窗暂不可用。');
+    }
+  }
+
+  Future<void> _enterPip({bool fromBack = false}) async {
+    if (_pipEntering || _pipActive) return;
+    final id = texture!;
+    _hold(false);
+    setState(() => _pipEntering = true);
+    try {
+      final entered = await widget.pip!.invokeMethod<bool>('enter', {'textureId': id, 'aspect': aspect});
+      if (entered == true) return;
+      if (mounted && id == texture) _message('无法开启小窗，请检查系统画中画权限。');
+    } on PlatformException catch (e) {
+      if (mounted && id == texture) _message(e.message ?? '无法开启小窗播放。');
+    }
+    if (!mounted || id != texture) return;
+    setState(() => _pipEntering = false);
+    if (fromBack) Navigator.pop(context);
+  }
+
+  Future<void> _pipEvent(MethodCall call) async {
+    if (!mounted || call.arguments['textureId'] != texture) return;
+    switch (call.method) {
+      case 'started':
+        final resume = _pipEntering && paused;
+        setState(() {
+          _pipEntering = false;
+          _pipActive = true;
+        });
+        _resumeSession();
+        if (resume) await _call('play');
+      case 'stopped':
+        setState(() => _pipEntering = _pipActive = false);
+        if (call.arguments['background'] == true) {
+          _backgroundSession();
+        } else {
+          _resumeSession();
+          _show();
+        }
+      default:
+        throw MissingPluginException();
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final wasForeground = foreground;
-    foreground = state == AppLifecycleState.resumed;
-    if (relay case final active? when wasForeground != foreground) {
-      RustRelay.prefetch(active, enabled: foreground);
-    }
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
-      _hold(false);
-      if (texture != null) unawaited(_call('pause'));
-      _save();
-    }
-    if ((state == AppLifecycleState.paused || state == AppLifecycleState.detached) &&
-        route.provider == 'BT') {
-      ++epoch;
-      ticker?.cancel();
-      captions.cancelTranslation();
-      final id = texture;
-      if (id != null) unawaited(_close(id));
-      unawaited(_closeSource());
-      setState(() {
-        texture = null;
-        playing = buffering = false;
-        controls = true;
-        error = '退到后台已停止 BT，点重试继续播放。';
-      });
-    }
     if (state == AppLifecycleState.resumed) {
       if (landscape) _applyBars(true);
-      unawaited(_poll());
+      _resumeSession();
+    } else if (state == AppLifecycleState.detached) {
+      _backgroundSession();
+      if (transfer != null) _releaseBackgroundBt();
+    } else if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _hold(false);
+      _save();
+      // Android sends inactive before PiP starts. iOS can also send paused
+      // before AVKit confirms entry, then reports stopped if it was denied.
+      if (_pipActive ||
+          (_pipEntering || _pipAvailable && _autoPip) &&
+              (state == AppLifecycleState.inactive || Platform.isIOS))
+        return;
+      _pipEntering = false;
+      _backgroundSession(inactive: state == AppLifecycleState.inactive);
     }
+  }
+
+  void _resumeSession() {
+    // A suspended iOS process may resume before its expired timer can run.
+    if (_btDeadline case final deadline? when !DateTime.now().isBefore(deadline)) {
+      _releaseBackgroundBt();
+    }
+    _btExpiry?.cancel();
+    _btDeadline = null;
+    if (!foreground && relay != null) RustRelay.prefetch(relay!, enabled: true);
+    foreground = true;
+    unawaited(_poll());
+  }
+
+  void _backgroundSession({bool inactive = false}) {
+    if (foreground) {
+      foreground = false;
+      if (relay != null) RustRelay.prefetch(relay!, enabled: false);
+      if (texture != null) unawaited(_call('pause'));
+      btStall.stop();
+    }
+    // Opening the notification shade loses focus without leaving the app.
+    if (inactive || transfer == null || _btDeadline != null) return;
+    if (texture == null) {
+      _releaseBackgroundBt();
+      return;
+    }
+    const limit = Duration(minutes: 2);
+    _btDeadline = DateTime.now().add(limit);
+    _btExpiry = Timer(limit, _releaseBackgroundBt);
+  }
+
+  void _releaseBackgroundBt() {
+    ++epoch;
+    ticker?.cancel();
+    captions.cancelTranslation();
+    if (texture case final id?) unawaited(_close(id));
+    unawaited(_closeSource());
+    setState(() {
+      texture = null;
+      _pipAvailable = _pipActive = _pipEntering = _locked = false;
+      _btSuspended = controls = true;
+      playing = buffering = preparingCaptions = false;
+    });
   }
 
   void _save({bool syncAfterSave = false}) {
@@ -273,6 +382,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   Future<void> _closeSource({bool normal = false}) {
+    _btExpiry?.cancel();
+    _btDeadline = null;
     relay?.close();
     relay = null;
     final bt = transfer, id = stream;
@@ -294,6 +405,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     hide?.cancel();
     clearHint?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    widget.pip?.setMethodCallHandler(null);
     _save(syncAfterSave: true);
     unawaited(_closeSource(normal: true));
     captions.dispose();
@@ -313,7 +425,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         ..showSnackBar(
           SnackBar(
             behavior: SnackBarBehavior.floating,
-            margin: const EdgeInsets.fromLTRB(14, 0, 14, 86),
+            margin: EdgeInsets.fromLTRB(14, 0, 14, landscape ? 96 : 92),
             content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
           ),
         );
@@ -394,6 +506,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       captions.changeRoute();
     }
     setState(() {
+      _pipAvailable = _pipActive = _pipEntering = _btSuspended = false;
+      _pipConfig = null;
       pendingStart = target.targetMs > 0 && target.previousMs > 0 ? target : null;
       seekingTo = null;
       savedAt = position = target.targetMs;
@@ -517,14 +631,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   Future<void> _poll({bool refreshStats = true}) async {
     final id = texture;
-    if (busy || id == null || !mounted) return;
+    if (busy || id == null || !mounted || !foreground) return;
     busy = true;
     final revision = epoch, seek = seekRevision;
     try {
       final state = android == null
           ? await bridge.invokeMapMethod<String, dynamic>('state', {'textureId': id})
           : android!.state(id);
-      if (!mounted || revision != epoch || state == null) return;
+      if (!mounted || revision != epoch || state == null || !foreground) return;
       if (transfer case final bt?) {
         if (state['interruptTicket'] case final int ticket) {
           await bt.call('btSeek', {'stream': stream, 'ticket': ticket});
@@ -642,6 +756,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         }
         if (ended || wasPlaying && !playing && !buffering) controls = true;
       });
+      unawaited(_syncPip());
       if (route.provider == 'BT' && started && isBuffering && !paused && foreground && !ended) {
         if (!btStall.isRunning) btStall.start();
         if (btStall.elapsed >= const Duration(seconds: 90)) {
@@ -739,6 +854,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
     unawaited(_closeSource());
     setState(() {
+      _pipAvailable = _pipActive = _pipEntering = _locked = false;
       playing = buffering = false;
       error = message;
       controls = true;
@@ -781,7 +897,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     if (!controls) setState(() => controls = true);
     hide?.cancel();
     hide = Timer(const Duration(seconds: 3), () {
-      if (mounted && !menu && playing && preview == null && error.isEmpty) setState(() => controls = false);
+      if (mounted && !menu && (playing || _locked) && preview == null && error.isEmpty)
+        setState(() => controls = false);
     });
   }
 
@@ -858,6 +975,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     _hold(false);
     hide?.cancel();
     setState(() => menu = true);
+    unawaited(_syncPip());
     final value = await showGeneralDialog<T>(
       context: context,
       barrierLabel: '关闭',
@@ -878,10 +996,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
               data: magazineTheme(false),
               child: Material(
                 color: const Color(0xf2111110),
-                borderRadius: subtitles && !side
-                    ? const BorderRadius.vertical(top: Radius.circular(22))
-                    : null,
-                clipBehavior: subtitles ? Clip.antiAlias : Clip.none,
+                borderRadius: !side ? const BorderRadius.vertical(top: Radius.circular(18)) : null,
+                clipBehavior: Clip.antiAlias,
                 child: SafeArea(
                   top: side || !subtitles,
                   left: !side,
@@ -893,6 +1009,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                     child: Column(
                       mainAxisSize: side ? MainAxisSize.max : MainAxisSize.min,
                       children: [
+                        if (!side)
+                          Container(
+                            margin: const EdgeInsets.only(top: 8),
+                            width: 32,
+                            height: 3.5,
+                            decoration: BoxDecoration(
+                              color: paper.withValues(alpha: .22),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
                         Padding(
                           padding: EdgeInsets.fromLTRB(18, subtitles && !side ? 10 : 5, 6, 4),
                           child: Row(
@@ -929,6 +1055,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     if (!mounted) return null;
     if (landscape) _applyBars(true);
     setState(() => menu = false);
+    unawaited(_syncPip());
     _show();
     return value;
   }
@@ -970,28 +1097,125 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ]);
   }
 
-  Future<void> _picture() async {
-    void skip(int delta) {
-      Navigator.pop(context);
-      _seek(position + delta);
-    }
-
-    final selected = await _sheet<bool>('画面', [
-      ActionRow('原比例', chosen: !fill, onTap: () => Navigator.pop(context, false)),
-      ActionRow('铺满裁切', chosen: fill, onTap: () => Navigator.pop(context, true)),
-      if (duration > 0)
-        Row(
+  Future<void> _more({required bool wide, required bool compact}) async {
+    final revision = epoch;
+    final profile = widget.library.profile;
+    var saving = false;
+    String? failure;
+    final optionStyle = TextStyle(fontSize: 13, color: paper.withValues(alpha: .72));
+    final action = await _sheet<VoidCallback>(compact && route.provider == 'BT' ? '播放设置 · BT' : '播放设置', [
+      if (ready && (!wide || compact))
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Row(
+            spacing: 6,
+            children: [
+              if (!wide) ...[
+                if (_canDownload) _downloadTool(tile: true),
+                if (audioTracks.isNotEmpty) _tool('音轨', Icons.graphic_eq_rounded, _audio, tile: true),
+              ],
+              if (compact) _tool(_speedText(speed), Icons.speed_rounded, _rate, tile: true),
+            ],
+          ),
+        ),
+      if (ready) ...[
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
           children: [
-            const SizedBox(width: 14),
-            const Expanded(
-              child: Text('快速定位', style: TextStyle(color: paper)),
-            ),
-            _button('后退 10 秒', Icons.replay_10_rounded, () => skip(-10000)),
-            _button('前进 10 秒', Icons.forward_10_rounded, () => skip(10000)),
+            SizedBox(width: 68, child: Text('画面比例', style: optionStyle)),
+            for (final crop in [false, true])
+              Pill(
+                crop ? '铺满裁切' : '原比例',
+                fill == crop,
+                () => Navigator.pop(context, () => setState(() => fill = crop)),
+              ),
           ],
         ),
+        const SizedBox(height: 12),
+        StatefulBuilder(
+          builder: (ctx, update) {
+            Future<void> change(Future<void> Function() write) async {
+              if (saving) return;
+              update(() {
+                saving = true;
+                failure = null;
+              });
+              try {
+                await write();
+              } catch (e) {
+                failure = '无法保存播放设置：${errorText(e)}';
+                if (!ctx.mounted && mounted) _message(failure!);
+              } finally {
+                if (ctx.mounted) update(() => saving = false);
+                if (mounted) setState(() {});
+              }
+            }
+
+            void autoPip(bool value) => change(() => widget.library.setAutoPip(value));
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  children: [
+                    SizedBox(width: 68, child: Text('侧边按键', style: optionStyle)),
+                    for (final right in [false, true])
+                      Pill(right ? '右侧' : '左侧', profile.railRight == right, () {
+                        if (right != profile.railRight) change(() => profile.setRailRight(right));
+                      }),
+                  ],
+                ),
+                if (_pipAvailable) ...[
+                  const SizedBox(height: 14),
+                  Divider(height: 1, color: paper.withValues(alpha: .08)),
+                  const SizedBox(height: 10),
+                  MergeSemantics(
+                    child: InkWell(
+                      onTap: saving ? null : () => autoPip(!profile.autoPip),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    '自动小窗播放',
+                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                                  ),
+                                  Text(
+                                    '播放中返回或切屏时继续播放',
+                                    style: TextStyle(fontSize: 12, color: paper.withValues(alpha: .6)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch(value: profile.autoPip, onChanged: saving ? null : autoPip),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (failure != null) Hint(failure!, warning: true),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 16),
+      ],
+      ActionRow(
+        '播放信息',
+        icon: Icons.info_outline_rounded,
+        detail: details.value.split('\n').first,
+        onTap: () => Navigator.pop(context, _info),
+      ),
     ]);
-    if (selected != null) setState(() => fill = selected);
+    if (mounted && revision == epoch) action?.call();
   }
 
   String _speedText(double rate) => '${rate == rate.toInt() ? rate.toInt() : rate}×';
@@ -1340,7 +1564,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
-  Widget _button(String label, IconData icon, VoidCallback? tap, {Color color = paper, double size = 22}) {
+  Widget _button(String label, IconData icon, VoidCallback? tap, {Color color = paper, double size = 20}) {
     return Tooltip(
       message: label,
       child: Semantics(
@@ -1348,6 +1572,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         enabled: tap != null,
         child: InkWell(
           onTap: tap,
+          borderRadius: BorderRadius.circular(8),
           child: SizedBox.square(
             dimension: 44,
             child: Icon(icon, size: size, color: tap == null ? paper.withValues(alpha: .3) : color),
@@ -1377,63 +1602,118 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ),
   );
 
-  Widget _header(bool compact) => DecoratedBox(
+  bool get _canDownload => !(widget.film.isEpisode && route.provider == 'BT');
+
+  Widget _tool(String label, IconData icon, VoidCallback? action, {required bool tile}) {
+    if (!tile) return _button(label, icon, action);
+    return Expanded(
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: paper.withValues(alpha: .06),
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: action == null ? null : () => Navigator.pop(context, action),
+            child: SizedBox(
+              height: 60,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: 4,
+                children: [
+                  Icon(icon, color: action == null ? Colors.white38 : paper, size: 20),
+                  FittedBox(
+                    child: Text(label, style: const TextStyle(color: paper, fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _downloadTool({required bool tile}) => ListenableBuilder(
+    listenable: widget.library.downloads,
+    builder: (_, _) {
+      if (widget.library.downloads.active) {
+        return _tool(
+          '下载进度',
+          Icons.downloading_rounded,
+          () => showMobileDownloadStatus(context, widget.library),
+          tile: tile,
+        );
+      }
+      if (isMobileLocalMovie(route)) return _tool('已在本机', Icons.download_done_outlined, null, tile: tile);
+      return _tool('下载', Icons.download_outlined, _downloadCurrent, tile: tile);
+    },
+  );
+
+  Widget _header({required bool wide, required bool compact}) => DecoratedBox(
     decoration: const BoxDecoration(
       gradient: LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: [Color(0xa6000000), Colors.transparent],
+        colors: [Color(0xb8111110), Color(0x4d111110), Colors.transparent],
+        stops: [0, .65, 1],
       ),
     ),
     child: SafeArea(
       bottom: false,
-      minimum: const EdgeInsets.symmetric(horizontal: 6),
+      minimum: EdgeInsets.fromLTRB(wide ? 20 : 12, wide ? 10 : 6, wide ? 20 : 12, 0),
       child: Padding(
-        padding: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.only(bottom: 14),
         child: Row(
           children: [
-            _button('返回', Icons.arrow_back_rounded, () => Navigator.maybePop(context)),
+            _button('返回', Icons.arrow_back_rounded, () => Navigator.maybePop(context), size: 22),
             Expanded(
               child: Row(
                 children: [
                   Flexible(
                     child: Text(
                       widget.film.title,
-                      style: headline(17, color: paper),
+                      style: headline(wide ? 19 : 17, color: paper),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (route.provider == 'BT') ...[
+                  if (!compact && route.provider == 'BT') ...[
                     const SizedBox(width: 8),
-                    const Text(
-                      'BT',
-                      style: TextStyle(color: flame, fontSize: 10, fontWeight: FontWeight.w700),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: paper.withValues(alpha: .12),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        child: Text(
+                          'BT',
+                          style: TextStyle(
+                            color: Color(0xc7f6f3eb),
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ],
               ),
             ),
-            if (compact && ready && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
-            if (ready && !(widget.film.isEpisode && route.provider == 'BT'))
-              ListenableBuilder(
-                listenable: widget.library.downloads,
-                builder: (_, _) {
-                  if (widget.library.downloads.active) {
-                    return _button(
-                      '下载进度',
-                      Icons.downloading_rounded,
-                      () => showMobileDownloadStatus(context, widget.library),
-                    );
-                  }
-                  if (isMobileLocalMovie(route)) return _button('已在本机', Icons.download_done_outlined, null);
-                  return _button('下载', Icons.download_outlined, _downloadCurrent);
-                },
-              ),
-            if (ready && !ended)
-              _button('留影', Icons.photo_camera_outlined, capturing || buffering ? null : _capture),
-            if (ready || route.provider == 'BT') _button('播放信息', Icons.info_outline_rounded, _info),
-            if (ready) _label('画面', _picture, active: fill),
+            if (wide && ready && _canDownload) _downloadTool(tile: false),
+            _button(
+              '小窗播放',
+              Icons.picture_in_picture_alt_rounded,
+              ready && !ended && _pipAvailable && !_pipEntering ? _enterPip : null,
+            ),
+            _button(
+              '更多操作',
+              Icons.settings_outlined,
+              ready || route.provider == 'BT' ? () => _more(wide: wide, compact: compact) : null,
+              color: fill ? flame : paper,
+              size: 21,
+            ),
           ],
         ),
       ),
@@ -1441,11 +1721,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   );
 
   Widget _timeline(int value) => SizedBox(
-    height: 32,
+    height: 28,
     child: SliderTheme(
       data: SliderTheme.of(context).copyWith(
         trackShape: const RoundedRectSliderTrackShape(),
-        trackHeight: 2.5,
+        trackHeight: 3,
         activeTrackColor: flame,
         inactiveTrackColor: paper.withValues(alpha: .26),
         secondaryActiveTrackColor: paper.withValues(alpha: .5),
@@ -1466,25 +1746,52 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ),
   );
 
-  Widget _bar(bool compact) {
+  Widget _bar({required bool wide, required bool compact}) {
     final value = (preview ?? position).clamp(0, duration);
-    const timeStyle = TextStyle(
-      color: paper,
-      fontSize: 12,
-      fontWeight: FontWeight.w600,
-      fontFeatures: [FontFeature.tabularFigures()],
+    Widget textButton(String label, VoidCallback action, {bool active = false}) => InkWell(
+      onTap: action,
+      borderRadius: BorderRadius.circular(8),
+      highlightColor: paper.withValues(alpha: .12),
+      child: Container(
+        height: 44,
+        constraints: BoxConstraints(
+          minWidth: 44,
+          maxWidth: wide
+              ? 112
+              : compact
+              ? 68
+              : 76,
+        ),
+        padding: EdgeInsets.symmetric(horizontal: wide ? 10 : 8),
+        child: Center(
+          widthFactor: 1,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: active ? flame : paper.withValues(alpha: .92),
+              fontSize: wide ? 14 : 13,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              shadows: const [Shadow(blurRadius: 4, color: Color(0x80000000))],
+            ),
+          ),
+        ),
+      ),
     );
+
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Colors.transparent, Color(0xb8000000)],
+          colors: [Colors.transparent, Color(0xcc111110)],
         ),
       ),
       child: SafeArea(
         top: false,
-        minimum: const EdgeInsets.symmetric(horizontal: 6),
+        minimum: EdgeInsets.fromLTRB(wide ? 20 : 12, 0, wide ? 20 : 12, wide ? 12 : 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1504,7 +1811,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                         ? Icons.pause_rounded
                         : Icons.play_arrow_rounded,
                     _toggle,
-                    size: 28,
+                    size: 26,
                   ),
                 Expanded(
                   child: Align(
@@ -1515,11 +1822,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                             child: Text.rich(
                               TextSpan(
                                 text: mobileTime(value),
-                                style: timeStyle,
+                                style: TextStyle(
+                                  color: paper,
+                                  fontSize: wide ? 14 : 12,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
                                 children: [
                                   TextSpan(
-                                    text: ' / ${mobileTime(duration)}',
-                                    style: TextStyle(color: paper.withValues(alpha: .72)),
+                                    text: '${compact ? "/" : " / "}${mobileTime(duration)}',
+                                    style: TextStyle(color: paper.withValues(alpha: .67)),
                                   ),
                                 ],
                               ),
@@ -1531,17 +1843,17 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                 if (ready) ...[
                   ListenableBuilder(
                     listenable: captions,
-                    builder: (_, _) => _button(
+                    builder: (context, _) => _button(
                       '字幕',
                       Icons.closed_caption_outlined,
                       _subtitles,
                       color: captions.selectedTrack != null || embedded ? flame : paper,
                     ),
                   ),
-                  if (!compact && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
+                  if (wide && audioTracks.isNotEmpty) _button('音轨', Icons.graphic_eq_rounded, _audio),
                 ],
                 if (error.isEmpty && (ready || choices.routes.length > 1 || route.provider == 'BT'))
-                  _label(
+                  textButton(
                     route.provider == 'BT'
                         ? '版本'
                         : route.quality.isEmpty
@@ -1549,9 +1861,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                         : route.quality,
                     _routes,
                   ),
-                if (ready) _label(_speedText(speed), _rate),
-                if (!landscape && !forcedLandscape)
-                  _button('全屏', Icons.fullscreen_rounded, () => _forceLandscape(true), size: 25),
+                if (ready && !compact) ...[
+                  if (wide) const SizedBox(width: 4),
+                  textButton(_speedText(speed), _rate, active: speed != 1),
+                ],
+                if (forcedLandscape)
+                  _button('退出全屏', Icons.fullscreen_exit_rounded, () => _forceLandscape(false), size: 24)
+                else if (!landscape)
+                  _button('全屏', Icons.fullscreen_rounded, () => _forceLandscape(true), size: 24),
               ],
             ),
           ],
@@ -1566,6 +1883,16 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   }
 
   Widget _status(bool offerRetry) {
+    if (_btSuspended) {
+      return FilledButton.icon(
+        onPressed: () {
+          paused = false;
+          unawaited(_open(index, seekTo: position));
+        },
+        icon: const Icon(Icons.play_arrow_rounded),
+        label: Text('从 ${mobileTime(position)} 继续播放'),
+      );
+    }
     final failed = error.isNotEmpty;
     final notice = preview != null ? '${mobileTime(preview!)}  /  ${mobileTime(duration)}' : hint;
     if (notice.isNotEmpty && !failed) {
@@ -1653,7 +1980,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     const style = TextStyle(fontSize: 14, height: 1.25, fontWeight: FontWeight.w600, color: paper);
     const padding = EdgeInsets.symmetric(horizontal: 12, vertical: 5);
     final height = media.textScaler.scale(style.fontSize!) * style.height! + padding.vertical;
-    final toolbarInset = media.padding.top + (show ? 52 : 12);
+    final toolbarInset = media.padding.top + (show ? (landscape ? 62 : 56) : 12);
     final top = max(toolbarInset, landscape ? 0.0 : letterbox - height - 12);
     return IgnorePointer(
       child: Align(
@@ -1675,13 +2002,15 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   Widget _caption(bool show, double letterbox) {
     final media = MediaQuery.of(context);
     final pictureInset = letterbox - media.padding.bottom + 12;
-    final toolbarInset = show ? 80.0 : 16.0;
+    final toolbarInset = show ? (landscape ? 94.0 : 92.0) : (landscape ? 18.0 : 16.0);
     return SafeArea(
       top: false,
       minimum: EdgeInsets.symmetric(horizontal: max(media.padding.left, media.padding.right)),
       child: Align(
         alignment: Alignment.bottomCenter,
-        child: Padding(
+        child: AnimatedPadding(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
           padding: EdgeInsets.fromLTRB(
             20,
             0,
@@ -1723,7 +2052,76 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     );
   }
 
+  Widget _sideRail(bool wide) {
+    final right = widget.library.profile.railRight;
+    Widget key(String label, IconData symbol, VoidCallback? tap, {bool active = false}) => Tooltip(
+      message: label,
+      child: Material(
+        color: const Color(0x66111110),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: active ? flame : paper.withValues(alpha: .18)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: tap,
+          child: SizedBox.square(
+            dimension: 40,
+            child: Icon(
+              symbol,
+              size: 20,
+              color: tap == null
+                  ? Colors.white38
+                  : active
+                  ? flame
+                  : paper,
+            ),
+          ),
+        ),
+      ),
+    );
+    return SafeArea(
+      left: !right,
+      right: right,
+      top: false,
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: wide ? 20 : 12),
+        child: Align(
+          alignment: right ? Alignment.centerRight : Alignment.centerLeft,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox.square(
+                dimension: 40,
+                child: !_locked && !ended
+                    ? key('留影', Icons.photo_camera_outlined, capturing || buffering ? null : _capture)
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              key(_locked ? '解锁' : '锁定', _locked ? Icons.lock_outline_rounded : Icons.lock_open_outlined, () {
+                _hold(false);
+                setState(() {
+                  preview = null;
+                  _locked = !_locked;
+                });
+                _show();
+              }, active: _locked),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _surface(Size size) {
+    if (_locked) {
+      return GestureDetector(
+        key: const ValueKey('locked-surface'),
+        behavior: HitTestBehavior.opaque,
+        onTap: _show,
+      );
+    }
     final canSeek = ready && duration > 0;
     return Listener(
       onPointerCancel: (_) {
@@ -1772,15 +2170,25 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    final compact = media.size.width - media.padding.horizontal < 370;
-    final show = !menu && (controls || !started || error.isNotEmpty);
+    final usableWidth = media.size.width - media.padding.horizontal;
+    final compact = usableWidth < 360, wide = landscape && usableWidth >= 540;
+    final small = _pipActive && !Platform.isIOS;
+    final show = !small && !menu && !_locked && (controls || !started || error.isNotEmpty);
+    final pipOnBack = _pipAvailable && _autoPip && !_pipActive;
     final letterbox = fill ? 0.0 : (media.size.height - media.size.width / aspect) / 2;
     // Keep listening for late peers while the user decides whether to retry.
     final offerRetry = _offerBtRetry;
     return PopScope<void>(
-      canPop: !forcedLandscape,
+      canPop: !_locked && !forcedLandscape && !pipOnBack,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && forcedLandscape) _forceLandscape(false);
+        if (didPop) return;
+        if (_locked) {
+          _show();
+        } else if (forcedLandscape) {
+          _forceLandscape(false);
+        } else if (pipOnBack) {
+          unawaited(_enterPip(fromBack: true));
+        }
       },
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -1799,23 +2207,47 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                     child: RepaintBoundary(child: Texture(textureId: texture!)),
                   ),
                 ),
-              _surface(media.size),
-              IgnorePointer(child: _caption(show, letterbox)),
-              Column(
-                children: [
-                  if (show) _header(compact),
-                  Expanded(
-                    child: Center(
-                      child: IgnorePointer(
-                        ignoring: error.isEmpty && !offerRetry,
-                        child: _status(offerRetry),
+              if (!small) _surface(media.size),
+              if (small)
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: FittedBox(child: SizedBox(width: 600, height: 200, child: _caption(false, 0))),
+                )
+              else
+                IgnorePointer(child: _caption(show, letterbox)),
+              if (!small) ...[
+                Positioned.fill(
+                  top: 58 + media.padding.top,
+                  bottom: 72 + media.padding.bottom,
+                  child: Center(
+                    child: IgnorePointer(
+                      ignoring: _locked || error.isEmpty && !offerRetry && !_btSuspended,
+                      child: _status(offerRetry),
+                    ),
+                  ),
+                ),
+                for (final top in [true, false])
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: top ? 0 : null,
+                    bottom: top ? null : 0,
+                    child: IgnorePointer(
+                      ignoring: !show,
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 200),
+                        switchInCurve: Curves.easeOutCubic,
+                        child: !show
+                            ? null
+                            : top
+                            ? _header(wide: wide, compact: compact)
+                            : _bar(wide: wide, compact: compact),
                       ),
                     ),
                   ),
-                  if (show) _bar(compact),
-                ],
-              ),
-              if (error.isEmpty && !ended && preview == null)
+              ],
+              if (!small && !menu && error.isEmpty && (_locked ? controls : show && ready)) _sideRail(wide),
+              if (!small && !_locked && error.isEmpty && !ended && preview == null)
                 ValueListenableBuilder<bool>(
                   valueListenable: holding,
                   builder: (_, active, _) =>
@@ -1907,7 +2339,11 @@ class _TimelineThumb extends SliderComponentShape {
     if (enableAnimation.value == 0) return;
     context.canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(center: center, width: 3, height: 11),
+        Rect.fromCenter(
+          center: center,
+          width: 3.5 + activationAnimation.value,
+          height: 11 + 4 * activationAnimation.value,
+        ),
         const Radius.circular(2),
       ),
       Paint()..color = flame,

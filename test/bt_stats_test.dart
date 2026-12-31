@@ -90,6 +90,12 @@ class _FakeEngine implements Engine {
 
 class _FakeDesktop implements Desktop {
   @override
+  bool mini = false;
+
+  @override
+  void miniPlayer(bool enabled) => mini = enabled;
+
+  @override
   Uint8List protect(Uint8List bytes, {required bool decrypt}) => Uint8List.fromList(bytes);
 
   @override
@@ -505,6 +511,92 @@ void main() {
       if (await sandbox.exists()) await sandbox.delete(recursive: true);
     });
 
+    testWidgets('桌面放映小窗在最小尺寸能还原和返回片库，底栏没有溢出', (tester) async {
+      const normal = Size(1280, 760), compact = Size(480, 270), minimum = Size(320, 180);
+      await tester.binding.setSurfaceSize(normal);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final paths = Paths(Directory.current.path, sandbox.path);
+      final desk = FilmDesk(paths, Profile(paths), media: _MockDesktopBt((_, _, _, _) async => {}));
+      addTearDown(desk.shutdown);
+      final desktop = _FakeDesktop();
+      final ticket = Ticket(
+        Film(id: 'mini-player', title: '小窗长片名测试' * 20, personal: true),
+        route: MovieSource(url: 'https://fixture.invalid/mini-player.mp4'),
+      );
+      final leaveStarted = Completer<void>(), leaveFinished = Completer<void>();
+      var showingPlayer = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: StatefulBuilder(
+            builder: (_, setState) => showingPlayer
+                ? PlayerView(
+                    desk: desk,
+                    desktop: desktop,
+                    ticket: ticket,
+                    createEngine: () async => _FakeEngine(),
+                    leave: () async {
+                      leaveStarted.complete();
+                      await leaveFinished.future;
+                      setState(() => showingPlayer = false);
+                    },
+                    exit: () async => fail('意外退出应用'),
+                    open: () async {},
+                    changeMovie: (_) async {},
+                    download: (_) async => '',
+                  )
+                : const Scaffold(body: Text('片库')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final player = find.byType(PlayerView);
+      final view = tester.state<PlayerViewState>(player);
+      expect(view.session.ready, isTrue, reason: view.session.error);
+
+      Future<void> resize(Size size) async {
+        await tester.binding.setSurfaceSize(size);
+        view.windowChanged();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+
+      final entry = find.byTooltip('小窗播放');
+      final restore = find.byTooltip('还原窗口');
+      final library = find.byTooltip('返回片库');
+      await tester.tap(entry);
+      expect(desktop.mini, isTrue);
+      for (final size in [compact, minimum]) {
+        await resize(size);
+        expect(entry, findsNothing);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        for (final button in [find.byTooltip('暂停'), library, restore, find.byTooltip('关闭 Togata')]) {
+          expect(button.hitTestable(), findsOneWidget);
+          final bounds = tester.getRect(button);
+          expect(bounds.left, greaterThanOrEqualTo(0));
+          expect(bounds.bottom, lessThanOrEqualTo(size.height));
+          expect(bounds.right, lessThanOrEqualTo(size.width));
+        }
+      }
+
+      await tester.tap(restore);
+      expect(desktop.mini, isFalse);
+      await resize(normal);
+      expect(restore, findsNothing);
+      expect(entry.hitTestable(), findsOneWidget);
+
+      await tester.tap(entry);
+      await resize(minimum);
+      await tester.tap(library);
+      expect(leaveStarted.isCompleted, isTrue);
+      await tester.runAsync(view.finish);
+      leaveFinished.complete();
+      await tester.pumpAndSettle();
+      expect(player, findsNothing);
+      expect(find.text('片库'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('桌面零节点可立即重试原版本，忽略旧请求，继续等待有进展后收起重试', (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 760));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -759,7 +851,10 @@ void main() {
         expect(ready, verified ? findsOneWidget : findsNothing);
         expect(find.textContaining('HTTPS 查找失败'), findsNothing);
         if (verified) {
-          await tester.tap(find.byTooltip('播放信息'));
+          await tester.tap(find.byTooltip('更多操作'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+          await tester.tap(find.text('播放信息'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 200));
           expect(find.textContaining('片头已就绪'), findsOneWidget);

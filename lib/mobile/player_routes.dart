@@ -211,7 +211,7 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
           ),
         ],
         const SizedBox(height: 10),
-        if (bt && rows.isNotEmpty) const Text(btPlaybackNotice, style: TextStyle(color: paper)),
+        if (bt && rows.isNotEmpty) const Text(mobileBtPlaybackNotice, style: TextStyle(color: paper)),
         for (final (i, route) in rows)
           if (tier == 0 || _grade(route) == tier) _row(i, route),
         if (message.isNotEmpty) Text(message, style: const TextStyle(color: paper)),

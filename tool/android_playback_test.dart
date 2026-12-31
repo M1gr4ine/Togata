@@ -296,9 +296,14 @@ void main() {
     final count = hostCalls.length;
     await player.close(first);
     await hostEvent('focusLost', first);
-    await hostEvent('stopBt', first);
+    await hostEvent('pause', first);
     expect(hostCalls, hasLength(count));
     expect(player.state(second)['playing'], isTrue);
     expect(surface, second);
+    await hostEvent('pause', second);
+    await waitFor(second, '普通切出暂停且保留视频表面', (state) => state['playing'] == false);
+    expect(surface, second);
+    await player.control(second, 'play', {});
+    await waitFor(second, '原会话继续放映', (state) => state['playing'] == true);
   }, skip: skip);
 }

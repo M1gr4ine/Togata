@@ -229,7 +229,9 @@ class PlayerViewState extends State<PlayerView> {
         }.contains(key))
       return true;
     if (key == LogicalKeyboardKey.escape) {
-      if (window.full) {
+      if (window.mini) {
+        window.miniPlayer(false);
+      } else if (window.full) {
         window.fullscreen();
       } else {
         widget.leave();
@@ -238,7 +240,13 @@ class PlayerViewState extends State<PlayerView> {
     }
     _reveal();
     final s = session.state;
-    if (key == LogicalKeyboardKey.keyF || key == LogicalKeyboardKey.f11) {
+    if (window.mini &&
+        (key == LogicalKeyboardKey.keyF ||
+            key == LogicalKeyboardKey.f11 ||
+            key == LogicalKeyboardKey.keyI ||
+            key == LogicalKeyboardKey.keyC)) {
+      window.miniPlayer(false);
+    } else if (key == LogicalKeyboardKey.keyF || key == LogicalKeyboardKey.f11) {
       window.fullscreen();
     } else if (key == LogicalKeyboardKey.keyI) {
       _info();
@@ -333,6 +341,12 @@ class PlayerViewState extends State<PlayerView> {
               ),
             ),
           ),
+          if (!window.full)
+            IconButton(
+              onPressed: session.ready && !session.finished ? () => window.miniPlayer(true) : null,
+              tooltip: '小窗播放',
+              icon: const Icon(Icons.picture_in_picture_alt_rounded),
+            ),
           TextButton.icon(
             key: _infoButton,
             onPressed: _info,
@@ -572,6 +586,62 @@ class PlayerViewState extends State<PlayerView> {
 
   String _stats(Map<String, dynamic> data) => BtStats.desktopSummary(data, readableBytes);
 
+  Widget _miniBar() => ColoredBox(
+    color: context.ground,
+    child: Column(
+      children: [
+        LinearProgressIndicator(
+          minHeight: 2,
+          value: session.state.duration > 0 ? (session.at / session.state.duration).clamp(0, 1) : 0,
+          color: flame,
+          backgroundColor: context.line,
+        ),
+        Expanded(
+          child: Row(
+            children: [
+              IconButton(
+                onPressed: session.ready ? session.toggle : null,
+                tooltip: session.playing ? '暂停' : '播放',
+                icon: Icon(session.playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+              ),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: (_) => window.drag(),
+                  onDoubleTap: () => window.miniPlayer(false),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      note.isEmpty ? session.film.title : note,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: widget.leave,
+                tooltip: '返回片库',
+                icon: const Icon(Icons.video_library_outlined, size: 18),
+              ),
+              IconButton(
+                onPressed: () => window.miniPlayer(false),
+                tooltip: '还原窗口',
+                icon: const Icon(Icons.open_in_full_rounded, size: 18),
+              ),
+              IconButton(
+                onPressed: widget.exit,
+                tooltip: '关闭 Togata',
+                style: IconButton.styleFrom(hoverColor: const Color(0xffdc4328)),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
   Widget _status() {
     final failed = session.error.isNotEmpty;
     final offerRetry = session.offerBtRetry;
@@ -660,12 +730,13 @@ class PlayerViewState extends State<PlayerView> {
         final narrow = size.width < 990;
         final scale = MediaQuery.devicePixelRatioOf(context);
         final filmVisible = session.ready && !session.finished && !exiting;
-        const header = 65.0, bottom = playerBarHeight;
+        final mini = window.mini || size.width < 700 || size.height < 400;
+        final header = mini ? 0.0 : 65.0, bottom = mini ? 42.0 : playerBarHeight;
         if (filmVisible) {
           // In a maximized window only the controls fit the work area. The
           // picture stays at the same scale when entering/exiting fullscreen.
           final view = Offset.zero & (size * scale);
-          final frame = window.full ? view : window.monitorFrame ?? view;
+          final frame = window.full || mini ? view : window.monitorFrame ?? view;
           final bottomMask = (controls ? bottom * scale : 0) + frame.bottom - view.bottom;
           if (!frame.isEmpty) session.captions!.viewport(frame.width, frame.height, bottomMask, 0);
           window.showVideo(
@@ -698,12 +769,26 @@ class PlayerViewState extends State<PlayerView> {
                       _reveal();
                       session.toggle();
                     },
-                    onDoubleTap: window.fullscreen,
-                    onSecondaryTap: _quickMenu,
+                    onPanStart: mini ? (_) => window.drag() : null,
+                    onDoubleTap: mini ? () => window.miniPlayer(false) : window.fullscreen,
+                    onSecondaryTap: mini ? null : _quickMenu,
                   ),
                 ),
-              if (!filmVisible) _status(),
-              if (controls) ...[
+              if (!filmVisible && !mini) _status(),
+              if (!filmVisible && mini)
+                Center(
+                  child: Text(
+                    session.finished
+                        ? '放映结束'
+                        : session.error.isNotEmpty
+                        ? '播放中断，请还原窗口查看'
+                        : '准备放映',
+                    style: const TextStyle(color: paper),
+                  ),
+                ),
+              if (mini && controls)
+                Positioned(bottom: 0, left: 0, right: 0, height: bottom, child: _miniBar()),
+              if (!mini && controls) ...[
                 Positioned(top: 0, left: 0, right: 0, height: header, child: _header(narrow)),
                 Positioned(bottom: 0, left: 0, right: 0, height: bottom, child: _bottom(narrow)),
               ],

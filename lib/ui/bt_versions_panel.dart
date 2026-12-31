@@ -5,6 +5,8 @@ import 'artwork.dart';
 import 'theme.dart';
 
 const btPlaybackNotice = '选择版本将连接 BT 节点，可能公开 IP 并上传分片。';
+const mobileBtBackgroundNotice = '切到后台暂停后保留连接 2 分钟，期间仍可能传输分片。';
+const mobileBtPlaybackNotice = '$btPlaybackNotice$mobileBtBackgroundNotice';
 
 String btOptionDetail(BtOption option) => sentence([
   option.provider,

@@ -23,7 +23,19 @@ import 'package:togata/update.dart';
 
 class _Window extends Fake implements Desktop {
   @override
+  bool get mini => false;
+
+  @override
   bool get maximized => false;
+
+  int trayRequests = 0;
+  StateError? trayFailure;
+
+  @override
+  Future<void> hideToTray() async {
+    trayRequests++;
+    if (trayFailure case final error?) throw error;
+  }
 
   String? folder;
   @override
@@ -49,8 +61,10 @@ class _StudioPaths extends Paths {
 class _StudioProfile extends Profile {
   _StudioProfile(super.paths);
   final savedThemes = <bool>[];
+  FileSystemException? saveFailure;
   @override
   Future<void> save() async {
+    if (saveFailure case final error?) throw error;
     savedThemes.add(light);
   }
 }
@@ -339,6 +353,111 @@ Future<void> _checkHomeHeader(WidgetTester tester, StudioState studio) async {
 }
 
 void main() {
+  testWidgets('桌面关闭可取消或记住收起，写入和收起失败时能重新选择', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1318, 826);
+    addTearDown(tester.view.reset);
+    final folder = Directory.systemTemp.createTempSync('togata-studio-close-');
+    final paths = _StudioPaths(folder.path);
+    final profile = _StudioProfile(paths)
+      ..selectedSites = {}
+      ..online = false
+      ..warmup = false;
+    final desk = _OfflineStudioDesk(paths, profile);
+    final desktop = _Window();
+    final theme = ValueNotifier(false);
+    final key = GlobalKey<StudioState>();
+    final remember = find.byType(CheckboxListTile);
+    final dialog = find.ancestor(of: remember, matching: find.byType(Panel));
+    final cancel = find.descendant(of: dialog, matching: find.widgetWithText(TextButton, '取消'));
+    final tray = find.descendant(of: dialog, matching: find.byType(FilledButton));
+    try {
+      await tester.runAsync(desk.load);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: Studio(key: key, desk: desk, desktop: desktop, appearance: theme),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final studio = key.currentState!;
+
+      Future<void> requestClose() async {
+        if (paths.macOS) {
+          unawaited(studio.requestClose());
+        } else {
+          await tester.tap(find.byTooltip('关闭'));
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await requestClose();
+      await tester.tap(remember);
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+      expect(profile.closeAction, WindowCloseAction.ask);
+      expect(desktop.trayRequests, 0);
+
+      profile.saveFailure = const FileSystemException('测试偏好不可写');
+      await requestClose();
+      expect(tester.widget<CheckboxListTile>(remember).value, isFalse);
+      await tester.tap(remember);
+      await tester.tap(tray);
+      await tester.pumpAndSettle();
+      expect(profile.closeAction, WindowCloseAction.ask);
+      expect(desktop.trayRequests, 0);
+      expect(studio.toast, contains('测试偏好不可写'));
+      profile.saveFailure = null;
+
+      await requestClose();
+      await tester.tap(remember);
+      await tester.tap(tray);
+      await tester.pumpAndSettle();
+      expect(profile.closeAction, WindowCloseAction.tray);
+      expect(desktop.trayRequests, 1);
+
+      await requestClose();
+      expect(remember, findsNothing);
+      expect(desktop.trayRequests, 2);
+
+      desktop.trayFailure = StateError('模拟托盘暂不可用');
+      await requestClose();
+      expect(desktop.trayRequests, 3);
+      expect(studio.toast, '模拟托盘暂不可用');
+      expect(studio.quitting, isFalse);
+      desktop.trayFailure = null;
+      await requestClose();
+      expect(remember, findsOneWidget);
+      await tester.tap(tray);
+      await tester.pumpAndSettle();
+      expect(desktop.trayRequests, 4);
+
+      await tester.tap(find.byTooltip('片源与设置'));
+      await tester.pumpAndSettle();
+      final selector = find.byType(SegmentedButton<WindowCloseAction>);
+      final choices = tester.widget<SegmentedButton<WindowCloseAction>>(selector);
+      expect(choices.selected, {WindowCloseAction.tray});
+      final ask = choices.segments.singleWhere((segment) => segment.value == WindowCloseAction.ask);
+      await tester.tap(find.byWidget(ask.label!));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SegmentedButton<WindowCloseAction>>(selector).selected, {WindowCloseAction.ask});
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pumpAndSettle();
+
+      await requestClose();
+      expect(remember, findsOneWidget);
+      expect(desktop.trayRequests, 4);
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS}));
+
   testWidgets('桌面最近搜索跟随搜索框，键盘选词后提交且不选择海报', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(800, 530);

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../ui/bt_network.dart';
+import '../ui/bt_versions_panel.dart' show mobileBtBackgroundNotice;
 import '../ui/settings_ui.dart';
 import '../ui/theme.dart';
 import 'library.dart';
@@ -122,7 +123,7 @@ class _ImportsState extends State<_Imports> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('将连接 BT 节点，其他节点可看到你的 IP，可能上传分片并消耗流量。'),
+            const Text('将连接 BT 节点，其他节点可看到你的 IP，可能上传分片并消耗流量。$mobileBtBackgroundNotice'),
             if (library.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
           ],
         ),

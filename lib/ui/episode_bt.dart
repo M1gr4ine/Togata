@@ -170,7 +170,7 @@ class _EpisodeVersionsState extends State<_EpisodeVersions> {
                 query,
                 const SizedBox(height: 12),
                 Semantics(liveRegion: true, child: Hint(hint)),
-                const Hint(btPlaybackNotice),
+                const Hint(mobileBtPlaybackNotice),
                 const SizedBox(height: 6),
               ],
             );

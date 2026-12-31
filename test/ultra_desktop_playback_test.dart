@@ -59,6 +59,8 @@ class _Window extends Fake implements Desktop {
 class _Decoder extends Fake implements Engine {
   final _events = StreamController<PlaybackEvent>.broadcast(sync: true);
   final seeks = <double>[];
+  final loadPauses = <bool>[], pauseCommands = <bool>[];
+  Future<void> Function()? beforeSeeked;
   int generation = 0;
   int loads = 0;
   double duration = 7200, lastStart = 0, lastSpeed = 1;
@@ -103,6 +105,7 @@ class _Decoder extends Fake implements Engine {
   }) async {
     this.generation = generation;
     loads++;
+    loadPauses.add(pause);
     lastStart = start;
     lastSpeed = speed;
     lastPaused = pause;
@@ -123,13 +126,21 @@ class _Decoder extends Fake implements Engine {
   Future<void> seek(double seconds, {Future<void>? prepare}) async {
     await prepare;
     seeks.add(seconds);
-    if (prepare == null) emit('seeked', seekOverride ?? seconds);
+    if (prepare == null) {
+      if (beforeSeeked case final wait?) await wait();
+      emit('seeked', seekOverride ?? seconds);
+    }
   }
 
   @override
   Future<Object?> call(String name, [Object? argument]) async => const [];
   @override
-  Future<void> set(String key, Object value) async {}
+  Future<void> set(String key, Object value) async {
+    if (key == 'pause') {
+      lastPaused = value as bool;
+      pauseCommands.add(lastPaused);
+    }
+  }
   @override
   Future<void> command(List<String> args) async {}
   @override
@@ -263,6 +274,91 @@ Screening _session(_Desk desk, _Decoder decoder, Ticket ticket, {Future<void> Fu
 }
 
 void main() {
+  test('播放中收至托盘会暂停，主动恢复沿用原线路和位置', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
+    await session.start();
+    decoder.emit('state', 125);
+    expect(session.audible, isTrue, reason: session.error);
+
+    await session.pauseForTray();
+    expect(decoder.pauseCommands, [true]);
+    decoder.emit('state', 125);
+    expect(session.audible, isFalse);
+    expect(session.ready, isTrue);
+
+    await session.toggle();
+    expect(decoder.pauseCommands, [true, false]);
+    decoder.emit('state', 125);
+    expect(session.audible, isTrue);
+    expect(session.at, 125);
+    expect(decoder.loadPauses, [false]);
+    expect(desk.btFixture.requests, hasLength(1));
+  });
+
+  test('解码器启动前收至托盘会让首次加载保持暂停，主动恢复不用重开', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
+    final opening = session.start();
+    expect(decoder.loads, 0);
+    await session.pauseForTray();
+    await opening;
+
+    expect(decoder.loadPauses, [true]);
+    expect(decoder.pauseCommands, isEmpty);
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.audible, isFalse);
+
+    await session.toggle();
+    expect(decoder.pauseCommands, [false]);
+    decoder.emit('state', 0);
+    expect(session.audible, isTrue);
+    expect(decoder.loads, 1);
+    expect(desk.btFixture.requests, hasLength(1));
+  });
+
+  test('启动补定位时收至托盘，定位完成仍暂停', () async {
+    final desk = await _desk();
+    final seekStarted = Completer<void>(), seekCompleted = Completer<void>();
+    final decoder = _Decoder()..beforeSeeked = () {
+      seekStarted.complete();
+      return seekCompleted.future;
+    };
+    final session = _session(
+      desk,
+      decoder,
+      Ticket(
+        _film,
+        route: MovieSource(url: 'https://fixture.invalid/video.mp4'),
+        position: 125,
+        previousDuration: 7200,
+      ),
+    );
+    final opening = session.start();
+    await Future.any([seekStarted.future, opening]);
+    try {
+      expect(session.ready, isFalse, reason: session.error);
+      expect(decoder.loadPauses, [true]);
+      expect(decoder.seeks, [125]);
+      await session.pauseForTray();
+    } finally {
+      seekCompleted.complete();
+    }
+    await opening;
+    expect(decoder.pauseCommands, [true]);
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.audible, isFalse);
+    expect(session.at, 125);
+
+    await session.toggle();
+    expect(decoder.pauseCommands, [true, false]);
+    decoder.emit('state', 125);
+    expect(session.audible, isTrue);
+    expect(decoder.loads, 1);
+  });
+
   for (final complete in [false, true]) {
     test('桌面${complete ? '看完后退出' : '中途退出'}，只在本机历史落盘后通知同步一次', () async {
       final desk = await _desk();
