@@ -8,6 +8,7 @@ import '../catalog/protection.dart';
 import '../catalog/web.dart';
 import '../profile.dart';
 import 'bt_network.dart';
+import 'domain_rules.dart';
 import 'protection_history.dart';
 import 'protection_selector.dart';
 import 'settings_ui.dart';
@@ -391,6 +392,12 @@ class _NetworkSettingsState extends State<NetworkSettings> {
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
   );
 
+  Future<void> _editRules() async {
+    final rules = await editDomainRules(context, policy.domains, desktop: widget.desktop, mode: policy.mode);
+    if (!mounted) return;
+    if (widget.desktop) shortcuts.requestFocus();
+    if (rules != null) setState(() => policy = NetworkPolicy(policy.mode, rules));
+  }
 
   Widget _overview() {
     final active = BtConnectionOptions.enabledCount(bt);
@@ -460,6 +467,12 @@ class _NetworkSettingsState extends State<NetworkSettings> {
         const Section('防护管理'),
         SettingsGroup(
           children: [
+            SettingsRow(
+              '自定义网络规则',
+              value: policy.domains.isEmpty ? '未添加' : '${policy.domains.length} 条',
+              detail: policy.isStrict ? '严格防护下，未禁止的域名也只能使用系统代理。' : '适用于所有模式。可禁止访问、仅用系统代理或跟随系统。',
+              onTap: saving ? null : _editRules,
+            ),
             SettingsRow(
               '本地防护记录',
               detail: '只保留拦截原因、时间和次数，可以清空或关闭。',

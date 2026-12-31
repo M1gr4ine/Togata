@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:togata/catalog/domain_rules.dart';
 import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/catalog/protection.dart';
 import 'package:togata/catalog/web.dart';
@@ -525,6 +526,36 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
   }
+
+  testWidgets('网络加速 → 编辑域名 → 严格防护，外层保存前不改变实际线路', (tester) async {
+    final profile = _Profile();
+    final library = await openSettings(tester, profile);
+    Future<void> tap(String label) async {
+      final target = find.text(label);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('自定义网络规则');
+    await tap('添加规则');
+    final entry = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+    await tester.enterText(entry, '*.Example.org.');
+    await tester.pumpAndSettle();
+    await tap('添加');
+    await tap('应用到草稿');
+    expect(find.text('1 条'), findsOneWidget);
+    await tap('严格防护');
+    expect(library.net.policy.action('cdn.example.org'), isNull);
+    expect(profile.saves, 0);
+    await tap('保存线路规则');
+    expect(find.text('打开'), findsOneWidget);
+    expect(library.net.policy.action('cdn.example.org'), DomainAction.block);
+    expect(library.net.policy.action('example.org'), DomainAction.proxy);
+    expect(profile.saves, 1);
+    expect(library.resets, 1);
+  });
 
   testWidgets('窄屏网络总览进入分组，改单站后保留草稿，统一保存', (tester) async {
     final profile = _Profile();
