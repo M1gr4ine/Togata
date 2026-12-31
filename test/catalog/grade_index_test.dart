@@ -86,6 +86,14 @@ void main() {
     expect(index.sampledCards(), isEmpty);
   });
 
+  test('实测在线线路仍保留合并卡片的 BT 别名，以便找回另一目录的进度', () {
+    final card = seed.copyWith(linkedIdentities: {'Fixture:2021'});
+    index.remember(live([index.observe(route())]));
+    final resolved = index.resolve(card, includeSession: true);
+    expect(resolved.sources, hasLength(1));
+    expect(resolved.linkedIdentities, card.linkedIdentities);
+  });
+
   test('同名同年同片长的不同 IMDb 不共用会话、最近线路和画质证据', () {
     final a = seed.copyWith(imdb: 'tt1111111');
     final b = seed.copyWith(imdb: 'tt2222222');

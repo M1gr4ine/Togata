@@ -90,7 +90,7 @@ class _MobileDiscoveryState extends State<MobileDiscovery> {
           if (films.isNotEmpty) shelves.add(_Shelf(name, films));
         }
 
-        add('继续观看', library.profile.history.where((v) => v.resume > 0).map((v) => v.film));
+        add('继续观看', library.profile.continueWatching(library.catalog));
         add('最近打开', library.opened);
         add('想看', library.profile.watchlist);
         add('个人片库', library.profile.imports);

@@ -24,6 +24,23 @@ bool sameFilm(Film a, Film b) {
   return a.durationSeconds <= 0 || b.durationSeconds <= 0 || (a.durationSeconds - b.durationSeconds).abs() <= 90;
 }
 
+// Separate catalogue views can have different translations and no combined
+// card. Only a verified movie identifier can bridge those names in history.
+(String, int)? _movieKey(Film film) =>
+    film.personal || film.isSeries || film.isEpisode || film.year <= 0 || imdbIdentifier(film.imdb).isEmpty
+    ? null
+    : (film.imdb, film.year);
+
+bool sameProgressFilm(Film a, Film b) {
+  if (sameFilm(a, b)) return true;
+  final key = _movieKey(a);
+  return key != null &&
+      key == _movieKey(b) &&
+      (a.durationSeconds <= 0 ||
+          b.durationSeconds <= 0 ||
+          samePlaybackTimeline(a.durationSeconds, b.durationSeconds));
+}
+
 // Mobile playback converts saved times in seconds to integer milliseconds.
 bool _hasFiniteMilliseconds(double seconds) => (seconds * 1000).isFinite;
 
@@ -63,6 +80,9 @@ final class HistorySource {
     if (route.url.isEmpty || (route.provider == 'BT') != bt) return false;
     return fingerprint == (bt ? btFingerprint(route.url) : _routeKey(route));
   }
+
+  bool matchesPlayback(MovieSource route, {BtOption? option}) =>
+      option == null ? matchesRoute(route) : bt && fingerprint == option.fingerprint;
 
   bool matchesEdition(BtEdition edition) => _matchesMeasurement(edition.measurement);
 
@@ -120,12 +140,36 @@ class Viewed {
 
   double get resume => finished || position < 3 ? 0 : position;
 
+  String get episodeLabel {
+    final title = film.title;
+    if (!film.isEpisode) return '';
+    // A separator can also be part of a show name or a chapter title.
+    const separator = ' · ';
+    var start = title.lastIndexOf(separator);
+    if (start < 0) return title;
+    final fallback = title.substring(start + separator.length);
+    while (start >= 0) {
+      final label = title.substring(start + separator.length);
+      if (film.id.endsWith('.${stableId(label)}')) return label;
+      if (start == 0) break;
+      start = title.lastIndexOf(separator, start - 1);
+    }
+    return fallback;
+  }
+
+  // Synced and older bookmarks can lack a source. A catalogue title can still
+  // change routes, whereas a personal file is identified by its own path.
+  bool changesSource(MovieSource route, {BtOption? option}) {
+    final previous = source;
+    return previous == null ? !film.personal : !previous.matchesPlayback(route, option: option);
+  }
+
   CutProgress? resumeFor(PlaybackCut next) {
     final previous = source?.cut;
     if (previous?.differentEpisode(next) == true) return null;
     final current = (position: resume, duration: duration);
     if (next.btFile != null && next.btFile == previous?.btFile) return current;
-    if (otherCuts[next.edition] case final saved? when previous?.episode == next.episode) return saved;
+    if (otherCuts[next.edition] case final saved?) return saved;
     if (previous?.conflicts(next) == true) return null;
     return current;
   }
@@ -386,6 +430,8 @@ class Profile {
   // 普通片库和 BT 片库共用剧目 ID，只在本机记住从哪个片库加入想看。
   final _btSeries = <String>{};
   final _viewedIds = <String, int>{}, _viewedIdentities = <String, int>{};
+  final _viewedMovies = <(String, int), int>{};
+  final _lastEpisodes = <String, Viewed>{};
   final frames = <Frame>[];
   final queries = <String>[];
   final measurements = <BtMeasurement>[];
@@ -630,23 +676,58 @@ class Profile {
   void _invalidateProgress() {
     _viewedIds.clear();
     _viewedIdentities.clear();
+    _viewedMovies.clear();
+    _lastEpisodes.clear();
+  }
+
+  void _indexProgress() {
+    if (_viewedIds.isNotEmpty) return;
+    for (final (i, item) in _history.indexed) {
+      _viewedIds.putIfAbsent(item.film.id, () => i);
+      _viewedIdentities.putIfAbsent(item.film.identity, () => i);
+      if (_movieKey(item.film) case final key?) _viewedMovies.putIfAbsent(key, () => i);
+      if (item.film.parentSeriesId case final seriesId?) {
+        final previous = _lastEpisodes[seriesId];
+        if (previous == null || item.updated.isAfter(previous.updated)) _lastEpisodes[seriesId] = item;
+      }
+    }
+  }
+
+  // Derive the series position from the same timestamped per-episode history
+  // on every device, including after a sync, undo or deletion.
+  Viewed? lastEpisode(Film series) {
+    if (!series.isSeries) return null;
+    _indexProgress();
+    return _lastEpisodes[series.id];
+  }
+
+  Iterable<Film> continueWatching(Catalog catalog) sync* {
+    _indexProgress();
+    for (final entry in _history) {
+      final film = entry.film;
+      if (film.parentSeriesId case final seriesId?) {
+        if (!identical(_lastEpisodes[seriesId], entry)) continue;
+        final series = catalog.continuingSeries(film, finished: entry.finished);
+        if (series != null) {
+          yield series;
+          continue;
+        }
+      }
+      if (entry.resume > 0) yield film;
+    }
   }
 
   Viewed? last(Film film) {
     if (_history.isEmpty) return null;
-    if (_viewedIds.isEmpty) {
-      for (final (i, item) in _history.indexed) {
-        _viewedIds.putIfAbsent(item.film.id, () => i);
-        _viewedIdentities.putIfAbsent(item.film.identity, () => i);
-      }
+    _indexProgress();
+    var i = min(_viewedIds[film.id] ?? _history.length, _viewedIdentities[film.identity] ?? _history.length);
+    void consider(int? index) {
+      if (index != null && index < i && sameProgressFilm(film, _history[index].film)) i = index;
     }
-    var i = min(
-      _viewedIds[film.id] ?? _history.length,
-      _viewedIdentities[film.identity] ?? _history.length,
-    );
+
+    if (i > 0 && _viewedMovies.isNotEmpty) consider(_viewedMovies[_movieKey(film)]);
     for (final identity in film.linkedIdentities) {
-      final linked = _viewedIdentities[identity];
-      if (linked != null && linked < i && sameFilm(film, _history[linked].film)) i = linked;
+      consider(_viewedIdentities[identity]);
     }
     if (i == _history.length) return null;
     if (conflictingFilmIds(film, _history[i].film)) return null;
@@ -726,7 +807,7 @@ class Profile {
   }
 
   void removeRecord(Film film) {
-    _history.removeWhere((v) => sameFilm(v.film, film));
+    _history.removeWhere((v) => sameProgressFilm(v.film, film));
     _invalidateProgress();
   }
 
@@ -767,7 +848,7 @@ class Profile {
     // Keep a single history row. Only explicitly identified cuts get local bookmarks.
     final previous = last(film);
     final other = <CutEdition, CutProgress>{};
-    if (previous != null && previous.source?.episodeRef == source?.episodeRef) {
+    if (previous != null && (source == null || previous.source?.cut.differentEpisode(source.cut) != true)) {
       other.addAll(previous.otherCuts);
       final prior = previous.source?.cut;
       if (prior != null && prior.edition != null && source != null) {

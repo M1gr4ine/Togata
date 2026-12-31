@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../catalog/catalog.dart';
 import '../desk.dart';
 import '../profile.dart';
+import 'episodes.dart' show episodeProgressLabel;
 import 'theme.dart';
 
 class Wordmark extends CustomPainter {
@@ -345,9 +346,12 @@ class _PosterState extends State<Poster> {
   @override
   Widget build(BuildContext context) {
     final movie = widget.movie;
-    final view = widget.desk.profile.last(movie);
+    final profile = widget.desk.profile;
+    final view = movie.isSeries ? profile.lastEpisode(movie) : profile.last(movie);
     final grades = widget.bt?.tiers ?? widget.desk.grades(movie);
-    final label = widget.label.isNotEmpty
+    final label = movie.isSeries && view != null
+        ? episodeProgressLabel(view)
+        : widget.label.isNotEmpty
         ? widget.label
         : movie.isSeries && movie.credit.isNotEmpty
         ? sentence([movie.credit, if (movie.year > 0) '${movie.year}'])
@@ -385,7 +389,7 @@ class _PosterState extends State<Poster> {
                       right: 8,
                       child: Grades(grades, widget.selected, bt: widget.bt != null),
                     ),
-                    if (view != null && view.fraction > 0)
+                    if (view != null && view.fraction > 0 && !(movie.isSeries && view.finished))
                       Align(
                         alignment: Alignment.bottomCenter,
                         child: LinearProgressIndicator(

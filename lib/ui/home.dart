@@ -67,7 +67,7 @@ extension _FrontPage on StudioState {
 
     shelf(
       '继续观看',
-      prefs.history.where((v) => v.resume > 0 && v.film.browseable).map((v) => v.film),
+      prefs.continueWatching(catalog).where((film) => film.browseable),
       true,
       () => _move(PageMode.history),
       order: _ShelfOrder.original,

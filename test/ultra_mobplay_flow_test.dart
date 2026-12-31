@@ -290,6 +290,7 @@ void main() {
     List<MovieSource> routes, {
     int? positionMs,
     Film? movie,
+    List<BtOption> versions = const [],
     bool withPip = false,
     bool withRelay = false,
   }) async {
@@ -305,6 +306,7 @@ void main() {
           library: library,
           film: movie ?? film,
           routes: routes,
+          versions: versions,
           positionMs: positionMs,
           relayCommand: withRelay ? native.relay : null,
           pip: withPip ? pip : null,
@@ -530,6 +532,48 @@ void main() {
     expect(native.opens.single['paused'], isTrue);
     expect(native.seeks, [29123]);
     expect(native.paused, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('同集从普通线路改选未测 BT 再换回普通线路，按各次最新进度续播', (tester) async {
+    final episode = Film(id: 'episode:fixture.1', title: '样片 · 第1集');
+    final option = BtOption(
+      name: 'Fixture.S01E01.mkv',
+      episodeFile: 'Fixture.S01E01.mkv',
+      episodeRef: (imdb: 'tt1234567', season: 1, episode: 1),
+      provider: 'Torrentio',
+      quality: '1080p',
+      magnet: bt.url,
+    );
+    final torrent = MovieSource(provider: 'BT', url: option.magnet, label: option.name);
+    library.profile.record(episode, 32.123, 600, source: HistorySource.capture(direct));
+    native.length = 618000;
+    await start(tester, [torrent], movie: episode, versions: [option]);
+    expect(native.opens.single['paused'], isTrue);
+    expect(native.seeks, [27123]);
+    native.position = 45123;
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpWidget(const SizedBox());
+    expect(library.profile.history.single.source?.episodeRef, option.episodeRef);
+    native.length = 600000;
+    await start(tester, [direct], movie: episode);
+    expect(native.opens.last['positionMs'], 40123);
+    expect(native.seeks, [27123]);
+    await tester.pumpWidget(const SizedBox());
+    expect(library.profile.history.single.resume, 45.123);
+  });
+
+  testWidgets('播放中 BT 换普通线路允许片长小幅差异，保留当前位置', (tester) async {
+    final online = direct.copyWith(durationSeconds: 615);
+    native.lengths[2] = 615000;
+    await start(tester, [bt, online], positionMs: 27123);
+    await tap(tester, find.text('版本'));
+    await tap(tester, find.text('普通片源'));
+    await tap(tester, find.text('普通甲'));
+    expect(find.text('从头播放新版本？'), findsNothing);
+    expect(native.opens.last['url'], online.url);
+    expect(native.opens.last['positionMs'], 27123);
+    expect(native.seeks, isEmpty);
     await tester.pumpWidget(const SizedBox());
   });
 

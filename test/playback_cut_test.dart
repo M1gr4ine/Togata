@@ -120,6 +120,32 @@ void main() {
     expect(first.conflicts(episode(2, 'Theatrical')), isTrue);
   });
 
+  test('同集普通与 BT 片源互换保留各剪辑断点，换集或换文件不能误认原来源', () {
+    final episode = Film(id: 'episode:show.1', title: '剧集 · 第1集');
+    final profile = Profile(Paths('.', '.'));
+    BtOption option(int n) => BtOption(
+      name: 'Fixture.S01E0$n.Theatrical.mkv',
+      episodeFile: 'Fixture.S01E0$n.Theatrical.mkv',
+      episodeRef: (imdb: 'tt1234567', season: 1, episode: n),
+      provider: 'BT',
+      quality: '1080p',
+      magnet: 'magnet:?xt=urn:btih:${'a' * 40}',
+    );
+    final route = MovieSource(provider: 'BT', url: option(1).magnet);
+    final bt = HistorySource.capture(route, option: option(1))!;
+    expect(bt.matchesPlayback(route, option: option(1)), isTrue);
+    expect(bt.matchesPlayback(route, option: option(2)), isFalse);
+    profile.record(episode, 165, 1800, source: HistorySource.capture(director));
+    profile.record(episode, 230, 1800, source: bt);
+    final entry = profile.history.single;
+    expect(entry.resumeFor(current)?.position, 230);
+    expect(entry.resumeFor(next)?.position, 165);
+    expect(entry.resumeFor(PlaybackCut.of(route, option: option(2))), isNull);
+    expect(profile.last(episode.copyWith(id: 'episode:show.2')), isNull);
+    profile.record(episode, 255, 1800, source: HistorySource.capture(director));
+    expect(profile.history.single.resumeFor(bt.cut)?.position, 230);
+  });
+
   test('本机重开可找回同名不同版各自的断点，历史保持一行且不保留地址或文件名', () async {
     final root = await Directory('_work').create(recursive: true);
     final dir = await root.createTemp('cut-');

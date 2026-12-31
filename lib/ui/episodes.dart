@@ -6,6 +6,10 @@ import '../profile.dart';
 import 'imdb.dart';
 import 'theme.dart';
 
+String episodeProgressLabel(Viewed last) => last.finished
+    ? '${last.episodeLabel}已看完'
+    : '看到${last.episodeLabel} · ${clockText(last.position)}';
+
 class LibraryKindSelector extends StatelessWidget {
   const LibraryKindSelector({super.key, required this.series, required this.onChanged});
 
@@ -169,6 +173,30 @@ class _EpisodePickerState extends State<EpisodePicker> {
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
+  }
+
+  Widget _recent(Viewed last) {
+    final episodes = _episodes;
+    final index = episodes.indexWhere((item) => item.film.id == last.film.id);
+    final label = index < 0 ? last.episodeLabel : episodes[index].label;
+    final status = last.finished ? '$label 已看完' : '上次看到 $label · ${clockText(last.position)}';
+    if (index < 0) {
+      return ActionRow(status, detail: '当前片源暂无这一集。', icon: Icons.history_rounded);
+    }
+    // Named chapters and multipart episodes follow the active source's order.
+    final (target, action, icon) = !last.finished
+        ? (episodes[index], '继续观看', Icons.play_arrow_rounded)
+        : index + 1 < episodes.length
+        ? (episodes[index + 1], '下一集', Icons.skip_next_rounded)
+        : (episodes[index], '重新观看', Icons.replay_rounded);
+    return ActionRow(
+      '$action · ${target.label}',
+      detail: last.finished ? status : '上次看到 ${clockText(last.position)}',
+      icon: icon,
+      chosen: true,
+      trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+      onTap: () => Navigator.pop(context, target.film),
+    );
   }
 
   Widget _heading(BuildContext context) {
@@ -365,6 +393,14 @@ class _EpisodePickerState extends State<EpisodePicker> {
       );
     }
 
+    final last = key.isEmpty ? widget.profile.lastEpisode(widget.series) : null;
+    final results = <Widget>[
+      if (last != null) SliverToBoxAdapter(child: _recent(last)),
+      if (empty != null)
+        SliverToBoxAdapter(child: empty)
+      else
+        SliverList.builder(itemCount: visible.length, itemBuilder: row),
+    ];
     if (!desktop) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -375,10 +411,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
             PinnedHeaderSliver(
               child: ColoredBox(color: context.panel, child: search),
             ),
-            if (empty != null)
-              SliverToBoxAdapter(child: empty)
-            else
-              SliverList.builder(itemCount: visible.length, itemBuilder: row),
+            ...results,
           ],
         ),
       );
@@ -390,16 +423,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
         children: [
           heading,
           search,
-          Flexible(
-            child: empty != null
-                ? SingleChildScrollView(child: empty)
-                : ListView.builder(
-                    key: ValueKey(key),
-                    padding: EdgeInsets.zero,
-                    itemCount: visible.length,
-                    itemBuilder: row,
-                  ),
-          ),
+          Flexible(child: CustomScrollView(key: ValueKey(key), slivers: results)),
         ],
       ),
     );

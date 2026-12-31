@@ -11,6 +11,77 @@ import 'package:togata/ui/theme.dart';
 void main() {
   final series = Film(id: 'series', title: '示例剧', year: 2025, genres: ['国产剧']);
 
+  final show = series.copyWith(id: 'series:demo');
+  Film part(String label) => Film(
+    id: 'episode:demo.${stableId(label)}',
+    title: '${show.title} · $label',
+    year: show.year,
+    indexed: true,
+  );
+
+  testWidgets('窄屏显示上次进度，切换来源只选择当前清单的同一集', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final previous = part('第28集');
+    final local = previous.copyWith(poster: 'current');
+    final profile = Profile(Paths('_work/episodes-test', '_work/episodes-test'))..record(previous, 121, 600);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(false), home: const Scaffold()));
+    final selected = chooseEpisode(
+      tester.element(find.byType(Scaffold)),
+      show,
+      [part('第1集')],
+      profile,
+      btEpisodes: [part('第1集'), local],
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('上次看到 第28集 · 02:01'), findsOneWidget);
+    expect(find.text('当前片源暂无这一集。'), findsOneWidget);
+    expect(find.text('继续观看 · 第28集'), findsNothing);
+    await tester.tap(find.text('BT 片源'));
+    await tester.pumpAndSettle();
+    expect(find.text('上次看到 02:01'), findsOneWidget);
+    await tester.tap(find.text('继续观看 · 第28集'));
+    await tester.pumpAndSettle();
+    expect(await selected, same(local));
+  });
+
+  testWidgets('桌面按刷新后的实际目录接着看，末集可重看，搜索时不干扰选集', (tester) async {
+    final current = part('第3-4集');
+    final next = part('重逢篇');
+    final profile = Profile(Paths('_work/episodes-test', '_work/episodes-test'))
+      ..record(current, 600, 600, finished: true);
+    await tester.pumpWidget(MaterialApp(theme: magazineTheme(true), home: const Scaffold()));
+    final selected = Navigator.of(tester.element(find.byType(Scaffold))).push<Film>(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          body: EpisodePicker.desktop(
+            show,
+            [current],
+            profile,
+            poster: const SizedBox(),
+            toggle: () {},
+            refresh: () async => [current, next],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('第3-4集 已看完'), findsOneWidget);
+    expect(find.text('重新观看 · 第3-4集'), findsOneWidget);
+    await tester.tap(find.byTooltip('刷新选集'));
+    await tester.pumpAndSettle();
+    expect(find.text('下一集 · 重逢篇'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '3');
+    await tester.pumpAndSettle();
+    expect(find.text('下一集 · 重逢篇'), findsNothing);
+    expect(find.text('第3-4集'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下一集 · 重逢篇'));
+    await tester.pumpAndSettle();
+    expect(await selected, same(next));
+  });
+
   testWidgets('选集显示每集独立的观看进度并返回实际集号', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 400));
     addTearDown(() => tester.binding.setSurfaceSize(null));

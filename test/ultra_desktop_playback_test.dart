@@ -447,6 +447,64 @@ void main() {
     });
   }
 
+  group('桌面同片跨源续播', () {
+    final film = Film(id: 'film:test', title: _listing.title, year: _listing.year, indexed: true);
+    final btFilm = film.copyWith(id: 'bt-film:${stableId(_listing.url)}');
+    final option = _option(_hybrid);
+    final route = MovieSource(url: 'https://fixture.invalid/movie.m3u8', durationSeconds: 7240);
+
+    for (final toBt in [false, true]) {
+      test('${toBt ? '普通 HLS → BT' : 'BT → 普通 HLS'} 片长相差 40 秒，历史只回退五秒且保留原断点', () async {
+        final desk = await _desk();
+        desk.hlsSeconds = 7240;
+        final decoder = _Decoder()..duration = toBt ? 7200 : 7240;
+        final source = toBt
+            ? HistorySource.capture(route)
+            : HistorySource.capture(_edition.route, option: option);
+        desk.profile.record(toBt ? film : btFilm, 130.25, toBt ? 7240 : 7200, source: source);
+        final ticket = toBt ? Ticket(btFilm, bt: option) : Ticket(film, route: route);
+        final session = _session(desk, decoder, ticket);
+        await session.start();
+        expect(session.ready, isTrue, reason: session.error);
+        expect(session.at, 125.25);
+        if (toBt) {
+          expect(decoder.lastStart, 0);
+          expect(decoder.seeks, [125.25]);
+        } else {
+          expect(decoder.lastStart, 125.25);
+        }
+        await session.finish();
+        expect(Profile.read(desk.paths).history.single.position, 130.25);
+      });
+    }
+
+    test('普通 HLS 切未实测 BT 再返回原直连，两次都接着当前播放位置', () async {
+      final desk = await _desk();
+      desk.playbackRoutes = [route];
+      desk.hlsSeconds = 7240;
+      final decoder = _Decoder()..duration = 7240;
+      final session = _session(desk, decoder, Ticket(film, route: route));
+      await session.start();
+      expect(session.ready, isTrue, reason: session.error);
+      decoder.emit('state', 140.5);
+      decoder.duration = 7200;
+      await session.play(session.switchTicket(Ticket(film, bt: option)));
+      expect(session.ready, isTrue, reason: session.error);
+      expect(session.at, 140.5);
+      decoder.emit('state', 267.75);
+      decoder.duration = 7240;
+      await session.play(session.switchTicket(session.original!));
+      expect(session.ready, isTrue, reason: session.error);
+      expect(session.at, 267.75);
+      expect(decoder.loadedUrls, [_relay, _video, _relay]);
+      decoder.emit('state', 271);
+      await session.finish();
+      final saved = Profile.read(desk.paths).history.single;
+      expect(saved.position, 271);
+      expect(saved.source?.matchesRoute(route), isTrue);
+    });
+  });
+
   test('解码器忽略启动位置时，历史与显式目标分别补定位', () async {
     final desk = await _desk();
     final decoder = _Decoder()..startOverride = 0;

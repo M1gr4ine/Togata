@@ -105,6 +105,27 @@ final class SeriesDirectory {
 
   Iterable<Film> btCards(TitleQuery key) => _index.candidates(key).map((show) => show.card);
 
+  // Check the local directory without materializing every episode of a long show.
+  Film? continuingSeries(Film episode, {required bool finished}) {
+    final show = _shows[episode.parentSeriesId];
+    if (show == null || episode.year != show.card.year) return null;
+    final prefix = '${show.card.title} · ';
+    if (!episode.title.startsWith(prefix)) return null;
+    final label = episode.title.substring(prefix.length);
+    if (show.episode(label, '').id != episode.id) return null;
+    final labels = show.labels;
+    if (labels is int) {
+      final number = int.tryParse(_episodeNumber.firstMatch(label)?[1] ?? '');
+      if (number == null || number < 1 || label != '第${number}集' || number > labels) return null;
+      if (finished && number == labels) return null;
+    } else {
+      final list = labels as List<String>;
+      final index = list.indexOf(label);
+      if (index < 0 || finished && index == list.length - 1) return null;
+    }
+    return show.card;
+  }
+
   List<Film> btEpisodes(Film card) {
     final show = _shows[card.id];
     if (show == null) return const [];

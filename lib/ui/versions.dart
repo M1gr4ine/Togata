@@ -78,10 +78,8 @@ Future<Ticket?> chooseEpisodeTorrent(
   if (desk.profile.btRestriction() case final reason?) return _restricted(context, reason);
   final option = await chooseEpisodeBt(context, episode, desk.torrents, desktop: true);
   if (option == null || !context.mounted) return null;
-  if (switching && !await confirm(context, '确认切换', '切换后将从本集开头播放。', '确认切换')) return null;
-  final previous = desk.profile.resumeSource(episode);
-  final resume = previous != null && previous.bt && previous.fingerprint == option.fingerprint;
-  return Ticket(episode, bt: option, position: switching ? 0 : position ?? (resume ? null : 0));
+  if (switching && !await confirm(context, '确认切换', '同一集会继续播放。集数、剪辑或片长明显不同时从头播放。', '确认切换')) return null;
+  return Ticket(episode, bt: option, position: position);
 }
 
 Future<Ticket?> chooseTorrent(
@@ -307,7 +305,7 @@ class _VersionsState extends State<_Versions> {
           [
             Section(option.name),
             Hint(btOptionDetail(option)),
-            if (widget.switching) const Hint('站点标称的版本可能是不同剪辑，切换后从头播放。', warning: true),
+            if (widget.switching) const Hint('同片会继续播放。剪辑或片长明显不同时从头播放。'),
             Hint(widget.downloading ? btDownloadNotice : _peerNote),
             if (desk.profile.effectiveBtNetwork.webSeed) BtMirrorField((urls) => input = urls),
           ],
@@ -344,7 +342,7 @@ class _VersionsState extends State<_Versions> {
         chosenFilm,
         bt: option,
         listing: listing,
-        position: widget.switching || movie == null && option.fromDirectory ? 0 : widget.position,
+        position: movie == null && option.fromDirectory ? 0 : widget.position,
       ),
     );
   }

@@ -385,6 +385,14 @@ final class Film implements CatalogItem {
 
   bool get isSeries => id.startsWith('series:');
   bool get isEpisode => id.startsWith('episode:');
+  // Both online and BT episode IDs append the label hash to the same show key.
+  String? get parentSeriesId {
+    if (!isEpisode) return null;
+    final separator = id.lastIndexOf('.');
+    if (separator <= 'episode:'.length || separator == id.length - 1) return null;
+    return 'series:${id.substring('episode:'.length, separator)}';
+  }
+
   bool get browseable => personal || isEpisode || durationSeconds <= 0 || durationSeconds >= 900;
   bool get hasAudio => sources.any((s) => s.audioCodec.isNotEmpty);
 

@@ -31,6 +31,48 @@ class _ChoiceState extends StudioState {
 }
 
 void main() {
+  testWidgets('桌面首页同剧只显示一张继续观看卡片，回看时显示实际集数并可继续', (tester) async {
+    final folder = Directory.systemTemp.createTempSync('togata-continue-show-');
+    final paths = Paths(Directory.current.path, folder.path, offlineCovers: true);
+    final profile = Profile(paths)
+      ..selectedSites = {}
+      ..qualityPicked = true
+      ..warmup = false;
+    final desk = FilmDesk(paths, profile);
+    final theme = ValueNotifier(false);
+    try {
+      await tester.runAsync(() async {
+        await desk.load();
+        await desk.indexSites();
+        await desk.torrents();
+      });
+      final catalog = desk.catalog;
+      final show = catalog.seriesCards(catalog.recommended).firstWhere((s) => s.title == '琅琊榜');
+      final episodes = catalog.btEpisodesOf(show);
+      profile
+        ..record(episodes[8], 65, 2400)
+        ..record(episodes[2], 125, 2400);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: magazineTheme(false),
+          home: _Studio(desk: desk, desktop: _Window(), appearance: theme),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byWidgetPredicate((w) => w is Poster && w.movie.id == show.id), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is Poster && w.movie.isEpisode), findsNothing);
+      final label = find.text('看到第3集 · 02:05');
+      await tester.tap(label);
+      await tester.pumpAndSettle();
+      expect(find.text('继续观看 · 第3集'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      theme.dispose();
+      await tester.runAsync(desk.shutdown);
+      folder.deleteSync(recursive: true);
+    }
+  });
+
   testWidgets('固定画质时，只有目录标称画质的 BT 记录仍可从首页继续观看', (tester) async {
     final folder = Directory.systemTemp.createTempSync('togata-bt-grade-');
     final paths = Paths(Directory.current.path, folder.path, offlineCovers: true);

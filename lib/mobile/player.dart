@@ -222,29 +222,25 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final profile = widget.library.profile;
     profile.activePlayers++;
     final previous = profile.last(widget.film);
-    final episodeBt = widget.film.isEpisode && route.provider == 'BT';
-    final saved =
-        widget.positionMs == null &&
-            profile.remember &&
-            (!episodeBt ||
-                previous?.source?.bt == true &&
-                    previous?.source?.fingerprint == choices.versions[index]?.fingerprint)
-        ? previous?.resumeFor(_cut(index))
-        : null;
+    final saved = widget.positionMs == null && profile.remember ? previous?.resumeFor(_cut(index)) : null;
+    final crossSource = saved != null && previous!.changesSource(route, option: choices.versions[index]);
     if (widget.positionMs == null && profile.remember && (previous?.resume ?? 0) > 0 && saved == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _message('与上次的版本标注不同，已从头播放。'));
     }
     position = widget.positionMs ?? ((saved?.position ?? 0) * 1000).round();
     duration = widget.previousDurationMs ?? ((saved?.duration ?? 0) * 1000).round();
-    if (saved != null && position > 0 && (route.hls || route.provider == 'BT')) {
+    if (saved != null && position > 0 && (crossSource || route.hls || route.provider == 'BT')) {
       // Keep the original bookmark separate from the decoder clock used for retries.
       _resumeBookmark = MobilePlaybackStart(
         positionMs: position,
         previousMs: duration,
         nextSeconds: route.durationSeconds,
+        crossSource: crossSource,
       );
     }
-    unawaited(_open(index, saved: saved != null, startNetwork: widget.networkRevision));
+    unawaited(
+      _open(index, saved: saved != null, crossSource: crossSource, startNetwork: widget.networkRevision),
+    );
   }
 
   @override
@@ -550,6 +546,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     int next, {
     int? seekTo,
     bool saved = false,
+    bool crossSource = false,
     bool restart = false,
     bool automaticRetry = false,
     String? interruption,
@@ -614,6 +611,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             previousMs: restart ? 0 : duration,
             nextSeconds: source.durationSeconds,
             saved: saved,
+            crossSource: crossSource,
           );
     final openMs = locating?.targetMs ?? target!.openMs;
     ++captionRevision;
@@ -1625,18 +1623,20 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
     final source = choices.routes[next];
     final reference = duration > 0 ? (duration / 1000).round() : route.durationSeconds;
+    final crossSource = next != index;
+    final compatible = crossSource ? samePlaybackTimeline : sameRendition;
     final restart =
         _cut(index).conflicts(_cut(next)) ||
         !ended &&
             position > 0 &&
             source.durationSeconds > 0 &&
-            (!sameRendition(reference, source.durationSeconds) || position >= source.durationSeconds * 1000);
+            (!compatible(reference, source.durationSeconds) || position >= source.durationSeconds * 1000);
     if (restart) {
       final accepted = await _confirmSwitch(index, next, reference, source.durationSeconds);
       if (!mounted || !accepted || revision != epoch && error.isEmpty) return;
     }
     _allowSwitch = false;
-    await _open(next, restart: restart);
+    await _open(next, restart: restart, crossSource: crossSource);
   }
 
   Future<bool> _confirmSwitch(int from, int to, int currentSeconds, int nextSeconds) async =>

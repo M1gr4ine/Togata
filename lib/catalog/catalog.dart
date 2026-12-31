@@ -378,6 +378,9 @@ final class Catalog {
 
   Iterable<Film> seriesCards(Set<String> enabled) => _series.cards(TitleQuery(''), enabled);
 
+  Film? continuingSeries(Film episode, {required bool finished}) =>
+      _series.continuingSeries(episode, finished: finished);
+
   List<Film> browseBtSeries(
     BtCatalog bt, {
     CatalogFilter filter = const CatalogFilter(),

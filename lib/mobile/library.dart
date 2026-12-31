@@ -204,6 +204,19 @@ class MobileLibrary extends ChangeNotifier {
   void startArrivals() {
     _arrivalsStarted = true;
     _configureArrivals();
+    unawaited(_prepareSeriesHistory());
+  }
+
+  // The discovery tab can open before the user ever visits the library.
+  Future<void> _prepareSeriesHistory() async {
+    if (catalog.sitesIndexed || !profile.history.any((entry) => entry.film.isEpisode)) return;
+    try {
+      await catalog.prepareDirectory(enabled);
+    } on Exception {
+      // A missing local directory still leaves individual episodes playable.
+      return;
+    }
+    if (_arrivalsStarted) notifyListeners();
   }
 
   void _configureArrivals() {
@@ -275,7 +288,7 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Future<void> removeHistory(Film film) async {
-    final removed = profile.history.where((entry) => sameFilm(entry.film, film)).toList();
+    final removed = profile.history.where((entry) => sameProgressFilm(entry.film, film)).toList();
     profile.removeRecord(film);
     notifyListeners();
     try {
@@ -290,14 +303,15 @@ class MobileLibrary extends ChangeNotifier {
   void _restoreRemovedHistory(List<Viewed> removed) {
     final history = [...profile.history];
     for (final entry in removed) {
-      if (!history.any((current) => sameFilm(current.film, entry.film))) history.add(entry);
+      if (!history.any((current) => sameProgressFilm(current.film, entry.film))) history.add(entry);
     }
     history.sort((a, b) => b.updated.compareTo(a.updated));
     profile.replaceSyncedLists(profile.watchlist, history.take(300).toList());
   }
 
   Future<bool> restoreHistory(Viewed entry) async {
-    if (profile.history.length >= 300 || profile.history.any((row) => sameFilm(row.film, entry.film))) {
+    if (profile.history.length >= 300 ||
+        profile.history.any((row) => sameProgressFilm(row.film, entry.film))) {
       return false;
     }
     final history = [...profile.history, entry]..sort((a, b) => b.updated.compareTo(a.updated));
@@ -416,6 +430,7 @@ class MobileLibrary extends ChangeNotifier {
 
   void refreshAfterSync() {
     _configureArrivals();
+    unawaited(_prepareSeriesHistory());
     _importRevision++;
     notifyListeners();
   }
@@ -550,9 +565,9 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    _arrivalsStarted = false;
     sourceUpdates.dispose();
     await downloads.cancel();
-    _arrivalsStarted = false;
     catalog.arrivals.dispose();
     await _historyWriter;
     await _preferencesWriter;

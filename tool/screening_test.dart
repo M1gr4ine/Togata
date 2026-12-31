@@ -712,6 +712,35 @@ void main() {
     expect(notices.where((notice) => notice.contains('失败')), isEmpty);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
+  test('真实 libmpv 从 BT 历史换到片尾短五秒的普通片源，提前退出不回写回放位置', () async {
+    final path = p.join(work.path, 'resume.mp4');
+    final loop = await Process.run(ffmpeg, [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-stream_loop',
+      '11',
+      '-i',
+      sources.first.url,
+      '-c',
+      'copy',
+      path,
+    ]);
+    expect(loop.exitCode, 0, reason: loop.stderr);
+    final route = importMovie(path).sources.single.copyWith(durationSeconds: 108);
+    final film = Film(id: 'check:resume', title: '进度测试', year: 2026, indexed: true);
+    final bt = MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'a' * 40}');
+    await desk.load();
+    desk.profile.record(film.copyWith(id: 'bt-film:fixture'), 77, 113, source: HistorySource.capture(bt));
+    session = Screening(desk, _Headless(), Ticket(film, route: route, paused: true), notices.add);
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.state.paused, isTrue);
+    expect(session.at, closeTo(72, .1));
+    await session.finish();
+    expect(desk.profile.history.single.position, 77);
+  });
+
   test('已知片长的历史续播定位到记录前五秒', () async {
     final route = sources.first.copyWith(durationSeconds: 9);
     final film = importMovie(route.url).copyWith(sources: [route]);

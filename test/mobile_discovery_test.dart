@@ -84,6 +84,26 @@ void main() {
     ),
   );
 
+  testWidgets('手机继续观看显示同剧最近一集的进度，点击进入整剧选集', (tester) async {
+    library.profile.selectedSites = {};
+    final catalog = library.catalog;
+    await tester.runAsync(() => catalog.prepareDirectory(library.enabled));
+    final show = catalog.seriesCards(catalog.recommended).firstWhere((s) => s.title == '琅琊榜');
+    final episodes = catalog.btEpisodesOf(show);
+    library.profile
+      ..record(episodes[1], 85, 2400)
+      ..record(episodes[2], 125, 2400);
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    expect(find.text('继续观看'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is MobilePoster && w.film.id == show.id), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is MobilePoster && w.film.isEpisode), findsNothing);
+    final label = find.text('看到第3集 · 02:05');
+    expect(label, findsOneWidget);
+    await tester.tap(label);
+    expect(chosen?.id, show.id);
+  });
+
   testWidgets('未开启片源时发现页可打开导入并显示个人片库', (tester) async {
     library.profile.selectedSites = {};
     library.profile.imports.add(

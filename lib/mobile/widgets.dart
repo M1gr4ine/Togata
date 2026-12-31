@@ -13,6 +13,7 @@ import '../profile.dart' show Frame, HistorySource;
 import '../transport.dart' show RustBt;
 import '../ui/bt_versions_panel.dart' show mobileBtBackgroundNotice, mobileBtPlaybackNotice;
 import '../ui/episode_bt.dart';
+import '../ui/episodes.dart' show episodeProgressLabel;
 import '../ui/imdb.dart';
 import '../ui/synopsis.dart';
 import '../ui/theme.dart';
@@ -49,11 +50,13 @@ class MobilePoster extends StatelessWidget {
     final grades = btOnly && bt != null ? bt!.tiers : mobileQuality(library).grades(film);
     final pinned = library.profile.filterTier;
     final label = btOnly && bt != null ? '标称 ' : '';
-    final progress = library.profile.last(film)?.fraction ?? 0;
+    final profile = library.profile;
+    final view = film.isSeries ? profile.lastEpisode(film) : profile.last(film);
+    final progress = film.isSeries && view?.finished == true ? 0.0 : view?.fraction ?? 0;
     final scale = math.min(1.3, MediaQuery.textScalerOf(context).scale(1));
     final minutes = film.durationSeconds > 0 ? (film.durationSeconds / 60).round() : 0;
     final metadata = film.isSeries
-        ? film.credit
+        ? (view == null ? film.credit : episodeProgressLabel(view))
         : [
             if (bt != null) btOnly ? 'BT' : '在线 / BT',
             if (film.year > 0) '${film.year}',
@@ -1037,9 +1040,7 @@ class _MobileDetailState extends State<MobileDetail> {
                           ),
                           onPressed: primary,
                           icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                          label: Text(
-                            hasResume && (widget.preferBtEpisode == null || resumeLast) ? '继续播放' : '播放',
-                          ),
+                          label: Text(hasResume ? '继续播放' : '播放'),
                         ),
                       ),
                       const SizedBox(height: 10),

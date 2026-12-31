@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/online.dart' show SeriesDirectory;
 import 'package:togata/environment.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/sync/merge.dart';
@@ -103,14 +104,14 @@ void main() {
     return session;
   }
 
+  Future<Profile> blank(String name) async {
+    final dir = await Directory(p.join(sandbox.path, name)).create();
+    return Profile(Paths(sandbox.path, dir.path));
+  }
+
   setUp(() async {
     root = await Directory(p.absolute('_work', 'ultra-sync')).create(recursive: true);
     sandbox = await root.createTemp('pair-');
-    Future<Profile> blank(String name) async {
-      final dir = await Directory(p.join(sandbox.path, name)).create();
-      return Profile(Paths(sandbox.path, dir.path));
-    }
-
     server = _Server();
     sessions = [];
     foreground = true;
@@ -235,6 +236,119 @@ void main() {
       expect(profile.last(episode)?.updated.microsecondsSinceEpoch, earlier.microsecondsSinceEpoch);
     }
     expect(server.writes, 2);
+  });
+
+  test('四份资料同步同剧最近观看的集数，首次合并保留较远断点，完播、回看和删除都更新到其他设备', () async {
+    const rule = SourceRule(name: '测试站', url: 'https://fixture.invalid/api');
+    final directory = SeriesDirectory(
+      [
+        for (final id in [7, 71])
+          {
+            'title': '同名剧',
+            'year': 2023,
+            'region': '中国',
+            'genres': ['国产剧'],
+            'episodes': 4,
+            'sites': [
+              {'host': 'fixture.invalid', 'id': id},
+            ],
+          },
+      ],
+      [rule],
+    );
+    final seasons = directory.btCards(TitleQuery('')).toList();
+    final series = seasons.first, other = seasons.last;
+    final online = directory.episodesOf(series, {rule.id});
+    final bt = directory.btEpisodes(series);
+    final otherEpisode = directory.btEpisodes(other).first;
+    final option = BtOption(
+      name: 'Fixture.S01E03.Theatrical.mkv',
+      episodeFile: 'Fixture.S01E03.Theatrical.mkv',
+      episodeRef: (imdb: 'tt1234567', season: 1, episode: 3),
+      provider: 'Torrentio',
+      quality: '1080p',
+      magnet: 'magnet:?xt=urn:btih:${'A' * 40}',
+    );
+    final source = HistorySource.capture(
+      MovieSource(provider: 'BT', url: option.magnet),
+      option: option,
+    )!;
+    DateTime at(int minute) => DateTime.utc(2024, 1, 1, 0, minute);
+    a.replaceSyncedLists([], [
+      Viewed(otherEpisode, 99, 2400, at(4), false),
+      Viewed(online[3], 150, 2400, at(2), false),
+      Viewed(
+        bt[2],
+        320,
+        2400,
+        at(1),
+        false,
+        source: source,
+        otherCuts: const {CutEdition.director: (position: 70.0, duration: 2500.0)},
+      ),
+      Viewed(online.first, 2400, 2400, at(0), true),
+    ]);
+    b.replaceSyncedLists([], [Viewed(online[2], 25, 2400, at(3), false)]);
+    final c = await blank('c'), d = await blank('d');
+    addTearDown(c.close);
+    addTearDown(d.close);
+    final third = device(c), fourth = device(d);
+    for (final client in sessions) {
+      await client.syncNow();
+      expect(client.plan, isNull);
+      client.enableAutomatic();
+    }
+    await left.pullOnStartup();
+    expect(server.writes, 2);
+    expect(server.payload, contains(bt[2].id));
+    for (final private in [source.fingerprint, option.episodeFile, option.magnet, 'tt1234567', 'director']) {
+      expect(server.payload, isNot(contains(private)));
+    }
+    for (final client in sessions) {
+      final profile = client.profile;
+      final recent = profile.lastEpisode(series)!;
+      expect(recent.episodeLabel, '第3集');
+      expect(recent.resume, 320);
+      expect(recent.updated.microsecondsSinceEpoch, at(3).microsecondsSinceEpoch);
+      expect(profile.lastEpisode(other)?.resume, 99);
+      expect(profile.history, hasLength(4));
+      expect(Profile.read(profile.paths).lastEpisode(series)?.film.id, online[2].id);
+      expect(recent.source?.fingerprint, profile == a ? source.fingerprint : null);
+      expect(recent.otherCuts[CutEdition.director]?.position, profile == a ? 70 : null);
+      await client.syncNow();
+    }
+    expect(server.writes, 2);
+
+    Future<void> publish(SyncSession from) async {
+      await from.profile.save();
+      await from.syncPlayback();
+      for (final client in sessions.where((c) => c != from)) {
+        await client.pullOnStartup();
+      }
+    }
+
+    d.record(online[2], 2400, 2400, finished: true);
+    await publish(fourth);
+    for (final client in sessions) {
+      expect(client.profile.lastEpisode(series)?.finished, isTrue);
+    }
+    c.record(bt.first, 42.5, 2400);
+    await publish(third);
+    for (final client in sessions) {
+      final recent = client.profile.lastEpisode(series)!;
+      expect(recent.episodeLabel, '第1集');
+      expect(recent.resume, 42.5);
+    }
+    b.removeRecord(online.first);
+    await b.save();
+    await _sync(right);
+    for (final client in sessions) {
+      await _sync(client);
+      final profile = Profile.read(client.profile.paths);
+      expect(profile.last(online.first), isNull);
+      expect(profile.lastEpisode(series)?.episodeLabel, '第3集');
+      expect(profile.lastEpisode(other)?.film.id, otherEpisode.id);
+    }
   });
 
   test('首次重复进度优先保留已看完，位置相同时保留较新的观看时间', () async {

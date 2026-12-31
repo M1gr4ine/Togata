@@ -153,23 +153,12 @@ extension _Menus on PlayerViewState {
       backButton: (key: _backButton, press: widget.leave),
     );
     if (selection == null || !mounted || exiting) return;
-    if (identical(selection, session.original)) {
-      await session.play(selection);
-      return;
-    }
     final unknown = selection.torrent && selection.edition == null;
     final route = selection.route ?? selection.edition?.route;
     final next = PlaybackCut.of(route, option: selection.bt);
     final length = session.state.duration.round();
     final seconds = route?.durationSeconds ?? 0;
-    final restart =
-        !unknown &&
-        (session.cut.conflicts(next) ||
-            !session.finished &&
-                session.at > 0 &&
-                seconds > 0 &&
-                (!sameRendition(length, seconds) || session.at >= seconds));
-    if (restart) {
+    if (!unknown && session.hadFrame && session.switchNeedsRestart(selection)) {
       final accepted = await centeredPanel<bool>(
         context,
         (ctx) => Panel.list(
@@ -187,19 +176,7 @@ extension _Menus on PlayerViewState {
       );
       if (accepted != true || !mounted || exiting) return;
     }
-    await session.play(
-      Ticket(
-        selection.film,
-        route: selection.route,
-        bt: selection.bt,
-        edition: selection.edition,
-        listing: selection.listing,
-        tier: selection.tier,
-        position: unknown || restart ? 0 : session.at,
-        previousDuration: session.state.duration,
-        paused: session.state.paused,
-      ),
-    );
+    await session.play(session.switchTicket(selection));
   });
 
   Future<void> _captionMenu() => _menu(_subtitleButton, (ctx) => _Captions(session), width: 390);
@@ -378,7 +355,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
           route.knownSize &&
           (tier == 0 || route.tier == tier) &&
           (only != null || !session.cut.conflicts(PlaybackCut.of(route))) &&
-          sameRendition(length, route.durationSeconds);
+          (only == null ? sameRendition : samePlaybackTimeline)(length, route.durationSeconds);
       final routes = only == null ? _routes : [only];
       MovieSource? best = rankSources(routes.where(matches), preferredTier: tier).firstOrNull;
       final masters = routes.where(
@@ -451,7 +428,8 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
             currentSeconds: session.state.duration.round(),
             nextSeconds: 0,
           ),
-        Hint('${option.provider} · 站点标称 ${option.quality}${session.cut.conflicts(next) ? '' : '，从头播放。'}'),
+        Hint('${option.provider} · 站点标称 ${option.quality}'),
+        if (!session.cut.conflicts(next)) const Hint('片长相近时从当前位置继续，差异较大时从头播放。'),
         const Hint('将连接 BT 节点，可能公开 IP 并上传分片。'),
       ], footer: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认切换'))),
     );
@@ -517,7 +495,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
       if (canReturn)
         ActionRow(
           '返回原直连',
-          detail: '从 ${clockText(original.position ?? 0)} 继续',
+          detail: session.hadFrame ? '按当前播放进度切换' : '从 ${clockText(original.position ?? 0)} 继续',
           icon: Icons.undo_rounded,
           onTap: () => _choose(original),
         ),

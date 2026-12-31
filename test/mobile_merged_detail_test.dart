@@ -90,7 +90,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('明确选择在线时忽略 BT 历史，未指定偏好时仍续播 BT', (tester) async {
+  testWidgets('同集明确选择在线时沿用进度但不连接 BT，未指定偏好时仍续播 BT', (tester) async {
     final route = MovieSource(provider: 'fixture', label: '在线线路', url: 'https://example.org/episode.mp4');
     final episode = Film(id: 'episode:history-bt', title: '测试剧第一集', sources: [route]);
     final bt = MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'A' * 40}');
@@ -99,8 +99,7 @@ void main() {
       MaterialApp(theme: magazineTheme(false), home: MobileDetail(library, episode, preferBtEpisode: false)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('播放'), findsOneWidget);
-    expect(find.text('继续播放'), findsNothing);
+    expect(find.text('继续播放'), findsOneWidget);
     expect(find.textContaining('继续播放将连接 BT 节点'), findsNothing);
     expect(find.byType(MobilePlayerPage), findsNothing);
     await tester.pumpWidget(const SizedBox());
@@ -111,7 +110,7 @@ void main() {
     expect(find.byType(MobilePlayerPage), findsNothing);
   });
 
-  testWidgets('明确选择 BT 时不采用在线历史', (tester) async {
+  testWidgets('同集明确选择 BT 时沿用在线进度，仍先选 BT 版本', (tester) async {
     final route = MovieSource(provider: 'fixture', label: '在线线路', url: 'https://example.org/episode.mp4');
     final episode = Film(id: 'episode:history-online', title: '测试剧第一集', sources: [route]);
     library.profile.record(episode, 32, 600, source: HistorySource.capture(route));
@@ -120,9 +119,7 @@ void main() {
       MaterialApp(theme: magazineTheme(false), home: MobileDetail(library, episode, preferBtEpisode: true)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('播放'), findsOneWidget);
-    expect(find.text('继续播放'), findsNothing);
-    await tester.tap(find.text('播放'));
+    await tester.tap(find.text('继续播放'));
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
     expect(find.byType(MobilePlayerPage), findsNothing);

@@ -12,18 +12,34 @@ import '../worker.dart';
 /// Only a bookmark read from history gets the five-second lead-in. An explicit
 /// frame, a retry, and a live switch all carry an already absolute position.
 class MobilePlaybackStart {
-  MobilePlaybackStart({required int positionMs, required this.previousMs, required int nextSeconds, bool saved = false})
-    : targetMs = (resumeAt(positionMs / 1000, previousMs / 1000, nextSeconds, saved: saved) * 1000).round(),
-      unknownLength = nextSeconds <= 0;
+  MobilePlaybackStart({
+    required int positionMs,
+    required this.previousMs,
+    required int nextSeconds,
+    bool saved = false,
+    this.crossSource = false,
+  }) : unknownLength = nextSeconds <= 0 {
+    final seconds = resumeAt(
+      positionMs / 1000,
+      previousMs / 1000,
+      nextSeconds,
+      saved: saved,
+      crossSource: crossSource,
+    );
+    targetMs = (seconds * 1000).round();
+  }
 
-  final int targetMs, previousMs;
-  final bool unknownLength;
+  late final int targetMs;
+  final int previousMs;
+  final bool unknownLength, crossSource;
 
   bool get deferred => targetMs > 0 && previousMs > 0 && unknownLength;
   int get openMs => deferred ? 0 : targetMs;
 
-  bool matches(int actualMs) =>
-      actualMs > targetMs && sameRendition((previousMs / 1000).round(), (actualMs / 1000).round());
+  bool matches(int actualMs) {
+    final compatible = crossSource ? samePlaybackTimeline : sameRendition;
+    return actualMs > targetMs && compatible((previousMs / 1000).round(), (actualMs / 1000).round());
+  }
 }
 
 /// mpv track numbers are local to a file. Android prefixes labels with #id,

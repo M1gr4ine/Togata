@@ -252,13 +252,36 @@ final class SyncPlan {
   String get checkpoint => _document.encode(local: true);
 }
 
+bool _samePlayback(_Progress a, _Progress b) =>
+    a.position == b.position && a.duration == b.duration && a.finished == b.finished;
+
+_Progress _initialProgress(_Progress here, _Progress there) {
+  final keepLocal = here.finished != there.finished
+      ? here.finished
+      : here.position != there.position
+      ? here.position > there.position
+      : here.at > there.at;
+  final best = keepLocal ? here : there;
+  final latest = here.at > there.at ? here.at : there.at;
+  // The furthest bookmark and the last episode watched can come from
+  // different devices, e.g. after a rewatch before the first pairing.
+  if (best.at == latest || _film(best.movie).parentSeriesId == null) return best;
+  return (
+    movie: best.movie,
+    position: best.position,
+    duration: best.duration,
+    at: latest,
+    finished: best.finished,
+  );
+}
+
 // A title may be represented by a local bundled card or by an online search
 // hit on another device. Membership and progress belong to the identity, not
 // to a particular provider's copy of the card.
 bool _same(Object? a, Object? b) {
   if (a is _Movie && b is _Movie) return true;
   if (a is _Progress && b is _Progress) {
-    return a.at == b.at && a.position == b.position && a.duration == b.duration && a.finished == b.finished;
+    return a.at == b.at && _samePlayback(a, b);
   }
   return a == b;
 }
@@ -389,12 +412,7 @@ final class SyncMerge {
       } else if (_same(here, there) || _same(here, base[key])) {
         merged[key] = there;
       } else if (_base == null && here is _Progress && there is _Progress) {
-        final keepLocal = here.finished != there.finished
-            ? here.finished
-            : here.position != there.position
-            ? here.position > there.position
-            : here.at > there.at;
-        merged[key] = keepLocal ? here : there;
+        merged[key] = _initialProgress(here, there);
       } else if (base.containsKey(key) && _same(there, base[key])) {
         merged[key] = here;
       } else {
@@ -424,6 +442,11 @@ final class SyncMerge {
       if (value is _Movie && !_films.containsKey(key)) saved.add(_resolve(key, value));
       if (value is _Progress && !hidden.contains(key)) {
         final local = _viewed[key];
+        // Pairing can advance just the viewing time on either device. The
+        // source and edition bookmarks still belong to the local playhead.
+        final sameCard = local != null && local.film.id == value.movie.id;
+        final timestampOnly =
+            sameCard && local.film.parentSeriesId != null && here is _Progress && _samePlayback(here, value);
         viewed.add(
           local != null && _same(here, value)
               ? local
@@ -433,9 +456,9 @@ final class SyncMerge {
                   value.duration,
                   DateTime.fromMicrosecondsSinceEpoch(value.at),
                   value.finished,
+                  source: timestampOnly ? local.source : null,
                   // Remote progress has no edition. Keep separate local bookmarks only for this exact card.
-                  otherCuts:
-                      local != null && local.film.id == value.movie.id && local.source?.episodeRef == null
+                  otherCuts: sameCard && (timestampOnly || local.source?.episodeRef == null)
                       ? local.otherCuts
                       : const {},
                 ),

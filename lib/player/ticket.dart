@@ -13,6 +13,7 @@ class Ticket {
     this.position,
     this.previousDuration,
     this.resumeCheckpoint = 0,
+    this.crossSource = false,
     this.paused = false,
     this.reopened = false,
     this.fromHistory = false,
@@ -27,6 +28,7 @@ class Ticket {
   final double? position, previousDuration;
   // A retry starts at the live playhead, possibly still in the five-second lead-in.
   final double resumeCheckpoint;
+  final bool crossSource;
   final bool paused, reopened, fromHistory;
 
   bool get torrent => bt != null || edition != null;

@@ -105,6 +105,39 @@ class Screening extends ChangeNotifier {
   double get at => destination ?? state.position;
   double get _recordingDuration =>
       source!.hls ? math.max(state.duration, source!.durationSeconds.toDouble()) : state.duration;
+
+  bool switchNeedsRestart(Ticket selection) {
+    final route = selection.route ?? selection.edition?.route;
+    final seconds = route?.durationSeconds ?? 0;
+    return cut.conflicts(PlaybackCut.of(route, option: selection.bt)) ||
+        !finished &&
+            at > 0 &&
+            seconds > 0 &&
+            (!samePlaybackTimeline(state.duration.round(), seconds) || at >= seconds);
+  }
+
+  Ticket switchTicket(Ticket selection) {
+    // A failed BT open has no clock. The saved direct ticket is still valid
+    // then, but once BT has played its live position supersedes that snapshot.
+    if (!hadFrame || !sameProgressFilm(film, selection.film) || conflictingFilmIds(film, selection.film)) {
+      return selection;
+    }
+    final restart = finished || switchNeedsRestart(selection);
+    return Ticket(
+      selection.film,
+      route: selection.route,
+      bt: selection.bt,
+      edition: selection.edition,
+      listing: selection.listing,
+      tier: selection.tier,
+      position: restart ? 0 : at,
+      previousDuration: state.duration,
+      resumeCheckpoint: restart ? 0 : _resumeCheckpoint,
+      crossSource: true,
+      paused: state.paused,
+    );
+  }
+
   Ticket get retryTicket {
     if (_hlsRetry case final retry?) return retry;
     if (!bt || !hadFrame || state.duration <= 0) return ticket;
@@ -169,7 +202,7 @@ class Screening extends ChangeNotifier {
       _retriedBt = false;
     }
     final revision = ++_revision;
-    final same = sameFilm(film, request.film);
+    final same = sameProgressFilm(film, request.film) && !conflictingFilmIds(film, request.film);
     if (!bt && request.torrent && ready && same) {
       original = Ticket(
         film,
@@ -679,12 +712,14 @@ class Screening extends ChangeNotifier {
   }) async {
     final view = request.position == null && prefs.remember ? prefs.last(film) : null;
     final saved = view?.resumeFor(PlaybackCut.of(source, option: torrent));
+    final crossSource = request.crossSource || saved != null && view!.changesSource(source!, option: torrent);
     final previous = request.previousDuration ?? saved?.duration ?? 0;
     final wanted = resumeAt(
       request.position ?? saved?.position ?? 0,
       previous,
       source!.durationSeconds,
       saved: request.position == null,
+      crossSource: crossSource,
     );
     final deferred = wanted > 0 && previous > 0 && source!.durationSeconds == 0;
     final start = deferred ? 0.0 : wanted;
@@ -725,10 +760,15 @@ class Screening extends ChangeNotifier {
       if (requested > 0 && videoTier(decoded.width, decoded.height) != requested) {
         throw WorkerProblem('要求 ${qualityName(requested)}，实测 ${decoded.width} × ${decoded.height}，没有降档播放。');
       }
+      final compatible = crossSource ? samePlaybackTimeline : sameRendition;
       final mismatch =
-          wanted > 0 && previous > 0 && !sameRendition(previous.round(), decoded.duration.round());
+          wanted > 0 &&
+          previous > 0 &&
+          (!compatible(previous.round(), decoded.duration.round()) || wanted >= decoded.duration);
       final checkpoint = request.position == null ? saved?.position ?? 0.0 : request.resumeCheckpoint;
-      _resumeCheckpoint = (bt || source!.hls) ? resumeAt(checkpoint, previous, decoded.duration.round()) : 0;
+      _resumeCheckpoint = (crossSource || bt || source!.hls) && !mismatch
+          ? resumeAt(checkpoint, previous, decoded.duration.round(), crossSource: crossSource)
+          : 0;
       if (saved == null && (view?.resume ?? 0) > 0) message('与上次的版本标注不同，已从头播放。');
       if (mismatch) message('版本片长不同，已从头播放。');
       final correct = mismatch ? 0.0 : wanted;

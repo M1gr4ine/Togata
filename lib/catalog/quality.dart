@@ -12,6 +12,12 @@ bool matchingTimeline(int a, int b) => a > 0 && b > 0 && (a - b).abs() <= 3;
 bool sameRendition(int previous, int candidate) =>
     previous <= 0 || candidate > 0 && (previous - candidate).abs() <= (previous ~/ 1000).clamp(3, 12);
 
+// Different releases of the same film may trim logos or credits. Keep the
+// stricter rendition check for automatic recovery and source verification.
+bool samePlaybackTimeline(int previous, int candidate) =>
+    previous <= 0 ||
+    candidate > 0 && (previous - candidate).abs() <= (math.min(previous, candidate) ~/ 20).clamp(3, 90);
+
 bool sameTitle(Film a, Film b) =>
     (b.year == 0 || a.year == b.year) &&
     [a.titleKey, a.originalKey].where((s) => s.isNotEmpty).any([b.titleKey, b.originalKey].contains);
@@ -78,10 +84,16 @@ List<MovieSource> rankSources(
   return result;
 }
 
-double resumeAt(double position, double previousDuration, int nextDuration, {bool saved = false}) {
+double resumeAt(
+  double position,
+  double previousDuration,
+  int nextDuration, {
+  bool saved = false,
+  bool crossSource = false,
+}) {
   if (!position.isFinite || position <= 0) return 0;
-  if (nextDuration > 0 &&
-      (position >= nextDuration || !sameRendition(previousDuration.round(), nextDuration)))
+  final compatible = crossSource ? samePlaybackTimeline : sameRendition;
+  if (nextDuration > 0 && (position >= nextDuration || !compatible(previousDuration.round(), nextDuration)))
     return 0;
   return saved ? math.max(0, position - 5) : position;
 }

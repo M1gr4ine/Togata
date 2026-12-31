@@ -127,6 +127,37 @@ void main() {
     expect(probes, isEmpty);
   });
 
+  test('继续观看按最近实际观看的一集归并，删除后回退，看完末集不再显示', () async {
+    final folder = await Directory.systemTemp.createTemp('togata-continue-');
+    addTearDown(() => folder.delete(recursive: true));
+    final profile = Profile(Paths(p.absolute('.'), folder.path));
+    addTearDown(profile.close);
+    final online = catalog.episodesOf(show);
+    final bt = catalog.btEpisodesOf(show);
+    profile
+      ..record(online[2], 125, 2400)
+      ..record(bt[10], 87, 2400);
+    expect(profile.continueWatching(catalog).single.id, show.id);
+    expect(profile.last(show), isNull);
+    expect(profile.lastEpisode(show)?.episodeLabel, '第11集');
+    expect(profile.lastEpisode(Film(id: 'series:other', title: show.title)), isNull);
+    profile.record(bt[2], 202, 2400);
+    expect(profile.lastEpisode(show)?.episodeLabel, '第3集');
+    expect(profile.last(online[2])?.resume, 202);
+    expect(profile.history, hasLength(2));
+    profile.removeRecord(online[2]);
+    expect(profile.lastEpisode(show)?.resume, 87);
+    profile.record(online[10], 2400, 2400, finished: true);
+    expect(profile.continueWatching(catalog).single.id, show.id);
+    profile.record(bt.last, 2400, 2400, finished: true);
+    expect(profile.lastEpisode(show)?.finished, isTrue);
+    expect(profile.continueWatching(catalog), isEmpty);
+    profile.clearRecords();
+    expect(profile.lastEpisode(show), isNull);
+    expect(requests, isEmpty);
+    expect(probes, isEmpty);
+  });
+
   test('想看中的剧目已不在目录时，普通和 BT 选集及刷新均返回空列表且不联网', () async {
     final missing = show.copyWith(id: 'series:removed-1');
     expect(catalog.episodesOf(missing), isEmpty);

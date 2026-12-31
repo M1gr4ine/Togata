@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +20,33 @@ void main() {
   tearDown(() async {
     await library.shutdown();
     await folder.delete(recursive: true);
+  });
+
+  test('手机启动和同步收到剧集记录后，无需先打开片库就能继续下一集', () async {
+    await library.catalog.prepareDirectory({});
+    final show = library.catalog.seriesCards(library.catalog.recommended).firstWhere((s) => s.title == '琅琊榜');
+    final episode = library.catalog.btEpisodesOf(show)[2];
+    for (final coldStart in [true, false]) {
+      library.profile.selectedSites = {};
+      library.profile.clearRecords();
+      if (coldStart) library.profile.record(episode, 2400, 2400, finished: true);
+      await library.profile.save();
+      await library.shutdown();
+      library = await MobileLibrary.open(p.absolute('content'), folder.path);
+      final ready = Completer<void>();
+      library.addListener(() {
+        if (!ready.isCompleted && library.catalog.sitesIndexed) ready.complete();
+      });
+      library.startArrivals();
+      if (!coldStart) {
+        expect(library.catalog.sitesIndexed, isFalse);
+        library.profile.record(episode, 2400, 2400, finished: true);
+        library.refreshAfterSync();
+      }
+      await ready.future.timeout(const Duration(seconds: 10));
+      expect(library.profile.continueWatching(library.catalog).single.id, show.id);
+      expect(library.profile.lastEpisode(show)?.episodeLabel, '第3集');
+    }
   });
 
   test('手机单集 BT 线路必须携带同一磁力的文件选择', () {

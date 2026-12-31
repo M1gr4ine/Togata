@@ -331,6 +331,7 @@ final class GradeIndex {
     if (matched == null || matched.sources.isEmpty || matched.personal) return row;
     return matched.copyWith(
       imdb: row.imdb.isNotEmpty ? row.imdb : matched.imdb,
+      linkedIdentities: {...row.linkedIdentities, ...matched.linkedIdentities},
       poster: row.poster.isNotEmpty ? row.poster : matched.poster,
       backdrop: row.backdrop.isNotEmpty ? row.backdrop : matched.backdrop,
       durationSeconds: row.durationSeconds > 0 ? row.durationSeconds : matched.durationSeconds,

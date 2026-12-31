@@ -197,6 +197,43 @@ void main() {
     expect(HistorySource.fromJson({'bt': true, 'fingerprint': option.magnet, 'tier': 2160}), isNull);
   });
 
+  test('不同目录的同年同 IMDb 影片共用最新断点，重开后仍能从任一片名找回和移除', () async {
+    final online = movie(1).copyWith(imdb: 'tt1111111');
+    final torrent = online.copyWith(id: 'bt-film:fixture', title: 'Fixture', durationSeconds: 5440);
+    final bt = HistorySource.capture(MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:${'a' * 40}'))!;
+    final direct = HistorySource.capture(
+      MovieSource(provider: 'A', url: 'https://fixture.invalid/video.mp4'),
+    )!;
+    final profile = Profile(data)..record(torrent, 322, 5440, source: bt);
+    await profile.save();
+    final reopened = Profile.read(data);
+    expect(reopened.last(online)?.resume, 322);
+    expect(reopened.last(online.copyWith(year: 2025)), isNull);
+    expect(reopened.last(online.copyWith(personal: true)), isNull);
+    expect(reopened.last(online.copyWith(id: 'episode:fixture.1')), isNull);
+    expect(reopened.last(online.copyWith(durationSeconds: 4800)), isNull);
+    expect(reopened.last(online.copyWith(imdb: 'tt2222222')), isNull);
+    reopened.record(online, 410, 5400, source: direct);
+    await reopened.save();
+    final again = Profile.read(data);
+    expect(again.history.single.position, 410);
+    expect(again.last(torrent)?.resume, 410);
+    expect(again.resumeSource(torrent)?.bt, isFalse);
+    again.removeRecord(torrent);
+    expect(again.history, isEmpty);
+  });
+
+  test('跨源容差只用于同片进度，保留越界、时长变化和同源重试保护', () {
+    expect(resumeAt(320, 7200, 7290, crossSource: true, saved: true), 315);
+    expect(resumeAt(320, 7290, 7200, crossSource: true), 320);
+    expect(resumeAt(320, 7200, 7291, crossSource: true), 0);
+    expect(resumeAt(320, 7200, 7240), 0);
+    expect(resumeAt(7202, 7240, 7200, saved: true, crossSource: true), 0);
+    expect(samePlaybackTimeline(600, 630), isTrue);
+    expect(samePlaybackTimeline(600, 631), isFalse);
+    expect(samePlaybackTimeline(7200, 0), isFalse);
+  });
+
   test('同一时间轴的历史续播回退五秒，显式定位保持原位', () {
     for (final duration in [0, 1200, 5400, 12000]) {
       for (final position in [0.0, 4.75, 5.0, 5.25, 321.25]) {
