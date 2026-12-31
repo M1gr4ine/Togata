@@ -35,7 +35,9 @@ stdin / stdout 均为 UTF-8、每行一个 JSON。stdout 不打印日志。请�
 
 - `kind` 为 `hls` 或 `file`。`target` 为 `0`（自动）、`720`、`1080`、`1440` 或 `2160`。同一个原始地址、目标档、连接方式共享核验和预热；取消一个等待者不会取消其他等待者。
 - `mode` 为 `system`、`direct` 或 `auto`。系统模式优先环境配置，否则跟随 Windows 的静态代理及 PAC/WPAD。支持 HTTP/HTTPS、SOCKS 代理及 PAC 返回的直连顺序，不自动传送代理账号口令。代理建连失败可按 PAC 顺序换下一条，不重放已发出的 HTTP 请求。自动模式比较实际的系统和直连结果。已确认的直连 TCP 建连失败或 Fake-IP 拒绝会尝试通过已配置且通过安全检查的系统代理继续本次请求，TLS 和 HTTP 失败不会触发这次重试。其余结果在后续请求调整偏好。
-- 桌面和手机的自动 HLS 播放按主机单独记录完整分片的字节数、请求等待时间和 `EXTINF` 时长。系统和直连用不同分片采样，分片速度与清单响应头耗时分开。线路供片跟不上而另一条足够时优先切换，否则需要超过 20% 的速度优势。记录最长保留 5 分钟，切网清除。计时排除向播放器写入的阻塞，手机预取已缓存的数据会减少等待，读数不代表物理带宽。
+- 桌面和手机的自动 HLS 播放按主机单独记录完整分片的字节数、请求等待时间和 `EXTINF` 时长。系统和直连用不同分片采样，分片速度与清单响应头耗时分开。没有新鲜的播放状态时沿用原分片测速选择。记录最长保留 5 分钟，切网清除。计时排除向播放器写入的阻塞，手机预取已缓存的数据会减少等待，读数不代表物理带宽。
+- 桌面 `buffer` 携带 `stream`、`seconds` 和 `speed`。进程内中继通过 `relayPlaybackIssue` 同时传入后两项。仅自动模式按剩余媒体时长除以倍速估算还能播放多久，状态 3 秒后过期。结合分片码率和连续供片速度判断是否提前换路，零倍速表示暂停。到 12 秒时停止追加预取，降到 8 秒及以下时再恢复。不会为了测速重复下载同一段。见[离线对照](../docs/播放与防护验证.md)。
+- 客户端在媒体请求上附加可选的 `protection` 对象。最多 128 条域名规则，桌面进程的每行 JSON（含换行）上限 64 KiB，媒体地址长度限制不变。示例为 `{"strict":false,"rules":{"*.example.org":"block","video.example.net":"proxy"}}`。规则按 `block`、`proxy`、`system` 从严匹配，严格档对所有未禁止的域名要求系统 HTTP(S) 代理。禁止回落直连。检查覆盖跳转和子资源，缓存区分防护策略。被拦截时返回 `policy-blocked`。如另一个画质仍可用，桌面中继单独发送 `protection` 事件。
 - `check`、`warm` 和 `open` 的结果含 `width`、`height`、`seconds`、`codec`、`measured`、`tiers`、`measuredTiers`、`declaredWidth`、`declaredHeight`、`masterRevision`、`resets`、`kbps`、`latencyMs`、`subtitles`。`measured` 区分码流实测与主清单声明。显式画质不一定存在，调用方要核对实测档位后再切换播放源。
 - `open` 还返回 `url` 和 `stream`。`subtitles` 的 `label`、`language`、`cc`、`forced`、`default` 在核验后就可用。字幕正文保留按需读取行为；只有 `open` 会填入本机 `url`。清单或字幕来源的远程地址不会回传给解码器。
 - 普通回复是 `{"id":1,"result":{...}}` 或 `{"id":1,"code":"...","error":"中文错误"}`。`cancelled` 代表已取消。正式版中，公开 HTTPS 单文件的 `warm` 和 `open` 返回 `not-applicable`，单文件播放走进程内中继。**中继失败不能将远程地址交给 mpv。**
@@ -53,7 +55,7 @@ stdin / stdout 均为 UTF-8、每行一个 JSON。stdout 不打印日志。请�
 
 ## 手机端进程内中继
 
-桌面单文件、Android 和 iOS 通过 [Dart FFI](../lib/transport.dart) 的 `RustRelay.open` 调用 `relayOpen`，由 `mobile::open_with_mode` 取得本机回环地址。播放器只读该会话的编号资源，换线或离开播放时关闭句柄，同时停止监听和正在进行的上游读取。两端均由 libmpv 播放。Android 核验点播 HLS 时传 `vodOnly: true`，媒体清单缺少 `#EXT-X-ENDLIST` 就拒绝，不把直播窗口当成影片时长。
+桌面单文件、Android 和 iOS 通过 [Dart FFI](../lib/transport.dart) 的 `RustRelay.open` 调用 `relayOpen`，由 `mobile::open_with_policy` 取得本机回环地址。播放器只读该会话的编号资源，换线或离开播放时关闭句柄，同时停止监听和正在进行的上游读取。两端均由 libmpv 播放。Android 核验点播 HLS 时传 `vodOnly: true`，媒体清单缺少 `#EXT-X-ENDLIST` 就拒绝，不把直播窗口当成影片时长。
 
 手机播放支持公网 HTTPS 单文件、GET/HEAD 和单个字节范围，以及 HLS 的外置音轨、字幕轨、AES-128、初始化分片和字节范围。每次访问上游和处理重定向都校验目标。清单引用全部改写为同一回环会话的地址，原链接和访问参数留在中继。相同清单的并行读取共享同一次核验，实时清单重新读取。
 
@@ -61,7 +63,7 @@ stdin / stdout 均为 UTF-8、每行一个 JSON。stdout 不打印日志。请�
 
 在线 HLS 手动跳转后，手机播放器会在缓冲结束后检查实际落点。若持续偏离目标，按最后选择的位置在同一线路重开一次。仍然落错时提示重试或换线，未确认的位置不写入观看记录。
 
-`relayPlaybackIssue` 以回环 `url` 查询当前 HLS 会话的 `failed` 标志。实际读取媒体分片、初始化段或密钥失败时，后续分片读成功也不能清掉故障。字幕、I 帧专用轨、HEAD、未领取的预取和下游主动断开不触发。`relaySeek` 传同一个 `url`，撤销旧预取并更新故障标记，过期请求不影响新位置。
+`relayPlaybackIssue` 以回环 `url` 查询当前 HLS 会话的 `failed` 标志。实际读取媒体分片、初始化段或密钥失败时，后续分片读成功也不能清掉故障。字幕、I 帧专用轨、HEAD、未领取的预取和下游主动断开不触发。`relaySeek` 传同一个 `url`，撤销旧预取并更新故障标记，过期请求不影响新位置。 防护拦截另有 `policyBlocked` 标志，`relayClose` 也会报告该会话曾发生的拦截，便于在没有定期轮询时记录。
 
 基础防护下目录和播放使用 `system`，不会把以前的 `auto` 或 `direct` 偏好传给中继。选择「自定义」后按已保存的规则选线。`system`、`auto` 或 `direct` 从根请求传到同一会话的子资源，代理和 VPN 适用性按目标重新检查。手机端不从环境变量读取代理。Android 根据活动 VPN 的实际路由验证虚拟地址，iOS 通过系统选择的地址与活动隧道匹配。切网后刷新连接池与清单请求。BT 目录的规则只影响目录请求，不改变 BT 节点线路。
 
@@ -70,6 +72,8 @@ stdin / stdout 均为 UTF-8、每行一个 JSON。stdout 不打印日志。请�
 ## 四端共享 BT 核心与统计契约
 
 `btOpen.episodeFile` 指定单集视频的完整文件名，不含路径。V1、V2 和混合种子均要求清单中只有一个文件匹配。缺失或重名会报错，客户端也会核对返回的 `name`。未指定分集文件时仍按原有规则选片。
+
+严格档在 Dart 端拒绝 BT 播放、核验和下载，不把普通媒体代理规则套用到点对点连接。V2 和混合种子优先处理播放端当前等候的分片。拖动后按最新目标调度，慢片允许一个备用请求，仍要通过原有校验。`priorityPeers` 统计当前正在为优先分片供片的节点，V1 的读流策略不变。
 
 `btOpen.allowNetworkChange` 默认关闭，核验强制关闭。检测到网络切换时，Dart 阻止此前尚在等待清单的请求开启旧任务，Rust 停止受保护的会话并将 `btStats.failureCode` 设为 `bt-network-changed`，直到 `btClose`。恢复需要用户重新发起。自定义模式可明确允许切网续传。切网清除旧节点和路由，保留可重新校验的清单。Android 同时撤销仍在等待的系统 HTTPS Tracker 请求。仅刷新连接池时使用 `networkChanged` 的 `routesOnly: true`，不触发 BT 停传。
 
