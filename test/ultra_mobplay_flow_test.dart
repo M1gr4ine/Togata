@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -112,12 +113,18 @@ class _Native {
   final opens = <Map>[];
   final closes = <int>[];
   final seeks = <int>[];
+  final audio = <String>[];
   final subtitles = <String>[];
   final delays = <double>[];
-  bool frame = true, paused = false;
+  bool frame = true, paused = false, buffering = false, ended = false;
+  bool includeActualClock = false;
+  int? actualClock;
   String selected = '';
+  String? selectedAudio;
   int position = 0, length = 600000;
   int? reportedPosition;
+  Completer<void>? seekAck, stateAck;
+  final Map<int, int> openPositions = {};
   final Map<int, int> lengths = {};
   final Map<int, (int, int)> dimensions = {};
 
@@ -132,7 +139,9 @@ class _Native {
       case 'open':
         opens.add(args);
         selected = '';
-        position = args['positionMs'];
+        selectedAudio = null;
+        ended = false;
+        position = openPositions[opens.length] ?? args['positionMs'] as int;
         paused = args['paused'] == true;
         return opens.length;
       case 'close':
@@ -140,28 +149,43 @@ class _Native {
       case 'seek':
         position = args['positionMs'];
         seeks.add(position);
+        final ack = seekAck;
+        seekAck = null;
+        await ack?.future;
       case 'pause':
         paused = true;
       case 'play':
         paused = false;
+      case 'audio':
+        final id = args['id'] as String;
+        selectedAudio = id;
+        audio.add(id);
       case 'subtitle':
         selected = args['id'];
         subtitles.add(selected);
       case 'subtitleDelay':
         delays.add(args['seconds']);
       case 'state':
+        final ack = stateAck;
+        stateAck = null;
+        await ack?.future;
         final sid = opens.length == 1 ? '2' : '8';
+        final primaryAudio = opens.length == 1 ? '1' : '10';
+        final alternateAudio = opens.length == 1 ? '3' : '30';
         final (width, height) = dimensions[opens.length] ?? (1920, 1080);
         return {
           'durationMs': lengths[opens.length] ?? length,
           'positionMs': reportedPosition ?? position,
-          'playing': !paused,
+          if (includeActualClock) 'actualPositionMs': actualClock,
+          'playing': !paused && !buffering && !ended,
+          'ended': ended,
           'frameReady': frame,
           'width': width,
           'height': height,
-          'buffering': false,
+          'buffering': buffering,
           'audioTracks': [
-            {'id': '1', 'label': '原声', 'selected': true},
+            {'id': primaryAudio, 'label': '#$primaryAudio · 原声', 'selected': selectedAudio == null},
+            {'id': alternateAudio, 'label': '#$alternateAudio · 评论音轨', 'selected': selectedAudio == alternateAudio},
           ],
           'textTracks': [
             {'id': sid, 'label': '#$sid · 英语', 'selected': selected == sid, 'image': false},
@@ -440,6 +464,232 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.widget<Slider>(find.byType(Slider)).value, 108345);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  const beforeAdSeek = 320145;
+  const hlsTarget = 280145;
+  final hls = MovieSource(url: 'https://example.com/vod.m3u8', label: '在线点播');
+
+  Future<void> sampleSeek(WidgetTester tester, int count, {int advance = 0}) async {
+    for (var i = 0; i < count; i++) {
+      native.position += advance;
+      await tester.pump(const Duration(milliseconds: 240));
+    }
+  }
+
+  testWidgets('在线 HLS 缓冲时短暂报告目标，出画后跳回则按同一路线目标重开', (tester) async {
+    await start(tester, [hls], positionMs: beforeAdSeek);
+    await tap(tester, find.byTooltip('暂停'));
+    await tap(tester, find.text('1×'));
+    await tap(tester, find.byTooltip('加速'));
+    await tap(tester, find.byTooltip('关闭'));
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.byTooltip('音轨'));
+    await tap(tester, find.text('#3 · 评论音轨'));
+    native.buffering = true;
+    await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+    await sampleSeek(tester, 9);
+    expect(native.seeks, [hlsTarget]);
+    expect(native.opens, hasLength(1));
+    expect(library.profile.last(film)?.resume, beforeAdSeek / 1000);
+
+    native.buffering = false;
+    native.frame = false;
+    await sampleSeek(tester, 8);
+    expect(native.opens, hasLength(1));
+    native.frame = true;
+    await sampleSeek(tester, 2);
+    native.position = beforeAdSeek;
+    await sampleSeek(tester, 3);
+    expect(native.opens, hasLength(1));
+    expect(tester.widget<Slider>(find.byType(Slider)).value, hlsTarget);
+    expect(library.profile.last(film)?.resume, beforeAdSeek / 1000);
+
+    await sampleSeek(tester, 5);
+    expect(native.opens, hasLength(2));
+    expect(native.opens.last, containsPair('url', hls.url));
+    expect(native.opens.last, containsPair('positionMs', hlsTarget));
+    expect(native.opens.last, containsPair('paused', true));
+    expect(native.opens.last, containsPair('speed', 1.25));
+    expect(library.profile.last(film)?.resume, beforeAdSeek / 1000);
+    await sampleSeek(tester, 6);
+    expect(native.audio, ['3', '30']);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, hlsTarget);
+    expect(library.profile.last(film)?.resume, hlsTarget / 1000);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final changedLength in [false, true]) {
+    testWidgets('在线 HLS 重开${changedLength ? '片长变化' : '仍跳错'}时显示失败并保留进度', (tester) async {
+      await start(tester, [hls], positionMs: beforeAdSeek);
+      await tap(tester, find.byTooltip('暂停'));
+      if (changedLength) {
+        native.lengths[2] = 650000;
+      } else {
+        native.openPositions[2] = beforeAdSeek;
+      }
+      await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+      native.position = beforeAdSeek;
+      await sampleSeek(tester, 20);
+      expect(native.opens.map((open) => open['positionMs']), [beforeAdSeek, hlsTarget]);
+      expect(find.textContaining('无法跳转到 ${mobileTime(hlsTarget)}'), findsOneWidget);
+      expect(library.profile.last(film)?.resume, beforeAdSeek / 1000);
+      await tap(tester, find.text('重试'));
+      expect(native.opens.last['positionMs'], hlsTarget);
+      await sampleSeek(tester, 6);
+      expect(native.opens, hasLength(3));
+      expect(library.profile.last(film)?.resume, hlsTarget / 1000);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('在线 HLS 连续横滑只校验最新目标，忽略还没返回的旧跳转', (tester) async {
+    await start(tester, [hls], positionMs: beforeAdSeek);
+    await tap(tester, find.byTooltip('暂停'));
+    final firstAck = native.seekAck = Completer<void>();
+    await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+    native.position = beforeAdSeek;
+    await sampleSeek(tester, 8);
+    expect(native.opens, hasLength(1));
+    await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+    const latest = hlsTarget - 40000;
+    expect(native.seeks, [hlsTarget, latest]);
+    native.position = hlsTarget;
+    firstAck.complete();
+    await sampleSeek(tester, 10);
+    expect(native.opens.map((open) => open['positionMs']), [beforeAdSeek, latest]);
+    await sampleSeek(tester, 6);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, latest);
+    expect(library.profile.last(film)?.resume, latest / 1000);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final isPoll in [false, true]) {
+    testWidgets('在线 HLS 忽略旧${isPoll ? '轮询' : '跳转指令'}延迟报错', (tester) async {
+      await start(tester, [hls], positionMs: beforeAdSeek);
+      await tap(tester, find.byTooltip('暂停'));
+      final lateError = Completer<void>();
+      if (isPoll) {
+        native.stateAck = lateError;
+      } else {
+        native.seekAck = lateError;
+      }
+      await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+      await sampleSeek(tester, 1);
+      await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+      lateError.completeError(PlatformException(code: 'mpv', message: '旧请求失败'));
+      await sampleSeek(tester, 9);
+      expect(native.seeks, [hlsTarget, hlsTarget - 40000]);
+      expect(native.opens, hasLength(1));
+      expect(native.closes, isEmpty);
+      expect(find.text('旧请求失败'), findsNothing);
+      expect(library.profile.last(film)?.resume, (hlsTarget - 40000) / 1000);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('在线 HLS 当前跳转指令被拒绝时可以在原目标重试', (tester) async {
+    await start(tester, [hls], positionMs: beforeAdSeek);
+    await tap(tester, find.byTooltip('暂停'));
+    final ack = native.seekAck = Completer<void>();
+    await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+    ack.completeError(PlatformException(code: 'mpv', message: '无法设置播放时间'));
+    await tester.pumpAndSettle();
+    expect(find.text('无法设置播放时间'), findsOneWidget);
+    await tap(tester, find.text('重试'));
+    await sampleSeek(tester, 6);
+    expect(native.opens.last['positionMs'], hlsTarget);
+    expect(library.profile.last(film)?.resume, hlsTarget / 1000);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final doubleSpeed in [false, true]) {
+    testWidgets('在线 HLS ${doubleSpeed ? '两倍速打开菜单' : '慢进度'}时按实际进度记录', (tester) async {
+      await start(tester, [hls], positionMs: beforeAdSeek);
+      if (doubleSpeed) {
+        await tap(tester, find.text('1×'));
+        await tap(tester, find.text('2×'));
+        await tap(tester, find.byTooltip('关闭'));
+      }
+      await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+      if (doubleSpeed) await tap(tester, find.text('画质'));
+      final advance = doubleSpeed ? 480 : 30;
+      await sampleSeek(tester, 7, advance: advance);
+      if (doubleSpeed) await tap(tester, find.byTooltip('关闭'));
+      expect(native.opens, hasLength(1));
+      expect(tester.widget<Slider>(find.byType(Slider)).value, hlsTarget + 7 * advance);
+      expect(library.profile.last(film)!.resume, greaterThan(hlsTarget / 1000));
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('在线 HLS 拖到片尾后无时钟和画面时仍确认完播', (tester) async {
+    await start(tester, [hls], positionMs: 580000);
+    await tester.dragFrom(const Offset(110, 400), const Offset(130, 0));
+    native.frame = false;
+    native.ended = native.includeActualClock = true;
+    native.position = native.length = 0;
+    await sampleSeek(tester, 12);
+    expect(native.seeks, [600000]);
+    expect(native.opens, hasLength(1));
+    expect(find.text('放映结束'), findsOneWidget);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 600000);
+    expect(library.profile.last(film)?.finished, isTrue);
+    expect(library.profile.last(film)?.position, 600);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final actualClock in [hlsTarget, null]) {
+    testWidgets('在线 HLS 中段跳转${actualClock == null ? '时钟缺失' : '时钟尚在中段'}的提前 EOF 会重开', (tester) async {
+      await start(tester, [hls], positionMs: beforeAdSeek);
+      await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+      native.frame = false;
+      native.ended = native.includeActualClock = true;
+      native.actualClock = actualClock;
+      native.reportedPosition = 600000;
+      await sampleSeek(tester, 9);
+      expect(native.opens.map((open) => open['positionMs']), [beforeAdSeek, hlsTarget]);
+      expect(library.profile.last(film)?.resume, beforeAdSeek / 1000);
+      expect(library.profile.last(film)?.finished, isFalse);
+      native.frame = true;
+      native.includeActualClock = false;
+      native.reportedPosition = null;
+      await sampleSeek(tester, 6, advance: 240);
+      expect(library.profile.last(film)?.resume, greaterThan(hlsTarget / 1000));
+      expect(native.opens, hasLength(2));
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('在线 HLS 等待确认落点时切换线路，旧线路不再重开', (tester) async {
+    await start(tester, [hls, direct], positionMs: beforeAdSeek);
+    await tap(tester, find.byTooltip('暂停'));
+    await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+    native.position = beforeAdSeek;
+    await sampleSeek(tester, 3);
+    await tap(tester, find.text('画质'));
+    await sampleSeek(tester, 8);
+    expect(native.opens, hasLength(1));
+    await tap(tester, find.text('普通甲'));
+    await sampleSeek(tester, 8);
+    expect(native.opens.map((open) => open['url']), [hls.url, direct.url]);
+    expect(native.opens.last['positionMs'], hlsTarget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('在线 HLS 等待确认落点时退出，只记录最后确认的进度', (tester) async {
+    const lastConfirmed = beforeAdSeek + 4100;
+    await start(tester, [hls], positionMs: beforeAdSeek);
+    native.position = lastConfirmed;
+    await sampleSeek(tester, 1);
+    expect(library.profile.last(film), isNull);
+    await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+    native.position = beforeAdSeek + 40000;
+    await sampleSeek(tester, 3);
+    await tester.pumpWidget(const SizedBox());
+    await sampleSeek(tester, 8);
+    expect(native.opens, hasLength(1));
+    expect(library.profile.last(film)?.resume, lastConfirmed / 1000);
   });
 
   testWidgets('未标片长线路解码后不符，取消可回到原线路同一位置', (tester) async {

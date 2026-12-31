@@ -15,9 +15,9 @@ use crate::net::{self, Incoming, Mode, Origin, Use};
 use crate::{Info, Subtitle, quality, transport};
 
 const MANIFEST_LIMIT: usize = 1024 * 1024;
-const PROBE: usize = 64 * 1024;
+pub(crate) const PROBE: usize = 64 * 1024;
 const ORDINARY: usize = 12 * 1024 * 1024;
-const LARGE: usize = 32 * 1024 * 1024;
+pub(crate) const LARGE: usize = 32 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -32,7 +32,7 @@ pub struct Part {
     pub start: f64,
     pub length: f64,
     breaks: u32,
-    after_break: bool,
+    pub(crate) after_break: bool,
 }
 
 pub struct Playlist {

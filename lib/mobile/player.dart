@@ -92,6 +92,42 @@ class MobilePlayerPage extends StatefulWidget {
   State<MobilePlayerPage> createState() => _MobilePlayerPageState();
 }
 
+class _HlsSeek {
+  _HlsSeek(this.targetMs, this.durationMs, {this.reopened = false, this.audioLabel});
+
+  static const toleranceMs = 1000;
+  final int targetMs, durationMs;
+  final bool reopened;
+  final String? audioLabel;
+  bool issued = false, audioRestored = false;
+  bool? _matching;
+  int _since = 0, _lastSample = 0, _firstPosition = 0;
+  double _advance = 0;
+
+  void reset() => _matching = null;
+
+  bool? observe(int sample, int position, double rate, {required bool earlyEnd}) {
+    const intervalMs = 240;
+    if (sample - _lastSample > 2) reset();
+    if (_matching == true) _advance += (sample - _lastSample) * intervalMs * rate;
+    final offset = position - targetMs;
+    final matches = !earlyEnd &&
+        offset >= -toleranceMs &&
+        offset <= toleranceMs + intervalMs * rate + (_matching == true ? _advance : 0);
+    if (matches != _matching) {
+      _matching = matches;
+      _since = sample;
+      _firstPosition = position;
+      _advance = 0;
+    }
+    _lastSample = sample;
+    // A ready clock can still revert after the first frame. Observe through several decoder polls.
+    if (matches && sample - _since >= 4 && (rate == 0 || position > _firstPosition)) return true;
+    if (!matches && sample - _since >= 6) return false;
+    return null;
+  }
+}
+
 class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBindingObserver {
   static const bridge = MethodChannel('app.togata/player');
   static final android = Platform.isAndroid ? AndroidMpv() : null;
@@ -116,6 +152,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   int seekRevision = 0;
   int? seekingTo;
   final seekAge = Stopwatch();
+  _HlsSeek? _hlsSeek;
   MobilePlaybackStart? pendingStart;
   MobileSubtitleTrack? embeddedTrack, restoreTrack;
   bool get embedded => embeddedTrack != null;
@@ -301,6 +338,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   void _backgroundSession({bool inactive = false}) {
     if (foreground) {
       foreground = false;
+      _hlsSeek?.reset();
       if (relay != null) RustRelay.prefetch(relay!, enabled: false);
       if (texture != null) unawaited(_call('pause'));
       btStall.stop();
@@ -334,7 +372,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final library = widget.library;
     final profile = library.profile;
     if (!profile.remember) return;
-    if (started && (position >= 1000 || ended) && !(ended && savedEnd)) {
+    if (_hlsSeek == null && started && (position >= 1000 || ended) && !(ended && savedEnd)) {
       savedAt = position;
       savedEnd = ended;
       late final Future<bool> save;
@@ -457,8 +495,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     bool saved = false,
     bool restart = false,
     bool automaticRetry = false,
+    _HlsSeek? reopeningSeek,
   }) async {
-    if (!automaticRetry) {
+    if (!automaticRetry && reopeningSeek == null) {
       hadFrame = false;
       retriedBt = false;
     }
@@ -469,7 +508,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final version = choices.versions[next];
     final url = widget.library.playbackUrl(widget.film, source, option: version);
     if (url == null) {
-      if (texture != null) {
+      if (reopeningSeek != null) {
+        _failPlayback('请重新选择可用的播放线路。');
+      } else if (texture != null) {
         _message('请重新选择可用的播放线路。');
       } else {
         setState(() => error = '请重新选择可用的播放线路。');
@@ -481,18 +522,32 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     ticker?.cancel();
     hide?.cancel();
     final old = texture;
-    final closing = _closeSource(normal: old != null && !automaticRetry);
+    // Rebuilding a live relay can re-fetch a different ad splice from the same URL.
+    final closing = reopeningSeek != null && relay != null
+        ? null
+        : _closeSource(normal: old != null && !automaticRetry);
     if (old != null) {
       _save();
       unawaited(_close(old));
     }
     if (ended) paused = false;
-    final target = MobilePlaybackStart(
-      positionMs: seekTo ?? (ended || restart ? 0 : position),
-      previousMs: restart ? 0 : duration,
-      nextSeconds: source.durationSeconds,
-      saved: saved,
-    );
+    final locating = reopeningSeek == null
+        ? null
+        : _HlsSeek(
+            reopeningSeek.targetMs,
+            reopeningSeek.durationMs,
+            reopened: true,
+            audioLabel: reopeningSeek.reopened ? reopeningSeek.audioLabel : _selectedAudioLabel(),
+          );
+    final target = locating != null
+        ? null
+        : MobilePlaybackStart(
+            positionMs: seekTo ?? (ended || restart ? 0 : position),
+            previousMs: restart ? 0 : duration,
+            nextSeconds: source.durationSeconds,
+            saved: saved,
+          );
+    final openMs = locating?.targetMs ?? target!.openMs;
     ++captionRevision;
     lastCaptionRead = null;
     if (restart) {
@@ -508,10 +563,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     setState(() {
       _pipAvailable = _pipActive = _pipEntering = _btSuspended = false;
       _pipConfig = null;
-      pendingStart = target.targetMs > 0 && target.previousMs > 0 ? target : null;
-      seekingTo = null;
-      savedAt = position = target.targetMs;
-      duration = target.previousMs;
+      _hlsSeek = locating;
+      pendingStart = target != null && target.targetMs > 0 && target.previousMs > 0 ? target : null;
+      seekingTo = locating?.targetMs;
+      position = target?.targetMs ?? openMs;
+      if (target != null) {
+        savedAt = position;
+        duration = target.previousMs;
+      }
       index = next;
       texture = null;
       busy = false;
@@ -537,7 +596,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     });
     captions.update(position, seeking: true);
     try {
-      if (old != null) await closing;
+      if (old != null && closing != null) await closing;
       if (!mounted || revision != epoch) return;
       var address = url;
       var torrentBytes = 0;
@@ -582,17 +641,17 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           btInfo = {'bytes': torrentBytes};
         }
       } else if ((Platform.isAndroid || Platform.isIOS) && publicWeb(url)?.scheme == 'https') {
-        final nextRelay = relay = RustRelay.open(url, hls: route.hls);
+        final nextRelay = relay ??= RustRelay.open(url, hls: route.hls);
         if (foreground) RustRelay.prefetch(nextRelay, enabled: true);
         address = nextRelay.uri.toString();
       }
       preparingCaptions = !initializedCaptions && !paused && foreground && captions.canPreload;
-      final startPaused = paused || target.deferred || !foreground || preparingCaptions;
+      final startPaused = paused || target?.deferred == true || !foreground || preparingCaptions;
       final options = <String, Object>{
         'url': address,
         if (transfer != null) 'bt': true,
         if (torrentBytes > 0) 'torrentBytes': torrentBytes,
-        'positionMs': target.openMs,
+        'positionMs': openMs,
         'paused': startPaused,
         'speed': speed,
         if (volume != null) 'volume': volume!,
@@ -610,11 +669,12 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       setState(() => texture = id);
       if (startPaused || !foreground) await _control(id, 'pause');
       if (!mounted || epoch != revision) return;
+      if (locating != null) locating.issued = true;
       if (initializedCaptions && captions.selectedTrack != null) unawaited(captions.resumeTranslation());
       ticker = Timer.periodic(const Duration(milliseconds: 80), (timer) {
         final refresh = timer.tick % 3 == 0;
         if (refresh || playing && (embedded || captions.selectedTrack != null)) {
-          unawaited(_poll(refreshStats: refresh));
+          unawaited(_poll(refreshStats: refresh, seekSample: refresh ? timer.tick ~/ 3 : null));
         }
       });
       await _poll();
@@ -629,11 +689,15 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
-  Future<void> _poll({bool refreshStats = true}) async {
+  Future<void> _poll({bool refreshStats = true, int? seekSample}) async {
     final id = texture;
     if (busy || id == null || !mounted || !foreground) return;
     busy = true;
-    final revision = epoch, seek = seekRevision;
+    final revision = epoch;
+    var seek = seekRevision;
+    final locating = _hlsSeek;
+    final issued = locating?.issued == true;
+    bool current() => mounted && revision == epoch && seek == seekRevision;
     try {
       final state = android == null
           ? await bridge.invokeMapMethod<String, dynamic>('state', {'textureId': id})
@@ -642,11 +706,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       if (transfer case final bt?) {
         if (state['interruptTicket'] case final int ticket) {
           await bt.call('btSeek', {'stream': stream, 'ticket': ticket});
-          if (!mounted || revision != epoch) return;
+          if (!current()) return;
         }
         if (refreshStats) {
           final info = await bt.call('btStats', {'stream': stream});
-          if (!mounted || revision != epoch) return;
+          if (!current()) return;
           btInfo = {'bytes': btInfo['bytes'] ?? 0, ...info};
           if (RustBt.failure(info) case final problem?) {
             details.value = mobileTransferDetails(btInfo, duration, speed);
@@ -655,11 +719,11 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           stats = mobileTransferSummary(info);
         }
       }
+      if (!current() || locating != null && !issued) return;
       if (state['error'] case final String message when message.isNotEmpty) {
         _failPlayback(message, retryable: true);
         return;
       }
-      if (seek != seekRevision) return;
       final length = state['durationMs'] as int? ?? 0;
       final endDuration = length > 0 ? length : duration;
       if (started && transfer != null && state['ended'] == true && endDuration > 60000) {
@@ -712,6 +776,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           captions.update(position, seeking: true);
           if (position != target.openMs) {
             _expectSeek(position);
+            seek = seekRevision;
             await _control(id, 'seek', {'positionMs': position});
           }
           if (!mounted || revision != epoch) return;
@@ -723,6 +788,41 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       }
       final wasPlaying = playing, wasEnded = ended;
       final isBuffering = state['buffering'] == true;
+      final isEnded = state['ended'] == true, frameReady = state['frameReady'] == true;
+      int? verifiedEnd;
+      if (locating != null) {
+        final clockKey = state.containsKey('actualPositionMs') ? 'actualPositionMs' : 'positionMs';
+        final actual = state[clockKey] as int?;
+        if (isBuffering || !isEnded && (!frameReady || actual == null || length <= 0)) {
+          locating.reset();
+        } else if (locating.reopened &&
+            length > 0 &&
+            !sameRendition((locating.durationMs / 1000).round(), (length / 1000).round())) {
+          _failPlayback('重开后实测片长发生变化，无法跳转到 ${mobileTime(locating.targetMs)}。');
+          return;
+        } else if (seekSample != null) {
+          // iOS may clear the frame and time-pos at EOF. A missing clock can
+          // only confirm EOF when the user actually chose the end of the film.
+          final earlyEnd = isEnded &&
+              (locating.targetMs < endDuration - _HlsSeek.toleranceMs ||
+                  (actual ?? endDuration) < endDuration - _HlsSeek.toleranceMs);
+          final rate = state['playing'] == true ? (holding.value ? 2.0 : speed) : 0.0;
+          final matched = locating.observe(seekSample, actual ?? endDuration, rate, earlyEnd: earlyEnd);
+          if (matched == false && !menu && preview == null) {
+            if (locating.reopened) {
+              _failPlayback('无法跳转到 ${mobileTime(locating.targetMs)}，请重试或切换线路。');
+            } else {
+              await _open(index, reopeningSeek: locating);
+            }
+            return;
+          }
+          if (matched == true) {
+            _hlsSeek = null;
+            seekingTo = null;
+            if (isEnded) verifiedEnd = endDuration;
+          }
+        }
+      }
       setState(() {
         audioTracks = (state['audioTracks'] as List? ?? []).cast<Map>();
         textTracks = (state['textTracks'] as List? ?? []).cast<Map>();
@@ -731,19 +831,23 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           hlsSize = (state['width'] as int, state['height'] as int);
         }
         playing = state['playing'] == true;
-        ended = state['ended'] == true;
+        ended = _hlsSeek == null && isEnded;
         if (wasEnded && !ended) savedEnd = false;
         buffering = isBuffering;
         if (length > 0) duration = length;
         buffered = state['bufferedMs'] ?? 0;
         if (!buffering &&
-            (playing || ended || length > 0 || preparingCaptions && state['frameReady'] == true)) {
+            (_hlsSeek == null || frameReady) &&
+            (playing || ended || length > 0 || preparingCaptions && frameReady)) {
           started = true;
           hadFrame = true;
-          if (foreground && !preparingCaptions) paused = !playing && !ended;
+          if (foreground && !preparingCaptions && (_hlsSeek == null || !isEnded)) {
+            paused = !playing && !isEnded;
+          }
         }
-        final actual = state['positionMs'] as int?;
-        if (started && actual != null) {
+        final reported = state['positionMs'] as int?;
+        final actual = verifiedEnd ?? (wasEnded && ended && route.hls && reported == 0 ? position : reported);
+        if (_hlsSeek == null && started && actual != null) {
           // A queued BT seek may still report the old clock for several polls.
           // Further jumps must start from the user's latest target.
           if (seekingTo == null ||
@@ -756,6 +860,19 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         }
         if (ended || wasPlaying && !playing && !buffering) controls = true;
       });
+      if (locating != null &&
+          locating.audioLabel != null &&
+          !locating.audioRestored &&
+          !isBuffering && !isEnded && frameReady && audioTracks.isNotEmpty) {
+        locating.audioRestored = true;
+        final matches = audioTracks.where((track) => _audioLabel(track) == locating.audioLabel);
+        if (matches.length == 1) {
+          final track = matches.single;
+          if (track['selected'] != true) unawaited(_call('audio', {'id': track['id']}));
+        } else {
+          _message('无法确认重开前的音轨，请重新选择。');
+        }
+      }
       unawaited(_syncPip());
       if (route.provider == 'BT' && started && isBuffering && !paused && foreground && !ended) {
         if (!btStall.isRunning) btStall.start();
@@ -829,9 +946,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         _save();
       }
     } on WorkerProblem catch (e) {
-      if (mounted && epoch == revision) _failPlayback(e.message);
+      if (current()) _failPlayback(e.message);
     } on PlatformException catch (e) {
-      if (mounted && epoch == revision) _failPlayback(e.message ?? '播放中断，请重试。');
+      if (current()) _failPlayback(e.message ?? '播放中断，请重试。');
     } finally {
       if (epoch == revision) busy = false;
     }
@@ -881,14 +998,24 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   Future<void> _call(String name, [Map<String, Object> args = const {}]) async {
     final id = texture;
     if (id == null) return;
+    final revision = epoch, seek = name == 'seek' ? seekRevision : null;
+    final locating = seek != null ? _hlsSeek : null;
+    bool current() => mounted && revision == epoch && (seek == null || seek == seekRevision);
     try {
       await _control(id, name, args);
+      if (!current()) return;
+      if (locating != null) locating.issued = true;
       // Speed is local. Let the regular ticker refresh playback and BT stats.
-      if (name != 'speed' && mounted && id == texture) await _poll();
+      if (name != 'speed') await _poll();
     } on WorkerProblem catch (e) {
-      if (mounted && id == texture) _failPlayback(e.message);
+      if (current()) _failPlayback(e.message);
     } on PlatformException catch (e) {
-      if (mounted && id == texture) _message(e.message ?? '播放器操作失败。');
+      if (!current()) return;
+      if (locating == null) {
+        _message(e.message ?? '播放器操作失败。');
+      } else {
+        _failPlayback(e.message ?? '无法跳转到 ${mobileTime(locating.targetMs)}，请重试。');
+      }
     }
   }
 
@@ -917,10 +1044,13 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       unawaited(_open(index, seekTo: value.clamp(0, duration)));
       return;
     }
+    final verifyHls = route.hls && !route.local && route.provider != 'BT';
+    if (verifyHls) _save();
     setState(() {
       pendingStart = null;
       position = value.clamp(0, duration);
       _expectSeek(position);
+      if (verifyHls) _hlsSeek = _HlsSeek(position, duration);
       preview = null;
     });
     captions.update(position, seeking: true);
@@ -1335,6 +1465,19 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     } finally {
       if (mounted) setState(() => capturing = false);
     }
+  }
+
+  String _audioLabel(Map track) => (track['label'] as String)
+      .replaceFirst(RegExp(r'^#\d+(?: · |$)| #\d+$'), '')
+      .trim();
+
+  String? _selectedAudioLabel() {
+    final selected = audioTracks.where((track) => track['selected'] == true).firstOrNull;
+    if (selected == null) return null;
+    final label = _audioLabel(selected);
+    return label.isNotEmpty && label != '音轨' && audioTracks.where((track) => _audioLabel(track) == label).length == 1
+        ? label
+        : null;
   }
 
   Future<void> _audio() async {
@@ -1956,7 +2099,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                   spacing: 8,
                   children: [
                     FilledButton(
-                      onPressed: () => _open(index),
+                      onPressed: () => _open(index, reopeningSeek: _hlsSeek),
                       style: FilledButton.styleFrom(backgroundColor: paper, foregroundColor: background),
                       child: const Text('重试'),
                     ),

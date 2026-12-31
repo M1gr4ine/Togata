@@ -168,31 +168,44 @@ fn urls(playlist: &str) -> Vec<&str> {
 
 #[tokio::test]
 async fn probe_and_playback_keep_the_movie_in_order_across_moving_inserts() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
     const HEADER: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n\
         #EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n";
     const MOVIE: &str = "#EXT-X-KEY:METHOD=AES-128,URI=\"film.key\"\n";
     const INSERT: &str = "#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE\n\
-        #EXTINF:5,\nhttps://vod.360zyx.vip/one.ts\n#EXTINF:2.5,\nhttps://vod.360zyx.vip/two.ts\n";
+        #EXTINF:5,\nhttps://clips.example/one.ts\n#EXTINF:2.5,\nhttps://clips.example/two.ts\n";
     const A: &str = "#EXTINF:4,\na.ts\n";
     const B: &str = "#EXTINF:3.5,\nb.ts\n";
     const C: &str = "#EXTINF:2,\nc.ts\n";
     let player = Client::builder().no_proxy().build()?;
-    let movie = "https://vod.guoluche.com/index.m3u8";
+    let movie = "https://film.example/index.m3u8";
     let read = async |url: &str,
                       probe: bool,
                       edit: fn(String) -> String|
            -> Result<(String, Vec<String>)> {
+        REQUESTS.store(0, Ordering::SeqCst);
         let relay = open_with(url, true, probe, move |url, _, _| {
             let data = if url.path() == "/index.m3u8" {
                 let splice = format!("{INSERT}#EXT-X-DISCONTINUITY\n{MOVIE}");
-                let middle = if probe {
+                let initial = REQUESTS.fetch_add(1, Ordering::SeqCst) == 0;
+                let middle = if probe == initial || url.host_str() == Some("fixed.example") {
                     format!("{splice}{B}")
                 } else {
                     format!("{B}{splice}")
                 };
-                edit(format!(
+                let mut output = edit(format!(
                     "{HEADER}{MOVIE}{A}{middle}{C}{INSERT}#EXT-X-ENDLIST\n"
-                ))
+                ));
+                if !initial {
+                    match url.host_str().unwrap() {
+                        "changed.example" => output = output.replace("b.ts", "another.ts"),
+                        "longer.example" => output = output.replace("#EXTINF:5,", "#EXTINF:6,"),
+                        "extra.example" => output = output.replace(B, &format!("{B}{splice}")),
+                        _ => output = output.replace("clips.example", "rotation.example"),
+                    }
+                }
+                output
             } else {
                 url.path().to_owned()
             };
@@ -212,6 +225,10 @@ async fn probe_and_playback_keep_the_movie_in_order_across_moving_inserts() -> R
             .error_for_status()?
             .text()
             .await?;
+        if REQUESTS.load(Ordering::SeqCst) == 2 {
+            assert_eq!(player.get(&relay.url).send().await?.text().await?, text);
+            assert_eq!(REQUESTS.load(Ordering::SeqCst), 2);
+        }
         let mut parts = Vec::new();
         for link in urls(&text).into_iter().filter(|link| link.ends_with(".ts")) {
             parts.push(
@@ -241,10 +258,16 @@ async fn probe_and_playback_keep_the_movie_in_order_across_moving_inserts() -> R
         );
     }
 
-    let variants: [fn(String) -> String; 7] = [
+    let (_, parts) = read("https://other.example/index.m3u8", false, |s| {
+        s.replace(MOVIE, "")
+            .replace("clips.example", "other.example")
+    })
+    .await?;
+    assert_eq!(parts, ["/a.ts", "/b.ts", "/c.ts"]);
+
+    let variants: [fn(String) -> String; 6] = [
         |s| s.replacen("one.ts", "other.ts", 1),
-        |s| s.replace("vod.360zyx.vip", "vod.guoluche.com"),
-        |s| s.replace("vod.360zyx.vip", "other.example"),
+        |s| s.replace("#EXTINF:5,", "#EXTINF:29,"),
         |s| s.replace("#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-MEDIA-SEQUENCE:20"),
         |s| s.replacen("film.key", "different.key", 1),
         |s| s.replace("#EXT-X-ENDLIST\n", ""),
@@ -255,18 +278,95 @@ async fn probe_and_playback_keep_the_movie_in_order_across_moving_inserts() -> R
         assert_eq!(parts.len(), 7);
         assert_eq!(text.matches("#EXT-X-DISCONTINUITY").count(), 3);
     }
-    let (_, parts) = read(
-        "https://other.example/index.m3u8",
-        false,
-        std::convert::identity,
-    )
-    .await?;
-    assert_eq!(parts.len(), 7);
+    for host in ["fixed", "changed", "longer", "extra"] {
+        let (_, parts) = read(
+            &format!("https://{host}.example/index.m3u8"),
+            false,
+            std::convert::identity,
+        )
+        .await?;
+        assert_eq!(parts.len(), 7);
+    }
     let (_, parts) = read(movie, false, |s| {
         s.replace(&format!("{INSERT}#EXT-X-DISCONTINUITY\n{MOVIE}"), "")
     })
     .await?;
     assert_eq!(parts, ["/a.ts", "/b.ts", "/c.ts", "/one.ts", "/two.ts"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn seek_into_restarted_ts_uses_the_occurrence_on_the_movie_clock() -> Result<()> {
+    use crate::transport::tests::packet;
+    let relay = open_with(
+        "https://origin.example/index.m3u8",
+        true,
+        false,
+        |url, _, range| async move {
+            let data = match url.path() {
+                "/index.m3u8" => {
+                    b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=10000\nmovie.m3u8\n".to_vec()
+                }
+                "/movie.m3u8" => b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nfirst.ts\n\
+                #EXT-X-DISCONTINUITY\n#EXTINF:2,\nrepeat.ts\n\
+                #EXT-X-DISCONTINUITY\n#EXTINF:6,\nsecond.ts\n#EXTINF:6,\nthird.ts\n\
+                #EXT-X-DISCONTINUITY\n#EXTINF:2,\nrepeat.ts\n#EXT-X-ENDLIST\n"
+                    .to_vec(),
+                path => {
+                    assert!(range.is_none());
+                    let time = match path {
+                        "/first.ts" => 135_000,
+                        "/third.ts" => 90_000 * 7,
+                        _ => 90_000,
+                    };
+                    [
+                        packet(0xe0, time, 8),
+                        packet(0xc0, time - 1800, 8),
+                        packet(0xe0, time + 3600, 8),
+                    ]
+                    .concat()
+                }
+            };
+            let mut result = response(url, StatusCode::OK, "application/octet-stream", data);
+            if result.url.path() == "/repeat.ts" {
+                result.headers.remove(header::CONTENT_LENGTH);
+            }
+            Ok(result)
+        },
+    )?;
+    let player = Client::builder().no_proxy().build()?;
+    let master = player.get(&relay.url).send().await?.text().await?;
+    let playlist = player.get(urls(&master)[0]).send().await?.text().await?;
+    let links = urls(&playlist);
+    assert_eq!(playlist.matches("#EXT-X-DISCONTINUITY").count(), 3);
+    // Resume in mid-group without loading any previous segment, then cross
+    // the same boundaries in both directions, including the duplicated URI.
+    for (index, seconds) in [(3, 14), (1, 6), (4, 20), (2, 8), (0, 0)] {
+        let expected = 135_000 + seconds * 90_000;
+        let bytes = player
+            .get(links[index])
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        assert_eq!(
+            bytes.as_ref(),
+            [
+                packet(0xe0, expected, 8),
+                packet(0xc0, expected - 1800, 8),
+                packet(0xe0, expected + 3600, 8)
+            ]
+            .concat()
+        );
+        let partial = player
+            .get(links[index])
+            .header(header::RANGE, "bytes=22-213")
+            .send()
+            .await?;
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(partial.bytes().await?, bytes.slice(22..214));
+    }
     Ok(())
 }
 

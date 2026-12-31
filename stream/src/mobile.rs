@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 use http::{Method, StatusCode, Uri, header};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
-use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::sync::{OnceCell, Semaphore, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -18,6 +18,7 @@ use url::Url;
 use crate::cache::Cache;
 use crate::net::{self, Incoming, Mode, Origin, Use};
 use crate::relay::{self, Request, reply};
+use crate::transport;
 
 pub use crate::net::{WebSeedRoute, public_webseed_answers, trusted_webseed, webseed_route};
 
@@ -261,6 +262,15 @@ struct Resource {
     kind: Kind,
     url: Url,
     duration: Option<Duration>,
+    separate_tracks: bool,
+    timing: Option<SegmentTime>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct SegmentTime {
+    first: Arc<Url>,
+    start: Duration,
+    marked: bool,
 }
 
 impl Resource {
@@ -305,12 +315,62 @@ struct Resources {
     names: HashMap<Resource, String>,
     entries: HashMap<String, Resource>,
     next: HashMap<String, Option<String>>,
+    clocks: HashMap<Arc<Url>, Arc<OnceCell<Option<i64>>>>,
+    snapshots: HashMap<Url, (u64, Arc<Playlist>)>,
     url_chars: usize,
 }
 
 struct Playlist {
     url: Url,
     body: Bytes,
+    compared: bool,
+}
+
+impl Playlist {
+    async fn read<F, T>(
+        mut received: Incoming,
+        source: Url,
+        separate_tracks: bool,
+        deadline: Instant,
+        upstream: F,
+    ) -> Result<Self>
+    where
+        F: Fn(Url) -> T,
+        T: Future<Output = Result<Incoming>>,
+    {
+        ensure!(
+            received.status == StatusCode::OK,
+            "播放源返回 HTTP {}。",
+            received.status
+        );
+        let body = received.read(hls::LIMIT, false).await?;
+        let mut playlist = Self {
+            url: received.url,
+            body,
+            compared: false,
+        };
+        if !separate_tracks && let Some(first) = hls::splices(&playlist.body, &playlist.url)? {
+            playlist.compared = true;
+            // A fixed edit must keep its original sequence numbers. An unavailable
+            // second snapshot isn't evidence of moving inserts.
+            let base = &playlist.url;
+            let compare = async move {
+                let mut other = follow_redirects(source, None, deadline, upstream).await?;
+                ensure!(
+                    other.url == *base && other.status == StatusCode::OK,
+                    hls::INVALID
+                );
+                let second = other.read(hls::LIMIT, false).await?;
+                hls::splices(&second, &other.url)
+            };
+            if let Ok(Ok(Some(second))) = tokio::time::timeout_at(deadline, compare).await
+                && first.moved(&second)
+            {
+                playlist.body = Bytes::from(first.movie);
+            }
+        }
+        Ok(playlist)
+    }
 }
 
 #[derive(Default)]
@@ -413,7 +473,7 @@ struct Session {
     slots: Semaphore,
     resources: Mutex<Resources>,
     prefetch: Arc<Mutex<Prefetch>>,
-    playlists: Arc<Cache<(Url, u64), Playlist>>,
+    playlists: Arc<Cache<(Url, u64, bool), Playlist>>,
 }
 
 /// Bind a playback address from an entered Tokio runtime without fetching the source.
@@ -459,6 +519,8 @@ where
         kind: if hls { Kind::Playlist } else { Kind::File },
         url: net::resolve_mobile(url, None)?,
         duration: None,
+        separate_tracks: false,
+        timing: None,
     };
     let (listener, address, token) = relay::bind()?;
     let prefix = format!("/{token}/");
@@ -481,6 +543,8 @@ where
             names: HashMap::from([(root.clone(), name.clone())]),
             entries: HashMap::from([(name, root)]),
             next: HashMap::new(),
+            clocks: HashMap::new(),
+            snapshots: HashMap::new(),
         }),
         // Simultaneous probes share the fetch, but a live manifest reload must reach its origin.
         playlists: Cache::new(4, 0, 0, Duration::ZERO, |entry: &Playlist| entry.body.len()),
@@ -539,15 +603,19 @@ impl Session {
         T: Future<Output = Result<Incoming>> + Send + 'static,
     {
         let name = request.path.strip_prefix(&self.prefix).unwrap_or_default();
-        let (entry, next) = {
+        let (entry, next, clock) = {
             let resources = self.resources.lock().unwrap();
             let entry = resources.entries.get(name).cloned();
+            let clock = entry
+                .as_ref()
+                .and_then(|entry| entry.timing.as_ref())
+                .map(|time| resources.clocks[&time.first].clone());
             let next = resources
                 .next
                 .get(name)
                 .and_then(Option::as_ref)
                 .map(|name| resources.entries[name].url.clone());
-            (entry, next)
+            (entry, next, clock)
         };
         let Some(entry) = entry else {
             return reply::empty(write, "404 Not Found").await;
@@ -613,25 +681,58 @@ impl Session {
         };
         let generation = *NETWORK_GENERATION.borrow();
         if entry.kind == Kind::Playlist {
-            let key = (entry.url.clone(), generation);
-            let fetched = self.playlists.load(key, async move || {
-                let mut received = request_upstream(entry.url, Method::GET, None, None).await?;
-                ensure!(
-                    received.status == StatusCode::OK,
-                    "播放源返回 HTTP {}。",
-                    received.status
-                );
-                let body = received.read(hls::LIMIT, false).await?;
-                Ok(Playlist {
-                    url: received.url,
-                    body,
-                })
-            });
-            let bytes = async {
-                let data = fetched?.get().await?;
-                self.rewrite_playlist(&data.body, &data.url)
+            let key = (entry.url.clone(), generation, entry.separate_tracks);
+            let pinned = self
+                .resources
+                .lock()
+                .unwrap()
+                .snapshots
+                .get(&entry.url)
+                .filter(|(network, _)| *network == generation && !entry.separate_tracks)
+                .map(|(_, data)| data.clone());
+            let fetched = async move {
+                if let Some(data) = pinned {
+                    return Ok(data);
+                }
+                let source = entry.url.clone();
+                let ticket = self.playlists.load(key, async move || {
+                    // Leave the mobile decoder time to open the first segment within
+                    // its 12 second network timeout, even on a slow manifest fetch.
+                    let deadline = Instant::now() + Duration::from_secs(9);
+                    let received =
+                        request_upstream(source.clone(), Method::GET, None, None).await?;
+                    Playlist::read(
+                        received,
+                        source,
+                        entry.separate_tracks,
+                        deadline,
+                        move |url| upstream(url, Method::GET, None, Kind::Playlist),
+                    )
+                    .await
+                })?;
+                let data = ticket.get().await?;
+                if data.compared {
+                    let mut resources = self.resources.lock().unwrap();
+                    resources
+                        .snapshots
+                        .retain(|_, (network, _)| *network == generation);
+                    let bytes = resources
+                        .snapshots
+                        .values()
+                        .map(|(_, item)| item.body.len())
+                        .sum::<usize>();
+                    if bytes + data.body.len() <= 4 * hls::LIMIT {
+                        resources
+                            .snapshots
+                            .insert(entry.url, (generation, data.clone()));
+                    }
+                }
+                Ok::<_, anyhow::Error>(data)
             }
             .await;
+            let bytes = fetched.and_then(|data| {
+                self.rewrite_playlist(&data.body, &data.url, entry.separate_tracks)
+            });
             return match bytes {
                 Ok(bytes) => {
                     reply::full(
@@ -678,7 +779,33 @@ impl Session {
         };
         let range_header = request.range.clone();
         let origin = entry.url.origin();
-        let received = request_upstream(entry.url, method, request.range, pending).await;
+        let timing = entry.timing.zip(clock).filter(|_| !request.head);
+        if let Some((time, first)) = &timing
+            && !time.start.is_zero()
+            && !first.initialized()
+        {
+            // A resume can request the middle of the film before segment zero.
+            let fetch_first = request_upstream.clone();
+            let anchor = first
+                .get_or_try_init(|| async move {
+                    let mut source =
+                        fetch_first((*time.first).clone(), Method::GET, None, None).await?;
+                    ensure!(source.status == StatusCode::OK, "TS 首片读取失败。");
+                    let prefix = source.read(crate::hls::PROBE, true).await?;
+                    Ok::<_, anyhow::Error>(video_pts(&prefix))
+                })
+                .await;
+            if anchor.is_err() {
+                return reply::empty(write, "502 Bad Gateway").await;
+            }
+        }
+        // Ranges into an adjusted segment refer to the retimed bytes, including
+        // requests starting in the middle of a PES timestamp.
+        let upstream_range = request
+            .range
+            .clone()
+            .filter(|value| timing.is_none() || value == "bytes=0-");
+        let received = request_upstream(entry.url, method, upstream_range, pending).await;
         let Ok(received) = received else {
             return reply::empty(write, "502 Bad Gateway").await;
         };
@@ -690,9 +817,10 @@ impl Session {
             write,
             received,
             entry.kind,
-            request.head,
+            &request,
             range,
             duration,
+            timing,
             move |received| {
                 if let (Some(segment), Some(next)) = (segment_request, next)
                     && received.url.origin() == origin
@@ -708,7 +836,25 @@ impl Session {
         result
     }
 
-    fn rewrite_playlist(&self, body: &[u8], base: &Url) -> Result<String> {
+    fn rewrite_playlist(&self, body: &[u8], base: &Url, separate_tracks: bool) -> Result<String> {
+        let text = std::str::from_utf8(body)?.trim_start_matches('\u{feff}');
+        let separate_tracks = separate_tracks || text.contains("#EXT-X-MEDIA:");
+        // Use the desktop parser only for independent, clear TS VOD. The mobile
+        // validator below still handles all supported formats and every URL.
+        let timeline = if !separate_tracks && text.contains("#EXT-X-DISCONTINUITY") {
+            crate::hls::lines(text)
+                .and_then(|lines| crate::hls::playlist(base, &lines, false))
+                .ok()
+                .filter(|list| {
+                    list.resets > 0 && list.parts.iter().all(|p| p.url.path().ends_with(".ts"))
+                })
+        } else {
+            None
+        };
+        let first = timeline
+            .as_ref()
+            .map(|list| Arc::new(list.parts[0].url.clone()));
+        let mut parts = timeline.iter().flat_map(|list| &list.parts);
         let mut resources = self.resources.lock().unwrap();
         let mut staged = HashMap::new();
         let mut sequence = Vec::new();
@@ -718,6 +864,12 @@ impl Session {
                 kind,
                 url: net::resolve_mobile(reference, Some(base))?,
                 duration,
+                separate_tracks: kind == Kind::Playlist && separate_tracks,
+                timing: parts.next().map(|part| SegmentTime {
+                    first: first.as_ref().unwrap().clone(),
+                    start: Duration::from_secs_f64(part.start),
+                    marked: part.after_break,
+                }),
             };
             let name =
                 if let Some(existing) = resources.names.get(&key).or_else(|| staged.get(&key)) {
@@ -736,6 +888,9 @@ impl Session {
             Ok(format!("http://{}{}{name}", self.address, self.prefix))
         };
         let (rewritten, regular) = hls::rewrite(body, self.vod_only, &mut local)?;
+        if let Some(first) = first {
+            resources.clocks.entry(first).or_default();
+        }
         for (resource, name) in staged {
             resources.entries.insert(name.clone(), resource.clone());
             resources.names.insert(resource, name);
@@ -762,11 +917,7 @@ impl Session {
                 *existing = None;
             }
         }
-        let movie = hls::continuous_movie(&rewritten, base, |link| {
-            let (_, name) = link.rsplit_once('/')?;
-            resources.entries.get(name)
-        });
-        Ok(movie.unwrap_or(rewritten))
+        Ok(rewritten)
     }
 }
 
@@ -912,15 +1063,22 @@ pub async fn tracker_announce(url: &str, prefer_system_proxy: bool) -> Result<By
     .map_err(|_| TrackerIssue("timeout"))?
 }
 
+fn video_pts(prefix: &[u8]) -> Option<i64> {
+    transport::verify(prefix, false, false).ok()?;
+    transport::pts(prefix)
+}
+
 async fn send_media(
     write: &mut OwnedWriteHalf,
     mut received: Incoming,
     kind: Kind,
-    head: bool,
+    request: &Request,
     range: Option<Range>,
     duration: Option<Duration>,
+    timing: Option<(SegmentTime, Arc<OnceCell<Option<i64>>>)>,
     start_next: impl FnOnce(&Incoming),
 ) -> Result<()> {
+    let head = request.head;
     if received.status == StatusCode::RANGE_NOT_SATISFIABLE
         && let Some(total) = received
             .header(header::CONTENT_RANGE)
@@ -981,6 +1139,7 @@ async fn send_media(
 
     // No unrewritten playlists reach the decoder through a disguised media URL.
     let mut front = BytesMut::new();
+    let mut delta = 0;
     if !head {
         if kind == Kind::Key {
             let Ok(key) = received.read(16, false).await else {
@@ -995,20 +1154,63 @@ async fn send_media(
             .as_deref()
             .is_none_or(|value| value.starts_with("bytes 0-"))
         {
-            while front.len() < 12 {
+            while front.len() < 12 || timing.is_some() && front.len() < crate::hls::PROBE {
                 match received.next().await {
                     Ok(Some(chunk)) => front.extend_from_slice(&chunk),
                     Ok(None) => break,
                     Err(_) => return reply::empty(write, "502 Bad Gateway").await,
                 }
+                if timing.is_some()
+                    && front.len() >= 3 * transport::PACKET
+                    && transport::pts(&front).is_some()
+                {
+                    break;
+                }
             }
             if is_manifest(&front) {
                 return reply::empty(write, "502 Bad Gateway").await;
+            }
+            if let Some((time, first)) = &timing {
+                let actual = video_pts(&front);
+                let anchor = first.get_or_init(|| async { actual }).await;
+                if let (Some(first), Some(actual)) = (anchor, actual) {
+                    delta = transport::clock_delta(
+                        actual,
+                        *first,
+                        time.start.as_secs_f64(),
+                        time.marked,
+                    );
+                }
             }
         }
     }
     if length.is_some_and(|size| front.len() as u64 > size) {
         return reply::empty(write, "502 Bad Gateway").await;
+    }
+    if timing.is_some()
+        && length.is_none()
+        && request.range.is_some()
+        && !matches!(range, Some(Range::Offset(0, None)))
+    {
+        // A chunked response has no total to resolve a range against. Only this
+        // case needs a whole segment, bounded like the desktop relay.
+        while let Some(chunk) = received.next().await? {
+            if front.len() + chunk.len() > crate::hls::LARGE {
+                return reply::empty(write, "502 Bad Gateway").await;
+            }
+            front.extend_from_slice(&chunk);
+        }
+        transport::shift_packets(&mut front, delta);
+        return reply::full(write, &mime, &front, request).await;
+    }
+    if timing.is_some()
+        && let Some(total) = length
+    {
+        let Some((from, to)) = request.bounds(total) else {
+            return reply::unsatisfied(write, total).await;
+        };
+        reply::headers(write, &mime, total, request.range.is_some(), from, to).await?;
+        return send_ts(write, received, front, delta, from, to, duration).await;
     }
     let mut headers = format!(
         "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
@@ -1027,6 +1229,9 @@ async fn send_media(
     }
     headers.push_str("\r\n");
     write.write_all(headers.as_bytes()).await?;
+    if delta != 0 {
+        return send_ts(write, received, front, delta, 0, u64::MAX, duration).await;
+    }
     if !head {
         let mut written = front.len() as u64;
         write.write_all(&front).await?;
@@ -1050,6 +1255,48 @@ async fn send_media(
         if let Some(duration) = complete_segment.filter(|_| written != 0) {
             received.finish_segment(duration.as_secs_f64(), written);
         }
+    }
+    Ok(())
+}
+
+async fn send_ts(
+    write: &mut OwnedWriteHalf,
+    mut received: Incoming,
+    mut pending: BytesMut,
+    delta: i64,
+    from: u64,
+    to: u64,
+    duration: Option<Duration>,
+) -> Result<()> {
+    let mut offset = 0;
+    let mut eof = false;
+    loop {
+        // HTTP chunks can split any of the 188 bytes of a transport packet.
+        let count = if eof || delta == 0 {
+            pending.len()
+        } else {
+            pending.len() / transport::PACKET * transport::PACKET
+        };
+        let mut chunk = pending.split_to(count);
+        transport::shift_packets(&mut chunk, delta);
+        let end = offset + count as u64;
+        if end > from {
+            let begin = from.saturating_sub(offset) as usize;
+            let limit = (to.saturating_add(1).min(end) - offset) as usize;
+            write.write_all(&chunk[begin..limit]).await?;
+        }
+        offset = end;
+        if end > to || eof {
+            break;
+        }
+        match received.next().await? {
+            Some(data) => pending.extend_from_slice(&data),
+            None => eof = true,
+        }
+    }
+    ensure!(to == u64::MAX || offset > to, "媒体响应长度不符。");
+    if let Some(duration) = duration {
+        received.finish_segment(duration.as_secs_f64(), offset);
     }
     Ok(())
 }

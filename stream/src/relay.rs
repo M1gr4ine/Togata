@@ -621,7 +621,7 @@ pub struct Request {
 }
 
 impl Request {
-    fn bounds(&self, size: u64) -> Option<(u64, u64)> {
+    pub(crate) fn bounds(&self, size: u64) -> Option<(u64, u64)> {
         if size == 0 {
             return None;
         }

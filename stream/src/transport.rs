@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 
-const PACKET: usize = 188;
+pub(crate) const PACKET: usize = 188;
 
 fn payload(packet: &[u8; PACKET]) -> Option<&[u8]> {
     let control = packet[3] >> 4 & 3;
@@ -99,14 +99,28 @@ pub fn align_segment(bytes: &mut [u8], first: i64, start: f64, marked: bool) {
     let Some(actual) = pts(bytes) else {
         return;
     };
+    shift_packets(bytes, clock_delta(actual, first, start, marked));
+}
+
+pub(crate) fn clock_delta(actual: i64, first: i64, start: f64, marked: bool) -> i64 {
     let expected = first + (start * TICKS as f64).round() as i64;
     let delta = (expected - actual + WRAP / 2).rem_euclid(WRAP) - WRAP / 2;
     // Leave normal frame/EXTINF rounding alone. Without a discontinuity tag
     // only correct large backward jumps, never a later-than-expected clock.
     if delta.abs() < TICKS / 2 || (!marked && delta < (2 * TICKS).max((expected - first) / 50)) {
+        return 0;
+    }
+    delta
+}
+
+pub(crate) fn shift_packets(bytes: &mut [u8], delta: i64) {
+    if delta == 0 {
         return;
     }
     for packet in bytes.as_chunks_mut::<PACKET>().0 {
+        if packet[0] != 0x47 {
+            continue;
+        }
         if packet[3] & 0x20 != 0 && packet[4] >= 7 {
             let pcr = packet[5] & 0x10 != 0;
             if pcr {
@@ -389,10 +403,10 @@ fn hevc(data: &[u8]) -> Option<(u32, u32)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn packet(id: u8, time: i64, extension: u16) -> [u8; PACKET] {
+    pub(crate) fn packet(id: u8, time: i64, extension: u16) -> [u8; PACKET] {
         let pes_time = |prefix: u64, ticks: i64| {
             let ticks = ticks as u64;
             ((prefix << 36)

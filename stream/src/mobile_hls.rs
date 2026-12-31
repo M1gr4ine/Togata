@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
 
-use super::{Kind, Resource};
+use super::Kind;
 
 pub(super) const LIMIT: usize = 2 * 1024 * 1024;
 pub(super) const INVALID: &str = "不支持或无效的 HLS 播放清单。";
@@ -139,23 +139,58 @@ pub(super) fn rewrite(
     Ok((output, media && ended && regular))
 }
 
-// This provider splices the same clear clip at changing positions and at EOF.
-// The movie's implicit sequence numbers exclude those inserts. Never renumber
-// unrelated HLS streams just because they have discontinuities or short clips.
-pub(super) fn continuous_movie<'a>(
-    playlist: &str,
-    base: &url::Url,
-    resource: impl Fn(&str) -> Option<&'a Resource>,
-) -> Option<String> {
-    const BREAK: &str = "\n#EXT-X-DISCONTINUITY\n";
-    let host = base.host_str()?;
-    if host != "vod.guoluche.com" {
-        return None;
+// A repeated clip alone may be part of the movie. Only use this candidate if
+// a second snapshot has identical movie segments but different splice points.
+pub(super) struct Splices {
+    pub movie: String,
+    positions: Vec<usize>,
+    clip: Vec<Duration>,
+}
+
+impl Splices {
+    pub fn moved(&self, other: &Self) -> bool {
+        // Campaign URLs can rotate between downloads. Within each snapshot the
+        // entire clip must repeat verbatim, including the copy at the end.
+        self.movie == other.movie
+            && self.clip == other.clip
+            && self.positions.len() == other.positions.len()
+            && self.positions != other.positions
     }
+}
+
+pub(super) fn splices(body: &[u8], base: &url::Url) -> Result<Option<Splices>> {
+    let text = std::str::from_utf8(body)?;
+    if !text.contains("#EXT-X-KEY:METHOD=NONE") || !text.contains("#EXT-X-DISCONTINUITY") {
+        return Ok(None);
+    }
+    // Validate even the references that a successful comparison would omit.
+    let mut simple = true;
+    let (playlist, _) = rewrite(body, false, |reference, kind, duration| {
+        let url = crate::net::resolve_mobile(reference, Some(base))?;
+        simple &= match kind {
+            Kind::Key => true,
+            Kind::Segment => duration.is_some() && url.path().ends_with(".ts"),
+            _ => false,
+        };
+        Ok(reference.to_owned())
+    })?;
+    Ok(if simple { split_movie(&playlist) } else { None })
+}
+
+fn split_movie(playlist: &str) -> Option<Splices> {
+    const BREAK: &str = "\n#EXT-X-DISCONTINUITY\n";
     let body = playlist.strip_suffix("\n#EXT-X-ENDLIST\n")?;
     let (first, rest) = body.split_once(BREAK)?;
     let (insert, rest) = rest.split_once(BREAK)?;
-    let (header, start) = first.split_once("\n#EXT-X-KEY:")?;
+    let (header, _) = first.split_once("\n#EXTINF:")?;
+    let opening = &first[header.len() + 1..];
+    let (header, key) = match header.split_once("\n#EXT-X-KEY:") {
+        Some((header, key)) if key.starts_with("METHOD=AES-128,URI=\"") && key.ends_with('"') => {
+            (header, format!("#EXT-X-KEY:{key}\n"))
+        }
+        Some(_) => return None,
+        None => (header, String::new()),
+    };
     if !header.lines().any(|l| l == "#EXT-X-PLAYLIST-TYPE:VOD")
         || !header.lines().any(|l| l == "#EXT-X-MEDIA-SEQUENCE:0")
         || !header.lines().all(|l| {
@@ -168,46 +203,54 @@ pub(super) fn continuous_movie<'a>(
     {
         return None;
     }
-    let (key, opening) = start.split_once('\n')?;
-    // Attribute names are sorted and all references are local at this point.
-    let key_name = key
-        .strip_prefix("METHOD=AES-128,URI=\"")?
-        .strip_suffix('"')?;
-    if resource(key_name)?.url.host_str()? != host {
-        return None;
-    }
-    let segments = |text: &str, expected_host: &str| {
+    let segments = |text: &str, mut clip: Option<&mut Vec<Duration>>| {
         let mut lines = text.lines();
         let mut length = Duration::ZERO;
         while let Some(info) = lines.next() {
-            info.strip_prefix("#EXTINF:")?;
-            let link = lines.next()?;
-            let part = resource(link)?;
-            if !link.ends_with(".ts") || part.url.host_str()? != expected_host {
+            let seconds = info
+                .strip_prefix("#EXTINF:")?
+                .strip_suffix(',')?
+                .parse()
+                .ok()?;
+            let duration = Duration::try_from_secs_f64(seconds).ok()?;
+            length = length.checked_add(duration)?;
+            if let Some(parts) = &mut clip {
+                parts.push(duration);
+            }
+            if lines.next()?.starts_with('#') {
                 return None;
             }
-            length = length.checked_add(part.duration?)?;
         }
         (!length.is_zero()).then_some(length)
     };
-    segments(opening, host)?;
-    let clip = insert.strip_prefix("#EXT-X-KEY:METHOD=NONE\n")?;
-    if segments(clip, "vod.360zyx.vip")? > Duration::from_secs(30) {
+    segments(opening, None)?;
+    let mut clip = Vec::new();
+    if segments(
+        insert.strip_prefix("#EXT-X-KEY:METHOD=NONE\n")?,
+        Some(&mut clip),
+    )? > Duration::from_secs(30)
+    {
         return None;
     }
-    let mut result = first.to_owned();
+    let mut movie = first.to_owned();
+    let mut positions = vec![movie.len()];
     let mut groups = rest.split(BREAK);
     while let Some(group) = groups.next() {
-        let (next_key, parts) = group.strip_prefix("#EXT-X-KEY:")?.split_once('\n')?;
-        if next_key != key || groups.next()? != insert {
+        let parts = group.strip_prefix(&key)?;
+        if groups.next()? != insert {
             return None;
         }
-        segments(parts, host)?;
-        result.push('\n');
-        result.push_str(parts);
+        segments(parts, None)?;
+        movie.push('\n');
+        movie.push_str(parts);
+        positions.push(movie.len());
     }
-    result.push_str("\n#EXT-X-ENDLIST\n");
-    Some(result)
+    movie.push_str("\n#EXT-X-ENDLIST\n");
+    Some(Splices {
+        movie,
+        positions,
+        clip,
+    })
 }
 
 fn write_attributes(
