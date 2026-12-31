@@ -762,7 +762,11 @@ impl Session {
                 *existing = None;
             }
         }
-        Ok(rewritten)
+        let movie = hls::continuous_movie(&rewritten, base, |link| {
+            let (_, name) = link.rsplit_once('/')?;
+            resources.entries.get(name)
+        });
+        Ok(movie.unwrap_or(rewritten))
     }
 }
 

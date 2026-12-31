@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
 
-use super::Kind;
+use super::{Kind, Resource};
 
 pub(super) const LIMIT: usize = 2 * 1024 * 1024;
 pub(super) const INVALID: &str = "不支持或无效的 HLS 播放清单。";
@@ -137,6 +137,77 @@ pub(super) fn rewrite(
     ensure!(!vod_only || !media || ended, "无法用直播清单核验影片时长。");
     ensure!(!variant && output.len() <= LIMIT, INVALID);
     Ok((output, media && ended && regular))
+}
+
+// This provider splices the same clear clip at changing positions and at EOF.
+// The movie's implicit sequence numbers exclude those inserts. Never renumber
+// unrelated HLS streams just because they have discontinuities or short clips.
+pub(super) fn continuous_movie<'a>(
+    playlist: &str,
+    base: &url::Url,
+    resource: impl Fn(&str) -> Option<&'a Resource>,
+) -> Option<String> {
+    const BREAK: &str = "\n#EXT-X-DISCONTINUITY\n";
+    let host = base.host_str()?;
+    if host != "vod.guoluche.com" {
+        return None;
+    }
+    let body = playlist.strip_suffix("\n#EXT-X-ENDLIST\n")?;
+    let (first, rest) = body.split_once(BREAK)?;
+    let (insert, rest) = rest.split_once(BREAK)?;
+    let (header, start) = first.split_once("\n#EXT-X-KEY:")?;
+    if !header.lines().any(|l| l == "#EXT-X-PLAYLIST-TYPE:VOD")
+        || !header.lines().any(|l| l == "#EXT-X-MEDIA-SEQUENCE:0")
+        || !header.lines().all(|l| {
+            matches!(
+                l,
+                "#EXTM3U" | "#EXT-X-PLAYLIST-TYPE:VOD" | "#EXT-X-MEDIA-SEQUENCE:0"
+            ) || l.starts_with("#EXT-X-TARGETDURATION:")
+                || l.starts_with("#EXT-X-VERSION:")
+        })
+    {
+        return None;
+    }
+    let (key, opening) = start.split_once('\n')?;
+    // Attribute names are sorted and all references are local at this point.
+    let key_name = key
+        .strip_prefix("METHOD=AES-128,URI=\"")?
+        .strip_suffix('"')?;
+    if resource(key_name)?.url.host_str()? != host {
+        return None;
+    }
+    let segments = |text: &str, expected_host: &str| {
+        let mut lines = text.lines();
+        let mut length = Duration::ZERO;
+        while let Some(info) = lines.next() {
+            info.strip_prefix("#EXTINF:")?;
+            let link = lines.next()?;
+            let part = resource(link)?;
+            if !link.ends_with(".ts") || part.url.host_str()? != expected_host {
+                return None;
+            }
+            length = length.checked_add(part.duration?)?;
+        }
+        (!length.is_zero()).then_some(length)
+    };
+    segments(opening, host)?;
+    let clip = insert.strip_prefix("#EXT-X-KEY:METHOD=NONE\n")?;
+    if segments(clip, "vod.360zyx.vip")? > Duration::from_secs(30) {
+        return None;
+    }
+    let mut result = first.to_owned();
+    let mut groups = rest.split(BREAK);
+    while let Some(group) = groups.next() {
+        let (next_key, parts) = group.strip_prefix("#EXT-X-KEY:")?.split_once('\n')?;
+        if next_key != key || groups.next()? != insert {
+            return None;
+        }
+        segments(parts, host)?;
+        result.push('\n');
+        result.push_str(parts);
+    }
+    result.push_str("\n#EXT-X-ENDLIST\n");
+    Some(result)
 }
 
 fn write_attributes(

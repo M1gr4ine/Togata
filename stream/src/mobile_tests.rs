@@ -167,6 +167,110 @@ fn urls(playlist: &str) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn probe_and_playback_keep_the_movie_in_order_across_moving_inserts() -> Result<()> {
+    const HEADER: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n\
+        #EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n";
+    const MOVIE: &str = "#EXT-X-KEY:METHOD=AES-128,URI=\"film.key\"\n";
+    const INSERT: &str = "#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE\n\
+        #EXTINF:5,\nhttps://vod.360zyx.vip/one.ts\n#EXTINF:2.5,\nhttps://vod.360zyx.vip/two.ts\n";
+    const A: &str = "#EXTINF:4,\na.ts\n";
+    const B: &str = "#EXTINF:3.5,\nb.ts\n";
+    const C: &str = "#EXTINF:2,\nc.ts\n";
+    let player = Client::builder().no_proxy().build()?;
+    let movie = "https://vod.guoluche.com/index.m3u8";
+    let read = async |url: &str,
+                      probe: bool,
+                      edit: fn(String) -> String|
+           -> Result<(String, Vec<String>)> {
+        let relay = open_with(url, true, probe, move |url, _, _| {
+            let data = if url.path() == "/index.m3u8" {
+                let splice = format!("{INSERT}#EXT-X-DISCONTINUITY\n{MOVIE}");
+                let middle = if probe {
+                    format!("{splice}{B}")
+                } else {
+                    format!("{B}{splice}")
+                };
+                edit(format!(
+                    "{HEADER}{MOVIE}{A}{middle}{C}{INSERT}#EXT-X-ENDLIST\n"
+                ))
+            } else {
+                url.path().to_owned()
+            };
+            async move {
+                Ok(response(
+                    url,
+                    StatusCode::OK,
+                    "application/octet-stream",
+                    data,
+                ))
+            }
+        })?;
+        let text = player
+            .get(&relay.url)
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let mut parts = Vec::new();
+        for link in urls(&text).into_iter().filter(|link| link.ends_with(".ts")) {
+            parts.push(
+                player
+                    .get(link)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?,
+            );
+        }
+        Ok((text, parts))
+    };
+    for probe in [true, false] {
+        let (text, parts) = read(movie, probe, std::convert::identity).await?;
+        assert_eq!(parts, ["/a.ts", "/b.ts", "/c.ts"]);
+        assert_eq!(text.matches("#EXT-X-KEY:").count(), 1);
+        assert!(text.contains("METHOD=AES-128,URI=\"http://127.0.0.1:"));
+        assert!(text.ends_with("#EXT-X-ENDLIST\n"));
+        assert!(!text.contains("DISCONTINUITY"));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("#EXTINF"))
+                .collect::<Vec<_>>(),
+            ["#EXTINF:4,", "#EXTINF:3.5,", "#EXTINF:2,"]
+        );
+    }
+
+    let variants: [fn(String) -> String; 7] = [
+        |s| s.replacen("one.ts", "other.ts", 1),
+        |s| s.replace("vod.360zyx.vip", "vod.guoluche.com"),
+        |s| s.replace("vod.360zyx.vip", "other.example"),
+        |s| s.replace("#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-MEDIA-SEQUENCE:20"),
+        |s| s.replacen("film.key", "different.key", 1),
+        |s| s.replace("#EXT-X-ENDLIST\n", ""),
+        |s| s.replace("METHOD=AES-128", "METHOD=AES-128,IV=0x01"),
+    ];
+    for edit in variants {
+        let (text, parts) = read(movie, false, edit).await?;
+        assert_eq!(parts.len(), 7);
+        assert_eq!(text.matches("#EXT-X-DISCONTINUITY").count(), 3);
+    }
+    let (_, parts) = read(
+        "https://other.example/index.m3u8",
+        false,
+        std::convert::identity,
+    )
+    .await?;
+    assert_eq!(parts.len(), 7);
+    let (_, parts) = read(movie, false, |s| {
+        s.replace(&format!("{INSERT}#EXT-X-DISCONTINUITY\n{MOVIE}"), "")
+    })
+    .await?;
+    assert_eq!(parts, ["/a.ts", "/b.ts", "/c.ts", "/one.ts", "/two.ts"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn automatic_vod_looks_ahead_without_holding_the_current_body_or_repeating_a_request()
 -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
