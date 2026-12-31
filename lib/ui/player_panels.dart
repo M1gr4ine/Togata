@@ -1,5 +1,27 @@
 part of 'player.dart';
 
+class BtScheduleHintLine extends StatelessWidget {
+  const BtScheduleHintLine(this.data, {super.key});
+
+  final Map<String, dynamic> data;
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = BtStats.scheduleHint(data);
+    if (hint == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Text(
+        hint,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: context.muted, fontSize: 13, height: 1.3),
+      ),
+    );
+  }
+}
+
 extension _Menus on PlayerViewState {
   Future<void> _quickMenu() async {
     VoidCallback? action;
@@ -63,7 +85,8 @@ extension _Menus on PlayerViewState {
           if (session.captions?.status.isNotEmpty == true) Hint(session.captions!.status),
           if (peer.isNotEmpty) ...[
             const Section('BT 节点'),
-            Hint(_stats(peer)),
+            BtScheduleHintLine(peer),
+            Hint(BtStats.desktopSummary(peer, readableBytes, includePriority: false)),
             if (session.rates case final rates?) ...[
               ActionRow(
                 rates.received == null ? '接收速率采样中' : '近 10 秒 ${rates.received!.toStringAsFixed(2)} MB/s',

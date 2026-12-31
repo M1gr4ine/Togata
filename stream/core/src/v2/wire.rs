@@ -10,7 +10,10 @@ use librqbit_bencode::dyn_from_bytes;
 use serde_json::json;
 use std::{
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -329,11 +332,20 @@ impl Peer {
         Ok([b"d4:info".as_slice(), &data, b"e"].concat())
     }
 
+    pub(super) fn may_supply(&self, layout: &Layout, index: u32) -> bool {
+        let piece = layout.first + index;
+        self.bitfield.as_ref().is_none_or(|bits| {
+            bits.len() == layout.total.div_ceil(8) as usize
+                && bits[(piece / 8) as usize] & (0x80 >> (piece % 8)) != 0
+        })
+    }
+
     pub async fn download(
         &mut self,
         layout: Arc<Layout>,
         window: &Mutex<Window>,
         index: u32,
+        received: &AtomicBool,
     ) -> Result<Vec<u8>> {
         let piece = layout.first + index;
         // Copy the authenticated hash before yielding. Another socket may
@@ -361,13 +373,7 @@ impl Peer {
         while self.choked {
             self.frame().await?;
         }
-        if let Some(bits) = &self.bitfield {
-            ensure!(
-                bits.len() == layout.total.div_ceil(8) as usize
-                    && bits[(piece / 8) as usize] & (0x80 >> (piece % 8)) != 0,
-                "节点缺少所需分片"
-            );
-        }
+        ensure!(self.may_supply(&layout, index), "节点缺少所需分片");
         let size = layout.size(index);
         let mut data = vec![0; size];
         let count = size.div_ceil(BLOCK);
@@ -410,6 +416,9 @@ impl Peer {
                 );
                 data[offset..offset + frame.len() - 9].copy_from_slice(&frame[9..]);
                 present[block] = true;
+                if done == 0 {
+                    received.store(true, Ordering::Relaxed);
+                }
                 self.delivered = true;
                 let mut state = self.transfer.state.lock().unwrap();
                 let payload = state["payload"].as_u64().unwrap_or(0) + (frame.len() - 9) as u64;

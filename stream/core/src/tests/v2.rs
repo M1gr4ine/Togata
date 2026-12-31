@@ -302,7 +302,7 @@ impl Fixture {
             if global > 1 && fault == Fault::Disconnect {
                 return Ok(());
             }
-            if global > 1 && fault == Fault::Stall {
+            if fault == Fault::StallHead || (global > 1 && fault == Fault::Stall) {
                 let mut tail = vec![];
                 let _ = socket.read_to_end(&mut tail).await;
                 return Ok(());
@@ -321,6 +321,7 @@ enum Fault {
     None,
     Proof,
     Piece,
+    StallHead,
     Stall,
     Disconnect,
 }
@@ -846,6 +847,183 @@ async fn local_driver(
     crate::v2::play(transfer, &video, layout, pool, storage).await
 }
 
+async fn playback_url(transfer: &Transfer) -> String {
+    loop {
+        if let Some(url) = transfer.state.lock().unwrap()["url"].as_str() {
+            return url.to_owned();
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v2_stalled_head_uses_one_backup_and_reuses_the_winner() -> Result<()> {
+    let fixture = Fixture::new(false, false, 19)?;
+    let slow = TcpListener::bind("127.0.0.1:0").await?;
+    let fast = TcpListener::bind("127.0.0.1:0").await?;
+    let addresses = [slow.local_addr()?, fast.local_addr()?];
+    let transfer = test_transfer();
+    let stalled = tokio::sync::Notify::new();
+    let seen = Mutex::new(vec![]);
+    let peers = async {
+        let first = fixture.serve_observed(&slow, false, Fault::StallHead, |index| {
+            assert_eq!(index, 0);
+            assert_eq!(transfer.stats()["priorityPeers"], 1);
+            stalled.notify_one();
+        });
+        let second = async {
+            stalled.notified().await;
+            fixture
+                .serve_observed(&fast, false, Fault::None, |index| {
+                    seen.lock().unwrap().push(index);
+                })
+                .await
+        };
+        tokio::try_join!(first, second)?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        let start = Instant::now();
+        let url = playback_url(&transfer).await;
+        eprintln!("V2 stalled head to URL: {:?}", start.elapsed());
+        ensure!(transfer.stats()["headerReady"] == true);
+        ensure!(transfer.stats()["priorityPeers"].is_null());
+        let (_, body) = range(&url, "65536-65567").await?;
+        ensure!(body == fixture.data[PIECE..PIECE + 32]);
+        let requests = seen.lock().unwrap();
+        assert!(requests.starts_with(&[0, 1]));
+        assert_eq!(requests.iter().filter(|&&i| i == 0).count(), 1);
+        Ok(())
+    };
+    tokio::select! {
+        result = local_driver(&fixture, &transfer, &addresses, &[]) => {
+            result?;
+            anyhow::bail!("V2 driver exited before playback")
+        }
+        result = peers => {
+            result?;
+            anyhow::bail!("loopback peers exited early")
+        }
+        result = timeout(Duration::from_secs(5), client) => result?,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v2_consecutive_seeks_interrupt_stale_requests_and_keep_the_final_range() -> Result<()> {
+    let fixture = Fixture::new(false, false, 20)?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addresses = [listener.local_addr()?];
+    let transfer = test_transfer();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let peers = async {
+        for _ in 0..2 {
+            fixture
+                .serve_observed(&listener, false, Fault::Stall, |index| {
+                    if index != 0 {
+                        tx.send(index).unwrap();
+                    }
+                })
+                .await?;
+        }
+        fixture.serve(&listener, false, Fault::None).await
+    };
+    let client = async {
+        let url = playback_url(&transfer).await;
+        let mut old = JoinSet::new();
+        let start = Instant::now();
+        for index in [1, 3] {
+            let url = url.clone();
+            old.spawn(async move {
+                let offset = index * PIECE;
+                range(&url, &format!("{offset}-{}", offset + 31)).await
+            });
+            assert_eq!(rx.recv().await, Some(index));
+            assert_eq!(transfer.stats()["priorityPeers"], 1);
+        }
+        let (_, body) = range(&url, "131072-131103").await?;
+        eprintln!("V2 consecutive seeks to last bytes: {:?}", start.elapsed());
+        ensure!(body == fixture.data[2 * PIECE..2 * PIECE + 32]);
+        while let Some(result) = old.join_next().await {
+            if let Ok((_, bytes)) = result? {
+                ensure!(bytes.is_empty());
+            }
+        }
+        assert_eq!(transfer.stats()["videoServedBytes"], 32);
+        Ok(())
+    };
+    tokio::select! {
+        result = local_driver(&fixture, &transfer, &addresses, &[]) => {
+            result?;
+            anyhow::bail!("driver exited on seek")
+        }
+        result = peers => {
+            result?;
+            anyhow::bail!("loopback peers exited early")
+        }
+        result = timeout(Duration::from_secs(5), client) => result?,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_piece_replacement_keeps_the_socket_until_network_change() -> Result<()> {
+    let _permit = CLIENTS.acquire().await?;
+    let fixture = Fixture::new(false, false, 21)?;
+    let cache = tempfile::tempdir()?;
+    let path = cache.path().join("fixture.torrent");
+    std::fs::write(&path, &fixture.torrent)?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let session = Active::open(
+        cache.path(),
+        listener.local_addr()?,
+        path.to_str().unwrap(),
+        None,
+    );
+    let started = tokio::sync::Notify::new();
+    let peer = fixture.serve_observed(&listener, false, Fault::Stall, |index| {
+        if index == 1 {
+            started.notify_one();
+        }
+    });
+    let client = async {
+        let state = session.ready().await?;
+        let url = state["url"].as_str().context("missing V2 loopback")?;
+        let replacement = async {
+            started.notified().await;
+            range(url, "65568-65599").await
+        };
+        let original = async {
+            let _ = range(url, "65536-65567").await;
+            // Let the old GET's grace period expire. Its replacement needs
+            // the exact same unverified piece, even on a one-peer swarm.
+            assert!(
+                timeout(Duration::from_millis(300), listener.accept())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(session.status()["priorityPeers"], 1);
+            OPEN.lock()
+                .unwrap()
+                .get_mut(session.0.as_str().unwrap())
+                .unwrap()
+                .network_changed();
+        };
+        let (_, result) = tokio::join!(original, replacement);
+        if let Ok((_, bytes)) = result {
+            assert!(bytes.is_empty());
+        }
+        let state = session.status();
+        assert_eq!(state["failureCode"], "bt-network-changed");
+        assert!(state["priorityPeers"].is_null() && state["url"].is_null());
+        assert_eq!(state["videoServedBytes"], 0);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::try_join!(peer, client)
+    })
+    .await??;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hybrid_parallel_read_ahead_and_slow_piece_race() -> Result<()> {
     let fixture = Fixture::new(true, false, 12)?;
@@ -875,17 +1053,17 @@ async fn hybrid_parallel_read_ahead_and_slow_piece_race() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     };
     let client = async {
-        let url = loop {
-            if let Some(url) = transfer.state.lock().unwrap()["url"].as_str() {
-                break url.to_owned();
-            }
-            sleep(Duration::from_millis(5)).await;
-        };
+        let url = playback_url(&transfer).await;
         let end = 3 * PIECE - 1;
+        let start = Instant::now();
         let (_, body) = range(&url, &format!("{PIECE}-{end}")).await?;
         ensure!(body == fixture.data[PIECE..=end]);
         let requests = seen.lock().unwrap();
-        ensure!(requests.first() == Some(&2));
+        eprintln!(
+            "Hybrid stalled read: {:?}, requests: {requests:?}",
+            start.elapsed()
+        );
+        ensure!(requests.starts_with(&[2, 1]));
         ensure!(requests.iter().filter(|&&i| i == 1).count() == 1);
         ensure!(requests.iter().filter(|&&i| i == 2).count() == 1);
         Ok(())

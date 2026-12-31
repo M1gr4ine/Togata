@@ -18,7 +18,7 @@ import 'package:togata/player/screening.dart';
 import 'package:togata/player/ticket.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/transport.dart';
-import 'package:togata/ui/player.dart' show PlayerView, PlayerViewState;
+import 'package:togata/ui/player.dart' show BtScheduleHintLine, PlayerView, PlayerViewState;
 import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
 
@@ -214,6 +214,32 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('共享 BT 统计契约与状态诊断', () {
+    testWidgets('分片优先提示只显示实际调度，短等待、恢复和切网均不打扰', (tester) async {
+      final state = <String, dynamic>{'stage': 'video', 'headerReady': false, 'peers': 5, 'priorityPeers': 2};
+      expect(BtStats.desktopSummary(state, readableBytes), contains('优先读取片头 · 2 个节点'));
+      expect(BtStats.scheduleHint({...state, 'priorityPeers': 1}), isNull);
+      state.addAll({'stage': 'decode', 'headerReady': true, 'waitSeconds': 2.3});
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(child: SizedBox(width: 160, child: BtScheduleHintLine(state))),
+        ),
+      );
+      const hint = '优先读取当前分片 · 2 个节点 · 已等 2 秒';
+      expect(find.text(hint), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(BtStats.desktopSummary(state, readableBytes), contains(hint));
+      for (final change in [
+        {'failureCode': BtStats.networkChangedCode},
+        {'failure': '异常'},
+        {'recovery': 'waiting'},
+        {'priorityPeers': null},
+        {'priorityPeers': 3},
+        {'waitSeconds': .3},
+      ]) {
+        expect(BtStats.scheduleHint({...state, ...change}), isNull);
+      }
+    });
+
     test('切网中止时，起播和传输详情都优先提示手动重连', () {
       final stopped = <String, dynamic>{
         'failureCode': 'bt-network-changed',

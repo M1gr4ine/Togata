@@ -146,6 +146,7 @@ impl BtSession {
         state["failure"] = json!("网络已变化，BT 传输已停止。请确认网络后手动重连。");
         state["url"] = Value::Null;
         state["recovery"] = Value::Null;
+        state.as_object_mut().unwrap().remove("priorityPeers");
         for field in ["peers", "connecting", "rate", "webSeedRate", "waitSeconds"] {
             state[field] = json!(0);
         }

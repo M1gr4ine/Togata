@@ -318,7 +318,29 @@ class BtStats {
     return '正在等待片头 · 0 个节点';
   }
 
-  static String desktopSummary(Json data, String Function(num bytes) formatBytes) {
+  static String? scheduleHint(Json data) {
+    if (data['failureCode'] != null || data['failure'] != null || data['recovery'] != null) return null;
+    final count = data['priorityPeers'];
+    if (count is! int || count < 1 || count > 2) return null;
+    if (data['stage'] == 'video' && data['headerReady'] == false && count == 2) {
+      return '优先读取片头 · 2 个节点';
+    }
+    final wait = data['waitSeconds'];
+    if (data['stage'] != 'decode' ||
+        data['headerReady'] != true ||
+        wait is! num ||
+        !wait.isFinite ||
+        wait < 1.5) {
+      return null;
+    }
+    return '优先读取当前分片 · $count 个节点 · 已等 ${wait.floor()} 秒';
+  }
+
+  static String desktopSummary(
+    Json data,
+    String Function(num bytes) formatBytes, {
+    bool includePriority = true,
+  }) {
     if (data['failureCode'] == networkChangedCode) return networkChanged;
     final s = BtSnapshot.parse(data);
     final connection = '连接中 ${s.connecting ?? 0}';
@@ -349,6 +371,8 @@ class BtStats {
     final ports = [if (inbound != null) '入站 $inbound', if (mapping != null) '端口映射 $mapping'];
     return [
       '发现 ${s.discovered ?? 0}   ·   $connection   ·   当前连接 ${s.peers}',
+      if (includePriority)
+        if (scheduleHint(data) case final hint?) hint,
       if (data['startupPeers'] case final int added when added > 0) '起播时补充了 $added 个候选节点',
       if (data['pieceBytes'] case final int size when size > 0 && !s.isHeaderReady && s.stage == 'video')
         '分片大小 ${formatBytes(size)}',

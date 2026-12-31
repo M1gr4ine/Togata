@@ -13,7 +13,10 @@ use std::{
     collections::{HashSet, VecDeque},
     net::SocketAddr,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -88,6 +91,7 @@ struct Retry {
 struct Job {
     index: u32,
     address: Option<SocketAddr>,
+    received: Arc<AtomicBool>,
     task: BoxFuture<'static, Outcome>,
 }
 
@@ -150,6 +154,14 @@ impl Download {
 
     fn request(&mut self, request: Request) {
         if request.done.is_closed() {
+            return;
+        }
+        // A replacement GET within the same piece keeps its progress,
+        // original hedge deadline and remaining attempt budget.
+        if self.range.start == request.index
+            && let Some(demand) = &mut self.demand
+        {
+            demand.done = request.done;
             return;
         }
         if self.range.start != request.index {
@@ -245,6 +257,16 @@ impl Download {
         }
         let mut state = self.pool.transfer.state.lock().unwrap();
         state["connecting"] = json!(self.dialing.len() + usize::from(self.reconnect.is_some()));
+        let serving = self
+            .jobs
+            .iter()
+            .filter(|job| job.index == self.range.start && job.address.is_some())
+            .count();
+        if self.demand.is_some() && serving > 0 && self.pool.transfer.quota.is_none() {
+            state["priorityPeers"] = json!(serving);
+        } else {
+            state.as_object_mut().unwrap().remove("priorityPeers");
+        }
         let recovery = if self.demand.is_none() || self.playback.sample.is_none() {
             None
         } else if self.reconnect.is_some() {
@@ -269,10 +291,12 @@ impl Download {
         let layout = self.layout.clone();
         let proofs = self.proofs.clone();
         let address = Some(peer.address);
+        let received = Arc::new(AtomicBool::new(false));
+        let progress = received.clone();
         let task = async move {
             let result = timeout(
                 Duration::from_secs(65),
-                peer.download(layout, &proofs, index),
+                peer.download(layout, &proofs, index, &progress),
             )
             .await
             .context("V2 分片接收超时")
@@ -283,6 +307,7 @@ impl Download {
         self.jobs.push(Job {
             index,
             address,
+            received,
             task,
         });
     }
@@ -317,6 +342,7 @@ impl Download {
         self.jobs.push(Job {
             index,
             address: None,
+            received: Default::default(),
             task: async move { (None, fetch.await) }.boxed(),
         });
         true
@@ -338,28 +364,57 @@ impl Download {
 
     fn schedule(&mut self, discovery_done: bool) -> Result<()> {
         let focus = self.range.start;
-        let missing: Vec<_> = {
+        let (missing, next_ready) = {
             let ready = self.cache.ready.lock().unwrap();
             if ready.contains(&focus)
                 && let Some(demand) = self.demand.take()
             {
                 let _ = demand.done.send(());
             }
-            self.range
+            let missing: Vec<_> = self
+                .range
                 .clone()
                 .filter(|i| *i != focus && !ready.contains(i) && !self.skipped.contains(i))
                 .filter(|i| !self.jobs.iter().any(|job| job.index == *i))
                 .take(self.limit)
-                .collect()
+                .collect();
+            (missing, ready.contains(&(focus + 1)))
         };
         let target = (self.jobs.len() + missing.len())
             .max(if self.demand.is_some() { self.limit } else { 0 })
             .min(self.limit);
+        let mut standby = None;
         if let Some(mut demand) = self.demand.take() {
             let copies = self.jobs.iter().filter(|job| job.index == focus).count();
-            let slow = demand.since.elapsed() >= Duration::from_millis(500);
-            let race = copies == 1 && slow && !demand.raced && self.limit > 1;
-            if copies == 0 || (race && demand.attempts < MAX_ATTEMPTS) {
+            let elapsed = demand.since.elapsed();
+            let slow = elapsed >= Duration::from_millis(500);
+            let can_race =
+                copies == 1 && !demand.raced && self.limit > 1 && demand.attempts < MAX_ATTEMPTS;
+            let silent = can_race
+                && self.jobs.iter().any(|job| {
+                    job.index == focus
+                        && job.address.is_some()
+                        && !job.received.load(Ordering::Relaxed)
+                });
+            let backup = self
+                .idle
+                .iter()
+                .position(|peer| peer.may_supply(&self.layout, focus));
+            // Give the primary two scheduler ticks to deliver its first
+            // block. Never interrupt a busy peer or launch a mirror early.
+            let race = can_race
+                && (slow || (silent && backup.is_some() && elapsed >= Duration::from_millis(200)));
+            if silent
+                && !race
+                && next_ready
+                && let Some(pos) = backup
+                && self.idle[pos].reconnects.is_some()
+            {
+                // Keep one proven supplier for the hole before fetching
+                // more distant pieces. The remaining peers keep prefetching.
+                standby = self.idle.remove(pos);
+            }
+            if copies == 0 || race {
                 ensure!(demand.attempts < MAX_ATTEMPTS, "V2 分片接收或校验失败");
                 let no_peer = self.idle.is_empty()
                     && self.dialing.is_empty()
@@ -370,11 +425,11 @@ impl Download {
                 }
                 let mirror = self.pool.transfer.quota.is_none()
                     && !demand.web_tried
-                    && (slow || demand.attempts > 0 || (copies == 0 && no_peer))
+                    && (slow || (copies == 0 && (demand.attempts > 0 || no_peer)))
                     && self.start_web(focus);
                 if mirror {
                     demand.web_tried = true;
-                } else if let Some(peer) = self.idle.pop_front() {
+                } else if let Some(peer) = self.idle.remove(backup.unwrap_or(0)) {
                     self.start_peer(focus, peer);
                 }
                 if self.jobs.iter().filter(|job| job.index == focus).count() > copies {
@@ -401,6 +456,9 @@ impl Download {
                 break;
             };
             self.start_peer(index, peer);
+        }
+        if let Some(peer) = standby {
+            self.idle.push_front(peer);
         }
         self.dial(target);
         Ok(())
@@ -452,20 +510,25 @@ impl Download {
         Ok(())
     }
 
-    async fn abandon(&mut self) -> Result<()> {
-        self.demand = None;
-        self.stop_reconnect();
+    async fn abandon(&mut self, requests: &mut mpsc::Receiver<Request>) -> Result<()> {
         // A demuxer may replace an open-ended GET while the last blocks
         // are already arriving. Preserve a lone fast connection, but never
         // queue a seek behind a stalled range or start additional requests.
-        if self.jobs.len() == 1
-            && self.jobs[0].address.is_some()
-            && self.idle.is_empty()
-            && let Ok((pos, outcome)) =
-                timeout(Duration::from_millis(120), next_job(&mut self.jobs)).await
-        {
-            self.finish(pos, outcome).await?;
+        if self.jobs.len() == 1 && self.jobs[0].address.is_some() && self.idle.is_empty() {
+            tokio::select! {
+                biased;
+                Some(request) = requests.recv() => {
+                    if !request.done.is_closed() {
+                        self.request(request);
+                        return Ok(());
+                    }
+                }
+                (pos, outcome) = next_job(&mut self.jobs) => self.finish(pos, outcome).await?,
+                _ = tokio::time::sleep(Duration::from_millis(120)) => {}
+            }
         }
+        self.demand = None;
+        self.stop_reconnect();
         self.range = 0..0;
         while !self.jobs.is_empty() {
             self.cancel(0);
@@ -481,19 +544,12 @@ impl Download {
             self.schedule(discovery_done)?;
             tokio::select! {
                 biased;
-                _ = async { self.demand.as_mut().unwrap().done.closed().await }, if self.demand.is_some() => {
-                    self.abandon().await?;
-                }
                 request = requests.recv() => {
                     let Some(request) = request else { return Ok(()) };
-                    // The new GET can reach this task before the previous
-                    // HTTP body has observed its cancellation token.
-                    if !request.done.is_closed() && self.demand.is_some()
-                        && self.range.start != request.index && self.jobs.len() == 1
-                    {
-                        self.abandon().await?;
-                    }
                     self.request(request);
+                }
+                _ = async { self.demand.as_mut().unwrap().done.closed().await }, if self.demand.is_some() => {
+                    self.abandon(&mut requests).await?;
                 }
                 Some(result) = self.dialing.next(), if !self.dialing.is_empty() => {
                     if let Ok(peer) = result {
@@ -532,6 +588,7 @@ impl Drop for Download {
     fn drop(&mut self) {
         let mut state = self.pool.transfer.state.lock().unwrap();
         state.as_object_mut().unwrap().remove("recovery");
+        state.as_object_mut().unwrap().remove("priorityPeers");
         state["connecting"] = json!(0);
     }
 }
