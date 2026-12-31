@@ -512,10 +512,14 @@ class MobileLibrary extends ChangeNotifier {
     final url = playableUrl(film, source);
     if (url == null) return false;
     final policy = profile.mediaPolicy;
-    if (policy.action(Uri.parse(url).host) != null) {
+    if (policy.fixedProxy != null || policy.action(Uri.parse(url).host) != null) {
       profile.recordProtection(ProtectionEvent.externalRestricted);
       throw WorkerProblem(
-        profile.strictProtection ? '严格防护已暂停外部播放和分享，请使用内置播放器。' : '外部播放器无法执行此域名的网络规则，已停止交接链接。',
+        policy.fixedProxy != null
+            ? '外部播放器无法保证使用固定代理，已暂停外部播放和分享。'
+            : profile.strictProtection
+            ? '严格防护已暂停外部播放和分享，请使用内置播放器。'
+            : '外部播放器无法执行此域名的网络规则，已停止交接链接。',
       );
     }
     final accepted =

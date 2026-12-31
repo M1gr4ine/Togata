@@ -78,6 +78,9 @@ class _DomainAccessEditorState extends State<_DomainAccessEditor> {
       if (host.startsWith('*.')) return const Hint('请输入具体域名，不含 *。', warning: true);
       final action = policy.action(host);
       if (policy.blocklist.blocks(host)) return const Hint('来源拦截规则 · 禁止访问');
+      if (policy.fixedProxy != null && action != DomainAction.block) {
+        return Hint(action == null ? '仅使用固定代理' : '系统出口必须与固定代理一致');
+      }
       if (action == null) return const Hint('未匹配自定义规则');
       final title = policy.isStrict && action == DomainAction.proxy ? '严格防护' : '草稿匹配结果';
       return Hint('$title · ${action.label}');
@@ -140,6 +143,8 @@ class _DomainAccessEditorState extends State<_DomainAccessEditor> {
           children: [
             if (policy.isStrict)
               const Hint('严格防护下，除禁止访问的域名外，其他域名只能通过系统代理访问。')
+            else if (policy.fixedProxy != null)
+              const Hint('要求跟随系统或仅使用系统代理时，系统出口必须与固定代理一致。来源拦截规则始终优先。')
             else
               const Hint('规则适用于所有防护模式。多条规则匹配时取最严，已有防护不会降低。'),
             const SizedBox(height: 10),

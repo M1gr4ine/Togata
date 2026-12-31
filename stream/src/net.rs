@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -26,6 +26,11 @@ pub enum Mode {
     Direct,
     #[serde(skip)]
     Proxy,
+    #[serde(skip)]
+    Fixed {
+        proxy: SocketAddrV4,
+        check_system: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1161,12 +1166,29 @@ impl Origin {
         let segment = use_case == Use::Segment && method == Method::GET
             && matches!(range, None | Some("bytes=0-"));
         let (direct, trial) = match mode {
-            Mode::System | Mode::Proxy => (false, None),
+            Mode::System | Mode::Proxy | Mode::Fixed { .. } => (false, None),
             Mode::Auto => self.route(host, segment, buffer),
             Mode::Direct => (true, None),
         };
         let picks = if direct {
             vec![None]
+        } else if let Mode::Fixed {
+            proxy,
+            check_system,
+        } = mode
+        {
+            let fixed: Uri = format!("http://{proxy}").parse()?;
+            if check_system {
+                let blocked = PolicyBlocked("固定代理与域名要求的系统线路不一致，已停止媒体请求。");
+                let choices = self.system_choices(&uri).await.map_err(|_| blocked)?;
+                ensure!(
+                    choices.first().and_then(Option::as_ref) == Some(&fixed),
+                    blocked
+                );
+            }
+            // Keep only this endpoint. A later DIRECT or alternate proxy in
+            // the system list would violate the selected exit.
+            vec![Some(fixed)]
         } else if mode == Mode::Proxy {
             let blocked = PolicyBlocked("没有可用的系统代理，已停止媒体请求。");
             let choices = self.system_choices(&uri).await.map_err(|_| blocked)?;
@@ -1315,6 +1337,8 @@ impl Origin {
                 anyhow!(FakeIpError)
             } else if let Some(block) = network_cause::<PolicyBlocked>(&error) {
                 anyhow!(*block)
+            } else if matches!(mode, Mode::Fixed { .. }) && error.is_connect() {
+                anyhow!(PolicyBlocked("无法通过固定代理连接播放源，已停止请求。"))
             } else if error.is_timeout() {
                 anyhow!("播放源请求超时。")
             } else if error.is_connect() {
@@ -2493,6 +2517,186 @@ mod tests {
             },
         );
         origin
+    }
+
+    #[tokio::test]
+    async fn fixed_proxy_connects_to_one_endpoint_and_keeps_secrets_out_of_connect() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let direct = TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let proxy: Uri = format!("http://{address}").parse()?;
+        let url = resolve("https://archive.org/movie?ticket=private", None)?;
+        let mut origin = preferred_direct_route(direct.local_addr()?.port(), vec![None]);
+        for (mobile, mode, usage, rules) in [
+            (false, Mode::Direct, Use::Text, serde_json::json!({})),
+            (false, Mode::Auto, Use::Segment, serde_json::json!({})),
+            (
+                true,
+                Mode::Auto,
+                Use::File,
+                serde_json::json!({"archive.org":"proxy"}),
+            ),
+            (
+                true,
+                Mode::System,
+                Use::Probe,
+                serde_json::json!({"archive.org":"system"}),
+            ),
+        ] {
+            origin.mobile = mobile;
+            if mobile {
+                origin.test_choices = Some(vec![Some(proxy.clone()), None]);
+            }
+            let policy =
+                serde_json::json!({"strict":false, "rules": rules, "proxy": address.to_string()});
+            let plan = Plan::mobile(mode, Some(&policy))?;
+            let serve = async {
+                let (mut socket, _) = listener.accept().await?;
+                let mut buf = [0; 4096];
+                let mut used = 0;
+                while !buf[..used].ends_with(b"\r\n\r\n") {
+                    let count = socket.read(&mut buf[used..]).await?;
+                    assert!(count > 0);
+                    used += count;
+                }
+                let head = std::str::from_utf8(&buf[..used])?;
+                assert!(head.starts_with("CONNECT archive.org:443 "));
+                assert!(!head.contains("movie") && !head.contains("private"));
+                assert!(!head.to_ascii_lowercase().contains("authorization"));
+                if usage == Use::Probe {
+                    socket.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n").await?;
+                    return Ok::<_, anyhow::Error>(());
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await?;
+                assert_eq!(socket.read_u8().await?, 0x16, "expected TLS ClientHello");
+                Ok(())
+            };
+            let request = origin.get(&url, plan, None, None, usage);
+            let (served, response) = tokio::time::timeout(Duration::from_secs(4), async {
+                tokio::join!(serve, request)
+            })
+            .await?;
+            served?;
+            assert!(matches!(response, Err(error) if error.is::<PolicyBlocked>()));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), direct.accept())
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fixed_proxy_pools_are_isolated_across_exit_changes() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let a = TcpListener::bind("127.0.0.1:0").await?;
+        let b = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = preferred_direct_route(a.local_addr()?.port(), vec![None]);
+        let plan = |listener: &TcpListener| -> Result<Plan> {
+            let proxy = listener.local_addr()?.to_string();
+            Plan::mobile(
+                Mode::Direct,
+                Some(&serde_json::json!({
+                    "strict": false, "rules": {}, "proxy": proxy
+                })),
+            )
+        };
+        let first = plan(&a)?;
+        let second = plan(&b)?;
+        // Plain HTTP in this transport fixture lets the two loopback peers
+        // reply on persistent connections without installing test certificates.
+        let url = Url::parse("http://archive.org/test")?;
+        let run = async {
+            for (plan, expected) in [(first.clone(), b'A'), (second, b'B'), (first, b'A')] {
+                let mut response = origin.get(&url, plan, None, None, Use::Segment).await?;
+                assert_eq!(response.read(1, false).await?[0], expected);
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let serve = |listener: TcpListener, marker, count| async move {
+            let (socket, _) = listener.accept().await?;
+            let mut socket = BufReader::new(socket);
+            for _ in 0..count {
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert!(socket.read_line(&mut head).await? > 0);
+                }
+                assert!(head.starts_with("GET http://archive.org/test "));
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n")
+                    .await?;
+                socket.write_u8(marker).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::try_join!(serve(a, b'A', 2), serve(b, b'B', 1), run)
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fixed_proxy_rejects_conflicts_and_never_falls_back_if_unavailable() -> Result<()> {
+        use tokio::net::TcpListener;
+
+        let other = TcpListener::bind("127.0.0.1:0").await?;
+        let reserved = TcpListener::bind("127.0.0.1:0").await?;
+        let address = reserved.local_addr()?;
+        let fixed: Uri = format!("http://{address}").parse()?;
+        let alternative: Uri = format!("http://{}", other.local_addr()?).parse()?;
+        let url = resolve("https://archive.org/video", None)?;
+        let mut origin = preferred_direct_route(other.local_addr()?.port(), vec![]);
+        for rule in ["system", "proxy"] {
+            let policy = serde_json::json!({
+                "strict": false, "rules": {"archive.org": rule}, "proxy": address.to_string()
+            });
+            let plan = Plan::mobile(Mode::Direct, Some(&policy))?;
+            for first in [
+                None,
+                Some(alternative.clone()),
+                Some(format!("https://{address}").parse()?),
+            ] {
+                origin.test_choices = Some(vec![first, Some(fixed.clone())]);
+                let result = origin.get(&url, plan.clone(), None, None, Use::File).await;
+                assert!(matches!(result, Err(error) if error.is::<PolicyBlocked>()));
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), reserved.accept())
+                .await
+                .is_err()
+        );
+        drop(reserved);
+        origin.test_choices = Some(vec![Some(fixed), Some(alternative), None]);
+        for rules in [
+            serde_json::json!({}),
+            serde_json::json!({"archive.org": "system"}),
+        ] {
+            let policy =
+                serde_json::json!({"strict": false, "rules": rules, "proxy": address.to_string()});
+            let plan = Plan::mobile(Mode::Auto, Some(&policy))?;
+            tokio::select! {
+                _ = other.accept() => panic!("unexpected direct or alternate proxy connection"),
+                result = origin.get(&url, plan, None, None, Use::Segment) => {
+                    assert!(matches!(result, Err(error) if error.is::<PolicyBlocked>()));
+                }
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), other.accept())
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 
     #[tokio::test]

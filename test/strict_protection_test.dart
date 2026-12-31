@@ -81,6 +81,10 @@ void main() {
     expect(opens, 0);
     expect(profile.protectionLog.entries.single.event, ProtectionEvent.btRestricted);
     expect(profile.protectionLog.entries.single.count, 4);
+    await desk.saveNetworkRules({}, policy: NetworkPolicy.custom.withProxy('127.0.0.1:8976'));
+    expect(begin, throwsA(isA<WorkerProblem>().having((e) => e.message, 'reason', contains('固定代理'))));
+    expect(await desk.download(Ticket(_film, bt: _version)), contains('固定代理'));
+    expect(opens, 0);
   });
 
   test('BT 下载在取清单前及异步请求返回后检查当前模式，不启动传输', () async {
@@ -157,6 +161,26 @@ void main() {
         await library.openVideo(_film, MovieSource(url: 'https://example.org/a.mp4'), player: 'share'),
         isTrue,
       );
+      expect(calls.single.method, 'openVideo');
+    });
+
+    test('固定代理拒绝外部播放和分享，本机基础模式也拦截清单命中的域名', () async {
+      final source = MovieSource(url: 'https://media.example.org/movie.mp4');
+      final proxy = NetworkPolicy.custom.withProxy('127.0.0.1:9876');
+      library.profile.networkPolicy = proxy;
+      for (final action in ['VLC', 'share']) {
+        await expectLater(
+          library.openVideo(_film, source, player: action),
+          throwsA(isA<WorkerProblem>().having((e) => e.message, '原因', contains('固定代理'))),
+        );
+      }
+      library.profile.networkPolicy = proxy.withMode(NetworkProtection.basic);
+      await expectLater(
+        library.openVideo(_film, MovieSource(url: 'https://cdn.localtest.me/movie.mp4'), player: 'share'),
+        throwsA(isA<WorkerProblem>()),
+      );
+      expect(calls, isEmpty);
+      expect(await library.openVideo(_film, source, player: 'share'), isTrue);
       expect(calls.single.method, 'openVideo');
     });
 

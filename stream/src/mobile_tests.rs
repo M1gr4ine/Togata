@@ -78,6 +78,57 @@ async fn mobile_policy_covers_redirects_segments_and_non_playback_requests() -> 
 }
 
 #[tokio::test]
+async fn fixed_proxy_preserves_system_constraints_on_redirects_and_blocks_forbidden_segments()
+-> Result<()> {
+    let rules = serde_json::json!({
+        "strict": false, "proxy": "127.42.17.8:65535",
+        "rules": {"cdn.example": "system", "blocked.example": "proxy"},
+        "blocked": ["blocked.example"]
+    });
+    let plan = crate::protection::Plan::mobile(Mode::Auto, Some(&rules))?;
+    let proxy = "127.42.17.8:65535".parse()?;
+    let relay = open_relay(
+        "https://entry.example/movie",
+        true,
+        false,
+        plan,
+        move |url, _, _, _, mode| async move {
+            let host = url.host_str().unwrap();
+            assert_eq!(
+                mode,
+                Mode::Fixed {
+                    proxy,
+                    check_system: host != "entry.example"
+                }
+            );
+            Ok(match host {
+                "entry.example" => response(
+                    url,
+                    StatusCode::OK,
+                    "application/vnd.apple.mpegurl",
+                    "#EXTM3U\n#EXTINF:2,\nhttps://cdn.example/a.ts\n#EXT-X-ENDLIST\n",
+                ),
+                "cdn.example" => redirect(url, "https://next.example/b.ts"),
+                "next.example" => redirect(url, "https://blocked.example/c.ts"),
+                _ => panic!("forbidden segment reached upstream"),
+            })
+        },
+    )?;
+    let player = Client::builder().no_proxy().build()?;
+    let playlist = player
+        .get(&relay.url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let result = player.get(urls(&playlist)[0]).send().await?;
+    assert_eq!(result.status(), StatusCode::BAD_GATEWAY);
+    assert!(relay.policy_blocked());
+    Ok(())
+}
+
+#[tokio::test]
 async fn mobile_strict_applies_to_files_and_cannot_pass_a_blocked_entry() -> Result<()> {
     let rules = serde_json::json!({"strict": true, "rules": {"forbidden.example": "block"}});
     let plan = crate::protection::Plan::mobile(Mode::Direct, Some(&rules))?;

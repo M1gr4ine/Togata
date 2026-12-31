@@ -1,4 +1,5 @@
 import 'domain_rules.dart';
+import 'network_exit.dart';
 import 'source_blocklist.dart';
 
 enum NetworkProtection {
@@ -26,11 +27,11 @@ final class NetworkInUse implements Exception {
   const NetworkInUse();
 
   @override
-  String toString() => '请先停止网络播放或下载，再更改防护模式和域名规则。';
+  String toString() => '请先停止网络播放或下载，再更改网络出口或防护规则。';
 }
 
 final class NetworkPolicy {
-  const NetworkPolicy._(this.mode, this.domains, {this.blocklist = SourceBlocklist.builtin});
+  const NetworkPolicy._(this.mode, this.domains, {this.proxy, this.blocklist = SourceBlocklist.builtin});
   static const basic = NetworkPolicy._(NetworkProtection.basic, {});
   static const strict = NetworkPolicy._(NetworkProtection.strict, {});
   static const custom = NetworkPolicy._(NetworkProtection.custom, {});
@@ -38,6 +39,7 @@ final class NetworkPolicy {
   factory NetworkPolicy(
     NetworkProtection mode,
     Map<String, DomainAction> domains, {
+    String? proxy,
     SourceBlocklist blocklist = SourceBlocklist.builtin,
   }) {
     if (domains.length > maxDomainRules) throw const FormatException('网络规则数量超出上限。');
@@ -50,6 +52,7 @@ final class NetworkPolicy {
     return NetworkPolicy._(
       mode,
       Map.unmodifiable(rules),
+      proxy: proxy == null ? null : normalizeNetworkProxy(proxy),
       blocklist: blocklist,
     );
   }
@@ -64,27 +67,34 @@ final class NetworkPolicy {
     return NetworkPolicy(
       mode,
       {for (final rule in rules.entries) rule.key: DomainAction.values.byName(rule.value as String)},
+      proxy: data['networkProxy'] as String?,
       blocklist: SourceBlocklist.read(data['sourceBlocklist']),
     );
   }
 
   final NetworkProtection mode;
   final Map<String, DomainAction> domains;
+  final String? proxy;
   final SourceBlocklist blocklist;
+
+  String? get fixedProxy => mode == NetworkProtection.custom ? proxy : null;
   bool get isStrict => mode == NetworkProtection.strict;
   bool get protected => mode != NetworkProtection.custom;
+  bool get fixedRouting => protected || fixedProxy != null;
 
   NetworkPolicy withBlocklist(SourceBlocklist value) =>
-      NetworkPolicy._(mode, domains, blocklist: value);
+      NetworkPolicy._(mode, domains, proxy: proxy, blocklist: value);
   NetworkPolicy withMode(NetworkProtection value) =>
-      NetworkPolicy._(value, domains, blocklist: blocklist);
+      NetworkPolicy._(value, domains, proxy: proxy, blocklist: blocklist);
   NetworkPolicy withDomains(Map<String, DomainAction> rules) =>
-      NetworkPolicy(mode, rules, blocklist: blocklist);
+      NetworkPolicy(mode, rules, proxy: proxy, blocklist: blocklist);
+  NetworkPolicy withProxy(String? value) => NetworkPolicy(mode, domains, proxy: value, blocklist: blocklist);
 
   bool sameAs(NetworkPolicy other) => blocklist.version == other.blocklist.version && samePreferences(other);
 
   bool samePreferences(NetworkPolicy other) =>
       mode == other.mode &&
+      proxy == other.proxy &&
       domains.length == other.domains.length &&
       domains.entries.every((entry) => other.domains[entry.key] == entry.value);
 
@@ -101,10 +111,11 @@ final class NetworkPolicy {
     'basicProtection': protected,
     'strictProtection': isStrict,
     'domainRules': _rules,
+    'networkProxy': proxy,
     'sourceBlocklist': blocklist.toJson(),
   };
 
   Map<String, dynamic> get mediaOptions => {
-    'protection': {'strict': isStrict, 'rules': _rules, 'blocked': blocklist.blocked},
+    'protection': {'strict': isStrict, 'rules': _rules, 'blocked': blocklist.blocked, 'proxy': ?fixedProxy},
   };
 }

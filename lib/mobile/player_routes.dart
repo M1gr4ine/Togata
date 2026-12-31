@@ -211,8 +211,8 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
           ),
         ],
         const SizedBox(height: 10),
-        if (bt && widget.library.profile.strictProtection)
-          const Text(strictBtNotice, style: TextStyle(color: paper))
+        if ((bt ? widget.library.profile.networkPolicy.btUnavailable : null) case final String reason)
+          Text(reason, style: const TextStyle(color: paper))
         else ...[
           if (bt && rows.isNotEmpty) const Text(mobileBtPlaybackNotice, style: TextStyle(color: paper)),
           for (final (i, route) in rows)

@@ -10,6 +10,7 @@ import '../profile.dart';
 import '../source_updates.dart';
 import 'bt_network.dart';
 import 'domain_rules.dart';
+import 'network_exit.dart';
 import 'protection_history.dart';
 import 'protection_selector.dart';
 import 'settings_ui.dart';
@@ -17,6 +18,7 @@ import 'source_blocklist.dart';
 import 'theme.dart';
 
 String networkSummary(CatalogWeb net, BtNetwork bt) {
+  if (net.policy.fixedProxy != null) return '自定义 · 固定代理';
   final modes = {
     net.rules[CatalogWeb.hlsRule] ?? 0,
     for (final label in net.groups.keys) net.rules['group:$label'] ?? 0,
@@ -419,9 +421,10 @@ class _NetworkSettingsState extends State<NetworkSettings> {
       children: [
         ProtectionSelector(
           value: policy.mode,
+          fixedProxy: policy.fixedProxy != null,
           onChanged: saving ? null : (mode) => setState(() => policy = policy.withMode(mode)),
         ),
-        if (!policy.protected) ...[
+        if (!policy.fixedRouting) ...[
           _presets(),
           if (draft.values.containsValue(2) ||
               net.groups.values.expand((hosts) => hosts).any(draft.values.containsKey))
@@ -475,13 +478,24 @@ class _NetworkSettingsState extends State<NetworkSettings> {
             ],
           ),
         ],
+        if (!policy.protected)
+          NetworkExitEditor(
+            proxy: policy.proxy,
+            onChanged: saving ? null : (value) => setState(() => policy = policy.withProxy(value)),
+          )
+        else if (policy.proxy != null)
+          const Hint('固定代理仅在自定义模式生效。'),
         const Section('防护管理'),
         SettingsGroup(
           children: [
             SettingsRow(
               '自定义网络规则',
               value: policy.domains.isEmpty ? '未添加' : '${policy.domains.length} 条',
-              detail: policy.isStrict ? '严格防护下，未禁止的域名也只能使用系统代理。' : '适用于所有模式。可禁止访问、仅用系统代理或跟随系统。',
+              detail: policy.isStrict
+                  ? '严格防护下，未禁止的域名也只能使用系统代理。'
+                  : policy.fixedProxy != null
+                  ? '要求跟随系统或仅使用系统代理时，系统出口必须与固定代理一致。'
+                  : '适用于所有模式。可禁止访问、仅用系统代理或跟随系统。',
               onTap: saving ? null : _editRules,
             ),
             SettingsRow(
@@ -527,7 +541,7 @@ class _NetworkSettingsState extends State<NetworkSettings> {
             Hint(saveError!, warning: true)
           else if (testing.value != null)
             const Hint('正在测试直连，完成后可保存。')
-          else if (!policy.protected && draft.values.values.any((mode) => mode != 0))
+          else if (!policy.fixedRouting && draft.values.values.any((mode) => mode != 0))
             const Hint(_ipNotice)
           else if (changed)
             const Hint('保存后仅对新请求和新连接生效'),

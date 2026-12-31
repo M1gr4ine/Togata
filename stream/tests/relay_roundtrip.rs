@@ -422,7 +422,7 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
             "target": 720,
             "mode": "system",
             "protection": {
-                "strict": false, "rules": rules, "blocked": blocked
+                "strict": false, "rules": rules, "blocked": blocked, "proxy": "127.0.0.1:7890"
             }
         }));
         let reply = worker.response(blocked);
@@ -443,7 +443,7 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
         json!({"strict": false, "rules": {"denied.example": "block"}}),
         json!({
             "strict": false, "rules": {"denied.example": "system"},
-            "blocked": ["denied.example"]
+            "blocked": ["denied.example"], "proxy": "127.0.0.1:7890"
         }),
     ] {
         let fallback = worker.send(json!({

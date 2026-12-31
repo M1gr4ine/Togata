@@ -361,7 +361,7 @@ final class CatalogWeb {
   };
 
   String mode(String host) {
-    if (policy.protected || policy.action(host) != null) return 'system';
+    if (policy.fixedRouting || policy.action(host) != null) return 'system';
     final key = host.toLowerCase();
     final group = _groupFor[key];
     if (group == null) return 'system';
@@ -373,7 +373,7 @@ final class CatalogWeb {
   String mediaMode(MovieSource source) => mediaRoute(source.url, source.hls);
 
   String mediaRoute(String url, bool hls) {
-    if (policy.protected) return 'system';
+    if (policy.fixedRouting) return 'system';
     final uri = Uri.parse(url);
     if (uri.scheme != 'https' || policy.action(uri.host) != null) return 'system';
     // A poster host must not opt an unrelated stream into the poster rule.
@@ -404,6 +404,7 @@ final class CatalogWeb {
   }
 
   String reading(String host) {
+    if (policy.fixedProxy != null && policy.action(host) != DomainAction.block) return '仅使用固定代理';
     switch (policy.action(host)) {
       case DomainAction.block:
         return '已禁止访问';
@@ -461,7 +462,8 @@ final class CatalogWeb {
       final action = policy.action(uri.host);
       if (action == DomainAction.block) _block(ProtectionEvent.blockedDomain, '网络防护已禁止访问该域名。');
       if (action != null && (restriction == null || action.index > restriction.index)) restriction = action;
-      if ((restriction == DomainAction.proxy || blocklist) && uri.scheme != 'https') {
+      if ((restriction == DomainAction.proxy || policy.fixedProxy != null || blocklist) &&
+          uri.scheme != 'https') {
         _block(ProtectionEvent.insecureRedirect, '仅代理访问的资源必须使用 HTTPS。');
       }
       final left = maxTime - deadline.elapsed;
@@ -523,19 +525,26 @@ final class CatalogWeb {
     Future<WebResponse> send({Exception? fallback}) async {
       final transport = _override;
       var proxy = 'DIRECT';
-      if (!direct && (transport == null || restriction == DomainAction.proxy)) {
+      final fixed = policy.fixedProxy;
+      if (fixed != null && restriction == null) {
+        proxy = 'PROXY $fixed';
+      } else if (!direct && (transport == null || restriction == DomainAction.proxy || fixed != null)) {
         try {
           proxy = await _systemRoute(uri);
         } on Exception {
-          if (restriction == DomainAction.proxy) onBlocked?.call(ProtectionEvent.proxyRequired);
+          if (restriction == DomainAction.proxy || fixed != null)
+            onBlocked?.call(ProtectionEvent.proxyRequired);
           rethrow;
         }
         if (timedOut) throw TimeoutException('请求超时');
         if (version != _networkVersion) throw const HttpException('线路已切换。');
-        if (restriction == DomainAction.proxy) {
+        if (restriction == DomainAction.proxy || fixed != null) {
           // A PAC response may include a DIRECT fallback. Never pass it to HttpClient.
           proxy = proxy.split(';').first.trim();
           if (!_validProxy(proxy)) _block(ProtectionEvent.proxyRequired, '没有可用的系统代理，已停止请求。');
+          if (fixed != null && proxy != 'PROXY $fixed') {
+            _block(ProtectionEvent.proxyRequired, '系统线路和固定代理不一致，已停止请求。');
+          }
         }
       }
       if (transport != null) {

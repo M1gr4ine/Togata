@@ -355,7 +355,7 @@ class Profile {
   int activePlayers = 0;
   bool get basicProtection => networkPolicy.protected;
   bool get strictProtection => networkPolicy.isStrict;
-  BtNetwork get effectiveBtNetwork => basicProtection ? const BtNetwork() : btNetwork;
+  BtNetwork get effectiveBtNetwork => networkPolicy.fixedRouting ? const BtNetwork() : btNetwork;
   bool get effectiveWarmup => !basicProtection && warmup;
   bool qualityPicked = false, directVerifiedBt = false;
   bool translateCaptions = true, warmup = false, showChineseSubtitles = true, online = true, remember = true;

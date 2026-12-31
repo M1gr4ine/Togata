@@ -234,9 +234,9 @@ class MovieDownloads extends ChangeNotifier {
       int? expected;
       if (torrentRequest != null) {
         void checkProtection() {
-          if (policy?.call().isStrict == true) {
+          if (policy?.call().btUnavailable case final reason?) {
             onBlocked?.call(ProtectionEvent.btRestricted);
-            throw const WorkerProblem(strictBtNotice);
+            throw WorkerProblem(reason);
           }
         }
 

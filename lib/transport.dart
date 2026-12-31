@@ -105,7 +105,7 @@ interface class RustRelay {
       report?.call(ProtectionEvent.blockedDomain);
       throw const WorkerProblem('网络防护已禁止访问该媒体域名。', 'policy-blocked');
     }
-    final selected = active?.protected == true || restriction != null
+    final selected = active?.fixedRouting == true || restriction != null
         ? 'system'
         : mode ?? mediaMode?.call(url, hls) ?? 'system';
     final reply = command('relayOpen', {

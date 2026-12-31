@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddrV4;
 use std::sync::Arc;
 
 use anyhow::{Result, ensure};
@@ -22,6 +23,20 @@ struct Protection {
     rules: BTreeMap<String, Action>,
     #[serde(default)]
     blocked: Vec<String>,
+    #[serde(default, deserialize_with = "fixed_proxy")]
+    proxy: Option<SocketAddrV4>,
+}
+
+fn fixed_proxy<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<SocketAddrV4>, D::Error> {
+    let raw = String::deserialize(input)?;
+    let address = raw
+        .parse::<SocketAddrV4>()
+        .ok()
+        .filter(|a| a.ip().is_loopback() && a.port() > 0 && a.to_string() == raw)
+        .ok_or_else(|| serde::de::Error::custom("固定代理须为本机 IPv4 回环地址和有效端口。"))?;
+    Ok(Some(address))
 }
 
 fn valid_pattern(pattern: &str) -> bool {
@@ -65,6 +80,9 @@ impl TryFrom<RequestPlan> for Plan {
 
     fn try_from(request: RequestPlan) -> Result<Self, Self::Error> {
         if let Some(protection) = &request.protection {
+            if protection.strict && protection.proxy.is_some() {
+                return Err("严格防护不能指定固定代理。");
+            }
             let blocked = &protection.blocked;
             if protection.rules.len() > 128
                 || blocked.len() > 128
@@ -126,6 +144,20 @@ impl Plan {
             strongest != Some(Action::Block),
             PolicyBlocked("自定义规则已禁止访问该媒体域名。")
         );
+        if let Some(proxy) = policy.proxy {
+            let check_system = strongest.is_some()
+                || matches!(
+                    current,
+                    Mode::Fixed {
+                        check_system: true,
+                        ..
+                    }
+                );
+            return Ok(Mode::Fixed {
+                proxy,
+                check_system,
+            });
+        }
         Ok(
             if policy.strict || current == Mode::Proxy || strongest == Some(Action::Proxy) {
                 Mode::Proxy
@@ -196,7 +228,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_blocklist_snapshots() {
+    fn rejects_invalid_fixed_proxies_and_blocklist_snapshots() {
+        for proxy in [
+            "",
+            "127.1:80",
+            "127.00.0.1:80",
+            "127.0.0.1:080",
+            "127.0.0.1:0",
+            "127.0.0.1:65536",
+            "127.0.0.1:80\n",
+            "localhost:80",
+            "10.0.0.1:80",
+            "[::1]:80",
+            "user@127.0.0.1:80",
+            "http://127.0.0.1:80",
+            "127.0.0.1:80/a.pac",
+        ] {
+            let policy = json!({"strict": false, "rules": {}, "proxy": proxy});
+            assert!(Plan::mobile(Mode::Auto, Some(&policy)).is_err(), "{proxy}");
+        }
         let too_many: Vec<_> = (0..129).map(|i| format!("{i}.example")).collect();
         let too_long: Vec<_> = (0..128)
             .map(|i| format!("{i}.{}.{}.example", "a".repeat(63), "b".repeat(32)))
@@ -211,6 +261,12 @@ mod tests {
         ] {
             let policy = json!({"strict": false, "rules": {}, "blocked": blocked});
             assert!(Plan::mobile(Mode::Direct, Some(&policy)).is_err());
+        }
+        for policy in [
+            json!({"strict": true, "rules": {}, "proxy": "127.0.0.1:80"}),
+            json!({"strict": false, "rules": {}, "proxy": null}),
+        ] {
+            assert!(Plan::mobile(Mode::System, Some(&policy)).is_err());
         }
     }
 

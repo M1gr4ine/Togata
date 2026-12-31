@@ -78,7 +78,9 @@ void main() {
   });
 
   test('启动和手动检查共享一次请求，旧设置草稿不会清除新清单，目录跳转和中继均拦截', () async {
-    final draft = NetworkPolicy.custom.withDomains({media.host: DomainAction.system});
+    final draft = NetworkPolicy.custom
+        .withDomains({media.host: DomainAction.system})
+        .withProxy('127.0.0.1:9876');
     await Future.wait([updates.onStartup(), updates.check()]);
     await updates.onStartup();
     expect(requested, hasLength(1));
@@ -86,12 +88,14 @@ void main() {
     expect(resets, 1);
     await profile.saveNetworkSettings({}, const BtNetwork(), draft, mediaActive: false);
     final saved = Profile.read(profile.paths).networkPolicy;
+    expect(saved.fixedProxy, '127.0.0.1:9876');
     expect(saved.action(media.host), DomainAction.block);
     expect(saved.domains[media.host], DomainAction.system);
     expect(saved.mediaOptions['protection'], {
       'strict': false,
       'blocked': contains('*.example.net'),
       'rules': {media.host: 'system'},
+      'proxy': saved.proxy,
     });
     await expectLater(net.fetch(entry, 20), throwsA(isA<HttpException>()));
     expect(requested.last, entry);

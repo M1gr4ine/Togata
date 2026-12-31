@@ -1047,9 +1047,8 @@ class _MobileDetailState extends State<MobileDetail> {
                     _tools(routes, bt: bt),
                     if (resumeLast && historySource?.bt == true && !film.personal)
                       Text(
-                        library.profile.strictProtection
-                            ? strictBtNotice
-                            : '继续播放将连接 BT 节点，可能公开 IP 并上传分片。$mobileBtBackgroundNotice',
+                        library.profile.networkPolicy.btUnavailable ??
+                            '继续播放将连接 BT 节点，可能公开 IP 并上传分片。$mobileBtBackgroundNotice',
                         style: TextStyle(color: context.muted),
                       ),
                     FilmSynopsis(

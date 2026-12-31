@@ -4,17 +4,23 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:togata/catalog/catalog.dart' show Film, MovieSource;
 import 'package:togata/catalog/domain_rules.dart';
 import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/catalog/protection.dart';
 import 'package:togata/catalog/web.dart';
+import 'package:togata/desk.dart';
 import 'package:togata/downloads.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/network_settings.dart';
+import 'package:togata/player/bt_protection.dart';
+import 'package:togata/player/ticket.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/source_updates.dart';
+import 'package:togata/transport.dart';
 import 'package:togata/ui/theme.dart';
+import 'package:togata/worker.dart';
 
 class _Downloads extends Fake implements MovieDownloads {
   @override
@@ -104,6 +110,47 @@ Future<void> _offline(List<String> sockets, Future<void> Function() run) => Http
 );
 
 void main() {
+  test('保存新出口期间不按旧策略开流，保存自动检查开关不影响现有出口', () async {
+    final profile = _Profile()..pending = Completer<void>();
+    final desk = FilmDesk(profile.paths, profile);
+    addTearDown(desk.shutdown);
+    final fixed = NetworkPolicy.custom.withProxy('127.0.0.1:8976');
+    final saving = profile.saveNetworkSettings({}, const BtNetwork(), fixed, mediaActive: false);
+    final movie = Film(id: 'one', title: '样片');
+    final source = MovieSource(url: 'https://media.example.org/one.mp4');
+    final denied = throwsA(isA<WorkerProblem>().having((e) => e.message, '原因', contains('正在保存')));
+    expect(() => desk.openFileRelay(source), denied);
+    expect(() => desk.request('open', source.copyWith(hls: true), 0), denied);
+    expect(await desk.download(Ticket(movie, route: source)), contains('正在保存'));
+    expect(desk.streams.active, isFalse);
+    expect(profile.networkPolicy.fixedProxy, isNull);
+    profile.pending!.complete();
+    await saving;
+    profile.pending = Completer<void>();
+    final preference = desk.sourceUpdates.setAutomatic(false);
+    final commands = <String>[];
+    final relay = RustRelay.open(
+      source.url,
+      hls: false,
+      mode: 'direct',
+      policy: profile.mediaPolicy,
+      command: (op, body) {
+        commands.add(op);
+        if (op == 'relayOpen') {
+          expect(body['mode'], 'system');
+          expect(body['protection']['proxy'], fixed.fixedProxy);
+          return {'url': 'http://127.0.0.1:8000/movie'};
+        }
+        return {};
+      },
+    );
+    relay.close();
+    expect(commands, ['relayOpen', 'relayClose']);
+    profile.pending!.complete();
+    await preference;
+    expect(profile.networkPolicy.blocklist.autoUpdate, isFalse);
+  });
+
   test('下载尚未结束时不能让严格模式从界面上提前生效，停止后可保存', () async {
     final profile = _Profile();
     final library = _Library(profile);
@@ -626,6 +673,43 @@ void main() {
     await tester.tap(item);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('固定代理进草稿后隐藏冲突线路，保存前不生效，停用后恢复原设置', (tester) async {
+    final profile = _Profile()
+      ..networkRules[CatalogWeb.hlsRule] = 2
+      ..btNetwork = const BtNetwork(autoPlayback: true);
+    final library = await openSettings(tester, profile);
+    await tapSetting(tester, '自定义');
+    await tapSetting(tester, '固定本机 HTTP 代理', scroll: 240);
+    await tester.enterText(find.byType(TextField), '127.0.0.1:7654');
+    await tester.pumpAndSettle();
+    await tapSetting(tester, '应用到草稿');
+    expect(profile.networkPolicy.fixedProxy, isNull);
+    expect(find.text('全部自动择优'), findsNothing);
+    expect(find.text('BT 播放择优'), findsNothing);
+    await tester.scrollUntilVisible(find.text('网络隐私模式'), -180);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('只走指定的本机代理'), findsOneWidget);
+    expect(find.textContaining('跟随系统仍可能直连'), findsNothing);
+    await tester.scrollUntilVisible(find.text('立即检查'), 160);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请先保存线路规则'), findsOneWidget);
+    await tapSetting(tester, '自动检查规则更新');
+    expect(profile.networkPolicy.blocklist.autoUpdate, isFalse);
+    expect(profile.networkPolicy.fixedProxy, isNull);
+    await tapSetting(tester, '保存线路规则');
+    expect(library.net.policy.fixedProxy, '127.0.0.1:7654');
+    expect(library.net.mediaRoute('https://test.example/a.m3u8', true), 'system');
+    expect(profile.effectiveBtNetwork.autoPlayback, isFalse);
+    expect(profile.networkPolicy.blocklist.autoUpdate, isFalse);
+    await tapSetting(tester, '打开');
+    await tapSetting(tester, '停用并恢复原有线路');
+    await tapSetting(tester, '保存线路规则');
+    expect(library.net.policy.fixedProxy, isNull);
+    expect(library.net.mediaRoute('https://test.example/a.m3u8', true), 'direct');
+    expect(profile.effectiveBtNetwork.autoPlayback, isTrue);
+    expect(library.resets, 2);
+  });
 
   testWidgets('只改 BT 切网选项不重置线路，基础防护暂停自定义且保存失败可重试', (tester) async {
     final profile = _Profile()
