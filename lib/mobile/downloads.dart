@@ -241,7 +241,7 @@ Future<void> startMobileDownload(
       }
     }
     return {
-      ...library.profile.btNetwork.playback(input, version),
+      ...library.profile.effectiveBtNetwork.playback(input, version),
       'folder': library.btCache,
       'directory': version?.fromDirectory ?? false,
       if (metadata != null) 'metadata': base64Encode(metadata),

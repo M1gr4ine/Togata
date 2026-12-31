@@ -227,9 +227,10 @@ final class BtNetwork {
     this.holepunch = false,
     this.webSeed = false,
     this.autoPlayback = false,
+    this.allowNetworkChange = false,
   }) : upnp = listen && upnp;
 
-  final bool listen, upnp, holepunch, webSeed, autoPlayback;
+  final bool listen, upnp, holepunch, webSeed, autoPlayback, allowNetworkChange;
 
   factory BtNetwork.fromJson(Object? value) {
     if (value is! JsonMap) return const BtNetwork();
@@ -239,18 +240,33 @@ final class BtNetwork {
       holepunch: value['holepunch'] == true,
       webSeed: value['webSeed'] == true,
       autoPlayback: value['autoPlayback'] == true,
+      allowNetworkChange: value['allowNetworkChange'] == true,
     );
   }
 
-  BtNetwork copyWith({bool? listen, bool? upnp, bool? holepunch, bool? webSeed, bool? autoPlayback}) => BtNetwork(
+  BtNetwork copyWith({
+    bool? listen,
+    bool? upnp,
+    bool? holepunch,
+    bool? webSeed,
+    bool? autoPlayback,
+    bool? allowNetworkChange,
+  }) => BtNetwork(
     listen: listen ?? this.listen,
     upnp: upnp ?? this.upnp,
     holepunch: holepunch ?? this.holepunch,
     webSeed: webSeed ?? this.webSeed,
     autoPlayback: autoPlayback ?? this.autoPlayback,
+    allowNetworkChange: allowNetworkChange ?? this.allowNetworkChange,
   );
 
-  JsonMap _peerOptions() => {'listen': listen, 'upnp': upnp, 'holepunch': holepunch, 'webSeed': webSeed};
+  JsonMap _peerOptions() => {
+    'listen': listen,
+    'upnp': upnp,
+    'holepunch': holepunch,
+    'webSeed': webSeed,
+    if (allowNetworkChange) 'allowNetworkChange': true,
+  };
 
   JsonMap toJson() => {..._peerOptions(), 'autoPlayback': autoPlayback};
 
@@ -270,10 +286,11 @@ final class BtNetwork {
       upnp == other.upnp &&
       holepunch == other.holepunch &&
       webSeed == other.webSeed &&
-      autoPlayback == other.autoPlayback;
+      autoPlayback == other.autoPlayback &&
+      allowNetworkChange == other.allowNetworkChange;
 
   @override
-  int get hashCode => Object.hash(listen, upnp, holepunch, webSeed, autoPlayback);
+  int get hashCode => Object.hash(listen, upnp, holepunch, webSeed, autoPlayback, allowNetworkChange);
 }
 
 enum WindowCloseAction { ask, tray, quit }
@@ -283,8 +300,11 @@ class Profile {
   final Paths paths;
   final networkRules = <String, int>{};
   BtNetwork btNetwork = const BtNetwork();
+  bool basicProtection = true;
+  BtNetwork get effectiveBtNetwork => basicProtection ? const BtNetwork() : btNetwork;
+  bool get effectiveWarmup => !basicProtection && warmup;
   bool qualityPicked = false, directVerifiedBt = false;
-  bool translateCaptions = true, warmup = true, showChineseSubtitles = true, online = true, remember = true;
+  bool translateCaptions = true, warmup = false, showChineseSubtitles = true, online = true, remember = true;
   bool light = false, muted = false;
   bool betaUpdates = false;
   WindowCloseAction closeAction = WindowCloseAction.ask;
@@ -371,6 +391,17 @@ class Profile {
     return previous.sameProfile(current) ? null : previous;
   }
 
+  // 旧版桌面默认预读，手机只有额外的本机标记能证明用户主动开启过。
+  String get mobileWarmupPath => p.join(paths.profile, 'mobile-warmup');
+  bool get mobileWarmupOptIn {
+    try {
+      final file = File(mobileWarmupPath);
+      return file.existsSync() && file.lengthSync() == 1 && file.readAsBytesSync().single == 1;
+    } on IOException {
+      return false;
+    }
+  }
+
   void _read(JsonMap data) {
     bool flag(String name, bool initial) => data[name] as bool? ?? initial;
     final quality = data['quality'] as int? ?? 1;
@@ -403,6 +434,11 @@ class Profile {
       if (mode < 0 || mode > 2) throw const FormatException('未知线路模式。');
       networkRules[entry.key] = mode;
     }
+    basicProtection =
+        data['basicProtection'] as bool? ??
+        (networkRules.values.every((mode) => mode == 0) &&
+            btNetwork == const BtNetwork() &&
+            !(warmup && mobileWarmupOptIn));
     Iterable<JsonMap> rows(String name) => (data[name] as List? ?? []).cast<JsonMap>();
     custom.addAll(importRules(jsonEncode(rows('custom').toList())));
     Film decode(JsonMap row) {
@@ -673,7 +709,7 @@ class Profile {
   }
 
   Future<void> importSettings(Profile old) {
-    // BT settings, update preferences and download paths stay on this device.
+    // Protection mode, BT settings, update preferences and download paths stay on this device.
     tier = old.tier;
     qualityPicked = old.qualityPicked;
     directVerifiedBt = old.directVerifiedBt;
@@ -771,6 +807,7 @@ class Profile {
     'directVerifiedBt': directVerifiedBt,
     'remember': remember,
     'networkRules': networkRules,
+    'basicProtection': basicProtection,
     'btNetwork': btNetwork.toJson(),
     'translateCaptions': translateCaptions,
     'warmup': warmup,
@@ -792,6 +829,23 @@ class Profile {
 
   bool _dirty = false;
   Future<void>? _writer;
+  JsonMap? _networkWrite;
+
+  Future<void> saveNetworkSettings(Map<String, int> rules, BtNetwork bt, bool protect) async {
+    final pending = {...rules};
+    // Only the local writer sees the draft. Requests keep using the saved rules until the write succeeds.
+    _networkWrite = {'networkRules': pending, 'basicProtection': protect, 'btNetwork': bt.toJson()};
+    try {
+      await save();
+      networkRules
+        ..clear()
+        ..addAll(pending);
+      btNetwork = bt;
+      basicProtection = protect;
+    } finally {
+      _networkWrite = null;
+    }
+  }
 
   Future<void> setRailRight(bool right) async {
     final previous = railRight;
@@ -866,6 +920,7 @@ class Profile {
       while (_dirty) {
         _dirty = false;
         final snapshot = toJson();
+        if (_networkWrite case final draft?) snapshot.addAll(draft);
         final bytes = await Isolate.run(() => utf8.encode(jsonEncode(snapshot)));
         await atomicWrite(paths.library, bytes);
       }

@@ -243,7 +243,7 @@ class _VersionsState extends State<_Versions> {
       final film = movie;
       List<BtOption> next;
       if (input.toLowerCase().startsWith('magnet:')) {
-        final magnet = cleanMagnet(input, webSeed: desk.profile.btNetwork.webSeed);
+        final magnet = cleanMagnet(input, webSeed: desk.profile.effectiveBtNetwork.webSeed);
         if (magnet == null) {
           throw const FormatException('磁力链接中的 BTIH 或 BTMH 标识无效或有冲突。');
         }
@@ -301,7 +301,7 @@ class _VersionsState extends State<_Versions> {
             Hint(btOptionDetail(option)),
             if (widget.switching) const Hint('站点标称的版本可能是不同剪辑，切换后从头播放。', warning: true),
             Hint(widget.downloading ? btDownloadNotice : _peerNote),
-            if (desk.profile.btNetwork.webSeed) BtMirrorField((urls) => input = urls),
+            if (desk.profile.effectiveBtNetwork.webSeed) BtMirrorField((urls) => input = urls),
           ],
           footer: FilledButton(
             onPressed: () {
@@ -378,7 +378,10 @@ class _VersionsState extends State<_Versions> {
       busy: busy,
       onSearch: _load,
       messages: [
-        if (!widget.switching && !widget.downloading && submitted != null && desk.profile.btNetwork.webSeed)
+        if (!widget.switching &&
+            !widget.downloading &&
+            submitted != null &&
+            desk.profile.effectiveBtNetwork.webSeed)
           BtMirrorField((urls) => mirrors = urls, key: ValueKey(request)),
         if (message.isNotEmpty) Hint(message, warning: true),
         for (final failure in failures) Hint(failure, warning: true),

@@ -8,6 +8,7 @@ import 'package:togata/catalog/catalog.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/sync/merge.dart';
 
 void main() {
   late Directory sandbox;
@@ -458,20 +459,96 @@ void main() {
     }
   });
 
+  test('新装默认防护，升级会保留已选线路、BT 高级选项和手机主动预读', () async {
+    final fresh = Profile.read(data);
+    expect(fresh.basicProtection, isTrue);
+    expect(fresh.effectiveWarmup, isFalse);
+    fresh.basicProtection = false;
+    expect(fresh.effectiveWarmup, isFalse);
+    await fresh.save();
+    expect(Profile.read(data).basicProtection, isFalse);
+
+    Future<Profile> upgrade(Map<String, Object> settings) async {
+      await File(data.library).writeAsString(jsonEncode({'warmup': true, ...settings}));
+      return Profile.read(data);
+    }
+
+    final defaults = await upgrade({
+      'networkRules': {'group:海报': 0},
+    });
+    expect(defaults.basicProtection, isTrue);
+    expect(defaults.effectiveWarmup, isFalse);
+    for (final mode in [1, 2]) {
+      final custom = await upgrade({
+        'networkRules': {'group:海报': mode},
+      });
+      expect(custom.basicProtection, isFalse);
+      expect(custom.networkRules['group:海报'], mode);
+    }
+    final peers = await upgrade({
+      'btNetwork': {'listen': true, 'upnp': true},
+    });
+    expect(peers.effectiveBtNetwork.upnp, isTrue);
+    expect(peers.effectiveBtNetwork.allowNetworkChange, isFalse);
+    await File(p.join(data.profile, 'mobile-warmup')).writeAsBytes([1]);
+    expect((await upgrade({})).effectiveWarmup, isTrue);
+    expect((await upgrade({'warmup': false})).basicProtection, isTrue);
+  });
+
+  test('基础防护暂停额外 BT 能力与预读，重开后切回自定义可恢复，本机选择不参与迁移或同步', () async {
+    const preferences = BtNetwork(
+      listen: true,
+      upnp: true,
+      holepunch: true,
+      webSeed: true,
+      autoPlayback: true,
+      allowNetworkChange: true,
+    );
+    final custom = Profile(data)
+      ..basicProtection = false
+      ..btNetwork = preferences
+      ..warmup = true;
+    final local = Profile(data);
+    await local.importSettings(custom);
+    expect(local.basicProtection, isTrue);
+    expect(local.btNetwork.allowNetworkChange, isFalse);
+    local.btNetwork = preferences;
+    await local.save();
+    final restored = Profile.read(data);
+    expect(restored.effectiveBtNetwork, const BtNetwork());
+    expect(restored.effectiveWarmup, isFalse);
+    restored.basicProtection = false;
+    expect(restored.effectiveWarmup, isTrue);
+    expect(restored.effectiveBtNetwork, preferences);
+    final remote = SyncMerge(restored).preview().remoteData;
+    expect(remote, isNot(contains('basicProtection')));
+    expect(remote, isNot(contains('allowNetworkChange')));
+    SyncMerge(local, remote: remote).preview().after.restore(local);
+    expect(local.basicProtection, isTrue);
+    expect(local.effectiveBtNetwork.allowNetworkChange, isFalse);
+  });
+
   test('网络规则写入失败后还原，重开保留单站选择和独立 HLS 模式', () async {
     final profile = await Profile.open(data);
     final desk = FilmDesk(data, profile);
     try {
       final blocked = await Directory(data.library).create();
       final rules = {'group:海报': 1, 'image.tmdb.org': 0, CatalogWeb.hlsRule: 2};
-      await expectLater(desk.saveNetworkRules(rules), throwsA(isA<FileSystemException>()));
+      await expectLater(desk.saveNetworkRules(rules, basicProtection: false), throwsA(isA<FileSystemException>()));
+      expect(profile.basicProtection, isTrue);
       expect(profile.networkRules, isEmpty);
       await blocked.delete();
-      await desk.saveNetworkRules(rules);
+      await desk.saveNetworkRules(rules, basicProtection: false);
       expect(Profile.read(data).networkRules, rules);
       expect(desk.net.mode('image.tmdb.org'), 'system');
       expect(desk.net.mode('images.metahub.space'), 'auto');
       expect(desk.net.mediaMode(MovieSource(url: 'https://media.example.org/list.m3u8')), 'direct');
+      await desk.saveNetworkRules(rules, basicProtection: true);
+      expect(desk.net.mode('images.metahub.space'), 'system');
+      expect(desk.net.mediaMode(MovieSource(url: 'https://media.example.org/list.m3u8')), 'system');
+      final reopened = Profile.read(data);
+      expect(reopened.basicProtection, isTrue);
+      expect(reopened.networkRules, rules);
       expect(desk.streams.active, isFalse);
     } finally {
       await desk.shutdown();

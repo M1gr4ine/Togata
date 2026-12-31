@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/widgets.dart';
@@ -154,7 +155,31 @@ void main() {
     }
   });
 
+  test('修改海报偏好不解除基础防护，只有切换模式后才启用已存直连', () async {
+    final net = library.net;
+    const host = 'image.tmdb.org';
+    const media = 'https://cdn.example.org/a.m3u8';
+    library.profile.networkRules[CatalogWeb.hlsRule] = 2;
+    await library.setCoverRoute(2);
+    expect(library.profile.basicProtection, isTrue);
+    expect(net.mode(host), 'system');
+    expect(net.mediaRoute(media, true), 'system');
+    await expectLater(net.testDirect(host), throwsStateError);
+    final draft = NetworkRuleDraft(net);
+    expect(await draft.save(library, basicProtection: false), isTrue);
+    expect(net.mode(host), 'direct');
+    expect(net.mediaRoute(media, true), 'direct');
+    expect(net.canTestDirect(host), isTrue);
+    expect(await draft.save(library, basicProtection: true), isTrue);
+    expect(net.mode(host), 'system');
+    expect(net.mediaRoute(media, true), 'system');
+    expect(library.profile.networkRules['group:海报'], 2);
+    expect(library.profile.networkRules[CatalogWeb.hlsRule], 2);
+    expect(calls, isEmpty);
+  });
+
   test('海报线路持久化，保留其他分组并清除海报域名覆盖', () async {
+    library.profile.basicProtection = false;
     expect(library.coversEnabled, isFalse);
     expect(library.coverRoute, 0);
     expect(library.profile.networkRules, isEmpty);
@@ -186,6 +211,7 @@ void main() {
   });
 
   test('海报线路保存失败时还原原分组和单站覆盖，重试后才应用新线路', () async {
+    library.profile.basicProtection = false;
     const saved = {'group:海报': 1, 'image.tmdb.org': 0, 'group:普通片源': 2};
     library.profile.networkRules.addAll(saved);
     final obstruction = await Directory(library.paths.library).create();

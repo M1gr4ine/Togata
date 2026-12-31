@@ -216,7 +216,7 @@ final class Catalog {
       _fetch = fetch,
       _probe = probe,
       _rememberOnline = rememberOnline {
-    _online = _onlineClient();
+    _online = newOnlineClient();
   }
 
   final String contentRoot;
@@ -274,8 +274,15 @@ final class Catalog {
     return catalog;
   }
 
-  OnlineCatalog _onlineClient() =>
-      OnlineCatalog(_fetch, _probe, _sites, () => _hydrateSites(null), arrivals, () => _series, _onlineNames);
+  OnlineCatalog newOnlineClient({CatalogFetch? fetch, MediaProbe? probe}) => OnlineCatalog(
+    fetch ?? _fetch,
+    probe ?? _probe,
+    _sites,
+    () => _hydrateSites(null),
+    arrivals,
+    () => _series,
+    _onlineNames,
+  );
 
   Map<(String, int), String> _onlineNames(String query, Film? exact) {
     final directory = _btDirectory;
@@ -305,7 +312,7 @@ final class Catalog {
   void clearOnlineObservations() {
     _rememberEpoch++;
     _recent.clear();
-    _online = _onlineClient();
+    _online = newOnlineClient();
   }
 
   Future<void> indexSites({Set<String>? enabled}) async {

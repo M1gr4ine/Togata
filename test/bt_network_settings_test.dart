@@ -236,8 +236,13 @@ void main() {
     expect(off['input'], _topic);
     expect(off['probe'], isFalse);
     expect(off.containsKey('webSeedUrls'), isFalse);
-    profile.btNetwork = _on;
+    profile.btNetwork = _on.copyWith(allowNetworkChange: true);
+    final protected = await desk.torrentRequest(picked);
+    expect(protected.containsKey('webSeedUrls'), isFalse);
+    expect(protected['allowNetworkChange'], isNot(true));
+    profile.basicProtection = false;
     final play = await desk.torrentRequest(picked);
+    expect(play['allowNetworkChange'], isTrue);
     expect(play['directory'], isTrue);
     expect(play['probe'], isFalse);
     expect(play['input'], cleanMagnet(_input, webSeed: true));
@@ -279,7 +284,9 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final profile = Profile(Paths(_root.path, _root.path))..btNetwork = _on;
+    final profile = Profile(Paths(_root.path, _root.path))
+      ..basicProtection = false
+      ..btNetwork = _on;
     final library = _Library(profile);
     addTearDown(library.dispose);
     await tester.pumpWidget(

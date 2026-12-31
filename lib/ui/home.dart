@@ -138,7 +138,7 @@ extension _FrontPage on StudioState {
 
   void _prepareHero() {
     prepare?.cancel();
-    if (focus.isEmpty || !prefs.warmup || prefs.selectedSites == null || drawerOpen) return;
+    if (focus.isEmpty || !prefs.effectiveWarmup || prefs.selectedSites == null || drawerOpen) return;
     prepare = Timer(const Duration(milliseconds: 600), () {
       if (mounted && !quitting && watching == null && mode == PageMode.home && focus.isNotEmpty) {
         unawaited(desk.warm(focus[heroIndex]));

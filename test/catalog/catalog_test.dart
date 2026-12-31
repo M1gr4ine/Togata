@@ -367,7 +367,9 @@ void main() {
         );
       },
     );
-    final done = await index.survey(online, enabled, [rule], automatic: true).last;
+    final done = await index
+        .survey(online, enabled, [rule], automatic: (client: online.newOnlineClient(), active: () => true))
+        .last;
     expect(done.checked, 2);
     expect(done.matched, 1);
     expect(targets, [2160, 2160]);

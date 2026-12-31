@@ -1,4 +1,5 @@
 import 'catalog/catalog.dart';
+import 'catalog/online.dart' show OnlineCatalog;
 
 typedef GradeProgress = ({int checked, int matched, String note});
 
@@ -116,31 +117,37 @@ final class GradeIndex {
     Catalog catalog,
     Set<String> enabled,
     List<SourceRule> custom, {
-    required bool automatic,
+    ({OnlineCatalog client, bool Function() active})? automatic,
   }) async* {
     final epoch = _epoch;
+    bool active() => epoch == _epoch && (automatic == null || automatic.active());
     final customIds = custom.map((rule) => rule.id).toSet();
     final sites = catalog.enabledRules(enabled, custom: custom);
     final selected = [
       ...sites.where((site) => customIds.contains(site.id)),
-      if (!automatic) ...sites.where((site) => !customIds.contains(site.id)),
+      if (automatic == null) ...sites.where((site) => !customIds.contains(site.id)),
     ].take(12).toList();
     if (selected.isEmpty) return;
     final upgrades = catalog.upgradeQueue(enabled: enabled);
-    final offset = automatic ? 0 : _offset;
-    if (!automatic) _offset = (offset + 2) % (upgrades.length < 50 ? 50 : upgrades.length);
+    final offset = automatic == null ? _offset : 0;
+    if (automatic == null) _offset = (offset + 2) % (upgrades.length < 50 ? 50 : upgrades.length);
     final elapsed = Stopwatch()..start();
     int checked = 0;
     final matched = <String>{};
     final failures = <String>[];
     for (final site in selected) {
-      if (epoch != _epoch || checked >= 12 || elapsed.elapsed.inSeconds >= 65) break;
+      if (!active() || checked >= 12 || elapsed.elapsed.inSeconds >= 65) break;
       final only = {site.id};
       Iterable<Film> candidates;
       if (site.directoryOnly) {
         candidates = catalog.directoryCards(enabled: only).skip(offset);
       } else if (customIds.contains(site.id)) {
-        final page = await catalog.feed('剧情', 1 + (offset % 50) ~/ 20, enabled: only, custom: custom).first;
+        final number = 1 + (offset % 50) ~/ 20;
+        final pages =
+            automatic?.client.feed('剧情', number, [site]) ??
+            catalog.feed('剧情', number, enabled: only, custom: custom);
+        final page = await pages.first;
+        if (!active()) return;
         if (page.issue != null) {
           failures.add('${site.name}：${page.issue}');
           continue;
@@ -153,16 +160,16 @@ final class GradeIndex {
         candidates = catalog.featured.skip(20 + offset + checked * 2);
       }
       for (final card in candidates.where((f) => f.browseable).take(selected.length > 6 ? 1 : 2)) {
-        if (epoch != _epoch || checked >= 12 || elapsed.elapsed.inSeconds >= 65) break;
+        if (!active() || checked >= 12 || elapsed.elapsed.inSeconds >= 65) break;
         checked++;
         yield (checked: checked, matched: matched.length, note: '${site.name} · ${card.title}');
-        await for (final update in catalog.resolve(
-          card.copyWith(indexed: true),
-          enabled: only,
-          custom: custom,
-          targetHeight: 2160,
-        )) {
-          if (epoch != _epoch) return;
+        if (!active()) return;
+        final filmToCheck = card.copyWith(indexed: true);
+        final updates =
+            automatic?.client.resolve(filmToCheck, [site], targetHeight: 2160) ??
+            catalog.resolve(filmToCheck, enabled: only, custom: custom, targetHeight: 2160);
+        await for (final update in updates) {
+          if (!active()) return;
           if (update.issue != null) failures.add('${site.name}：${update.issue}');
           final film = update.film;
           if (film == null ||

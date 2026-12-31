@@ -17,7 +17,12 @@ import 'worker.dart';
 class FilmDesk {
   FilmDesk(this.paths, this.profile, {MediaTransport? media})
     : media = media ?? RustBt(),
-      net = CatalogWeb(profile.networkRules, paths.cache, vpnRoutes: RustRelay.vpnRoutes),
+      net = CatalogWeb(
+        profile.networkRules,
+        paths.cache,
+        basicProtection: () => profile.basicProtection,
+        vpnRoutes: RustRelay.vpnRoutes,
+      ),
       streams = Worker(paths.exe(paths.macOS ? 'togata-stream' : 'togata-stream.exe')) {
     profile.remember = true;
   }
@@ -58,6 +63,7 @@ class FilmDesk {
     if (_closing) return;
     _warm.clear();
     net.resetConnections();
+    _surveyWeb?.resetConnections();
     RustRelay.networkChanged();
     if (streams.active) unawaited(_resetStreamNetwork());
   }
@@ -297,7 +303,7 @@ class FilmDesk {
       throw const WorkerProblem('请选择本机 .torrent 文件。');
     }
     return {
-      ...profile.btNetwork.playback(input, option),
+      ...profile.effectiveBtNetwork.playback(input, option),
       'folder': p.join(paths.profile, 'bt'),
       'probe': false,
       'directory': option.fromDirectory,
@@ -334,7 +340,7 @@ class FilmDesk {
   // Start only after Screening has rechecked the selection and subscribed to progress.
   Future<WorkerCall Function()> prepareBtPlayback(BtOption option) async {
     final transport = media;
-    final network = profile.btNetwork;
+    final network = profile.effectiveBtNetwork;
     final request = _torrentInput(option)..['autoPlayback'] = network.autoPlayback;
     if (transport is RustBt && network.canRaceManifest(option, request['input'])) {
       return () => transport.beginWithMetadata(request, () => _manifest(option, parallel: true));
@@ -415,31 +421,24 @@ class FilmDesk {
     }
   }
 
-  Future<void> saveNetworkRules(Map<String, int> rules, {BtNetwork? bt}) async {
-    final previous = {...profile.networkRules};
+  Future<void> saveNetworkRules(Map<String, int> rules, {BtNetwork? bt, bool? basicProtection}) async {
+    final previous = profile.networkRules;
     final before = profile.btNetwork;
-    final changed = previous.length != rules.length || rules.entries.any((e) => previous[e.key] != e.value);
+    final wasProtected = profile.basicProtection;
+    final protect = basicProtection ?? wasProtected;
+    final changed =
+        protect != wasProtected ||
+        previous.length != rules.length ||
+        rules.entries.any((e) => previous[e.key] != e.value);
     if (changed) {
+      await cancelSurvey();
       await cancelWarmup();
       _warm.clear();
-      profile.networkRules
-        ..clear()
-        ..addAll(rules);
-      net.resetConnections();
     } else if (bt == null || bt == before) {
       return;
     }
-    profile.btNetwork = bt ?? before;
-    try {
-      await profile.save();
-    } catch (_) {
-      profile.btNetwork = before;
-      profile.networkRules
-        ..clear()
-        ..addAll(previous);
-      if (changed) net.resetConnections();
-      rethrow;
-    }
+    await profile.saveNetworkSettings(rules, bt ?? before, protect);
+    if (changed) net.resetConnections();
   }
 
   void refreshSources() {
@@ -516,6 +515,54 @@ class FilmDesk {
     return index.observe(measured(source, data), targetHeight: tier, epoch: epoch);
   }
 
+  CatalogWeb? _surveyWeb;
+  final _surveyChecks = <WorkerCall>{};
+
+  Future<void> cancelSurvey() async {
+    _surveyWeb?.dispose();
+    _surveyWeb = null;
+    final pending = _surveyChecks.toList();
+    _surveyChecks.clear();
+    await Future.wait(pending.map((call) => call.cancel()));
+  }
+
+  Stream<GradeProgress> surveyCustomSites() async* {
+    if (_surveyWeb != null) await cancelSurvey();
+    if (!profile.effectiveWarmup || _closing) return;
+    final epoch = index.epoch;
+    final web = _surveyWeb = net.forSurvey();
+    bool active() => identical(web, _surveyWeb) && profile.effectiveWarmup && epoch == index.epoch;
+    void checkActive() {
+      if (!active()) throw const WorkerProblem('自动抽样已取消。', 'cancelled');
+    }
+
+    // The online client coalesces in-flight requests. Keep speculative probes
+    // separate so a manual check never inherits their cancellation.
+    final client = catalog.newOnlineClient(
+      fetch: (uri, limit) {
+        checkActive();
+        return web.fetch(uri, limit);
+      },
+      probe: (source, tier) async {
+        checkActive();
+        final call = request('check', source, tier);
+        _surveyChecks.add(call);
+        try {
+          final data = await call.result;
+          checkActive();
+          return index.observe(measured(source, data), targetHeight: tier, epoch: epoch);
+        } finally {
+          _surveyChecks.remove(call);
+        }
+      },
+    );
+    try {
+      yield* index.survey(catalog, enabled, profile.custom, automatic: (client: client, active: active));
+    } finally {
+      if (identical(web, _surveyWeb)) await cancelSurvey();
+    }
+  }
+
   (String, String, int) _key(MovieSource route, int tier) =>
       (route.url, net.mediaMode(route), route.hls ? tier : 0);
 
@@ -537,7 +584,7 @@ class FilmDesk {
     final intent = _intent;
     await cancel;
     if (intent != _intent) return;
-    if (!profile.warmup || profile.selectedSites == null || film.personal) return;
+    if (!profile.effectiveWarmup || profile.selectedSites == null || film.personal) return;
     final currentFilm = current(film);
     if (currentFilm.indexed) {
       if (enabled.isEmpty) return;
@@ -580,7 +627,7 @@ class FilmDesk {
     if (loaded) catalog.arrivals.dispose();
     _arrivalsChanged = null;
     try {
-      await Future.wait([cancelWarmup(), downloads.cancel()]);
+      await Future.wait([cancelWarmup(), cancelSurvey(), downloads.cancel()]);
     } finally {
       net.dispose();
       await Future.wait([streams.dispose(), media.dispose(), profile.close()]);

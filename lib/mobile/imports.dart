@@ -124,7 +124,7 @@ class _ImportsState extends State<_Imports> {
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text('将连接 BT 节点，其他节点可看到你的 IP，可能上传分片并消耗流量。$mobileBtBackgroundNotice'),
-            if (library.profile.btNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
+            if (library.profile.effectiveBtNetwork.webSeed) BtMirrorField((urls) => mirrors = urls),
           ],
         ),
         actions: [

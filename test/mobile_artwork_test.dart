@@ -311,6 +311,7 @@ void main() {
     expect(requests, [(url, false), (url, false)]);
     expect((source(tester) as ResizeImage).imageProvider, isA<MemoryImage>());
 
+    library.profile.basicProtection = false;
     await changeAndLoad(() => library.setCoverRoute(2));
     expect(requests, [(url, false), (url, false), (url, true)]);
 

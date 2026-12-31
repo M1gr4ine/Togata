@@ -297,12 +297,19 @@ class _SettingsState extends State<Settings> {
       children: [
         SettingsSwitch(
           '提前准备片头',
-          value: prefs.warmup,
-          onChanged: (on) {
-            _set(() => prefs.warmup = on);
-            if (!on) unawaited(desk.cancelWarmup());
-          },
-          detail: '停在海报上时，预读一部影片的片头。HLS 最多预读前两个分片。',
+          value: prefs.effectiveWarmup,
+          onChanged: prefs.basicProtection
+              ? null
+              : (on) {
+                  _set(() => prefs.warmup = on);
+                  if (!on) {
+                    unawaited(desk.cancelWarmup());
+                    unawaited(desk.cancelSurvey());
+                  }
+                },
+          detail: prefs.basicProtection
+              ? '基础防护已暂停预读。如需开启，请在「片源 → 网络加速」中切换到自定义。'
+              : '停在海报上时，预读一部影片的片头。HLS 最多预读前两个分片。',
         ),
         Padding(
           padding: const EdgeInsets.all(16),
@@ -649,7 +656,7 @@ class _QualityPanelState extends State<QualityPanel> {
       checked = passed = 0;
       status = '正在核对已选片源…';
     });
-    final updates = desk.index.survey(desk.catalog, desk.enabled, profile.custom, automatic: false);
+    final updates = desk.index.survey(desk.catalog, desk.enabled, profile.custom);
     _active = updates.listen(
       (row) {
         setState(() {

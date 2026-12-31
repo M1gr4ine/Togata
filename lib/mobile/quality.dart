@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../grade_index.dart';
@@ -66,27 +65,15 @@ class MobileQuality extends ChangeNotifier {
     }
   }
 
-  // Older mobile profiles also carry the desktop's warmup=true default.
-  // Require a separate local opt-in before spending any mobile data.
-  String get _optIn => p.join(profile.paths.profile, 'mobile-warmup');
-  late bool _allowed = _readOptIn();
-  bool _readOptIn() {
-    try {
-      final file = File(_optIn);
-      return file.existsSync() && file.lengthSync() == 1 && file.readAsBytesSync().single == 1;
-    } on IOException {
-      return false;
-    }
-  }
-
-  bool get warmup => profile.warmup && _allowed;
+  late bool _allowed = profile.mobileWarmupOptIn;
+  bool get warmup => profile.effectiveWarmup && _allowed;
   Future<void> setWarmup(bool enabled) async {
     final before = profile.warmup;
-    if (!enabled) _cancelWarm();
+    if (!enabled) cancelAllWarmup();
     profile.warmup = enabled;
     try {
       await profile.save();
-      await atomicWrite(_optIn, [enabled ? 1 : 0]);
+      await atomicWrite(profile.mobileWarmupPath, [enabled ? 1 : 0]);
       _allowed = enabled;
     } catch (_) {
       profile.warmup = before;
@@ -102,10 +89,10 @@ class MobileQuality extends ChangeNotifier {
   MobileWarmRequest? _request;
 
   void cancelWarm(Object owner) {
-    if (_owner == owner) _cancelWarm();
+    if (_owner == owner) cancelAllWarmup();
   }
 
-  void _cancelWarm() {
+  void cancelAllWarmup() {
     _delay?.cancel();
     _request?.close();
     _request = null;
@@ -115,7 +102,7 @@ class MobileQuality extends ChangeNotifier {
   void schedule(Object owner, Film film, MovieSource? source) {
     cancelWarm(owner);
     if (!warmup || !allowsWarmup(library, film, source)) return;
-    _cancelWarm();
+    cancelAllWarmup();
     _owner = owner;
     _delay = Timer(const Duration(milliseconds: 850), () async {
       if (!allowsWarmup(library, film, source) || !warmup) return;
@@ -128,7 +115,7 @@ class MobileQuality extends ChangeNotifier {
       } catch (_) {
         // A speculative connection never changes a route's measured grade.
       } finally {
-        if (identical(_request, job)) _cancelWarm();
+        if (identical(_request, job)) cancelAllWarmup();
       }
     });
   }
@@ -140,7 +127,7 @@ bool allowsWarmup(MobileLibrary library, Film film, MovieSource? source) {
       source.provider == 'BT' ||
       film.personal ||
       film.id.startsWith('bt-film:') ||
-      !library.profile.warmup ||
+      !library.profile.effectiveWarmup ||
       publicWeb(source.url)?.scheme != 'https' ||
       (!source.verified && !source.knownSize) ||
       !library.enabled.contains(source.provider) ||

@@ -189,9 +189,9 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
 
   void _surveyCustomSites() {
     _sampling?.cancel();
-    if (!prefs.warmup || !prefs.custom.any((r) => desk.enabled.contains(r.id))) return;
-    _sampling = desk.index
-        .survey(desk.catalog, desk.enabled, prefs.custom, automatic: true)
+    if (!prefs.effectiveWarmup || !prefs.custom.any((r) => desk.enabled.contains(r.id))) return;
+    _sampling = desk
+        .surveyCustomSites()
         .listen(
           (row) => desk.paths.log('grade sample ${row.checked} / ${row.matched} ${row.note}'),
           onDone: () => change(_refresh),

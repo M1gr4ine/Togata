@@ -114,6 +114,7 @@ final class CatalogWeb {
   CatalogWeb(
     this.rules,
     String cacheDirectory, {
+    bool Function()? basicProtection,
     WebTransport? transport,
     Future<List<InternetAddress>> Function(String)? lookup,
     Future<List<InternetAddress>> Function(String)? lookupIPv4,
@@ -122,7 +123,8 @@ final class CatalogWeb {
     DateTime Function()? clock,
     int memoryBytes = 88 * 1024 * 1024,
     int diskBytes = 96 * 1024 * 1024,
-  }) : _directory = Directory(cacheDirectory),
+  }) : _basicProtection = basicProtection,
+       _directory = Directory(cacheDirectory),
        _clock = clock ?? DateTime.now,
        _lookup = lookup ?? InternetAddress.lookup,
        _lookupIPv4 =
@@ -133,7 +135,22 @@ final class CatalogWeb {
        _memoryLimit = memoryBytes,
        _diskLimit = diskBytes;
 
+  // 抽样独占连接池，取消时关闭它不会打断手动查找或海报请求。
+  CatalogWeb forSurvey() => CatalogWeb(
+    rules,
+    _directory.path,
+    basicProtection: _basicProtection,
+    transport: _override,
+    lookup: _lookup,
+    lookupIPv4: _lookupIPv4,
+    vpnRoutes: _vpnRoutes,
+    systemProxy: _systemProxy,
+    clock: _clock,
+  );
+
   final Map<String, int> rules;
+  final bool Function()? _basicProtection;
+  bool get basicProtection => _basicProtection?.call() ?? false;
   final Directory _directory;
   final DateTime Function() _clock;
   final Future<List<InternetAddress>> Function(String) _lookup, _lookupIPv4;
@@ -331,6 +348,7 @@ final class CatalogWeb {
   };
 
   String mode(String host) {
+    if (basicProtection) return 'system';
     final key = host.toLowerCase();
     final group = _groupFor[key];
     if (group == null) return 'system';
@@ -342,6 +360,7 @@ final class CatalogWeb {
   String mediaMode(MovieSource source) => mediaRoute(source.url, source.hls);
 
   String mediaRoute(String url, bool hls) {
+    if (basicProtection) return 'system';
     final uri = Uri.parse(url);
     if (uri.scheme != 'https') return 'system';
     // A poster host must not opt an unrelated stream into the poster rule.

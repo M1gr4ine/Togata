@@ -45,6 +45,7 @@ class MobileLibrary extends ChangeNotifier {
     final net = CatalogWeb(
       profile.networkRules,
       paths.cache,
+      basicProtection: () => profile.basicProtection,
       vpnRoutes: Platform.isIOS
           ? RustRelay.vpnRoutes
           : (address) async => await channel.invokeMethod<bool>('vpnRoutes', address.rawAddress) == true,
@@ -635,26 +636,14 @@ extension MobileBrowse on MobileLibrary {
 }
 
 extension MobileNetworkSave on NetworkRuleDraft {
-  Future<bool> save(MobileLibrary library, {BtNetwork? bt}) async {
+  Future<bool> save(MobileLibrary library, {BtNetwork? bt, bool? basicProtection}) async {
     final profile = library.profile;
-    final routesChanged = changed;
+    final wasProtected = profile.basicProtection;
+    final protect = basicProtection ?? wasProtected;
+    final routesChanged = changed || protect != wasProtected;
     final beforeBt = profile.btNetwork;
     if (!routesChanged && (bt == null || bt == beforeBt)) return false;
-    final before = {...profile.networkRules};
-    profile.btNetwork = bt ?? beforeBt;
-    profile.networkRules
-      ..clear()
-      ..addAll(values);
-    try {
-      await profile.save();
-    } catch (_) {
-      profile.btNetwork = beforeBt;
-      profile.networkRules
-        ..clear()
-        ..addAll(before);
-      if (routesChanged) library.resetNetwork();
-      rethrow;
-    }
+    await profile.saveNetworkSettings(values, bt ?? beforeBt, protect);
     if (routesChanged) library.resetNetwork();
     return routesChanged;
   }

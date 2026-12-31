@@ -201,11 +201,17 @@ void main() {
     await quality.choose(2160);
     expect(Profile.read(profile.paths).filterTier, 2160);
     expect(mobileRoutes(library, film, rows), [ultra]);
+    profile.basicProtection = false;
     await quality.setWarmup(true);
     expect(quality.warmup, isTrue);
     expect(allowsWarmup(library, film, ultra), isFalse);
     profile.selectedSites = {'studio-test'};
     expect(allowsWarmup(library, film, ultra), isTrue);
+    profile.basicProtection = true;
+    expect(quality.warmup, isFalse);
+    expect(allowsWarmup(library, film, ultra), isFalse);
+    profile.basicProtection = false;
+    expect(quality.warmup, isTrue);
     expect(allowsWarmup(library, film, hd), isFalse);
     expect(allowsWarmup(library, film, declared), isFalse);
     expect(allowsWarmup(library, film, bt), isFalse);

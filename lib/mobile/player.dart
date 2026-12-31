@@ -601,7 +601,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       var address = url;
       var torrentBytes = 0;
       if (route.provider == 'BT') {
-        final network = widget.library.profile.btNetwork;
+        final network = widget.library.profile.effectiveBtNetwork;
         final bt = transfer = widget.library.createBtTransfer();
         bt.events.listen((event) {
           if (!mounted || revision != epoch || transfer != bt || stream != null) return;
