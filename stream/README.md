@@ -2,7 +2,7 @@
 
 > 本文描述开发分支的传输核心。四端的 BT 播放和核验都由 [Rust 核心](core/)处理。Windows 从带随附片库的旧版首次升级需[并排安装](../使用说明.md#首次迁移)，请保留原资料目录。
 
-桌面用独立进程（Windows 的 `togata-stream.exe`、macOS 的 `togata-stream`）核验普通 HLS、预热分片，给 libmpv 提供只绑定本机的播放地址。桌面远程单文件可核验视频头，由 libmpv 直接打开。手机在应用内调用 [Rust 回环中继](src/mobile.rs)。BT 正片另用会话临时缓存。
+桌面用独立进程（Windows 的 `togata-stream.exe`、macOS 的 `togata-stream`）核验普通 HLS、预热分片，给 libmpv 提供只绑定本机的播放地址。桌面远程单文件和手机网络媒体使用[进程内 Rust 回环中继](src/mobile.rs)。BT 正片另用会话临时缓存。
 
 ## 构建和测试
 
@@ -38,8 +38,9 @@ stdin / stdout 均为 UTF-8、每行一个 JSON。stdout 不打印日志。请�
 - 桌面和手机的自动 HLS 播放按主机单独记录完整分片的字节数、请求等待时间和 `EXTINF` 时长。系统和直连用不同分片采样，分片速度与清单响应头耗时分开。线路供片跟不上而另一条足够时优先切换，否则需要超过 20% 的速度优势。记录最长保留 5 分钟，切网清除。计时排除向播放器写入的阻塞，手机预取已缓存的数据会减少等待，读数不代表物理带宽。
 - `check`、`warm` 和 `open` 的结果含 `width`、`height`、`seconds`、`codec`、`measured`、`tiers`、`measuredTiers`、`declaredWidth`、`declaredHeight`、`masterRevision`、`resets`、`kbps`、`latencyMs`、`subtitles`。`measured` 区分码流实测与主清单声明。显式画质不一定存在，调用方要核对实测档位后再切换播放源。
 - `open` 还返回 `url` 和 `stream`。`subtitles` 的 `label`、`language`、`cc`、`forced`、`default` 在核验后就可用。字幕正文保留按需读取行为；只有 `open` 会填入本机 `url`。清单或字幕来源的远程地址不会回传给解码器。
-- 普通回复是 `{"id":1,"result":{...}}` 或 `{"id":1,"code":"...","error":"中文错误"}`。`cancelled` 代表已取消。正式版中，公开 HTTPS 单文件的 `warm` 和 `open` 返回 `not-applicable`，调用方可使用原直链。**HLS 核验失败不得把远程清单交给 mpv。**
+- 普通回复是 `{"id":1,"result":{...}}` 或 `{"id":1,"code":"...","error":"中文错误"}`。`cancelled` 代表已取消。正式版中，公开 HTTPS 单文件的 `warm` 和 `open` 返回 `not-applicable`，单文件播放走进程内中继。**中继失败不能将远程地址交给 mpv。**
 - 当前播放确认失败时，会额外发 `{"event":"fault","stream":"...","code":"...","error":"..."}`。字幕失败、主动断开、播放取消和过期跳转不发故障事件。
+- HLS 点播的结束位置若比已知时长早超过 3 秒，客户端按异常中断处理，保留可信进度。位置接近片尾时仍以实际分片故障为准。
 - `seek` 给 HLS 中继预取目标分片，播放器仍负责定位。已在播放器缓存中或缓存情况未知时，传 `cached:true`，只撤下旧跳转预取，保留当前读取和普通前读。`close` 撤销该句柄，`shutdown` 和 stdin EOF 停止整个进程。
 
 ## 上游约束
@@ -52,7 +53,7 @@ stdin / stdout 均为 UTF-8、每行一个 JSON。stdout 不打印日志。请�
 
 ## 手机端进程内中继
 
-Android 和 iOS 通过 [Dart FFI](../lib/transport.dart) 的 `RustRelay.open` 调用 `relayOpen`，由 `mobile::open_with_mode` 取得本机回环地址。播放器只读该会话的编号资源，换线或离开播放时关闭句柄，同时停止监听和正在进行的上游读取。两端均由 libmpv 播放。Android 核验点播 HLS 时传 `vodOnly: true`，媒体清单缺少 `#EXT-X-ENDLIST` 就拒绝，不把直播窗口当成影片时长。
+桌面单文件、Android 和 iOS 通过 [Dart FFI](../lib/transport.dart) 的 `RustRelay.open` 调用 `relayOpen`，由 `mobile::open_with_mode` 取得本机回环地址。播放器只读该会话的编号资源，换线或离开播放时关闭句柄，同时停止监听和正在进行的上游读取。两端均由 libmpv 播放。Android 核验点播 HLS 时传 `vodOnly: true`，媒体清单缺少 `#EXT-X-ENDLIST` 就拒绝，不把直播窗口当成影片时长。
 
 手机播放支持公网 HTTPS 单文件、GET/HEAD 和单个字节范围，以及 HLS 的外置音轨、字幕轨、AES-128、初始化分片和字节范围。每次访问上游和处理重定向都校验目标。清单引用全部改写为同一回环会话的地址，原链接和访问参数留在中继。相同清单的并行读取共享同一次核验，实时清单重新读取。
 
@@ -60,13 +61,17 @@ Android 和 iOS 通过 [Dart FFI](../lib/transport.dart) 的 `RustRelay.open` �
 
 在线 HLS 手动跳转后，手机播放器会在缓冲结束后检查实际落点。若持续偏离目标，按最后选择的位置在同一线路重开一次。仍然落错时提示重试或换线，未确认的位置不写入观看记录。
 
-手机默认跟随系统，可在「我的 → 网络加速」保存分组或域名规则。`system`、`auto` 或 `direct` 从根请求传到同一会话的子资源，代理和 VPN 适用性按目标重新检查。手机端不从环境变量读取代理。Android 根据活动 VPN 的实际路由验证虚拟地址，iOS 通过系统选择的地址与活动隧道匹配。切网后刷新连接池与清单请求。BT 目录的规则只影响目录请求，不改变 BT 节点线路。
+`relayPlaybackIssue` 以回环 `url` 查询当前 HLS 会话的 `failed` 标志。实际读取媒体分片、初始化段或密钥失败时，后续分片读成功也不能清掉故障。字幕、I 帧专用轨、HEAD、未领取的预取和下游主动断开不触发。`relaySeek` 传同一个 `url`，撤销旧预取并更新故障标记，过期请求不影响新位置。
+
+基础防护下目录和播放使用 `system`，不会把以前的 `auto` 或 `direct` 偏好传给中继。选择「自定义」后按已保存的规则选线。`system`、`auto` 或 `direct` 从根请求传到同一会话的子资源，代理和 VPN 适用性按目标重新检查。手机端不从环境变量读取代理。Android 根据活动 VPN 的实际路由验证虚拟地址，iOS 通过系统选择的地址与活动隧道匹配。切网后刷新连接池与清单请求。BT 目录的规则只影响目录请求，不改变 BT 节点线路。
 
 手机自动 HLS 点播可通过 `relayPrefetch` 传入当前中继的 `url` 和 `enabled`。仅对同源、无加密、无字节范围的普通 TS 点播提前发起下一段 GET，最多保留一个未领取的响应，8 秒过期。只给相同地址和 Range 的真实请求复用。切网、退后台、定位和退出会撤销预取。核验和下载不启用。
 
 ## 四端共享 BT 核心与统计契约
 
 `btOpen.episodeFile` 指定单集视频的完整文件名，不含路径。V1、V2 和混合种子均要求清单中只有一个文件匹配。缺失或重名会报错，客户端也会核对返回的 `name`。未指定分集文件时仍按原有规则选片。
+
+`btOpen.allowNetworkChange` 默认关闭，核验强制关闭。检测到网络切换时，Dart 阻止此前尚在等待清单的请求开启旧任务，Rust 停止受保护的会话并将 `btStats.failureCode` 设为 `bt-network-changed`，直到 `btClose`。恢复需要用户重新发起。自定义模式可明确允许切网续传。切网清除旧节点和路由，保留可重新校验的清单。Android 同时撤销仍在等待的系统 HTTPS Tracker 请求。仅刷新连接池时使用 `networkChanged` 的 `routesOnly: true`，不触发 BT 停传。
 
 Windows、macOS、iOS 和 Android 都由 [RustBt](../lib/transport.dart) 调用 [stream/core](core/src/lib.rs)。桌面从 [FilmDesk](../lib/desk.dart) 进入，手机从[播放器](../lib/mobile/player.dart)进入。Windows 的 `media/togata_core.dll`、Android 的 `libtogata_core.so` 和苹果两端静态链接的 `libtogata_core.a` 提供同一套 FFI。桌面中继的逐行 JSON 协议只用于普通媒体。
 
@@ -81,7 +86,7 @@ Windows、macOS、iOS 和 Android 都由 [RustBt](../lib/transport.dart) 调用 
 - **播放择优。** `btOpen.autoPlayback` 默认关闭，核验强制关闭。开启后，目录 V1 磁力的清单和 HTTPS 节点查找并行。已有清单的 V1 磁力若允许补查且尚未发起，开始读取片头时即可补查。两阶段共用首轮查找。三个固定 HTTPS Tracker 只解析到 Fake-IP 时，首轮优先使用系统选定的本机代理。Android 在确认本机代理后，首轮使用系统 HTTPS，重查使用 Rust。两条路径都验证证书、禁用重定向并将响应限制在 16 KiB。支持紧凑列表和数字 IP 字典列表，均过滤非公网节点。查找失败只上报 `discoveryIssues` 分类，不包含查询参数、原始错误或节点地址。
 - **目录清单。** 四端点播 YTS 纯 V1 且未使用 WebSeed 时，择优模式可通过 `btOpen.pendingMetadata` 并行获取目录与节点清单。目录通过原会话的 `btMetadata` 一次性交付。网络失败或超时可继续等节点，目录格式错误则拒绝该结果。先到的清单仍需完成磁力、文件和内容校验。换线或关闭后不再接收旧结果。
 - **首批节点供片慢。** 择优播放已核实的公开 V1 正片时，首批候选返回 2 秒后仍未读到片头，会继续处理这一轮尚未完成或尚未发出的固定 Tracker 请求。去重后最多追加 40 个公网候选，`startupPeers` 只统计实际新入队的数量。已收到部分数据不会阻止补充，原有分片和读取任务继续使用。片头就绪、退出或切网时放弃这批剩余结果。普通出站 TCP 在握手首字节前断开时，原有的唯一一次协商重试会先给同地址 uTP 250 毫秒，再与 TCP 竞速。只有胜出的连接发送握手，沿用原截止时间。核验和显式连接代理不使用 uTP。
-- **起播重查。** 开启择优后，首轮所有端点均失败可提前使用一次恢复查找，距首轮发起至少 2 秒，沿用常规路由。返回有效空列表不重查。目录磁力可在清单阶段重查，手动磁力需先确认是公开 V1 种子。查找期间切网会丢弃旧结果，可在新网络重新解析并使用剩余的一次重查。V1 磁力等清单或片头时可在切网后重新获取 DHT，最多两次，读到片头后结束。重查实际发出后，后续 HTTPS 恢复仍需间隔 10 分钟。
+- **起播重查。** 开启择优后，首轮所有端点均失败可提前使用一次恢复查找，距首轮发起至少 2 秒，沿用常规路由。返回有效空列表不重查。目录磁力可在清单阶段重查，手动磁力需先确认是公开 V1 种子。仅在允许跨网络继续传输时，查找期间切网可在新网络重新解析并使用剩余的一次重查。V1 磁力等清单或片头时可在切网后重新获取 DHT，最多两次，读到片头后结束。重查实际发出后，后续 HTTPS 恢复仍需间隔 10 分钟。
 - **播放断流。** [V1 恢复](core/src/recovery.rs)在已有播放数据交付且当前读请求持续停滞时启动，开启播放择优后也覆盖首次前台读取。无活动连接时等 3 秒，有活动连接时等 8 秒。先尝试已供过校验片的节点，按需补充发现，最多 3 轮。V2 和混合路径也只对已验证的供片节点作有界重拨。换读和退出会取消旧任务。恢复时复用原回环地址与缓存，`recovery` 可能为 `reconnecting`、`searching` 或 `waiting`，恢复后移除。核验不参与。
 - **播放缓存。** 每次播放使用 1 GiB 滚动分片预算。拖动会更新请求优先级，缺失的数据须重新取回并校验。释放存储槽时同步撤销可读状态。
 - **底层测试探测预算。** 客户端正常点播不启用探测模式。`btOpen` 带 `probe: true` 时，单个版本一次核验的全部节点共用 **64 MiB 接收总预算**。按实际读入的节点字节累计，包含握手、协议控制、节点提供的清单、重试、被拒绝的数据及正片载荷。内部重建不重置预算。上传单独计数，DHT、Tracker、代理建连和网络开销不计入。限额触发时 `probeLimit` 为 `true`，`failureCode` 为 `bt-probe-limit`，停止会话。正常点播不使用该预算。
