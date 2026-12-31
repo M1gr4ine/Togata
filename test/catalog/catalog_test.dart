@@ -249,6 +249,75 @@ void main() {
     }
   });
 
+  test('远程视频和片单拒绝非公网 HTTPS、凭据和未核验的播放清单，保留签名网址', () {
+    const video = 'https://media.example.org/play?id=1';
+    const unsafe = [
+      'http://media.example.org/video.mp4',
+      'https://127.0.0.1/video.mp4',
+      'https://10.1.2.3/video.m3u8',
+      'https://[::1]/video.mp4',
+      'https://home.lan/video.mp4',
+      'https://user@media.example.org/video.mp4',
+      'https://media.example.org:8000/video.mp4',
+      'https://media.example.org/video.mpd',
+      'https://media.example.org/other.m3u',
+      'https://media.example.org/other.js',
+    ];
+    for (final url in unsafe) {
+      expect(() => importMovie(url), throwsFormatException, reason: url);
+      expect(isProviderMedia(url), isFalse, reason: url);
+    }
+    for (final data in [
+      [...unsafe, video].join('\n'),
+      jsonEncode([
+        for (final url in [...unsafe, video]) {'url': url},
+      ]),
+    ]) {
+      expect(importPlaylist(data).single.sources.single.url, video);
+    }
+    expect(isProviderMedia('https://media.example.org/video.m3u8?id=2'), isTrue);
+  });
+
+  test('打开本地片单只接受目录内相对视频路径，拒绝跨目录、符号链接和网络共享', () {
+    final root = Directory.systemTemp.createTempSync('togata-playlist-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final folder = Directory(p.join(root.path, 'playlist'))..createSync();
+    final inside = Directory(p.join(folder.path, 'video'))..createSync();
+    final outside = Directory(p.join(root.path, 'outside'))..createSync();
+    final local = File(p.join(inside.path, 'film.mkv'))..writeAsBytesSync([1]);
+    final other = File(p.join(outside.path, 'other.mp4'))..writeAsBytesSync([1]);
+    if (Platform.isWindows) {
+      // An NTFS junction needs no developer mode or symlink privilege.
+      final result = Process.runSync('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "New-Item -ItemType Junction -Path linked -Target (Resolve-Path '../outside').Path -ErrorAction Stop",
+      ], workingDirectory: folder.path);
+      expect(result.exitCode, 0, reason: result.stderr);
+    } else {
+      Link(p.join(folder.path, 'linked')).createSync(outside.path);
+    }
+    File(p.join(folder.path, '.hidden.mp4')).writeAsBytesSync([1]);
+    final list = [
+      '#EXTM3U',
+      '#EXTINF:0,影片',
+      './video/film.mkv',
+      '../outside/other.mp4',
+      r'..\outside\other.mp4',
+      other.path,
+      other.uri.toString(),
+      'linked/other.mp4',
+      '.hidden.mp4',
+      r'\\server\share\other.mp4',
+      '//server/share/other.mp4',
+    ].join('\n');
+    expect(importPlaylist(list), isEmpty);
+    final film = importPlaylist(list, basePath: folder.path).single;
+    expect(film.title, '影片');
+    expect(film.sources.single.url, local.path);
+  });
+
   test('online results require exact year, measured resolution and full version', () async {
     final requests = <Uri>[];
     final probes = <String>[];

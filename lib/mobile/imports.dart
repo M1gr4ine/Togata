@@ -307,7 +307,8 @@ class _ImportsState extends State<_Imports> {
                             keyboardType: TextInputType.url,
                             decoration: const InputDecoration(
                               labelText: '播放地址',
-                              helperText: '磁力链接或 HTTPS 视频网址',
+                              hintText: '粘贴磁力链接或公网 HTTPS 视频地址',
+                              helperText: '仅支持磁力链接和公网 HTTPS 视频地址',
                               helperMaxLines: 2,
                             ),
                           ),
@@ -351,7 +352,7 @@ class _ImportsState extends State<_Imports> {
                       minTileHeight: 56,
                       leading: const Icon(Icons.playlist_add),
                       title: const Text('导入片单'),
-                      subtitle: const Text('M3U / JSON / TXT'),
+                      subtitle: const Text('支持 M3U、JSON、TXT 片单，仅允许公网 HTTPS 链接'),
                       onTap: busy ? null : () => _run(_playlist),
                     ),
                   ],

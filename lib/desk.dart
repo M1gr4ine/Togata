@@ -495,6 +495,9 @@ class FilmDesk {
         });
   }
 
+  RustRelay openFileRelay(MovieSource source) =>
+      RustRelay.open(source.url, hls: false, mode: net.mediaMode(source));
+
   WorkerCall request(String op, MovieSource source, int tier) {
     return streams.begin(op, {
       'url': source.url,

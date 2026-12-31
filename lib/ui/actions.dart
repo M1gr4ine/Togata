@@ -27,11 +27,15 @@ extension StudioActions on StudioState {
     final value = RegExp(r'^"(.+)"$').firstMatch(text)?[1] ?? text;
     try {
       final ext = p.extension(value).toLowerCase();
+      final local = isLocalPath(value) && !value.contains('\n');
+      if (local && !isLocalImportPath(value)) {
+        throw const FormatException('本机文件请用「从电脑选择」打开。');
+      }
       if (looksLikeBtInput(value)) {
         await _versions(null, query: value);
         return;
       }
-      if (isLocalPath(value) && {'.srt', '.ass', '.ssa', '.vtt'}.contains(ext)) {
+      if (local && {'.srt', '.ass', '.ssa', '.vtt'}.contains(ext)) {
         final player = playerKey.currentState;
         if (player == null) {
           tell('先播放影片，再拖入字幕。');
@@ -45,9 +49,9 @@ extension StudioActions on StudioState {
           value.startsWith('{') ||
           value.startsWith('#EXT') ||
           value.contains('\n') ||
-          isLocalPath(value) && {'.m3u', '.json', '.m3u8', '.txt'}.contains(ext)) {
+          local && {'.m3u', '.json', '.m3u8', '.txt'}.contains(ext)) {
         String text = value;
-        if (isLocalPath(value)) {
+        if (local) {
           final file = File(value);
           if (await file.length() > 4000000) throw const FormatException('片单文件超过 4 MB。');
           text = await file.readAsString();
@@ -73,8 +77,10 @@ extension StudioActions on StudioState {
           await _sites(additions: added);
           return;
         }
-        final list = importPlaylist(text, basePath: isLocalPath(value) ? p.dirname(value) : null);
-        if (list.isEmpty) throw const FormatException('没找到可以播放的视频。请检查片单里的地址。');
+        final list = importPlaylist(text, basePath: local ? p.dirname(value) : null);
+        if (list.isEmpty) {
+          throw FormatException(local ? '请检查片单中的公网 HTTPS 视频地址或片单目录内的相对路径。' : '粘贴的片单需要包含公网 HTTPS 视频地址。');
+        }
         await _addMovies(list);
         return;
       }
@@ -343,10 +349,18 @@ extension StudioActions on StudioState {
         const Section('粘贴地址'),
         TextField(
           autofocus: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
           minLines: 3,
           maxLines: 7,
-          onChanged: (input) => value = input,
-          decoration: const InputDecoration(hintText: '视频直链、磁力、BT 详情链接或片单内容'),
+          keyboardType: TextInputType.multiline,
+          onChanged: (text) => value = text,
+          decoration: const InputDecoration(
+            hintText: '粘贴公网 HTTPS 视频地址、磁力、BT 详情链接，或 M3U / JSON / TXT 片单',
+            helperText: '粘贴的片单只接受公网 HTTPS 视频。本机片单可引用同目录或子目录的视频，请点「从电脑选择」。',
+            helperMaxLines: 3,
+          ),
         ),
         TextButton.icon(
           onPressed: () => Navigator.pop(ctx, 'bt'),

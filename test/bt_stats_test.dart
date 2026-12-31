@@ -17,6 +17,7 @@ import 'package:togata/player/engine.dart';
 import 'package:togata/player/screening.dart';
 import 'package:togata/player/ticket.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/transport.dart';
 import 'package:togata/ui/player.dart' show PlayerView, PlayerViewState;
 import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
@@ -158,6 +159,21 @@ class _MockDesktopBt implements MediaTransport {
     disposed = true;
     await _events.close();
   }
+}
+
+class _WindowDesk extends FilmDesk {
+  _WindowDesk(Paths paths) : super(paths, Profile(paths), media: _MockDesktopBt((_, _, _, _) async => {}));
+
+  @override
+  RustRelay openFileRelay(MovieSource source) => RustRelay.open(
+    source.url,
+    hls: false,
+    command: (op, body) => switch (op) {
+      'relayOpen' => {'url': 'http://127.0.0.1:41234/${'a' * 48}/0.mp4'},
+      'relayClose' => {},
+      _ => throw StateError(op),
+    },
+  );
 }
 
 class _MobileBtTestLibrary extends ChangeNotifier implements MobileLibrary {
@@ -532,7 +548,7 @@ void main() {
       await tester.binding.setSurfaceSize(normal);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final paths = Paths(Directory.current.path, sandbox.path);
-      final desk = FilmDesk(paths, Profile(paths), media: _MockDesktopBt((_, _, _, _) async => {}));
+      final desk = _WindowDesk(paths);
       addTearDown(desk.shutdown);
       final desktop = _FakeDesktop();
       final ticket = Ticket(

@@ -16,6 +16,7 @@ import 'package:togata/player/screening.dart';
 import 'package:togata/player/ticket.dart';
 import 'package:togata/player/translation.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/transport.dart';
 import 'package:togata/worker.dart';
 
 // Keep the real libmpv event queue, pause, track and decoder paths, but
@@ -39,35 +40,48 @@ class _Headless implements Desktop {
 // upstream URL. The actual two encodes and the playback session stay real.
 class _Sources extends FilmDesk {
   _Sources(super.paths, super.profile);
+  Worker? fixture;
+  @override
+  Worker get streams => fixture ?? super.streams;
   final arrivals = StreamController<OnlineUpdate>();
   final routesFound = <MovieSource>[];
   final attempts = <String>[];
+  late int port;
   @override
   Film current(Film film) => film.personal ? film : film.copyWith(sources: routesFound, indexed: false);
   @override
   Stream<OnlineUpdate> resolve(Film film, int tier) => arrivals.stream;
   @override
-  WorkerCall request(String op, MovieSource source, int tier) {
+  RustRelay openFileRelay(MovieSource source) {
     attempts.add(source.label);
-    final result = source.label == '离线'
-        ? Future<Message>.error(const WorkerProblem('站点离线'))
-        : Future<Message>.value({
-            'stream': source.label,
-            'url': p.join(paths.profile, '样片-${source.width}x${source.height}.mp4'),
-            'measured': true,
-            'seconds': 9,
-            'codec': 'h264',
-            'width': source.width,
-            'height': source.height,
-            'latencyMs': 3,
-            'resets': 0,
-            'kbps': 0,
-            'tiers': [],
-            'measuredTiers': [],
-            'masterRevision': '',
-            'subtitles': [],
-          });
-    return WorkerCall(attempts.length, result, () async {});
+    if (source.label == '离线') throw const WorkerProblem('站点离线');
+    final token = (source.width == 1280 ? 'a' : 'b') * 48;
+    return RustRelay.open(
+      source.url,
+      hls: false,
+      command: (op, body) {
+        if (op == 'relayOpen') return {'url': 'http://127.0.0.1:$port/$token/0.mp4'};
+        if (op != 'relayClose') throw StateError(op);
+        return {};
+      },
+    );
+  }
+
+  @override
+  WorkerCall request(String op, MovieSource source, int tier) {
+    if (fixture != null) return super.request(op, source, tier);
+    if (op != 'open' || !source.hls) throw StateError(op);
+    final token = 'c' * 48;
+    return WorkerCall(
+      1,
+      Future.value({
+        'stream': token,
+        'url': 'http://127.0.0.1:$port/$token/index.m3u8',
+        'seconds': 9,
+        'subtitles': [],
+      }),
+      () async {},
+    );
   }
 }
 
@@ -218,7 +232,61 @@ void main() {
     expect(session.state.paused, isTrue);
   });
 
+  test('伪装为 MP4 的清单不触发二次请求，核验的 HLS 可正常读取本机分片', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    desk.port = server.port;
+    final segment = File(p.join(work.path, 'segment.ts'));
+    final encode = await Process.run(ffmpeg, [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-i',
+      sources.first.url,
+      '-c',
+      'copy',
+      segment.path,
+    ]);
+    expect(encode.exitCode, 0, reason: encode.stderr);
+    final requests = <String>[];
+    server.listen((req) async {
+      requests.add(req.uri.path);
+      final out = req.response;
+      if (req.uri.path.endsWith('/segment.ts')) {
+        out.headers.contentType = ContentType('video', 'mp2t');
+        out.add(await segment.readAsBytes());
+      } else {
+        final hls = req.uri.path.endsWith('/index.m3u8');
+        out.headers.contentType = hls
+            ? ContentType('application', 'vnd.apple.mpegurl')
+            : ContentType('video', 'mp4');
+        out.write('#EXTM3U\n#EXT-X-TARGETDURATION:9\n#EXTINF:9,\nsegment.ts\n#EXT-X-ENDLIST\n');
+      }
+      await out.close();
+    });
+    final film = importMovie('https://fixture.invalid/file.mp4');
+    session = Screening(desk, _Headless(), Ticket(film), notices.add);
+    await session.start();
+    expect(session.ready, isFalse);
+    expect(session.error, isNotEmpty);
+    expect(requests, isNotEmpty);
+    expect(requests, everyElement(endsWith('/0.mp4')));
+    await session.play(Ticket(importMovie('https://fixture.invalid/index.m3u8'), paused: true));
+    expect(session.ready, isTrue, reason: session.error);
+    expect(requests.last, endsWith('/segment.ts'));
+  });
+
   test('首条源失效后等待后续结果，3 秒内补到同版的首选画质可升级', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    desk.port = server.port;
+    server.listen((req) async {
+      final source = req.uri.pathSegments.first == 'a' * 48 ? sources.first : sources.last;
+      final file = File(source.url);
+      req.response.contentLength = await file.length();
+      req.response.headers.contentType = ContentType('video', 'mp4');
+      await file.openRead().pipe(req.response);
+    });
     final movie = Film(id: 'check:1', title: '换线回归', year: 2026, indexed: true, durationSeconds: 9);
     session = Screening(desk, _Headless(), Ticket(movie), notices.add);
     await desk.load();
@@ -252,7 +320,7 @@ void main() {
     expect(desk.attempts, ['离线', '待机线路', '首选线路']);
   });
 
-  test('HTTP 直链保留暂停定位，连续快进后从当前播放进度后退', () async {
+  test('HTTPS 单文件经回环中继保留暂停定位，连续快进后从当前播放进度后退', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     final movie = p.join(work.path, 'loop.mp4');
@@ -288,14 +356,15 @@ void main() {
       out.add(Uint8List.sublistView(bytes, start));
       await out.close();
     });
-    final film = importMovie('http://127.0.0.1:${server.port}/direct.mp4');
+    desk.port = server.port;
+    final film = importMovie('https://fixture.invalid/direct.mp4');
     session = Screening(desk, _Headless(), Ticket(film, paused: true), notices.add);
     await session.start();
     expect(session.ready, isTrue, reason: session.error);
     expect(encodings, isNotEmpty);
     expect(encodings, everyElement('identity'));
     await session.seek(5);
-    await waitFor(() => !session.seeking && (session.at - 5).abs() < .05, '直连定位');
+    await waitFor(() => !session.seeking && (session.at - 5).abs() < .05, '中继定位');
     expect(session.state.paused, isTrue);
     await Future.wait([session.seekBy(10), session.seekBy(10)]);
     await waitFor(() => !session.seeking && (session.at - 25).abs() < .1, '连续快进累计两次');

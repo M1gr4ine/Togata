@@ -125,17 +125,30 @@ List<SourceRule> readSourceRules(List rows, {bool bundled = false, bool allowDir
   return result;
 }
 
-bool isMoviePath(String path) =>
-    isLocalPath(path) &&
+bool isLocalImportPath(String path) =>
+    p.isAbsolute(path) &&
+    !_control.hasMatch(path) &&
     !path.startsWith(RegExp(r'[/\\]{2}')) &&
+    (!Platform.isWindows || !path.contains(':', 2));
+
+bool isMoviePath(String path) =>
+    isLocalImportPath(path) &&
     _movieExtensions.contains(p.extension(path).toLowerCase()) &&
     File(path).existsSync();
 
+Uri? _movieLink(String value) {
+  final uri = publicWeb(value);
+  if (uri == null || uri.scheme != 'https') return null;
+  // Signed video endpoints can have a path without a file extension.
+  final ext = p.posix.extension(uri.path).toLowerCase();
+  return ext.isEmpty || ext == '.m3u8' || _movieExtensions.contains(ext) ? uri : null;
+}
+
 Film importMovie(String value, {String? title}) {
   final path = value.trim();
-  final remote = webUri(path);
+  final remote = _movieLink(path);
   if (remote == null && !isMoviePath(path)) {
-    throw const FormatException('请选择本机电影文件或输入 HTTP(S) 视频直链。');
+    throw const FormatException('请选择本机视频文件或输入公网 HTTPS 视频直链。');
   }
   final base = remote == null
       ? p.windows.basenameWithoutExtension(path)
@@ -160,10 +173,24 @@ List<Film> importPlaylist(String data, {String? basePath}) {
   if (data.length > 4000000) throw const FormatException('片单过大。');
   final result = <String, Film>{};
   void add(String url, String title) {
-    if (publicWeb(url) == null) {
-      if (basePath == null || webUri(url) != null || url.startsWith(RegExp(r'[/\\]{2}'))) return;
-      final path = p.normalize(p.join(basePath, url));
-      if (!_movieExtensions.contains(p.extension(path).toLowerCase()) || !File(path).existsSync()) return;
+    if (_movieLink(url) == null) {
+      if (basePath == null || !isLocalImportPath(basePath)) return;
+      final relative = url.replaceAll('\\', '/');
+      if (relative.startsWith('/') ||
+          relative.contains(':') ||
+          _control.hasMatch(relative) ||
+          !_movieExtensions.contains(p.posix.extension(relative).toLowerCase()))
+        return;
+      // Never follow a link/junction before checking the next component.
+      final parts = p.posix.split(relative);
+      var path = basePath;
+      for (final (index, part) in parts.indexed) {
+        if (part == '.') continue;
+        if (part.startsWith('.') || part.endsWith('.') || part.endsWith(' ')) return;
+        path = p.join(path, part);
+        final type = index == parts.length - 1 ? FileSystemEntityType.file : FileSystemEntityType.directory;
+        if (FileSystemEntity.typeSync(path, followLinks: false) != type) return;
+      }
       url = path;
     }
     final film = importMovie(url, title: trimLength(title, 250));

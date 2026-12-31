@@ -65,6 +65,7 @@ class Screening extends ChangeNotifier {
   int? _stallAt;
   int get elapsed => _clock.elapsedMilliseconds;
   String? _relay, _peer;
+  RustRelay? _fileRelay;
   WorkerCall? _opening;
   Timer? _timeout, _statTimer;
   StreamSubscription<PlaybackEvent>? _playerEvents;
@@ -213,7 +214,6 @@ class Screening extends ChangeNotifier {
   Future<void> _release() async {
     _timeout?.cancel();
     _statTimer?.cancel();
-    ++_generation;
     ++_jump;
     final resolve = _resolved;
     _resolved = null;
@@ -226,19 +226,16 @@ class Screening extends ChangeNotifier {
     _results = null;
     final opening = _opening;
     _opening = null;
-    final relay = _relay, peer = _peer;
+    final peer = _peer;
+    _peer = null;
     final mediaEvents = _mediaEvents;
     _mediaEvents = null;
-    _relay = _peer = null;
-    final stop = _active;
-    _active = false;
     await Future.wait([
       if (result != null) result.cancel(),
       if (mediaEvents != null) mediaEvents.cancel(),
       if (opening != null) opening.cancel(),
       if (captions != null) captions!.clear(),
-      if (stop) _engine!.stop(),
-      if (relay != null && desk.streams.active) desk.streams.call('close', {'stream': relay}),
+      _dropRoute(),
       if (peer != null && desk.media.active) desk.media.call('btClose', {'stream': peer}),
     ]);
   }
@@ -284,7 +281,7 @@ class Screening extends ChangeNotifier {
     return route.knownSize ? route.tier : 0;
   }
 
-  Future<void> _direct(int revision, Ticket request, {Object? cause, bool direct = false}) async {
+  Future<void> _direct(int revision, Ticket request, {Object? cause}) async {
     final requested = _target(request);
     final explicit = request.route != null || request.tier != null;
     final grade = requested > 0 || explicit ? requested : null;
@@ -323,7 +320,7 @@ class Screening extends ChangeNotifier {
       }
       _tried.add(next.url);
       try {
-        await _openSource(revision, next, requested, request, direct: direct);
+        await _openSource(revision, next, requested, request);
         if (_current(revision) && ready && _results != null) _considerUpgrade();
         return;
       } catch (e) {
@@ -331,13 +328,7 @@ class Screening extends ChangeNotifier {
         if (next.local || film.personal || request.fromHistory && request.route != null) rethrow;
         lastFailure = e;
         if (duration == 0) duration = next.durationSeconds;
-        direct = _relay != null && !next.hls && e is WorkerProblem && e.code == 'transport';
-        if (direct) {
-          first = next;
-          message('缓存连接中断，正在直连原片。');
-        } else {
-          desk.forget(next.url);
-        }
+        desk.forget(next.url);
         await _dropRoute();
       }
     }
@@ -401,12 +392,11 @@ class Screening extends ChangeNotifier {
       _fail(reason);
       return;
     }
-    final cached = _relay != null && !source!.hls;
-    if (!cached) desk.forget(source!.url);
-    unawaited(_changeRoute(cached ? source : null, reason, direct: cached));
+    desk.forget(source!.url);
+    unawaited(_changeRoute(null, reason));
   }
 
-  Future<void> _changeRoute(MovieSource? next, Object reason, {bool direct = false}) async {
+  Future<void> _changeRoute(MovieSource? next, Object reason) async {
     final revision = ++_revision;
     final request = Ticket(
       film,
@@ -420,16 +410,15 @@ class Screening extends ChangeNotifier {
     _savePosition();
     ready = seeking = false;
     destination = null;
-    progress = direct ? '缓存连接中断，正在直连原片' : '正在切换同版线路';
+    progress = '正在切换同版线路';
     window.showVideo(Rect.zero);
     _wake(false);
     notifyListeners();
     try {
       await _reset();
       if (!_current(revision)) return;
-      await _direct(revision, request, cause: reason, direct: direct);
-      if (_current(revision) && ready)
-        message(direct ? '已重新连接原片' : '已换到 ${source!.label} · ${source!.quality}');
+      await _direct(revision, request, cause: reason);
+      if (_current(revision) && ready) message('已换到 ${source!.label} · ${source!.quality}');
     } catch (e) {
       if (_current(revision)) _fail(e);
     }
@@ -438,11 +427,14 @@ class Screening extends ChangeNotifier {
   Future<void> _dropRoute() async {
     final stream = _relay;
     _relay = null;
+    final file = _fileRelay;
+    _fileRelay = null;
     ++_generation;
     final stop = _active;
     _active = false;
     await Future.wait([
       if (stop) _engine!.stop(),
+      if (file != null) Future.sync(file.close),
       if (stream != null && desk.streams.active) desk.streams.call('close', {'stream': stream}),
     ]);
   }
@@ -456,23 +448,22 @@ class Screening extends ChangeNotifier {
     }
   }
 
-  Future<void> _openSource(
-    int revision,
-    MovieSource route,
-    int fixed,
-    Ticket request, {
-    bool direct = false,
-  }) async {
-    var url = route.url;
+  Future<void> _openSource(int revision, MovieSource route, int fixed, Ticket request) async {
+    final String url;
     final requested = film.personal && !route.hls ? 0 : fixed;
     final target = route.hls && requested != 0 ? requested : route.targetHeight;
     source = route;
     progress = _tried.length > 1 ? '切换线路 · ${route.label}' : '正在准备 · ${route.label}';
     notifyListeners();
-    await desk.cancelWarmup(keep: route, tier: target);
+    await desk.cancelWarmup(keep: route.hls ? route : null, tier: target);
     if (!_current(revision)) return;
     final external = <Caption>[];
-    if (!route.local && !direct && (route.hls || !film.personal)) {
+    if (route.local) {
+      url = route.url;
+    } else if (!route.hls) {
+      final relay = _fileRelay = desk.openFileRelay(route);
+      url = relay.uri.toString();
+    } else {
       try {
         final data = await _wait(desk.request('open', route, target));
         if (!_current(revision)) {
@@ -482,8 +473,7 @@ class Screening extends ChangeNotifier {
         _relay = data['stream'];
         url = data['url'];
         source = desk.measured(route, data).copyWith(targetHeight: target);
-        if (route.hls &&
-            !film.personal &&
+        if (!film.personal &&
             (!sameCut(film.durationSeconds, source!.durationSeconds) ||
                 !sameRendition(route.durationSeconds, source!.durationSeconds))) {
           throw const WorkerProblem('这条线路的片长与片库不符。');
@@ -491,8 +481,6 @@ class Screening extends ChangeNotifier {
         for (final row in (data['subtitles'] as List).cast<JsonMap>()) {
           external.add(Caption.fromJson(row));
         }
-      } on WorkerProblem catch (e) {
-        if (e.code != 'not-applicable' || route.hls) rethrow;
       } finally {
         if (_current(revision)) await desk.cancelWarmup();
       }
@@ -792,7 +780,9 @@ class Screening extends ChangeNotifier {
       }
     }
     if (event.name == 'error' || event.name == 'ended' && !ready) {
-      _transportFailed(WorkerProblem(event.message.isEmpty ? '视频流提前结束。' : event.message, 'transport'));
+      final detail = event.message.isEmpty ? '视频流提前结束。' : event.message;
+      final hint = _fileRelay == null ? detail : '无法读取视频文件，请检查公网 HTTPS 地址或更换线路。$detail';
+      _transportFailed(WorkerProblem(hint, 'transport'));
       return;
     }
     if (!ready || finished) return;

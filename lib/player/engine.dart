@@ -12,6 +12,11 @@ typedef Json = Map<String, dynamic>;
 bool isDesktopFile(String source, {required bool macOS}) =>
     (macOS ? RegExp(r'^/(?!/)[^\x00-\x1f]+$') : RegExp(r'^[a-zA-Z]:[\\/][^:\x00-\x1f]+$')).hasMatch(source);
 
+final _relayAddress = RegExp(
+  r'^http://127\.0\.0\.1:([1-9]\d{3,4})/[a-f0-9]{48}/'
+  r'(index\.m3u8|0(?:\.[a-z0-9]{1,8})?|(?:movie|video)\.[a-zA-Z0-9]{1,8})$',
+);
+
 class MediaTrack {
   MediaTrack(Json track)
     : id = track['id'],
@@ -410,7 +415,9 @@ class _EngineHost {
       'user-agent': 'Togata/3.0',
       'cache-secs': '20',
       if (Platform.numberOfProcessors > 8) 'vd-lavc-threads': '8',
-      'demuxer-lavf-o': 'protocol_whitelist=[http,https,tcp,tls,crypto]',
+      'demuxer': 'lavf',
+      'stream-lavf-o': 'protocol_whitelist=[http,tcp]',
+      'demuxer-lavf-o': 'protocol_whitelist=[http,tcp]',
       'demuxer-max-bytes': '96MiB',
       'demuxer-max-back-bytes': '24MiB',
       'cache-pause-wait': '0.6',
@@ -560,19 +567,14 @@ class _EngineHost {
     final String url = options['source'];
     final isFile = isDesktopFile(url, macOS: Platform.isMacOS || Platform.isAndroid);
     if (!isFile) {
-      final uri = Uri.parse(url);
-      if (!{'http', 'https'}.contains(uri.scheme) ||
-          uri.userInfo.isNotEmpty ||
-          uri.host.isEmpty ||
-          url.contains(RegExp(r'[\\\x00-\x1f]'))) {
-        throw const FormatException('仅支持本机文件和 HTTP(S) 直链。');
-      }
-      if (mobile && (uri.host != '127.0.0.1' || uri.scheme != 'http')) {
+      final match = _relayAddress.firstMatch(url);
+      final port = match == null ? 0 : int.parse(match[1]!);
+      if (port < 1024 || port > 65535) {
         throw const FormatException('请先通过应用内中继核验播放地址。');
       }
-      if (options['hls'] && uri.host != '127.0.0.1') {
-        throw const FormatException('只允许播放已核验的 HLS 中继。');
-      }
+    }
+    if (options['hls'] && (isFile || !(url.endsWith('/index.m3u8') || url.endsWith('/0.m3u8')))) {
+      throw const FormatException('只允许播放已核验的 HLS 中继。');
     }
     _timer?.cancel();
     _loaded = _started = _seeking = _seekEvent = false;
@@ -596,6 +598,9 @@ class _EngineHost {
     api.set('sid', mobile ? 'no' : 'auto');
     api.set('aid', 'auto');
     api.set('sub-delay', 0);
+    // sub-add inherits the current file's demuxer options.
+    const formats =
+        'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,mpeg,mpegvideo,avi,flv,asf,ogg,av1,obu,srt,ass,webvtt';
     final local = [
       if (options['seekPreroll'] > 0) 'hr-seek-demuxer-offset=' + options['seekPreroll'].toString(),
       // A compressed 200 response to a byte-range request hides the file size
@@ -604,10 +609,10 @@ class _EngineHost {
         'http-header-fields-append=Accept-Encoding: identity',
       if (options['hls']) ...[
         'access-references=yes',
-        'demuxer=lavf',
         'demuxer-lavf-format=hls',
         'demuxer-lavf-o-add=http_multiple=0',
-      ],
+      ] else if (!mobile)
+        'demuxer-lavf-o-add=[format_whitelist=[$formats]]',
       if (_recovery != null) ...[
         'cache=yes',
         'cache-secs=240',

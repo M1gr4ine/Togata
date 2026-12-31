@@ -21,6 +21,7 @@ final _stream = 'a' * 48;
 final _video = 'http://127.0.0.1:45678/$_stream/video.mp4';
 final _oldAudioUrl = 'http://127.0.0.1:45678/${'b' * 48}/speech.mp4';
 final _relay = 'http://127.0.0.1:45679/${'c' * 48}/index.m3u8';
+final _file = 'http://127.0.0.1:45680/${'d' * 48}/0.mp4';
 final _v2 = 'urn:btmh:1220${'D' * 64}';
 final _hybrid = 'magnet:?xt=urn:btih:${'A' * 40}&xt=$_v2';
 const _listing = BtListing(
@@ -63,6 +64,7 @@ class _Decoder extends Fake implements Engine {
   Future<void> Function()? beforeSeeked;
   int generation = 0;
   int loads = 0;
+  final loadedUrls = <String>[];
   double duration = 7200, lastStart = 0, lastSpeed = 1;
   double? startOverride, seekOverride;
   bool lastPaused = false, lastMuted = false, failNextLoad = false;
@@ -105,6 +107,7 @@ class _Decoder extends Fake implements Engine {
   }) async {
     this.generation = generation;
     loads++;
+    loadedUrls.add(url);
     loadPauses.add(pause);
     lastStart = start;
     lastSpeed = speed;
@@ -200,6 +203,7 @@ class _Desk extends FilmDesk {
   _Desk._(Paths paths, this.btFixture) : super(paths, Profile(paths), media: btFixture.transport);
   final _BtFixture btFixture;
   final relayAttempts = <String>[];
+  final closedFiles = <String>[];
   List<MovieSource>? playbackRoutes;
   String? failRelayFor;
 
@@ -209,6 +213,18 @@ class _Desk extends FilmDesk {
   @override
   List<MovieSource> routes(Film film, {int? tier, bool all = false}) =>
       playbackRoutes ?? super.routes(film, tier: tier, all: all);
+
+  @override
+  RustRelay openFileRelay(MovieSource source) {
+    relayAttempts.add(source.url);
+    if (source.url == failRelayFor) throw const WorkerProblem('视频地址核验失败');
+    return RustRelay.open(source.url, hls: false, command: (op, body) {
+      if (op == 'relayOpen') return {'url': _file};
+      if (op != 'relayClose' || body['url'] != _file) throw StateError(op);
+      closedFiles.add(source.url);
+      return {};
+    });
+  }
 
   @override
   WorkerCall request(String op, MovieSource source, int tier) {
@@ -468,7 +484,7 @@ void main() {
     expect(desk.profile.last(_film)?.position, 130);
   });
 
-  test('BT 片头超时显示分片诊断，保留实测并可返回原直连进度', () async {
+  test('BT 片头超时显示分片诊断，保留实测并可返回原单文件进度', () async {
     final desk = await _desk();
     final decoder = _Decoder();
     final option = _option(_hybrid);
@@ -479,6 +495,7 @@ void main() {
     desk.note(_edition.measurement, option);
     desk.btFixture.headerTimeout = true;
     await session.play(Ticket(_film, bt: option, edition: _edition));
+    expect(desk.closedFiles, [direct.url]);
     expect(session.ready, isFalse);
     expect(session.error, contains('已有 1 片通过校验，尚未读到完整正片片头'));
     expect(session.original?.position, 125);
@@ -489,6 +506,9 @@ void main() {
     await session.play(session.original!);
     expect(session.ready, isTrue, reason: session.error);
     expect(session.at, 125);
+    expect(decoder.loadedUrls, [_file, _file]);
+    await session.finish();
+    expect(desk.closedFiles, [direct.url, direct.url]);
   });
 
   test('BT 在目录恢复或播放器准备时切网，确认重连后才能发起连接', () async {
@@ -640,16 +660,17 @@ void main() {
       expect(session.ready, isFalse);
       expect(session.error, isNotEmpty);
       expect(desk.relayAttempts, [first.url]);
+      expect(desk.closedFiles, failure == 'open' ? isEmpty : [first.url]);
 
       desk.relayAttempts.clear();
       decoder.failNextLoad = failure == 'decode';
       await session.play(Ticket(film, route: first));
       expect(session.ready, isTrue, reason: session.error);
-      // A failed relay decode retries the same source directly before trying
-      // another route; an open failure instead proceeds to the second route.
-      expect(desk.relayAttempts, failure == 'open' ? [first.url, second.url] : [first.url]);
-      expect(session.source?.url, failure == 'open' ? second.url : first.url);
+      expect(desk.relayAttempts, [first.url, second.url]);
+      expect(session.source?.url, second.url);
+      expect(decoder.loadedUrls, everyElement(_file));
 
+      desk.failRelayFor = null;
       await session.play(Ticket(film, route: second, fromHistory: true));
       expect(session.ready, isTrue, reason: session.error);
       decoder.emit('state', 100);
@@ -661,6 +682,8 @@ void main() {
       expect(session.ready, isTrue, reason: session.error);
       expect(decoder.loads, previousLoads + 1);
       expect(session.at, 100);
+      expect(session.source?.url, first.url);
+      expect(decoder.loadedUrls, everyElement(_file));
     });
   }
 
