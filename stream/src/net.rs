@@ -617,26 +617,112 @@ struct Route {
     segments: Arc<Mutex<SegmentRates>>,
 }
 
+// Per-relay decoder sample. Watermarks use wall time, including during 2× hold.
+#[derive(Clone, Copy)]
+pub(crate) struct PlaybackBuffer {
+    at: Instant,
+    remaining: f64,
+    speed: f64,
+    ahead: bool,
+}
+
+impl PlaybackBuffer {
+    pub(crate) fn update(previous: Option<Self>, seconds: f64, speed: f64) -> Result<Self> {
+        ensure!(
+            seconds.is_finite() && seconds >= 0.0 && (speed == 0.0 || (0.5..=3.0).contains(&speed)),
+            "播放缓冲或倍速无效。"
+        );
+        let remaining = if speed == 0.0 { 0.0 } else { seconds / speed };
+        let now = Instant::now();
+        let ahead = speed > 0.0
+            && (remaining <= 8.0
+                || remaining < 12.0
+                    && previous
+                        .filter(|sample| sample.fresh(now))
+                        .is_none_or(|sample| sample.ahead));
+        Ok(Self {
+            at: now,
+            remaining,
+            speed,
+            ahead,
+        })
+    }
+
+    fn fresh(self, now: Instant) -> bool {
+        now.saturating_duration_since(self.at) < Duration::from_secs(3)
+    }
+
+    pub(crate) fn prefetch(self) -> bool {
+        self.ahead && self.fresh(Instant::now())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Fetch {
+    usage: Use,
+    buffer: Option<PlaybackBuffer>,
+}
+
+impl From<Use> for Fetch {
+    fn from(usage: Use) -> Self {
+        Self {
+            usage,
+            buffer: None,
+        }
+    }
+}
+
+impl Fetch {
+    pub(crate) fn segment(buffer: Option<PlaybackBuffer>) -> Self {
+        Self {
+            usage: Use::Segment,
+            buffer,
+        }
+    }
+}
+
+struct SegmentSample {
+    direct: bool,
+    speed: f64,
+    bitrate: f64,
+    seconds: f64,
+    streak: u32,
+    dropped: bool,
+}
+
 // Keep media samples separate from manifest latency. A network change replaces
 // the route, so a late body can only update its old sample set.
 #[derive(Default)]
 struct SegmentRates {
     rates: [Option<(Instant, f64)>; 2],
     preferred: Option<bool>,
+    latest: Option<SegmentSample>,
 }
 
 impl SegmentRates {
-    fn record(&mut self, direct: bool, bytes: u64, seconds: f64, elapsed: Duration) {
-        let now = Instant::now();
+    fn record(&mut self, direct: bool, bytes: u64, seconds: f64, elapsed: Duration, now: Instant) {
         let index = usize::from(direct);
         let speed = bytes as f64 / elapsed.as_secs_f64();
         let needed = bytes as f64 / seconds;
-        let previous = self.rates[index];
+        let previous =
+            self.rates[index].filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(300));
+        let streak = self
+            .latest
+            .as_ref()
+            .filter(|last| previous.is_some() && last.direct == direct)
+            .map_or(1, |last| last.streak.saturating_add(1));
+        self.latest = Some(SegmentSample {
+            direct,
+            speed,
+            bitrate: needed,
+            seconds,
+            streak,
+            dropped: previous.is_some_and(|(_, last)| speed < last * 0.55),
+        });
         // React to a missed playback deadline immediately. Smooth faster
         // transfers so small swings on a variable-bitrate stream don't flap.
         let estimate = match previous {
-            Some((at, last)) if speed >= needed && now.duration_since(at) < Duration::from_secs(300) =>
-                (last + speed) / 2.0,
+            Some((_, last)) if speed >= needed => (last + speed) / 2.0,
             _ => speed,
         };
         self.rates[index] = Some((now, estimate));
@@ -647,7 +733,7 @@ impl SegmentRates {
         self.preferred = Some(if switch { !current } else { current });
     }
 
-    fn choose(&self, now: Instant) -> Option<bool> {
+    fn choose(&self, now: Instant, buffer: Option<PlaybackBuffer>) -> Option<bool> {
         let fresh = self.rates.map(|rate| {
             rate.is_some_and(|(at, _)| now.saturating_duration_since(at) < Duration::from_secs(300))
         });
@@ -657,7 +743,39 @@ impl SegmentRates {
             // second download of the same one.
             [true, false] => Some(true),
             [false, true] => Some(false),
-            [true, true] => self.preferred,
+            [true, true] => {
+                let Some(buffer) = buffer.filter(|sample| sample.speed > 0.0 && sample.fresh(now))
+                else {
+                    return self.preferred;
+                };
+                let current = self.latest.as_ref().unwrap();
+                let (at, alternate) = self.rates[usize::from(!current.direct)].unwrap();
+                let need = current.bitrate * buffer.speed;
+                let part = current.seconds / buffer.speed;
+                let reserve = (buffer.remaining
+                    - now.saturating_duration_since(buffer.at).as_secs_f64())
+                .max(0.0);
+                let critical = reserve <= (part * 1.25).max(4.0);
+                let risk = reserve < (part * 3.0).max(12.0) && current.speed < need * 1.15;
+                // Hold through small fluctuations. A missed deadline can break
+                // the two-segment dwell when another path can sustain playback.
+                let catches_up =
+                    current.speed < need && alternate >= need && alternate > current.speed * 1.1;
+                let switch = risk
+                    && (current.streak >= 2 || current.dropped || critical && catches_up)
+                    && (alternate > current.speed * 1.25 || catches_up);
+                // A previously slow path may have recovered. Only spend a real
+                // segment on it if consumption is outrunning both known rates.
+                let revisit = risk
+                    && current.speed < need
+                    && current.streak >= 3
+                    && now.saturating_duration_since(at) >= Duration::from_secs(20);
+                Some(if switch || revisit {
+                    !current.direct
+                } else {
+                    current.direct
+                })
+            }
         }
     }
 }
@@ -861,7 +979,12 @@ impl Origin {
             .pool_max_idle_per_host(4)
     }
 
-    fn route<'a>(&'a self, host: &'a str, segment: bool) -> (bool, Option<RouteTrial<'a>>) {
+    fn route<'a>(
+        &'a self,
+        host: &'a str,
+        segment: bool,
+        buffer: Option<PlaybackBuffer>,
+    ) -> (bool, Option<RouteTrial<'a>>) {
         let mut routes = self.routes.lock().unwrap();
         if routes.len() >= 256 && !routes.contains_key(host) {
             if let Some(stale) = routes
@@ -878,7 +1001,7 @@ impl Origin {
         let now = Instant::now();
         let preferred = || {
             if segment && route.system.failed.is_none() && route.direct.failed.is_none()
-                && let Some(direct) = route.segments.lock().unwrap().choose(now)
+                && let Some(direct) = route.segments.lock().unwrap().choose(now, buffer)
             {
                 return direct;
             }
@@ -980,8 +1103,9 @@ impl Origin {
         mode: Mode,
         range: Option<(u64, Option<u64>)>,
         validator: Option<&str>,
-        use_case: Use,
+        request: impl Into<Fetch>,
     ) -> Result<Incoming> {
+        let request = request.into();
         #[cfg(feature = "fixture")]
         let mode = if self
             .fixture_range
@@ -989,7 +1113,7 @@ impl Origin {
             .is_some_and(|test| test.url == *url)
         {
             ensure!(
-                use_case == Use::File && range.is_some(),
+                request.usage == Use::File && range.is_some(),
                 "离线范围源只接受 MP4 Range 请求。"
             );
             Mode::Direct
@@ -1007,7 +1131,8 @@ impl Origin {
             let to = to.map_or_else(String::new, |to| to.to_string());
             format!("bytes={from}-{to}")
         });
-        self.send_request(url, mode, Method::GET, range.as_deref(), validator, use_case).await
+        self.send_request(url, mode, Method::GET, range.as_deref(), validator, request)
+            .await
     }
 
     pub(crate) async fn send_request(
@@ -1017,8 +1142,12 @@ impl Origin {
         method: Method,
         range: Option<&str>,
         validator: Option<&str>,
-        use_case: Use,
+        request: impl Into<Fetch>,
     ) -> Result<Incoming> {
+        let Fetch {
+            usage: use_case,
+            buffer,
+        } = request.into();
         if self.mobile {
             ensure!(matches!(method, Method::GET | Method::HEAD), "手机媒体请求方式无效。");
             resolve_mobile(url.as_str(), None)?;
@@ -1033,7 +1162,7 @@ impl Origin {
             && matches!(range, None | Some("bytes=0-"));
         let (direct, trial) = match mode {
             Mode::System | Mode::Proxy => (false, None),
-            Mode::Auto => self.route(host, segment),
+            Mode::Auto => self.route(host, segment, buffer),
             Mode::Direct => (true, None),
         };
         let picks = if direct {
@@ -1253,14 +1382,16 @@ impl Origin {
         plan: impl Into<Plan>,
         range: Option<(u64, Option<u64>)>,
         validator: Option<&str>,
-        use_case: Use,
+        request: impl Into<Fetch>,
     ) -> Result<Incoming> {
+        let request = request.into();
+        let use_case = request.usage;
         let plan = plan.into();
         let mut mode = plan.mode;
         let mut current = url.clone();
         for hop in 0..=3 {
             mode = plan.restrict(&current, mode)?;
-            let response = match self.send(&current, mode, range, validator, use_case).await {
+            let response = match self.send(&current, mode, range, validator, request).await {
                 Err(error) if error.is::<FakeIpError>() => {
                     let stage = match use_case {
                         Use::Text => "清单或字幕",
@@ -1505,7 +1636,13 @@ impl Incoming {
         if let Some(transfer) = &self.transfer
             && seconds > 0.0 && seconds.is_finite() && bytes > 0 && !transfer.elapsed.is_zero()
         {
-            transfer.rates.lock().unwrap().record(transfer.direct, bytes, seconds, transfer.elapsed);
+            transfer.rates.lock().unwrap().record(
+                transfer.direct,
+                bytes,
+                seconds,
+                transfer.elapsed,
+                Instant::now(),
+            );
         }
     }
 
@@ -1551,6 +1688,10 @@ impl ByteRange {
         self.to - self.from + 1
     }
 }
+
+#[cfg(all(test, feature = "fixture"))]
+#[path = "buffer_replay.rs"]
+mod buffer_replay;
 
 #[cfg(test)]
 mod tests {
@@ -1627,14 +1768,47 @@ mod tests {
     fn segment_choice_reacts_to_starvation_without_chasing_small_speed_changes() {
         let mut rates = SegmentRates::default();
         let mut segment = |direct, millis| {
-            rates.record(direct, 1000000, 1.0, Duration::from_millis(millis));
-            rates.choose(Instant::now())
+            rates.record(
+                direct,
+                1000000,
+                1.0,
+                Duration::from_millis(millis),
+                Instant::now(),
+            );
+            rates.choose(Instant::now(), None)
         };
         assert_eq!(segment(false, 900), Some(true));
         assert_eq!(segment(true, 850), Some(false));
         assert_eq!(segment(false, 1100), Some(true));
         assert_eq!(segment(true, 2000), Some(false));
-        assert_eq!(rates.choose(Instant::now() + Duration::from_secs(301)), None);
+        assert_eq!(
+            rates.choose(Instant::now() + Duration::from_secs(301), None),
+            None
+        );
+    }
+
+    #[test]
+    fn buffer_uses_playback_time_and_expires_without_changing_the_fixed_policy() {
+        let mut rates = SegmentRates::default();
+        let now = Instant::now();
+        // The direct path can sustain 1× but misses 2×. P0 favors it within
+        // its 20% margin. P1 can recover before the remaining 3 s run out.
+        rates.record(true, 1_000_000, 2.0, Duration::from_millis(1050), now);
+        rates.record(false, 1_000_000, 2.0, Duration::from_millis(920), now);
+        rates.record(true, 1_000_000, 2.0, Duration::from_millis(1050), now);
+        let fast = PlaybackBuffer::update(None, 6.0, 2.0).unwrap();
+        let slow = PlaybackBuffer::update(None, 6.0, 1.0).unwrap();
+        let full = PlaybackBuffer::update(None, 30.0, 2.0).unwrap();
+        assert_eq!(rates.choose(now, None), Some(true));
+        assert_eq!(rates.choose(now, Some(fast)), Some(false));
+        assert_eq!(rates.choose(now, Some(slow)), Some(true));
+        assert_eq!(rates.choose(now, Some(full)), Some(true));
+        assert_eq!(
+            rates.choose(fast.at + Duration::from_secs(4), Some(fast)),
+            Some(true)
+        );
+        assert!(PlaybackBuffer::update(None, -1.0, 1.0).is_err());
+        assert!(PlaybackBuffer::update(None, 1.0, f64::NAN).is_err());
     }
 
     #[tokio::test]
@@ -1657,7 +1831,7 @@ mod tests {
             socket.write_all(b"done").await.unwrap();
         });
         let response = old_client.get(format!("http://{address}/")).send().await.unwrap();
-        let (_, trial) = origin.route("sample.example", false);
+        let (_, trial) = origin.route("sample.example", false, None);
         let trial = trial.unwrap();
         origin.routes.lock().unwrap().insert("old.example".into(), Route {
             retry: Some(Instant::now()),

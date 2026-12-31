@@ -159,6 +159,11 @@ enum Operation {
         #[serde(default)]
         cached: bool,
     },
+    Buffer {
+        stream: String,
+        seconds: f64,
+        speed: f64,
+    },
     Close {
         stream: String,
     },
@@ -222,6 +227,16 @@ impl Service {
                 relay.seek(seconds, cached);
                 return Ok(json!({}));
             }
+            Operation::Buffer {
+                stream,
+                seconds,
+                speed,
+            } => {
+                let relays = self.relays.lock().await;
+                let relay = relays.get(&stream).context("播放流已经关闭。")?;
+                relay.buffer(seconds, speed)?;
+                return Ok(json!({}));
+            }
             Operation::Close { stream } => {
                 if let Some(relay) = self.relays.lock().await.remove(&stream) {
                     relay.close();
@@ -230,6 +245,9 @@ impl Service {
             }
             Operation::NetworkChanged => {
                 self.hls.origin.network_changed()?;
+                for relay in self.relays.lock().await.values() {
+                    relay.network_changed();
+                }
                 return Ok(json!({}));
             }
             Operation::Cancel { .. } | Operation::Shutdown => unreachable!("control operation"),
@@ -455,7 +473,7 @@ pub async fn run_cli() -> Result<()> {
                         if let Some(token) = pending.get(&request) { token.cancel(); }
                         if !respond(&output, json!({"id": id, "result": {}})) { break; }
                     }
-                    operation @ (Operation::Seek { .. } | Operation::Close { .. } | Operation::NetworkChanged) => {
+                    operation @ (Operation::Seek { .. } | Operation::Buffer { .. } | Operation::Close { .. } | Operation::NetworkChanged) => {
                         if matches!(operation, Operation::NetworkChanged) && pending.contains_key(&id) {
                             if !respond(&output, failed(id, Failure::new("busy", "请求 ID 重复。"))) { break; }
                             continue;

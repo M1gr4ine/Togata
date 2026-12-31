@@ -6,6 +6,108 @@ use super::*;
 
 static NETWORK_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[test]
+fn segment_sampling_requires_a_known_complete_response_even_for_retimed_ts() {
+    for (range, expected) in [
+        ("bytes 0-3/4", true),
+        ("bytes 0-3/*", false),
+        ("bytes 0-3/5", false),
+        ("bytes 1-4/5", false),
+    ] {
+        let mut incoming = response(
+            Url::parse("https://cdn.example/a.ts").unwrap(),
+            StatusCode::PARTIAL_CONTENT,
+            "video/mp2t",
+            "test",
+        );
+        incoming
+            .headers
+            .insert(header::CONTENT_RANGE, range.parse().unwrap());
+        assert_eq!(whole_segment(&incoming), expected, "{range}");
+    }
+}
+
+#[tokio::test]
+async fn mobile_policy_covers_redirects_segments_and_non_playback_requests() -> Result<()> {
+    let rules = serde_json::json!({
+        "strict": false,
+        "rules": {"cdn.example": "proxy", "forbidden.example": "block"}
+    });
+    let plan = crate::protection::Plan::mobile(Mode::Direct, Some(&rules))?;
+    let player = Client::builder().no_proxy().build()?;
+    for probe in [true, false] {
+        let relay = open_relay(
+            "https://entry.example/movie",
+            true,
+            probe,
+            plan.clone(),
+            |url, _, _, _, mode| async move {
+                Ok(match url.host_str().unwrap() {
+                    "entry.example" => {
+                        assert_eq!(mode, Mode::Direct);
+                        response(
+                            url,
+                            StatusCode::OK,
+                            "application/vnd.apple.mpegurl",
+                            "#EXTM3U\n#EXTINF:2,\nhttps://cdn.example/start.ts\n#EXT-X-ENDLIST\n",
+                        )
+                    }
+                    "cdn.example" => {
+                        assert_eq!(mode, Mode::Proxy);
+                        redirect(url, "https://next.example/second.ts")
+                    }
+                    "next.example" => {
+                        assert_eq!(mode, Mode::Proxy);
+                        redirect(url, "https://forbidden.example/end.ts")
+                    }
+                    _ => panic!("blocked destination reached upstream"),
+                })
+            },
+        )?;
+        let playlist = player.get(&relay.url).send().await?.text().await?;
+        let result = player.get(urls(&playlist)[0]).send().await?;
+        assert_eq!(result.status(), StatusCode::BAD_GATEWAY);
+        assert!(relay.had_policy_block());
+        assert_eq!(relay.playback_failed(), !probe);
+        assert_eq!(relay.policy_blocked(), !probe);
+        relay.seek();
+        assert!(!relay.policy_blocked());
+        assert!(relay.had_policy_block());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mobile_strict_applies_to_files_and_cannot_pass_a_blocked_entry() -> Result<()> {
+    let rules = serde_json::json!({"strict": true, "rules": {"forbidden.example": "block"}});
+    let plan = crate::protection::Plan::mobile(Mode::Direct, Some(&rules))?;
+    let relay = open_relay(
+        "https://entry.example/video.mp4",
+        false,
+        false,
+        plan.clone(),
+        |url, _, _, _, mode| async move {
+            assert_eq!(mode, Mode::Proxy);
+            Ok(redirect(url, "https://forbidden.example/moved.mp4"))
+        },
+    )?;
+    let player = Client::builder().no_proxy().build()?;
+    assert_eq!(
+        player.get(&relay.url).send().await?.status(),
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(relay.had_policy_block());
+    let rejected = open_with_policy(
+        "https://forbidden.example/bad.mp4",
+        false,
+        true,
+        "auto",
+        Some(&rules),
+    );
+    assert!(matches!(rejected, Err(e) if e.is::<net::PolicyBlocked>()));
+    Ok(())
+}
+
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "Contacts only the three built-in HTTPS endpoints, without torrent identifiers"]
@@ -494,6 +596,69 @@ async fn automatic_vod_looks_ahead_without_holding_the_current_body_or_repeating
     assert_eq!(REDIRECT_REQUESTS.load(Ordering::Relaxed), 1);
     assert!(relay.prefetch.lock().unwrap().pending.is_none());
     server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn decoder_pressure_bounds_one_segment_lookahead_and_resets_on_seek_or_network() -> Result<()>
+{
+    let _network = NETWORK_TEST.lock().await;
+    let relay = open_relay(
+        "https://entry.example/movie",
+        true,
+        false,
+        Mode::Auto,
+        |url, _, _, _, _| async move {
+            Ok(match url.path() {
+                "/movie" => response(
+                    url,
+                    StatusCode::OK,
+                    "application/vnd.apple.mpegurl",
+                    "#EXTM3U\n#EXTINF:2,\none.ts\n#EXTINF:2,\ntwo.ts\n#EXT-X-ENDLIST\n",
+                ),
+                _ => response(url, StatusCode::OK, "video/mp2t", "complete TS payload"),
+            })
+        },
+    )?;
+    let player = Client::builder().no_proxy().build()?;
+    let manifest = player.get(&relay.url).send().await?.text().await?;
+    let links = urls(&manifest);
+    relay.set_prefetch(true);
+    for (seconds, speed, expected) in [
+        (12.0, 1.0, false),
+        (9.0, 1.0, false),
+        (9.0, 2.0, true),
+        (9.0, 1.0, true),
+        (3.0, 0.0, false),
+        (2.0, 1.0, true),
+    ] {
+        relay.buffer(seconds, speed)?;
+        player
+            .get(links[0])
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let state = relay.prefetch.lock().unwrap();
+        assert_eq!(state.pending.is_some(), expected);
+        if let Some(pending) = &state.pending {
+            assert_eq!(pending.url.path(), "/two.ts");
+        }
+    }
+    relay.seek();
+    assert!(relay.prefetch.lock().unwrap().pending.is_none());
+    assert!(relay.prefetch.lock().unwrap().buffer.is_none());
+    relay.buffer(8.0, 1.0)?;
+    network_changed();
+    assert!(
+        relay
+            .prefetch
+            .lock()
+            .unwrap()
+            .sample(*NETWORK_GENERATION.borrow())
+            .is_none()
+    );
     Ok(())
 }
 

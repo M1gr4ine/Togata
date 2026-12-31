@@ -16,6 +16,7 @@ import '../profile.dart' show Frame, HistorySource;
 import '../sync/settings.dart' show syncPlayback;
 import '../transport.dart';
 import '../ui/bt_versions_panel.dart' show mobileBtPlaybackNotice;
+import '../ui/buffering_label.dart';
 import '../ui/episode_bt.dart';
 import '../ui/subtitle_controls.dart';
 import '../ui/theme.dart';
@@ -761,8 +762,26 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       if (!current() || locating != null && !issued) return;
       // Poll after sampling the decoder and before accepting its clock or EOF.
       // mpv may skip a failed segment and continue with the next one.
-      if (route.hls && !ended && relay != null && RustRelay.playbackFailed(relay!)) {
-        _failPlayback(hlsSegmentFailure);
+      if (route.hls &&
+          !ended &&
+          relay != null &&
+          RustRelay.playbackFailed(
+            relay!,
+            state: state,
+            speed: holding.value ? 2.0 : speed,
+            active:
+                started &&
+                !paused &&
+                locating == null &&
+                pendingStart == null &&
+                seekingTo == null &&
+                !preparingCaptions,
+          )) {
+        if (RustRelay.policyBlocked(relay!)) {
+          _failPlayback('分片请求已被网络防护拦截。');
+        } else {
+          _failPlayback(hlsSegmentFailure);
+        }
         return;
       }
       if (state['error'] case final String message when message.isNotEmpty) {
@@ -2130,23 +2149,38 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                 ),
                 const SizedBox(height: 10),
               ],
-              Text(
-                failed
-                    ? hadFrame
-                          ? '播放中断'
-                          : '这条线路没有打开'
-                    : ended
-                    ? '放映结束'
-                    : preparingCaptions && started
-                    ? '正在准备字幕'
-                    : started
-                    ? '正在缓冲'
-                    : offerRetry
-                    ? '暂未找到节点'
-                    : '准备放映',
-                textAlign: TextAlign.center,
-                style: headline(19, color: paper),
-              ),
+              if (route.hls &&
+                  !route.local &&
+                  started &&
+                  buffering &&
+                  !failed &&
+                  !ended &&
+                  !preparingCaptions &&
+                  seekingTo == null &&
+                  _hlsSeek == null)
+                BufferingLabel(
+                  seconds: (buffered - position) / 1000 / (holding.value ? 2.0 : speed),
+                  style: headline(19, color: paper),
+                  textAlign: TextAlign.center,
+                )
+              else
+                Text(
+                  failed
+                      ? hadFrame
+                            ? '播放中断'
+                            : '这条线路没有打开'
+                      : ended
+                      ? '放映结束'
+                      : preparingCaptions && started
+                      ? '正在准备字幕'
+                      : started
+                      ? '正在缓冲'
+                      : offerRetry
+                      ? '暂未找到节点'
+                      : '准备放映',
+                  textAlign: TextAlign.center,
+                  style: headline(19, color: paper),
+                ),
               if (failed || stats.isNotEmpty) ...[
                 const SizedBox(height: 7),
                 Text(

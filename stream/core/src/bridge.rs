@@ -81,6 +81,11 @@ fn playback(data: &Value) -> Result<Value> {
     let relay = relays.get(url).context("中继会话已结束")?;
     if data["op"] == "relaySeek" {
         relay.seek();
+    } else if let Some(seconds) = data.get("seconds") {
+        relay.buffer(
+            seconds.as_f64().context("缺少剩余缓冲时长")?,
+            data["speed"].as_f64().context("缺少播放倍速")?,
+        )?;
     }
     let mut result = json!({"failed": relay.playback_failed()});
     if relay.policy_blocked() {

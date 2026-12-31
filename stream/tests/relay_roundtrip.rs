@@ -450,6 +450,12 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
     worker.ok(cancel);
     assert_eq!(worker.response(warm)["code"], "cancelled");
     let url = Url::parse(opened["url"].as_str().unwrap()).unwrap();
+    let report =
+        worker.send(json!({"op":"buffer", "stream":opened["stream"], "seconds":16, "speed":1}));
+    assert_eq!(worker.ok(report), json!({}));
+    let invalid =
+        worker.send(json!({"op":"buffer", "stream":opened["stream"], "seconds":-1, "speed":1}));
+    assert!(worker.response(invalid)["error"].is_string());
     // A network refresh replies to its own id and leaves an outstanding
     // segment request and the existing relay alive.
     let mut in_flight = connect(&url.join("3.ts").unwrap(), "GET", None, None);
@@ -497,6 +503,9 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
     assert!(!text.contains("align:") && !text.contains("<c."));
     let close = worker.send(json!({"op":"close", "stream":opened["stream"]}));
     worker.ok(close);
+    let stale =
+        worker.send(json!({"op":"buffer", "stream":opened["stream"], "seconds":1, "speed":2}));
+    assert!(worker.response(stale)["error"].is_string());
 
     let jumping = worker.media("open", "jump.m3u8", "hls", 0);
     let jumping = worker.ok(jumping);

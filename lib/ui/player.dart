@@ -18,6 +18,7 @@ import '../sync/settings.dart' show syncPlayback;
 import '../worker.dart';
 import 'api.dart';
 import 'artwork.dart';
+import 'buffering_label.dart';
 import 'download.dart';
 import 'subtitle_controls.dart';
 import 'theme.dart';
@@ -327,16 +328,21 @@ class PlayerViewState extends State<PlayerView> {
                       Flexible(
                         child: Padding(
                           padding: const EdgeInsets.only(left: 16),
-                          child: Text(
-                            session.rates != null && session.stats.isNotEmpty
-                                ? session.rates!.reason(s, session.stats, positioning: session.seeking)
-                                : session.seeking
-                                ? '正在定位…'
-                                : '正在缓冲…',
-                            style: TextStyle(color: context.accent),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                          child: !session.seeking && session.source!.hls && !session.source!.local
+                              ? BufferingLabel(
+                                  seconds: s.buffer / s.speed,
+                                  style: TextStyle(color: context.accent),
+                                )
+                              : Text(
+                                  session.rates != null && session.stats.isNotEmpty
+                                      ? session.rates!.reason(s, session.stats, positioning: session.seeking)
+                                      : session.seeking
+                                      ? '正在定位…'
+                                      : '正在缓冲…',
+                                  style: TextStyle(color: context.accent),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                         ),
                       ),
                   ],

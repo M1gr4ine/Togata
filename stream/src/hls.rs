@@ -94,6 +94,10 @@ pub struct Asset {
 }
 
 impl Asset {
+    pub fn automatic(&self) -> bool {
+        self.key.plan.mode == net::Mode::Auto
+    }
+
     pub fn first_pts(&self) -> Option<i64> {
         transport::pts(&self.probe.bytes)
     }
@@ -147,12 +151,17 @@ impl Hls {
         ticket.get().await
     }
 
-    pub fn segment(&self, asset: Arc<Asset>, index: usize) -> Result<Ticket<Bytes>> {
+    pub fn segment(
+        &self,
+        asset: Arc<Asset>,
+        index: usize,
+        buffer: Option<net::PlaybackBuffer>,
+    ) -> Result<Ticket<Bytes>> {
         let origin = self.origin.clone();
         self.segments.load((asset.id, index), move || async move {
             tokio::time::timeout(
                 Duration::from_secs(22),
-                fetch_segment(&origin, &asset, index),
+                fetch_segment(&origin, &asset, index, buffer),
             )
             .await
             .context("HLS 分片读取超时。")?
@@ -167,7 +176,7 @@ impl Hls {
         let hls = self.clone();
         let ticket = self.warms.load(asset.id, move || async move {
             let prepare = async {
-                let first = hls.segment(asset.clone(), 0)?.get();
+                let first = hls.segment(asset.clone(), 0, None)?.get();
                 let one_only = asset.list.parts.len() == 1
                     || asset.probe.video.is_some_and(transport::Video::wide)
                         && asset
@@ -181,10 +190,10 @@ impl Hls {
                 let mut tail = asset.tail.subscribe();
                 tokio::pin!(first);
                 tokio::select! {
-                    result = &mut first => { result?; hls.segment(asset, 1)?.get().await?; }
+                    result = &mut first => { result?; hls.segment(asset, 1, None)?.get().await?; }
                     completion = async { tail.wait_for(|tail| *tail).await.map(|_| ()) } => {
                         completion.context("预热状态已关闭。")?;
-                        let next = hls.segment(asset, 1)?.get();
+                        let next = hls.segment(asset, 1, None)?.get();
                         tokio::try_join!(first, next)?;
                     }
                 }
@@ -804,7 +813,12 @@ async fn read_part(
     Ok(())
 }
 
-async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<Bytes> {
+async fn fetch_segment(
+    origin: &Origin,
+    asset: &Asset,
+    index: usize,
+    buffer: Option<net::PlaybackBuffer>,
+) -> Result<Bytes> {
     let part = &asset.list.parts[index];
     let first = (index == 0).then_some(&asset.probe);
     let tail = (index == 0).then_some(&asset.tail);
@@ -836,7 +850,7 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
                 asset.key.plan.clone(),
                 requested,
                 version.as_deref(),
-                Use::Segment,
+                net::Fetch::segment(buffer),
             )
             .await?;
         if incoming.status == StatusCode::OK {

@@ -241,6 +241,15 @@ impl Relay {
         prefetch.enabled = enabled;
         prefetch.serial = prefetch.serial.wrapping_add(1);
         prefetch.pending = None;
+        prefetch.buffer = None;
+    }
+
+    pub fn buffer(&self, seconds: f64, speed: f64) -> Result<()> {
+        let mut state = self.prefetch.lock().unwrap();
+        let generation = *NETWORK_GENERATION.borrow();
+        let sample = net::PlaybackBuffer::update(state.sample(generation), seconds, speed)?;
+        state.buffer = Some((generation, sample));
+        Ok(())
     }
 
     pub fn playback_failed(&self) -> bool {
@@ -269,6 +278,7 @@ impl Relay {
         let mut state = self.prefetch.lock().unwrap();
         state.serial = state.serial.wrapping_add(1);
         state.pending = None;
+        state.buffer = None;
         // In-flight reads retain their own flag and cannot poison a later seek.
         state.issue = Arc::default();
     }
@@ -414,6 +424,15 @@ struct Prefetch {
     serial: u64,
     pending: Option<Pending>,
     issue: Arc<PlaybackIssue>,
+    buffer: Option<(u64, net::PlaybackBuffer)>,
+}
+
+impl Prefetch {
+    fn sample(&self, generation: u64) -> Option<net::PlaybackBuffer> {
+        self.buffer
+            .filter(|(epoch, _)| *epoch == generation)
+            .map(|(_, sample)| sample)
+    }
 }
 
 #[derive(Default)]
@@ -492,12 +511,16 @@ impl Drop for SegmentRequest<'_> {
 impl SegmentRequest<'_> {
     fn start_next<F, T>(&self, url: Url, range: Option<String>, generation: u64, upstream: F)
     where
-        F: Fn(Url, Method, Option<String>, Use) -> T + Send + 'static,
+        F: Fn(Url, Method, Option<String>, net::Fetch) -> T + Send + 'static,
         T: Future<Output = Result<Incoming>> + Send + 'static,
     {
         let mut network = NETWORK_GENERATION.subscribe();
         let mut prefetch = self.prefetch.lock().unwrap();
-        if prefetch.serial != self.serial || *network.borrow_and_update() != generation {
+        let buffer = prefetch.sample(generation);
+        if prefetch.serial != self.serial
+            || *network.borrow_and_update() != generation
+            || buffer.is_some_and(|sample| !sample.prefetch())
+        {
             return;
         }
         let (claim, claimed) = oneshot::channel();
@@ -522,7 +545,7 @@ impl SegmentRequest<'_> {
             let fetched = async move {
                 tokio::time::timeout(
                     UPSTREAM_TIMEOUT,
-                    upstream(url, Method::GET, range, Use::Segment),
+                    upstream(url, Method::GET, range, net::Fetch::segment(buffer)),
                 )
                 .await
                 .ok()
@@ -623,7 +646,7 @@ fn open_relay<F, T>(
     upstream: F,
 ) -> Result<Relay>
 where
-    F: Fn(Url, Method, Option<String>, Use, Mode) -> T + Copy + Send + 'static,
+    F: Fn(Url, Method, Option<String>, net::Fetch, Mode) -> T + Copy + Send + 'static,
     T: Future<Output = Result<Incoming>> + Send + 'static,
 {
     let root = Resource {
@@ -716,7 +739,7 @@ impl Session {
         upstream: F,
     ) -> Result<()>
     where
-        F: Fn(Url, Method, Option<String>, Use, Mode) -> T + Copy + Send + 'static,
+        F: Fn(Url, Method, Option<String>, net::Fetch, Mode) -> T + Copy + Send + 'static,
         T: Future<Output = Result<Incoming>> + Send + 'static,
     {
         let name = request.path.strip_prefix(&self.prefix).unwrap_or_default();
@@ -767,9 +790,17 @@ impl Session {
                 blocked: self.blocked.clone(),
             };
             let usage = match kind {
-                Kind::Playlist | Kind::Auxiliary => Use::Text,
-                Kind::Segment | Kind::Key => Use::Segment,
-                Kind::File => Use::File,
+                Kind::Playlist | Kind::Auxiliary => Use::Text.into(),
+                Kind::Segment
+                    if self.auto
+                        && state.enabled
+                        && entry.duration.is_some()
+                        && !entry.auxiliary =>
+                {
+                    net::Fetch::segment(state.sample(generation))
+                }
+                Kind::Segment | Kind::Key => Use::Segment.into(),
+                Kind::File => Use::File.into(),
             };
             (fault, usage)
         };
@@ -843,7 +874,7 @@ impl Session {
                         entry.separate_tracks,
                         deadline,
                         &snapshot_plan,
-                        move |url, mode| upstream(url, Method::GET, None, Use::Text, mode),
+                        move |url, mode| upstream(url, Method::GET, None, Use::Text.into(), mode),
                     )
                     .await
                 })?;
@@ -1267,13 +1298,7 @@ async fn send_media(
 
     let mut length = received.length();
     let mut content_range = None;
-    let complete_segment = duration.filter(|_| match received.status {
-        StatusCode::OK => !received.headers.contains_key(header::CONTENT_RANGE),
-        StatusCode::PARTIAL_CONTENT => received
-            .content_range()
-            .is_some_and(|range| range.from == 0 && range.to + 1 == range.total),
-        _ => false,
-    });
+    let complete_segment = duration.filter(|_| whole_segment(&received));
     let status = match received.status {
         StatusCode::PARTIAL_CONTENT => {
             let Some((value, size)) = received
@@ -1371,7 +1396,8 @@ async fn send_media(
             return reply::unsatisfied(write, total).await;
         };
         reply::headers(write, &mime, total, request.range.is_some(), from, to).await?;
-        return send_ts(write, received, front, delta, from, to, duration, fault).await;
+        let sample = complete_segment.filter(|_| from == 0 && to + 1 == total);
+        return send_ts(write, received, front, delta, from, to, sample, fault).await;
     }
     let mut headers = format!(
         "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
@@ -1391,7 +1417,17 @@ async fn send_media(
     headers.push_str("\r\n");
     write.write_all(headers.as_bytes()).await?;
     if delta != 0 {
-        return send_ts(write, received, front, delta, 0, u64::MAX, duration, fault).await;
+        return send_ts(
+            write,
+            received,
+            front,
+            delta,
+            0,
+            u64::MAX,
+            complete_segment,
+            fault,
+        )
+        .await;
     }
     if !head {
         let mut written = front.len() as u64;
@@ -1412,6 +1448,16 @@ async fn send_media(
         }
     }
     Ok(())
+}
+
+fn whole_segment(received: &Incoming) -> bool {
+    match received.status {
+        StatusCode::OK => !received.headers.contains_key(header::CONTENT_RANGE),
+        StatusCode::PARTIAL_CONTENT => received
+            .content_range()
+            .is_some_and(|range| range.from == 0 && range.to + 1 == range.total),
+        _ => false,
+    }
 }
 
 async fn send_ts(

@@ -67,6 +67,8 @@ class Screening extends ChangeNotifier {
   Future<void>? _endSync;
   int _lastUpdate = 0, _longestUpdateGap = 0;
   int? _stallAt;
+  int _nextBufferSample = 0;
+  bool _sendingBuffer = false;
   int get elapsed => _clock.elapsedMilliseconds;
   String? _relay, _peer;
   RustRelay? _fileRelay;
@@ -498,6 +500,7 @@ class Screening extends ChangeNotifier {
           return;
         }
         _relay = data['stream'];
+        _nextBufferSample = 0;
         url = data['url'];
         source = desk.measured(route, data).copyWith(targetHeight: target);
         if (!film.personal &&
@@ -803,6 +806,22 @@ class Screening extends ChangeNotifier {
     }
   }
 
+  Future<void> _reportBuffer(String stream, PlaybackSnapshot next) async {
+    _sendingBuffer = true;
+    _nextBufferSample = elapsed + 500;
+    try {
+      await desk.streams.call('buffer', {
+        'stream': stream,
+        'seconds': math.max(0.0, next.buffer),
+        'speed': next.paused ? 0 : next.speed,
+      });
+    } catch (e) {
+      if (_relay == stream && ready && !finished) _fail(e);
+    } finally {
+      _sendingBuffer = false;
+    }
+  }
+
   void _event(PlaybackEvent event) {
     if (_closed || finished || event.generation != _generation) return;
     final next = event.state;
@@ -865,6 +884,18 @@ class Screening extends ChangeNotifier {
       desk.paths.log('seeked pos=${next.position} ms=${event.elapsedMs}');
     }
     if (state.paused != next.paused) _wake(!next.paused);
+    if (_relay != null &&
+        desk.streams.active &&
+        !seeking &&
+        !_sendingBuffer &&
+        (_nextBufferSample == 0 ||
+            state.paused != next.paused ||
+            state.buffering != next.buffering ||
+            next.speed != state.speed ||
+            event.name == 'seeked' ||
+            !next.paused && elapsed >= _nextBufferSample)) {
+      unawaited(_reportBuffer(_relay!, next));
+    }
     state = next;
     if (next.position >= _resumeCheckpoint) _resumeCheckpoint = 0;
     if (next.buffering && !next.paused && !seeking) {

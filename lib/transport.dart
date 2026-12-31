@@ -129,8 +129,20 @@ interface class RustRelay {
     }
   }
 
-  static bool playbackFailed(RustRelay relay) =>
-      relay._command('relayPlaybackIssue', {'url': relay.uri.toString()})['failed'] as bool;
+  static bool playbackFailed(RustRelay relay, {Message? state, double speed = 1, bool active = false}) {
+    final body = <String, dynamic>{'url': relay.uri.toString()};
+    if (relay._prefetchSupported && state != null) {
+      final position = state['positionMs'] as int?;
+      final buffered = state['bufferedMs'] as int?;
+      if (!active || state['ended'] == true || state['playing'] != true && state['buffering'] != true) {
+        body.addAll({'seconds': 0, 'speed': 0});
+      } else if (position != null && buffered != null) {
+        body['seconds'] = buffered > position ? (buffered - position) / 1000 : 0;
+        body['speed'] = speed;
+      }
+    }
+    return relay._command('relayPlaybackIssue', body)['failed'] as bool;
+  }
 
   static bool policyBlocked(RustRelay relay) =>
       relay._command('relayPlaybackIssue', {'url': relay.uri.toString()})['policyBlocked'] == true;

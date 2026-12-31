@@ -20,6 +20,7 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::cache::Ticket;
+use crate::net::PlaybackBuffer;
 use crate::{Failure, Info, hls};
 #[cfg(feature = "fixture")]
 use crate::{file, net};
@@ -52,6 +53,7 @@ struct Flow {
     prefetch: Option<Prefetch>,
     hint: Option<usize>,
     initial_second: Option<CancellationToken>,
+    buffer: Option<PlaybackBuffer>,
 }
 
 pub struct Relay {
@@ -136,7 +138,7 @@ impl Relay {
             .expect("new relay has one listener");
         match &self.media {
             Media::Hls(engine, asset) => {
-                if let Ok(first) = engine.segment(asset.clone(), 0) {
+                if let Ok(first) = engine.segment(asset.clone(), 0, None) {
                     self.prefetch(first, 0, None, None);
                 }
                 if let Some(second) = engine.join(asset, 1) {
@@ -168,6 +170,26 @@ impl Relay {
         self.stop.cancel();
     }
 
+    pub fn buffer(&self, seconds: f64, speed: f64) -> Result<()> {
+        let mut flow = self.flow.lock().unwrap();
+        let sample = PlaybackBuffer::update(flow.buffer, seconds, speed)?;
+        if matches!(&self.media, Media::Hls(_, asset) if asset.automatic()) {
+            flow.buffer = Some(sample);
+        }
+        Ok(())
+    }
+
+    pub fn network_changed(&self) {
+        let mut flow = self.flow.lock().unwrap();
+        flow.buffer = None;
+        if let Some(old) = flow.prefetch.take() {
+            old.cancel.cancel();
+        }
+        if let Some(start) = flow.initial_second.take() {
+            start.cancel();
+        }
+    }
+
     pub fn seek(self: &Arc<Self>, seconds: f64, cached: bool) {
         let (engine, asset) = match &self.media {
             Media::Hls(engine, asset) => (engine, asset),
@@ -177,6 +199,7 @@ impl Relay {
                 return;
             }
         };
+        self.flow.lock().unwrap().buffer = None;
         if cached || seconds >= asset.list.seconds {
             let mut flow = self.flow.lock().unwrap();
             if flow.prefetch.as_ref().is_some_and(|fetch| fetch.seek)
@@ -192,7 +215,7 @@ impl Relay {
             return;
         }
         let index = asset.list.segment_at(seconds);
-        let Ok(ticket) = engine.segment(asset.clone(), index) else {
+        let Ok(ticket) = engine.segment(asset.clone(), index, None) else {
             return;
         };
         let epoch = {
@@ -382,7 +405,7 @@ impl Relay {
                     return reply::empty(write, "404 Not Found").await;
                 };
                 if request.head {
-                    let Ok(ticket) = engine.segment(asset.clone(), index) else {
+                    let Ok(ticket) = engine.segment(asset.clone(), index, None) else {
                         return reply::empty(write, "503 Service Unavailable").await;
                     };
                     let loaded = ticket.get().await;
@@ -392,7 +415,8 @@ impl Relay {
                     };
                 }
                 let (current, old) = self.begin_get(index);
-                let ticket = match engine.segment(asset.clone(), index) {
+                let buffer = self.flow.lock().unwrap().buffer;
+                let ticket = match engine.segment(asset.clone(), index, buffer) {
                     Ok(ticket) => ticket,
                     Err(error) => {
                         if self.latest(&current) {
@@ -420,8 +444,10 @@ impl Relay {
                     {
                         old.cancel.cancel();
                     }
+                    let buffer = self.flow.lock().unwrap().buffer;
                     if index + 1 < asset.list.parts.len()
-                        && let Ok(next) = engine.segment(asset.clone(), index + 1)
+                        && buffer.is_none_or(PlaybackBuffer::prefetch)
+                        && let Ok(next) = engine.segment(asset.clone(), index + 1, buffer)
                     {
                         self.prefetch(next, index + 1, None, Some(current.serial));
                     }
