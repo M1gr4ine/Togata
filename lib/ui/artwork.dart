@@ -412,7 +412,7 @@ class _PosterState extends State<Poster> {
               ),
             ),
             const SizedBox(height: 4),
-            if (movie.isSeries) Tooltip(message: label, child: caption) else caption,
+            if (movie.isSeries) textTooltip(label, caption) else caption,
           ],
         ),
       ),

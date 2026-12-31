@@ -858,7 +858,7 @@ class _PlayerSpeedMenuState extends State<PlayerSpeedMenu> {
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           textStyle: const TextStyle(fontSize: 16),
         ),
-        child: Text(label),
+        child: Text(label, semanticsLabel: tooltip),
       ),
     ),
   );

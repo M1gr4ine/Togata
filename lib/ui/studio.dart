@@ -576,8 +576,8 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       child: Column(
         children: [
           const SizedBox(height: 14),
-          Tooltip(
-            message: 'Togata 首页',
+          Semantics(
+            label: 'Togata 首页',
             child: InkWell(
               onTap: () => _move(PageMode.home, reset: true),
               borderRadius: BorderRadius.circular(24),

@@ -373,17 +373,28 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: magazineTheme(false),
+          builder: (context, child) => desktopControls(context, child!),
           home: Studio(key: key, desk: desk, desktop: desktop, appearance: theme),
         ),
       );
       await tester.pumpAndSettle();
       final studio = key.currentState!;
 
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      for (final label in [if (!paths.macOS) '关闭', '片源与设置']) {
+        await mouse.moveTo(tester.getCenter(find.bySemanticsLabel(label)));
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(find.text(label, findRichText: true), findsNothing);
+      }
+      await mouse.removePointer();
+
       Future<void> requestClose() async {
         if (paths.macOS) {
           unawaited(studio.requestClose());
         } else {
-          await tester.tap(find.byTooltip('关闭'));
+          await tester.tap(find.bySemanticsLabel('关闭'));
         }
         await tester.pumpAndSettle();
       }
@@ -429,7 +440,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(desktop.trayRequests, 4);
 
-      await tester.tap(find.byTooltip('片源与设置'));
+      await tester.tap(find.bySemanticsLabel('片源与设置'));
       await tester.pumpAndSettle();
       final selector = find.byType(SegmentedButton<WindowCloseAction>);
       final choices = tester.widget<SegmentedButton<WindowCloseAction>>(selector);
@@ -438,7 +449,7 @@ void main() {
       await tester.tap(find.byWidget(ask.label!));
       await tester.pumpAndSettle();
       expect(tester.widget<SegmentedButton<WindowCloseAction>>(selector).selected, {WindowCloseAction.ask});
-      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.tap(find.bySemanticsLabel('关闭 · Esc'));
       await tester.pumpAndSettle();
 
       await requestClose();

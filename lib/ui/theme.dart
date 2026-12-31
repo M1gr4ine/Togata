@@ -301,6 +301,33 @@ class Pill extends StatelessWidget {
   );
 }
 
+Widget desktopControls(BuildContext context, Widget child) {
+  final icons = IconButtonTheme.of(context);
+  return TooltipVisibility(
+    visible: false,
+    child: IconButtonTheme(
+      data: IconButtonThemeData(
+        variant: icons.variant,
+        style: (icons.style ?? const ButtonStyle()).copyWith(
+          // material_ui drops the accessible name along with the hidden tooltip.
+          foregroundBuilder: (context, states, icon) {
+            if (context.widget case ButtonStyleButton(tooltip: final label?)) {
+              return Semantics(label: label, child: icon);
+            }
+            return icon ?? const SizedBox.shrink();
+          },
+        ),
+      ),
+      child: child,
+    ),
+  );
+}
+
+Widget textTooltip(String message, Widget child) => TooltipVisibility(
+  visible: true,
+  child: Tooltip(message: message, child: child),
+);
+
 class WindowButtons extends StatelessWidget {
   const WindowButtons(this.desktop, this.exit, {super.key});
   final Desktop desktop;

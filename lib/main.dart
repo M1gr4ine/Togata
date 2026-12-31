@@ -93,7 +93,7 @@ Future<void> main(List<String> args) async {
             onPointerDown: (event) {
               if (event.buttons == kBackMouseButton) key.currentState?.navigateBack();
             },
-            child: VideoOverlayHost(report: desktop.coverVideo, child: child!),
+            child: VideoOverlayHost(report: desktop.coverVideo, child: desktopControls(context, child!)),
           ),
           home: child,
         ),

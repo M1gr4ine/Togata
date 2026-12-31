@@ -166,7 +166,7 @@ extension _FrontPage on StudioState {
       change(() => _front(nextBatch: true));
       _prepareHero();
     },
-    child: const Icon(Icons.refresh_rounded, size: 21),
+    child: const Icon(Icons.refresh_rounded, size: 21, semanticLabel: '换一批'),
   );
 
   Widget _home() => LayoutBuilder(
@@ -368,8 +368,8 @@ extension _FrontPage on StudioState {
                 ),
                 const SizedBox(width: 14),
                 for (final (i, f) in focus.indexed)
-                  Tooltip(
-                    message: f.title,
+                  Semantics(
+                    label: f.title,
                     child: InkWell(
                       onTap: () => _stepHero(i - heroIndex),
                       child: SizedBox(

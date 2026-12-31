@@ -122,9 +122,9 @@ class _ImdbViewState extends State<_ImdbView> {
           _updateButton(context)
         else
           _score(context, film.isEpisode ? 'IMDb 剧集' : 'IMDb', ratings.score(film)),
-        Tooltip(
-          message: doubanRatingNote,
-          child: _score(context, film.isEpisode ? '豆瓣剧集' : '豆瓣', ratings.doubanScore(film)),
+        textTooltip(
+          doubanRatingNote,
+          _score(context, film.isEpisode ? '豆瓣剧集' : '豆瓣', ratings.doubanScore(film)),
         ),
       ],
     );
