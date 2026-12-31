@@ -8,6 +8,16 @@ import UIKit
 private final class FixtureBundle: NSObject {}
 
 struct RunnerTests {
+  @Test func holdSpeedTracksOnlyUnplayedAudio() throws {
+    #expect(IOSHoldSync(rateChange: 1, ptsJump: 0.09, now: 1) == nil)
+    let press = try #require(IOSHoldSync(rateChange: 0.75, ptsJump: 0.1875, now: 2))
+    #expect(press.delay(at: 2) == 0.1875)
+    #expect(press.delay(at: 2.125) == 0.09375)
+    #expect(press.delay(at: 2.25) == nil)
+    let release = try #require(IOSHoldSync(rateChange: -0.75, ptsJump: -0.1875, now: 3))
+    #expect(release.delay(at: 3.125) == -0.09375)
+  }
+
   @MainActor private func importFixture() throws -> String {
     let source = try #require(Bundle(for: FixtureBundle.self).url(forResource: "probe", withExtension: "mp4"))
     let path = try #require(AppDelegate.paths()["profile"])

@@ -493,6 +493,23 @@ private struct IOSBTRecovery {
   }
 }
 
+// Match Android's _holdSpeed. mpv deducts speed × output latency from audio-pts.
+struct IOSHoldSync {
+  private let until: Double
+  private let rateChange: Double
+
+  init?(rateChange: Double, ptsJump: Double, now: Double) {
+    let queued = ptsJump / rateChange
+    guard queued >= 0.15, queued <= 0.5 else { return nil }
+    until = now + queued
+    self.rateChange = rateChange
+  }
+
+  func delay(at now: Double) -> Double? {
+    now < until ? (until - now) * rateChange : nil
+  }
+}
+
 private struct IOSPiPPlaybackState {
   let position: Double
   let duration: Double
@@ -510,6 +527,8 @@ private final class IOSPlaybackSession {
   private var core: IOSMpvCore?
   private var renderer: IOSMpvRenderer?
   private var events: DispatchSourceTimer?
+  private var holdTimer: DispatchSourceTimer?
+  private static let autosync = "30"
   private var loading = true
   private var started = false
   private var frameReady = false
@@ -538,7 +557,7 @@ private final class IOSPlaybackSession {
       ("vo", "libmpv"), ("hwdec", "videotoolbox-copy"), ("keep-open", "yes"),
       ("sub-visibility", "no"), ("sid", "no"), ("osd-level", "0"),
       // Limit old-speed audio before a 2× hold. Changing this on press would reopen the audio output.
-      ("audio-buffer", "0.08"), ("autosync", "30"),
+      ("audio-buffer", "0.08"), ("autosync", Self.autosync),
       ("pause", paused ? "yes" : "no"),
       ("demuxer-max-bytes", "\(IOSBTRecovery.budgetMiB)MiB"), ("demuxer-max-back-bytes", bt ? "32MiB" : "16MiB"),
       ("speed", String(speed)), ("volume", String(volume * 100)), ("start", String(position)),
@@ -573,6 +592,8 @@ private final class IOSPlaybackSession {
     pictureInPictureState?(nil)
     pictureInPictureState = nil
     cancelSeeks()
+    holdTimer?.cancel()
+    holdTimer = nil
     events?.cancel()
     events = nil
     renderer?.close()
@@ -585,6 +606,7 @@ private final class IOSPlaybackSession {
     guard let core else { return }
     do {
       try core.set("pause", "yes")
+      try resetHoldSync(core)
     } catch let failure {
       if error.isEmpty { error = failure.localizedDescription }
     }
@@ -711,6 +733,7 @@ private final class IOSPlaybackSession {
   }
 
   private func issueSeek(_ core: IOSMpvCore, target: Double, ticket: Int64?) throws {
+    try resetHoldSync(core)
     let interrupt = bt && ticket != nil && core.outsideCache(target)
     if bt {
       try core.set("file-local-options/cache-pause-wait", "0.5")
@@ -721,6 +744,38 @@ private final class IOSPlaybackSession {
     if bt {
       pendingSeek = (target, ProcessInfo.processInfo.systemUptime, interrupt ? ticket : nil, false)
     }
+  }
+
+  private func resetHoldSync(_ core: IOSMpvCore) throws {
+    guard let timer = holdTimer else { return }
+    timer.cancel()
+    holdTimer = nil
+    try core.set("autosync", Self.autosync)
+    try core.set("audio-delay", "0")
+  }
+
+  private func updateHoldSync(_ core: IOSMpvCore, _ sync: IOSHoldSync) throws {
+    // AudioUnit stops on pause. Its previous device latency is no longer a
+    // reliable estimate for the audio still queued in mpv.
+    guard let delay = sync.delay(at: ProcessInfo.processInfo.systemUptime), !core.flag("core-idle") else {
+      return try resetHoldSync(core)
+    }
+    try core.set("audio-delay", String(delay))
+    guard holdTimer == nil else { return }
+    try core.set("autosync", "3")
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8), leeway: .milliseconds(1))
+    timer.setEventHandler { [weak self] in
+      guard let self, let core = self.core else { return }
+      do {
+        try self.updateHoldSync(core, sync)
+      } catch {
+        self.error = error.localizedDescription
+        self.close()
+      }
+    }
+    holdTimer = timer
+    timer.activate()
   }
 
   private func tracks(_ core: IOSMpvCore, _ type: String) -> [[String: Any]] {
@@ -803,6 +858,7 @@ private final class IOSPlaybackSession {
       try core.set("pause", "no")
     case "pause":
       try core.set("pause", "yes")
+      try resetHoldSync(core)
     case "seek":
       readEvents()
       guard !loading, error.isEmpty else { throw IOSPlaybackError("影片还没有加载完成。") }
@@ -821,7 +877,21 @@ private final class IOSPlaybackSession {
       let seconds = try MobilePlayer.number(args, "seconds")
       try core.set("sub-delay", String(min(600, max(-600, seconds))))
     case "speed":
-      try core.set("speed", String(MobilePlayer.speed(try MobilePlayer.number(args, "speed"))))
+      let speed = MobilePlayer.speed(try MobilePlayer.number(args, "speed"))
+      // A quick release leaves mixed rates in the queue. Drop the first
+      // correction before switching back instead of compensating twice.
+      guard args["hold"] as? Bool == true, holdTimer == nil,
+            let previous = core.number("speed"), let before = core.number("audio-pts") else {
+        try resetHoldSync(core)
+        try core.set("speed", String(speed))
+        return nil
+      }
+      try core.set("speed", String(speed))
+      if let after = core.number("audio-pts"),
+         let sync = IOSHoldSync(rateChange: speed - previous, ptsJump: before - after,
+                                now: ProcessInfo.processInfo.systemUptime) {
+        try updateHoldSync(core, sync)
+      }
     case "volume":
       let delta = try MobilePlayer.number(args, "delta")
       let volume = MobilePlayer.level((core.number("volume") ?? 100) / 100 + delta)
@@ -839,6 +909,7 @@ private final class IOSPlaybackSession {
           throw IOSPlaybackError("轨道已改变，请重新选择。")
         }
         let image = track["image"] as? Bool == true
+        if method == "audio" { try resetHoldSync(core) }
         if method == "subtitle", !image { try core.set("sub-visibility", "no") }
         try core.set(method == "subtitle" ? "sid" : "aid", id)
         if method == "subtitle" {

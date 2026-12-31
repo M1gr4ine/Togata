@@ -215,7 +215,11 @@ class AndroidMpv {
       case 'seek':
         await session.engine.seek((args['positionMs'] as int) / 1000);
       case 'speed':
-        await session.engine.set('speed', args['speed']!);
+        if (args['hold'] == true) {
+          await session.engine.call('holdSpeed', args['speed']);
+        } else {
+          await session.engine.set('speed', args['speed']!);
+        }
       case 'capture':
         await session.capture(args['path']);
       case 'subtitleDelay':

@@ -834,12 +834,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('加速'));
     await tester.pump();
+    expect(calls.lastWhere((c) => c.method == 'speed').arguments['hold'], isNot(true));
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     for (final cancel in [false, true]) {
       final press = await tester.startGesture(left);
       await tester.pump(const Duration(milliseconds: 600));
       expect(calls.last.arguments['speed'], 2.0);
+      expect(calls.last.arguments['hold'], isTrue);
       expect(find.text('2×  快进中'), findsOneWidget);
       if (cancel) {
         await press.cancel();
@@ -848,6 +850,7 @@ void main() {
       }
       await tester.pump();
       expect(calls.last.arguments['speed'], 1.25);
+      expect(calls.last.arguments['hold'], isTrue);
       expect(find.text('2×  快进中'), findsNothing);
     }
     final interrupted = await tester.startGesture(right);

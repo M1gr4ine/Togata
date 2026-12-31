@@ -1070,7 +1070,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   void _hold(bool active) {
     if (active == holding.value || active && !playing) return;
     holding.value = active;
-    if (speed != 2) unawaited(_call('speed', {'speed': active ? 2.0 : speed}));
+    if (speed != 2) unawaited(_call('speed', {'speed': active ? 2.0 : speed, 'hold': true}));
   }
 
   Future<void> _adjustLevel(bool screen, double delta) async {

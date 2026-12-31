@@ -338,6 +338,9 @@ class _EngineHost {
   final incoming = ReceivePort();
   final watch = Stopwatch()..start();
   Timer? _timer;
+  Timer? _speedTimer;
+  ({double duration, double change})? _queuedSpeed;
+  final _queueClock = Stopwatch();
   int _generation = 0, _expected = 0, _current = 0;
   int _requestTime = 0;
   int _seekId = 0;
@@ -452,7 +455,61 @@ class _EngineHost {
     _loaded = false;
     incoming.close();
     _timer?.cancel();
+    _speedTimer?.cancel();
     api.dispose();
+  }
+
+  // AAudio preserves the queue across user and cache pauses.
+  void _runSpeedSync(bool playing) {
+    if (_queueClock.isRunning == playing) return;
+    if (playing) {
+      _queueClock.start();
+      _speedTimer = Timer.periodic(const Duration(milliseconds: 8), (_) => _updateSpeedSync());
+    } else {
+      _queueClock.stop();
+      _speedTimer?.cancel();
+      _speedTimer = null;
+    }
+  }
+
+  void _updateSpeedSync({bool reset = false}) {
+    final queued = _queuedSpeed;
+    if (queued == null) return;
+    final remaining = queued.duration - _queueClock.elapsedMicroseconds / 1e6;
+    if (reset || remaining <= 0) {
+      _runSpeedSync(false);
+      _queuedSpeed = null;
+      // Restore smoothing before removing a still-large offset on release.
+      api.set('autosync', mobileOptions!['autosync']!);
+      api.set('audio-delay', 0);
+      return;
+    }
+    api.set('audio-delay', remaining * queued.change);
+  }
+
+  void _holdSpeed(double speed) {
+    // A quick release leaves mixed rates in the queue. Applying a second
+    // full-queue correction would stall the frames already scheduled.
+    if (_queuedSpeed != null) {
+      _updateSpeedSync(reset: true);
+      return api.set('speed', speed);
+    }
+    final change = speed - api.number('speed');
+    final before = api.number('audio-pts', double.nan);
+    api.set('speed', speed);
+    final after = api.number('audio-pts', double.nan);
+    // mpv subtracts speed × output latency from the written audio PTS. The
+    // jump measures how much audio is still playing at the previous speed.
+    final queued = (before - after) / change;
+    // Leave short outputs alone and exclude missing or discontinuous PTS.
+    if (!(queued >= .15 && queued <= .5)) return;
+    _queueClock.reset();
+    _queuedSpeed = (duration: queued, change: change);
+    _updateSpeedSync();
+    // Follow the corrected clock while the old samples drain. Normal
+    // smoothing would defer the same stall until the end of the transition.
+    api.set('autosync', 3);
+    _runSpeedSync(!api.flag('pause') && !api.flag('paused-for-cache'));
   }
 
   Object? run(String action, dynamic data) {
@@ -462,6 +519,7 @@ class _EngineHost {
       case 'seek':
         _drain();
         if (!_loaded) throw StateError('影片还没有加载完成。');
+        _updateSpeedSync(reset: true);
         final (id, seconds, ticket) = data as (int, double, int?);
         final outside =
             (_relay || ticket != null) && outsideCache(api.property('demuxer-cache-state'), seconds);
@@ -477,8 +535,14 @@ class _EngineHost {
         }
         api.set('time-pos', seconds);
         if (_relay) out.send((id, seconds, null, !outside));
+      case 'holdSpeed':
+        _holdSpeed(data as double);
       case 'set':
+        if (data.$1 == 'aid' || data.$1 == 'speed') _updateSpeedSync(reset: true);
         api.set(data.$1, data.$2);
+        if (data.$1 == 'pause' && _queuedSpeed != null) {
+          _runSpeedSync(data.$2 == false && !api.flag('paused-for-cache'));
+        }
       case 'command':
         return api.command(data as List<String>);
       case 'get':
@@ -667,6 +731,7 @@ class _EngineHost {
     final duration = api.number('duration');
     final paused = api.flag('pause');
     final waiting = api.flag('paused-for-cache');
+    if (_queuedSpeed != null) _runSpeedSync(!paused && !waiting);
     final policy = _recovery;
     if (policy != null && _started && !_seeking && !paused && current) {
       final old = policy.seconds;

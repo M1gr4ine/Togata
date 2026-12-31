@@ -25,6 +25,7 @@ void main() {
   Directory? work;
   Uri? playlist;
   int? surface;
+  double? deviceBuffer;
   var serial = 0;
 
   setUpAll(() async {
@@ -91,6 +92,7 @@ void main() {
     hostCalls = [];
     surface = null;
     playlist = null;
+    deviceBuffer = null;
     messenger.setMockMethodCallHandler(_bridge, (call) async {
       final args = call.arguments as Map;
       switch (call.method) {
@@ -124,7 +126,7 @@ void main() {
       createEngine: (options) async {
         expect(options['hwdec'], 'mediacodec,mediacodec-copy');
         expect(options['gpu-context'], 'android');
-        return engine = await headlessAndroidEngine(lib, options);
+        return engine = await headlessAndroidEngine(lib, options, deviceBuffer: deviceBuffer);
       },
     );
   });
@@ -241,12 +243,48 @@ void main() {
     // mpv subtracts speed × output delay from the written audio PTS. On a
     // 1× → 2× jump the old queue moves that clock back, making video wait.
     final before = await engine.call('get', 'audio-pts') as double;
-    await player.control(id, 'speed', {'speed': 2.0});
+    await player.control(id, 'speed', {'speed': 2.0, 'hold': true});
     final after = await engine.call('get', 'audio-pts') as double;
     expect(await engine.call('get', 'speed'), 2.0);
     expect(before - after, lessThan(3 / 24), reason: '24 fps 样片的音频时钟不应回退三帧');
-    await player.control(id, 'speed', {'speed': 1.0});
+    await player.control(id, 'speed', {'speed': 1.0, 'hold': true});
     expect(await engine.call('get', 'speed'), 1.0);
+  }, skip: skip);
+
+  test('长音频队列下长按保持时钟连续，快速松手和拖动清除补偿，暂停保留队列', () async {
+    deviceBuffer = .15;
+    final id = await open();
+    await waitFor(id, '样片稳定播放', (s) => s['playing'] == true && s['positionMs'] > 400);
+
+    Future<double> read(String key) async => await engine.call('get', key) as double;
+    Future<double> clock() async => await read('audio-pts') + await read('audio-delay');
+    Future<void> hold(double speed) => player.control(id, 'speed', {'speed': speed, 'hold': true});
+
+    final before = await clock();
+    final smoothing = await engine.call('get', 'autosync');
+    await hold(2.0);
+    expect(await engine.call('get', 'speed'), 2.0);
+    expect(await clock(), closeTo(before, 2 / 24));
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    await hold(1.0);
+    expect(await engine.call('get', 'speed'), 1.0);
+    expect(await read('audio-delay'), 0);
+    expect(await engine.call('get', 'autosync'), smoothing);
+    await Future<void>.delayed(const Duration(milliseconds: 550));
+    expect(await read('avsync'), closeTo(0, 2 / 24));
+
+    await hold(2.0);
+    await player.control(id, 'pause', {});
+    final paused = await read('audio-delay');
+    expect(paused, greaterThan(.12));
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    expect(await read('audio-delay'), paused);
+    await player.control(id, 'play', {});
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(await read('audio-delay'), inExclusiveRange(0, paused));
+    await player.control(id, 'seek', {'positionMs': 3000});
+    expect(await read('audio-delay'), 0);
+    expect(await engine.call('get', 'autosync'), smoothing);
   }, skip: skip);
 
   test('同一条回环 HLS 点播线路可先静音核验，再用播放器出帧', () async {
