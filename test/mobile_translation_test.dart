@@ -503,6 +503,62 @@ void main() {
     expect(worker.closed, isTrue);
   });
 
+  testWidgets('手机同片换剪辑保留手选 API，关闭后再次换版不发请求', (tester) async {
+    final primary = api();
+    final selected = ApiProfile(
+      name: '本片配置',
+      endpoint: 'https://selected.example.org',
+      model: 'test',
+      key: 'test-only',
+    );
+    library.profile.translateCaptions = true;
+    await tester.runAsync(() => store.save([primary, selected], primary.id));
+    final workers = <FakeService>[];
+    final captions = MobileCaptions(
+      library,
+      Film(id: 'fixture'),
+      store: store,
+      service: (profile) {
+        final worker = FakeService(profile, Completer<List<String>>()..complete(['你好', '好吗']));
+        workers.add(worker);
+        return worker;
+      },
+    );
+    addTearDown(captions.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) =>
+                TextButton(onPressed: () => captions.chooseApi(context), child: const Text('选择本片 API')),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('选择本片 API'));
+    await waitForWidget(tester, find.text(selected.name));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(selected.name));
+    await tester.pumpAndSettle();
+    expect(captions.apiName, selected.name);
+    await tester.runAsync(() async {
+      await captions.setTranslationEnabled(true);
+      captions.changeCut();
+      await captions.addExternal('English', sample, language: 'en');
+      captions.update(1500);
+      expect(workers.single.profile.id, selected.id);
+      expect(workers.single.requests, 1);
+      await captions.setTranslationEnabled(false);
+      captions.changeCut();
+      await captions.addExternal('English', sample, language: 'en');
+      captions.update(1500);
+      expect(captions.translationEnabled, isFalse);
+      expect(workers, hasLength(1));
+      expect(workers.single.requests, 1);
+    });
+  });
+
   test('opening translation without a track starts on import and primes the initial subtitle', () async {
     final entry = api();
     await store.save([entry], entry.id);

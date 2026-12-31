@@ -103,6 +103,19 @@ void main() {
     expect(library.profile.last(second)?.position, 90);
   });
 
+  test('撤销删除时同名同年已有另一影片，不能写入重复的同步记录', () async {
+    final first = Film(id: 'film:one', title: '合成样片', year: 2026, imdb: 'tt1111111');
+    final other = first.copyWith(id: 'film:two', imdb: 'tt2222222');
+    library.profile.record(first, 60, 1800);
+    final removed = library.profile.history.single;
+    await library.removeHistory(first);
+    await library.remember(other, 90000, 1800000);
+    expect(library.profile.last(first), isNull);
+    expect(await library.restoreHistory(removed), isFalse);
+    expect(library.profile.history.single.film.id, other.id);
+    expect(library.profile.last(other)?.position, 90);
+  });
+
   test('清除封面缓存保留同目录其他内容和截图', () async {
     final cache = Directory(library.paths.cache);
     await cache.create(recursive: true);

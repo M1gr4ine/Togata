@@ -505,11 +505,15 @@ void main() {
         ..remember = false
         ..online = true
         ..selectedSites = {site};
-      final first = short.sources.first.copyWith(url: 'https://example.org/start.m3u8', label: '主线路');
+      final first = short.sources.first.copyWith(
+        url: 'https://example.org/start.Theatrical.m3u8',
+        label: '主线路',
+      );
       final backup = first.copyWith(url: 'https://example.org/backup.m3u8', label: '备用线路', provider: site);
       final movie = short.copyWith(
         sources: [
           first,
+          first.copyWith(url: 'https://example.org/director.m3u8', label: '导演剪辑版'),
           first.copyWith(url: 'https://example.org/cut.m3u8', label: '另一剪辑', durationSeconds: 70),
           first.copyWith(url: 'https://example.org/unknown.m3u8', label: '时长未知', durationSeconds: 0),
           first.copyWith(url: 'https://example.org/low.m3u8', label: '标称画质', measured: false),

@@ -29,23 +29,31 @@ bool _hasFiniteMilliseconds(double seconds) => (seconds * 1000).isFinite;
 /// A local lookup key, never a playable address. Only resolve it against the
 /// current catalogue and enabled sources, including normal BT consent checks.
 final class HistorySource {
-  const HistorySource._(this.bt, this.fingerprint, this.tier, [this.episodeRef, this._hls = false]);
+  const HistorySource._(
+    this.bt,
+    this.fingerprint,
+    this.tier, [
+    this.cut = const PlaybackCut(),
+    this._hls = false,
+  ]);
 
   final bool bt;
   final String fingerprint;
   final int tier;
-  final EpisodeRef? episodeRef;
+  final PlaybackCut cut;
+  EpisodeRef? get episodeRef => cut.episode;
   // Only used when recording the active stream. Stored history already has the final decision.
   final bool _hls;
 
   static HistorySource? capture(MovieSource route, {BtOption? option}) {
     if (option != null || route.provider == 'BT') {
-      final key = option?.fingerprint ?? btFingerprint(route.url);
+      final cut = PlaybackCut.of(route, option: option);
+      final key = cut.btFile;
       if (key == null) return null;
-      return HistorySource._(true, key, route.tier > 0 ? route.tier : option?.tier ?? 0, option?.episodeRef);
+      return HistorySource._(true, key, route.tier > 0 ? route.tier : option?.tier ?? 0, cut);
     }
     if (route.url.isEmpty) return null;
-    return HistorySource._(false, _routeKey(route), route.tier, null, route.hls);
+    return HistorySource._(false, _routeKey(route), route.tier, PlaybackCut.of(route), route.hls);
   }
 
   static String _routeKey(MovieSource route) => stableId(jsonEncode([route.provider, route.url]));
@@ -64,10 +72,17 @@ final class HistorySource {
     if (data case {'bt': bool bt, 'fingerprint': String key, 'tier': int tier}) {
       if (tier < 0 || tier > 8640) return null;
       if (bt ? RegExp(r'^[a-f0-9]{64}$').hasMatch(key) : RegExp(r'^[A-F0-9]{24}$').hasMatch(key)) {
-        if (data case {'bt': true, 'episode': [String imdb, int season, int episode]}) {
-          return HistorySource._(true, key, tier, (imdb: imdb, season: season, episode: episode));
-        }
-        return HistorySource._(bt, key, tier);
+        final ref = switch (data) {
+          {'bt': true, 'episode': [String imdb, int season, int episode]} => (
+            imdb: imdb,
+            season: season,
+            episode: episode,
+          ),
+          _ => null,
+        };
+        final edition = CutEdition.values.where((e) => e.name == data['cut']).firstOrNull;
+        final cut = PlaybackCut(edition: edition, episode: ref, btFile: bt ? key : null);
+        return HistorySource._(bt, key, tier, cut);
       }
     }
     return null;
@@ -77,20 +92,43 @@ final class HistorySource {
     'bt': bt,
     'fingerprint': fingerprint,
     'tier': tier,
+    if (cut.edition case final edition?) 'cut': edition.name,
     if (episodeRef case final ref?) 'episode': [ref.imdb, ref.season, ref.episode],
   };
 }
 
+typedef CutProgress = ({double position, double duration});
+
 class Viewed {
-  Viewed(this.film, this.position, this.duration, this.updated, this.finished, {this.source});
+  Viewed(
+    this.film,
+    this.position,
+    this.duration,
+    this.updated,
+    this.finished, {
+    this.source,
+    this.otherCuts = const {},
+  });
 
   final Film film;
   final double position, duration;
   final DateTime updated;
   final bool finished;
   final HistorySource? source;
+  final Map<CutEdition, CutProgress> otherCuts;
 
   double get resume => finished || position < 3 ? 0 : position;
+
+  CutProgress? resumeFor(PlaybackCut next) {
+    final previous = source?.cut;
+    if (previous?.differentEpisode(next) == true) return null;
+    final current = (position: resume, duration: duration);
+    if (next.btFile != null && next.btFile == previous?.btFile) return current;
+    if (otherCuts[next.edition] case final saved? when previous?.episode == next.episode) return saved;
+    if (previous?.conflicts(next) == true) return null;
+    return current;
+  }
+
   double get fraction => finished
       ? 1
       : duration > 0
@@ -104,6 +142,10 @@ class Viewed {
     'updated': updated.toUtc().toIso8601String(),
     'finished': finished,
     if (source != null) 'source': source!.toJson(),
+    if (otherCuts.isNotEmpty)
+      'otherCuts': {
+        for (final e in otherCuts.entries) e.key.name: [e.value.position, e.value.duration],
+      },
   };
 }
 
@@ -487,6 +529,20 @@ class Profile {
       final position = (row['position'] as num).toDouble();
       final duration = (row['duration'] as num).toDouble();
       if (!_hasFiniteMilliseconds(position) || !_hasFiniteMilliseconds(duration)) continue;
+      final other = <CutEdition, CutProgress>{};
+      if (row['otherCuts'] case final JsonMap saved) {
+        for (final edition in CutEdition.values) {
+          if (saved[edition.name] case [num at, num length]) {
+            final mark = (position: at.toDouble(), duration: length.toDouble());
+            if (at >= 3 &&
+                length >= 0 &&
+                _hasFiniteMilliseconds(mark.position) &&
+                _hasFiniteMilliseconds(mark.duration)) {
+              other[edition] = mark;
+            }
+          }
+        }
+      }
       _history.add(
         Viewed(
           decode(row['movie'] as JsonMap),
@@ -495,6 +551,7 @@ class Profile {
           DateTime.parse(row['updated'] as String),
           row['finished'] == true,
           source: HistorySource.fromJson(row['source']),
+          otherCuts: other,
         ),
       );
     }
@@ -522,6 +579,7 @@ class Profile {
         at.updated,
         at.finished,
         source: at.source,
+        otherCuts: at.otherCuts,
       );
     }
     _indexSaved();
@@ -587,7 +645,9 @@ class Profile {
       final linked = _viewedIdentities[identity];
       if (linked != null && linked < i && sameFilm(film, _history[linked].film)) i = linked;
     }
-    return i < _history.length ? _history[i] : null;
+    if (i == _history.length) return null;
+    if (conflictingFilmIds(film, _history[i].film)) return null;
+    return _history[i];
   }
 
   HistorySource? resumeSource(Film film) {
@@ -701,6 +761,22 @@ class Profile {
         !_hasFiniteMilliseconds(position))
       return false;
     final nearEnd = duration > 60 && duration - position >= 0 && duration - position < 3;
+    // Keep a single history row. Only explicitly identified cuts get local bookmarks.
+    final previous = last(film);
+    final other = <CutEdition, CutProgress>{};
+    if (previous != null && previous.source?.episodeRef == source?.episodeRef) {
+      other.addAll(previous.otherCuts);
+      final prior = previous.source?.cut;
+      if (prior != null && prior.edition != null && source != null) {
+        // A directory can rename the same file to the edition of another saved cut.
+        if (prior.btFile != null && prior.btFile == source.cut.btFile) {
+          source = HistorySource._(true, source.fingerprint, source.tier, prior);
+        } else if (previous.resume > 0 && prior.conflicts(source.cut)) {
+          other[prior.edition!] = (position: previous.resume, duration: previous.duration);
+        }
+      }
+      other.remove(source?.cut.edition);
+    }
     removeRecord(film);
     _history.insert(
       0,
@@ -711,6 +787,7 @@ class Profile {
         DateTime.now(),
         finished || nearEnd && source?.bt != true && source?._hls != true,
         source: source,
+        otherCuts: other,
       ),
     );
     if (_history.length > 300) _history.length = 300;

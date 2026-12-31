@@ -447,6 +447,49 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('片长相同但版别冲突，取消保留原片与字幕，确认后重置字幕且保留原断点', (tester) async {
+    final first = direct.copyWith(label: '院线版');
+    final second = next.copyWith(label: 'Directors.Cut', durationSeconds: 600);
+    await start(tester, [first, second], positionMs: 23456);
+    await tap(tester, find.byTooltip('字幕'));
+    await tap(tester, find.text('#2 · 英语'));
+    await tap(tester, find.byTooltip('字幕'));
+    await tap(tester, find.text('字幕延迟'));
+    await tap(tester, find.text('+0.5 秒'));
+    await tap(tester, find.byTooltip('关闭'));
+    for (final action in ['取消', '切换版本']) {
+      await tap(tester, find.text('画质'));
+      await tap(tester, find.text('Directors.Cut'));
+      expect(find.text('导演剪辑版 · 10:00'), findsOneWidget);
+      expect(native.opens, hasLength(1));
+      await tap(tester, find.text(action));
+      if (action == '取消') {
+        expect(find.text('内封原文'), findsOneWidget);
+        expect(native.delays.last, .5);
+      }
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(native.opens.last['positionMs'], 0);
+    expect(native.subtitles, ['2']);
+    expect(find.text('内封原文'), findsNothing);
+    native.position = 18000;
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpWidget(const SizedBox());
+    final entry = library.profile.last(film)!;
+    expect(entry.resumeFor(PlaybackCut.of(first))?.position, 23.456);
+    expect(entry.resumeFor(PlaybackCut.of(second))?.position, 18);
+  });
+
+  testWidgets('手机片长相同但标注不同，不能把历史位置带入新版本', (tester) async {
+    final first = direct.copyWith(label: '院线版');
+    final second = next.copyWith(label: '导演剪辑版', durationSeconds: 600);
+    library.profile.record(film, 120, 600, source: HistorySource.capture(first));
+    await start(tester, [second]);
+    expect(native.opens.single['positionMs'], 0);
+    await tester.pumpWidget(const SizedBox());
+    expect(library.profile.last(film)?.resume, 120);
+  });
+
   testWidgets('跨分类和档位不打断放映，点选同剪辑 BT 直接续播', (tester) async {
     await start(tester, [direct, bt], positionMs: 23456);
     await tap(tester, find.text('画质'));

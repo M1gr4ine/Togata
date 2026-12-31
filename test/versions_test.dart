@@ -215,6 +215,8 @@ class _RoutesScreening extends Fake implements Screening {
   @override
   final BtOption? torrent;
   @override
+  PlaybackCut get cut => PlaybackCut.of(source, option: torrent);
+  @override
   Ticket? get original => null;
   @override
   bool get ready => true;
@@ -475,6 +477,23 @@ void main() {
     await _routePill(tester, 'BT 片源');
     expect(fixture.calls, calls, reason: '切回 BT 分类应复用已经取得的目录结果');
     expect(_pill(tester, '全部').selected, isTrue);
+  });
+
+  testWidgets('自动选择最高画质只在相容剪辑之间比较档位', (tester) async {
+    _routeView(tester);
+    final base = await tester.runAsync(_Fixture().desk);
+    final ordinary = _ordinaryRoutes();
+    final upgrade = ordinary.first.copyWith(label: '院线版');
+    final first = upgrade.copyWith(url: 'https://fixture.invalid/720.mp4', width: 1280, height: 720);
+    final incompatible = ordinary.last.copyWith(label: '导演剪辑版');
+    final desk = _RoutesDesk(base!.directory, [first, incompatible, upgrade]);
+    final session = _RoutesScreening(desk, film: _title().film, source: first, bt: false);
+    Ticket? selected;
+    await _openPlaybackRoutes(tester, session, (ticket) => selected = ticket);
+    await tester.tap(find.text('自动选择最高画质'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlaybackRoutes), findsNothing);
+    expect(selected?.route?.url, upgrade.url, reason: '应升到同版 1080p，跳过不同剪辑的 4K。');
   });
 
   testWidgets('BT 播放按实测画质去重，普通筛选后可选择具体线路', (tester) async {

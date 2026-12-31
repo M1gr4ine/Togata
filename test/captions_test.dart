@@ -229,6 +229,7 @@ void main() {
     late _CaptionDesk desk;
     late _CaptionEngine engine;
     late _CaptionService service;
+    late List<String> providers;
     late List<String> notices;
     late CaptionSession session;
     late Completer<void> saved;
@@ -258,6 +259,7 @@ void main() {
           {'start': 2.0, 'end': 3.0, 'text': 'World'},
         ]);
       service = _CaptionService();
+      providers = [];
       notices = [];
       saved = Completer<void>();
       session = CaptionSession(
@@ -265,7 +267,10 @@ void main() {
         _CaptionWindow(),
         engine,
         notices.add,
-        service: (_) => service,
+        service: (profile) {
+          providers.add(profile.id);
+          return service;
+        },
         onChanged: () {
           if (session.output != null) saved.complete();
         },
@@ -878,6 +883,65 @@ void main() {
         await session.clear();
       }
     });
+
+    test('桌面手选字幕与延迟只沿用到同版，剪辑或影片编号冲突时重置', () async {
+      desk.profile.showChineseSubtitles = false;
+      await session.begin(playing, const [], film: movie, route: 'one');
+      await session.select(sub);
+      await session.delay(.5);
+      engine.changes.clear();
+      await session.begin(playing, const [], film: movie, route: 'two');
+      expect(engine.changes, contains(('sub-delay', .5)));
+      expect(engine.changes, contains(('sid', 1)));
+      for (final other in [movie, movie.copyWith(imdb: 'tt7654321')]) {
+        await session.select(sub);
+        await session.delay(.5);
+        engine.changes.clear();
+        await session.begin(
+          playing,
+          const [],
+          film: other,
+          route: 'next',
+          changedCut: identical(other, movie),
+        );
+        expect(engine.changes, [('sid', 'no')]);
+      }
+    });
+
+    for (final changedCut in [false, true]) {
+      for (final disabled in [true, false]) {
+        test('同片${changedCut ? "切换剪辑" : "实测片长变化"}后${disabled ? "关闭翻译仍无请求" : "只向手选 API 发请求"}', () async {
+          final primary = ApiProfile(
+            name: '默认配置',
+            endpoint: 'https://primary.example.org',
+            model: 'test',
+            key: 'test-only',
+            enabled: true,
+          );
+          await session.vault.save([primary, api], primary.id);
+          await session.begin(playing, const [], film: movie, route: 'one');
+          expect(session.mode, CaptionMode.text);
+          if (disabled) {
+            await session.setTranslationEnabled(false);
+          } else {
+            await session.changeApi(api);
+          }
+          await session.clear();
+          service.requests.clear();
+          providers.clear();
+          await session.begin(
+            PlaybackSnapshot(position: .5, duration: changedCut ? 30 : 90, tracks: [sub]),
+            const [],
+            film: movie,
+            route: 'two',
+            changedCut: changedCut,
+          );
+          await session.prefetch();
+          expect(service.requests, hasLength(disabled ? 0 : 1));
+          expect(providers, disabled ? isEmpty : equals([api.id]));
+        });
+      }
+    }
 
     test('手动关闭会覆盖自动 API，切换线路后继续显示原文', () async {
       final enabled = ApiProfile(

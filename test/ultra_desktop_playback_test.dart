@@ -834,6 +834,52 @@ void main() {
     expect(session.at, 0);
   });
 
+  test('桌面同片长异剪辑既不套用历史，也不自动切换到冲突版别', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final film = Film(id: 'film:test', title: '合成样片', indexed: true);
+    final first = MovieSource(url: 'https://fixture.invalid/a.m3u8', label: '院线版', durationSeconds: 7200);
+    final other = first.copyWith(url: 'https://fixture.invalid/b.m3u8', label: '导演剪辑版');
+    final backup = first.copyWith(url: 'https://fixture.invalid/c.m3u8', label: 'Theatrical');
+    desk.playbackRoutes = [first, other, backup];
+    desk.profile.record(film, 123, 7200, source: HistorySource.capture(other));
+    final session = _session(desk, decoder, Ticket(film, route: first));
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    expect(session.at, 0);
+    final switched = Completer<void>();
+    session.addListener(() {
+      if (session.ready && session.source?.url != first.url && !switched.isCompleted) switched.complete();
+    });
+    decoder.emit('state', 62);
+    decoder.emit('error', 62);
+    await switched.future.timeout(const Duration(seconds: 3));
+    expect(desk.relayAttempts, [first.url, backup.url]);
+    expect(session.at, 62);
+    expect(desk.profile.last(film)?.resumeFor(PlaybackCut.of(other))?.position, 123);
+  });
+
+  for (final restart in [false, true]) {
+    test(restart ? '确认从头换版后，首选失败仍按新版回退' : '手选未标版别的线路失败，带进度回退只选与当前剪辑兼容的线路', () async {
+      final desk = await _desk();
+      final decoder = _Decoder();
+      final film = Film(id: 'film:test', title: '合成样片', indexed: true);
+      final first = MovieSource(url: 'https://fixture.invalid/a.m3u8', label: '院线版', durationSeconds: 7200);
+      final selected = first.copyWith(url: 'https://fixture.invalid/b.m3u8', label: restart ? '导演剪辑版' : '备用');
+      final director = first.copyWith(url: 'https://fixture.invalid/c.m3u8', label: '导演剪辑版');
+      final theatrical = first.copyWith(url: 'https://fixture.invalid/d.m3u8');
+      desk.playbackRoutes = restart ? [theatrical, director] : [director, theatrical];
+      desk.failRelayFor = selected.url;
+      final session = _session(desk, decoder, Ticket(film, route: first));
+      await session.start();
+      decoder.emit('state', 120);
+      await session.play(Ticket(film, route: selected, position: restart ? 0 : 120, previousDuration: 7200));
+      expect(session.ready, isTrue, reason: session.error);
+      expect(desk.relayAttempts, [first.url, selected.url, restart ? director.url : theatrical.url]);
+      expect(session.at, restart ? 0 : 120);
+    });
+  }
+
   test('HLS 清单核验失败时停在打开阶段', () async {
     final desk = await _desk();
     final decoder = _Decoder();

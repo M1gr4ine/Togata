@@ -163,6 +163,35 @@ extension _Menus on PlayerViewState {
       return;
     }
     final unknown = selection.torrent && selection.edition == null;
+    final route = selection.route ?? selection.edition?.route;
+    final next = PlaybackCut.of(route, option: selection.bt);
+    final length = session.state.duration.round();
+    final seconds = route?.durationSeconds ?? 0;
+    final restart =
+        !unknown &&
+        (session.cut.conflicts(next) ||
+            !session.finished &&
+                session.at > 0 &&
+                seconds > 0 &&
+                (!sameRendition(length, seconds) || session.at >= seconds));
+    if (restart) {
+      final accepted = await centeredPanel<bool>(
+        context,
+        (ctx) => Panel.list(
+          '从头播放新版本？',
+          [CutChangeNotice(current: session.cut, next: next, currentSeconds: length, nextSeconds: seconds)],
+          footer: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            children: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('切换版本')),
+            ],
+          ),
+        ),
+      );
+      if (accepted != true || !mounted || exiting) return;
+    }
     await session.play(
       Ticket(
         selection.film,
@@ -171,7 +200,7 @@ extension _Menus on PlayerViewState {
         edition: selection.edition,
         listing: selection.listing,
         tier: selection.tier,
-        position: unknown ? 0 : session.at,
+        position: unknown || restart ? 0 : session.at,
         previousDuration: session.state.duration,
         paused: session.state.paused,
       ),
@@ -353,6 +382,7 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
       bool matches(MovieSource route) =>
           route.knownSize &&
           (tier == 0 || route.tier == tier) &&
+          (only != null || !session.cut.conflicts(PlaybackCut.of(route))) &&
           sameRendition(length, route.durationSeconds);
       final routes = only == null ? _routes : [only];
       MovieSource? best = rankSources(routes.where(matches), preferredTier: tier).firstOrNull;
@@ -414,11 +444,19 @@ class _PlaybackRoutesState extends State<PlaybackRoutes> {
   }
 
   Future<void> _release(BtOption option) async {
+    final next = PlaybackCut.of(null, option: option);
     final accepted = await sideSheet<bool>(
       context,
       (ctx) => Panel.list('确认切换', [
         Section(option.name),
-        Hint('${option.provider} · 站点标称 ${option.quality}，从头播放。'),
+        if (session.cut.conflicts(next))
+          CutChangeNotice(
+            current: session.cut,
+            next: next,
+            currentSeconds: session.state.duration.round(),
+            nextSeconds: 0,
+          ),
+        Hint('${option.provider} · 站点标称 ${option.quality}${session.cut.conflicts(next) ? '' : '，从头播放。'}'),
         const Hint('将连接 BT 节点，可能公开 IP 并上传分片。'),
       ], footer: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认切换'))),
     );

@@ -1,6 +1,9 @@
 import 'dart:math' as math;
 
+import 'cut.dart';
 import 'models.dart';
+
+export 'cut.dart';
 
 bool sameCut(int a, int b) => a <= 0 || b <= 0 || (a - b).abs() <= math.max(90, math.max(a, b) * .065);
 
@@ -84,9 +87,13 @@ double resumeAt(double position, double previousDuration, int nextDuration, {boo
 }
 
 Film mergeDuringPlayback(Film current, Film incoming) {
-  if (incoming.indexed || current.identity != incoming.identity) return current;
+  if (incoming.indexed || current.identity != incoming.identity || conflictingImdb(current, incoming))
+    return current;
   final urls = current.sources.map((s) => s.url).toSet();
-  return current.copyWith(sources: [...current.sources, ...incoming.sources.where((s) => urls.add(s.url))]);
+  return current.copyWith(
+    imdb: current.imdb.isNotEmpty ? current.imdb : incoming.imdb,
+    sources: [...current.sources, ...incoming.sources.where((s) => urls.add(s.url))],
+  );
 }
 
 Film mergeFilmGroup(List<Film> group) {
@@ -104,6 +111,8 @@ Film mergeFilmGroup(List<Film> group) {
       return length != 0 ? length : a.$1 - b.$1;
     });
   final rows = ranked.map((value) => value.$2).toList();
+  final identified = rows.where((film) => film.imdb.isNotEmpty).firstOrNull;
+  if (identified != null) rows.removeWhere((film) => conflictingImdb(identified, film));
   final best = rows.first;
   final indexed = rows.every((film) => film.indexed);
   final sources = <String, MovieSource>{};
@@ -126,7 +135,6 @@ Film mergeFilmGroup(List<Film> group) {
             ]..sort((a, b) => a.$2 == b.$2 ? a.$1 - b.$1 : b.$2 - a.$2)).first.$1);
   final seen = <String>{};
   String fill(String Function(Film) field) => rows.map(field).where((s) => s.isNotEmpty).firstOrNull ?? '';
-  final imdb = rows.map((f) => f.imdb).where((v) => v.isNotEmpty).toSet();
   final douban = rows.map((f) => f.doubanId).where((v) => v.isNotEmpty).toSet();
   final scores = rows.map((f) => f.doubanScore).nonNulls.toSet();
   return best.copyWith(
@@ -134,7 +142,15 @@ Film mergeFilmGroup(List<Film> group) {
     sources: sources.values.toList(),
     durationSeconds: duration,
     subtitles: rows
-        .where((film) => identical(film, best) || matchingTimeline(duration, film.durationSeconds))
+        .where(
+          (film) =>
+              identical(film, best) ||
+              film.subtitles.isNotEmpty &&
+                  matchingTimeline(duration, film.durationSeconds) &&
+                  !conflictingFilmIds(best, film) &&
+                  !PlaybackCut.of(best.sources.singleOrNull)
+                      .conflicts(PlaybackCut.of(film.sources.singleOrNull)),
+        )
         .expand((film) => film.subtitles)
         .where((s) => seen.add(s.url))
         .toList(),
@@ -144,7 +160,7 @@ Film mergeFilmGroup(List<Film> group) {
     region: fill((film) => film.region),
     director: fill((film) => film.director),
     description: fill((film) => film.description),
-    imdb: imdb.length == 1 ? imdb.single : '',
+    imdb: identified?.imdb,
     doubanId: douban.length == 1 ? douban.single : '',
     doubanScore: douban.length == 1 && scores.length == 1 ? scores.single : null,
     genres: rows.expand((film) => film.genres).toSet().take(6).toList(),
@@ -156,7 +172,22 @@ List<Film> mergeFilms(Iterable<Film> films, {String query = ''}) {
   for (final film in films) {
     if (film.indexed || film.sources.isNotEmpty) groups.putIfAbsent(film.identity, () => []).add(film);
   }
-  final merged = groups.values.map(mergeFilmGroup).toList();
+  final merged = <Film>[];
+  for (final group in groups.values) {
+    if (group.length == 1) {
+      merged.add(group.single);
+      continue;
+    }
+    final byId = <String, List<Film>>{};
+    for (final film in group) {
+      byId.putIfAbsent(film.imdb, () => []).add(film);
+    }
+    if (byId.keys.where((id) => id.isNotEmpty).length > 1) {
+      merged.addAll(byId.values.map(mergeFilmGroup));
+    } else {
+      merged.add(mergeFilmGroup(group));
+    }
+  }
   if (query.isEmpty) return merged;
   final lookup = TitleQuery(splitTitle(query).title);
   final ranked =

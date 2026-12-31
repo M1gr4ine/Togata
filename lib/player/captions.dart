@@ -238,7 +238,7 @@ class CaptionSession {
   int get _positionMs => ((_state.position - _state.delay) * 1000).round();
 
   bool shouldPreroll(Film next) {
-    final same = !_ended && next.identity == _movie;
+    final same = !_ended && _movie.isNotEmpty && next.identity == _movie && !conflictingFilmIds(_film, next);
     final preference = same ? _translationRequested : null;
     if (!(preference ?? (desk.profile.showChineseSubtitles && desk.profile.translateCaptions))) return false;
     if (same && _selection != null && _selection?.track?.text != true) return false;
@@ -257,26 +257,24 @@ class CaptionSession {
     List<Caption> external, {
     required Film film,
     required String route,
+    bool changedCut = false,
     EpisodeRef? episode,
     Uri? hls,
   }) async {
     final current = ++_choice;
     final movie = film.identity;
-    if (_ended || movie != _movie) {
-      _translationMode = TranslationMode.quick;
+    final newFilm = _movie.isEmpty || movie != _movie || conflictingFilmIds(_film, film);
+    final resetTracks = newFilm || changedCut || !sameRendition(_duration, state.duration.round());
+    if (_ended || resetTracks) _translationMode = TranslationMode.quick;
+    if (newFilm) {
       _translationRequested = null;
+      _manualApi = null;
     }
     _ended = false;
-    if (movie != _movie) {
+    if (resetTracks) {
       _selection = null;
-      _manualApi = null;
       _imported.clear();
       _offset = 0;
-    } else if (!sameRendition(_duration, state.duration.round())) {
-      _offset = 0;
-      _imported.clear();
-      if (_selection?.track?.external == true)
-        _selection = (mode: CaptionMode.original, track: null, route: route);
     }
     _movie = movie;
     _film = film;

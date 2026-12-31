@@ -580,6 +580,13 @@ class MobileCaptions extends ChangeNotifier {
     cancelTranslation();
   }
 
+  void changeCut() {
+    _delay = 0;
+    _tracks.removeWhere(_external.containsKey);
+    _external.clear();
+    _reset();
+  }
+
   Future<void> waitForLead() async {
     if (!translating) return;
     final at = _at;

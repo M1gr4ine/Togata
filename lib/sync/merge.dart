@@ -423,15 +423,21 @@ final class SyncMerge {
       final key = e.key, value = e.value, here = _local[key], there = server[key];
       if (value is _Movie && !_films.containsKey(key)) saved.add(_resolve(key, value));
       if (value is _Progress && !hidden.contains(key)) {
+        final local = _viewed[key];
         viewed.add(
-          _viewed[key] != null && _same(here, value)
-              ? _viewed[key]!
+          local != null && _same(here, value)
+              ? local
               : Viewed(
                   _resolve(key, value.movie),
                   value.position,
                   value.duration,
                   DateTime.fromMicrosecondsSinceEpoch(value.at),
                   value.finished,
+                  // Remote progress has no edition. Keep separate local bookmarks only for this exact card.
+                  otherCuts:
+                      local != null && local.film.id == value.movie.id && local.source?.episodeRef == null
+                      ? local.otherCuts
+                      : const {},
                 ),
         );
       }

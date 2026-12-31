@@ -683,6 +683,7 @@ final class OnlineCatalog {
             film: film.copyWith(
               indexed: false,
               sources: found.sources,
+              imdb: film.imdb.isNotEmpty ? film.imdb : found.imdb,
               originalTitle: film.originalTitle.isNotEmpty ? film.originalTitle : found.originalTitle,
               director: film.director.isNotEmpty ? film.director : found.director,
               durationSeconds: film.durationSeconds > 0 ? film.durationSeconds : found.durationSeconds,
@@ -746,6 +747,7 @@ final class OnlineCatalog {
       final key = displayKey(term.title);
       bool matches(Film film) {
         if (year != 0 && film.year != year) return false;
+        if (exact != null && conflictingImdb(exact, film)) return false;
         if (exact == null && search.matches(film.searchNames)) return true;
         final id = aliases[(film.titleKey, film.year)];
         if (id != null && film.imdb.isNotEmpty && film.imdb != id) return false;

@@ -213,13 +213,16 @@ final class GradeIndex {
   void _saveSnapshot(Map<String, Film> index, Film movie, List<MovieSource> routes, DateTime now) {
     final entry = index.remove(movie.identity);
     final seen = <_CheckKey>{};
-    final previous = entry != null && _matches(movie, entry) ? entry.sources : const <MovieSource>[];
+    final previous = entry != null && _matches(movie, entry) ? entry : null;
     final sources = [
       ...routes,
-      ...previous.where((route) => _fresh(route, now) != null),
+      ...?previous?.sources.where((route) => _fresh(route, now) != null),
     ].where((route) => seen.add(_key(route))).toList();
     if (index.length >= _maximum) index.remove(index.keys.first);
-    index[movie.identity] = movie.copyWith(sources: sources);
+    index[movie.identity] = movie.copyWith(
+      sources: sources,
+      imdb: movie.imdb.isNotEmpty ? movie.imdb : previous?.imdb,
+    );
   }
 
   void _sample(Film movie, List<MovieSource> routes, DateTime now) {
@@ -327,6 +330,7 @@ final class GradeIndex {
     }
     if (matched == null || matched.sources.isEmpty || matched.personal) return row;
     return matched.copyWith(
+      imdb: row.imdb.isNotEmpty ? row.imdb : matched.imdb,
       poster: row.poster.isNotEmpty ? row.poster : matched.poster,
       backdrop: row.backdrop.isNotEmpty ? row.backdrop : matched.backdrop,
       durationSeconds: row.durationSeconds > 0 ? row.durationSeconds : matched.durationSeconds,
@@ -335,6 +339,7 @@ final class GradeIndex {
 
   static bool _matches(Film row, Film checked) =>
       row.year == checked.year &&
+      !conflictingImdb(row, checked) &&
       (row.id.isNotEmpty && row.id == checked.id || row.durationSeconds > 0 && checked.durationSeconds > 0) &&
       sameCut(row.durationSeconds, checked.durationSeconds);
 }

@@ -43,6 +43,7 @@ class Screening extends ChangeNotifier {
   Ticket ticket;
   Film film;
   MovieSource? source;
+  PlaybackCut cut = const PlaybackCut();
   Ticket? original;
   Ticket? _hlsRetry;
   double _resumeCheckpoint = 0;
@@ -178,7 +179,10 @@ class Screening extends ChangeNotifier {
     } else if (!request.torrent || !same) {
       original = null;
     }
-    if (!same) speed = 1;
+    if (!same) {
+      speed = 1;
+      cut = const PlaybackCut();
+    }
     _savePosition();
     ready = finished = seeking = false;
     _hlsRetry = null;
@@ -300,12 +304,28 @@ class Screening extends ChangeNotifier {
     var first = request.route;
     Object? lastFailure = cause;
     int duration = cause == null ? 0 : request.previousDuration!.round();
+    final carry = cause != null || (request.position ?? 0) > 0;
+    PlaybackCut? reference;
+    if (first == null && request.position == null && prefs.remember) {
+      final saved = prefs.last(film);
+      if ((saved?.resume ?? 0) > 0) reference = saved?.source?.cut;
+    }
+    bool compatible(MovieSource route) {
+      final candidate = PlaybackCut.of(route);
+      return (!carry || !cut.conflicts(candidate)) && reference?.conflicts(candidate) != true;
+    }
+
     while (_current(revision)) {
       final next =
           first ??
           desk
               .routes(film, tier: grade)
-              .where((route) => !_tried.contains(route.url) && sameRendition(duration, route.durationSeconds))
+              .where(
+                (route) =>
+                    !_tried.contains(route.url) &&
+                    sameRendition(duration, route.durationSeconds) &&
+                    compatible(route),
+              )
               .firstOrNull;
       first = null;
       if (next == null) {
@@ -331,6 +351,7 @@ class Screening extends ChangeNotifier {
             WorkerProblem(requested > 0 ? '没有实测为 ${qualityName(requested)} 的可用正片。' : '没有核实到可用正片，请更换片源。');
       }
       _tried.add(next.url);
+      reference ??= PlaybackCut.of(next);
       try {
         await _openSource(revision, next, requested, request);
         if (_current(revision) && ready && _results != null) _considerUpgrade();
@@ -365,6 +386,7 @@ class Screening extends ChangeNotifier {
           (s) =>
               s.knownSize &&
               !_tried.contains(s.url) &&
+              !cut.conflicts(PlaybackCut.of(s)) &&
               sameRendition(state.duration.round(), s.durationSeconds),
         )
         .firstOrNull;
@@ -650,10 +672,11 @@ class Screening extends ChangeNotifier {
     int bytes = 0,
     required bool preroll,
   }) async {
-    final view = prefs.remember ? prefs.last(film) : null;
-    final previous = request.previousDuration ?? (request.position == null ? view?.duration : null) ?? 0;
+    final view = request.position == null && prefs.remember ? prefs.last(film) : null;
+    final saved = view?.resumeFor(PlaybackCut.of(source, option: torrent));
+    final previous = request.previousDuration ?? saved?.duration ?? 0;
     final wanted = resumeAt(
-      request.position ?? view?.resume ?? 0,
+      request.position ?? saved?.position ?? 0,
       previous,
       source!.durationSeconds,
       saved: request.position == null,
@@ -699,8 +722,9 @@ class Screening extends ChangeNotifier {
       }
       final mismatch =
           wanted > 0 && previous > 0 && !sameRendition(previous.round(), decoded.duration.round());
-      final checkpoint = request.position == null ? view?.resume ?? 0.0 : request.resumeCheckpoint;
+      final checkpoint = request.position == null ? saved?.position ?? 0.0 : request.resumeCheckpoint;
       _resumeCheckpoint = (bt || source!.hls) ? resumeAt(checkpoint, previous, decoded.duration.round()) : 0;
+      if (saved == null && (view?.resume ?? 0) > 0) message('与上次的版本标注不同，已从头播放。');
       if (mismatch) message('版本片长不同，已从头播放。');
       final correct = mismatch ? 0.0 : wanted;
       // A load-time start is only a request to the decoder. Do not accept a
@@ -745,12 +769,16 @@ class Screening extends ChangeNotifier {
     final revision = _revision, generation = _generation;
     state = decoded;
     final caption = captions!;
+    final next = PlaybackCut.of(source, option: torrent);
+    final changedCut = cut.conflicts(next);
+    cut = next;
     final preparing = caption
         .begin(
           decoded,
           subtitles,
           hls: hls,
           film: film,
+          changedCut: changedCut,
           episode: torrent?.episodeRef,
           route: torrent == null ? source!.url : stableId(torrent!.magnet),
         )

@@ -19,6 +19,7 @@ import '../worker.dart';
 import 'api.dart';
 import 'artwork.dart';
 import 'buffering_label.dart';
+import 'cut_change_notice.dart';
 import 'download.dart';
 import 'subtitle_controls.dart';
 import 'theme.dart';

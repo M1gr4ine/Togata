@@ -18,6 +18,7 @@ import '../sync/settings.dart' show syncPlayback;
 import '../transport.dart';
 import '../ui/bt_versions_panel.dart' show mobileBtPlaybackNotice;
 import '../ui/buffering_label.dart';
+import '../ui/cut_change_notice.dart';
 import '../ui/episode_bt.dart';
 import '../ui/subtitle_controls.dart';
 import '../ui/theme.dart';
@@ -163,6 +164,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   String? _interruption;
   Timer? _switchTimeout;
   MovieSource get route => choices.routes[index];
+  PlaybackCut _cut(int i) => PlaybackCut.of(choices.routes[i], option: choices.versions[i]);
   final details = ValueNotifier<String>('');
   Message btInfo = const {};
   bool btVerified = false, foreground = true, paused = false, capturing = false;
@@ -220,9 +222,12 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             (!episodeBt ||
                 previous?.source?.bt == true &&
                     previous?.source?.fingerprint == choices.versions[index]?.fingerprint)
-        ? previous
+        ? previous?.resumeFor(_cut(index))
         : null;
-    position = widget.positionMs ?? ((saved?.resume ?? 0) * 1000).round();
+    if (widget.positionMs == null && profile.remember && (previous?.resume ?? 0) > 0 && saved == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _message('与上次的版本标注不同，已从头播放。'));
+    }
+    position = widget.positionMs ?? ((saved?.position ?? 0) * 1000).round();
     duration = widget.previousDurationMs ?? ((saved?.duration ?? 0) * 1000).round();
     if (saved != null && position > 0 && (route.hls || route.provider == 'BT')) {
       // Keep the original bookmark separate from the decoder clock used for retries.
@@ -599,8 +604,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     if (restart) {
       _resumeBookmark = null;
       restoreTrack = null;
-      delayMs = captions.delayMs = 0;
-      unawaited(captions.select(null));
+      delayMs = 0;
+      captions.changeCut();
     } else if (embedded) {
       restoreTrack = embeddedTrack;
       unawaited(captions.select(null));
@@ -888,17 +893,21 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           // The decoder is ready. While the user decides, the new cut is
           // paused and the loading indicator must not cover its first frame.
           setState(() => buffering = false);
-          final accepted = await _confirmSwitch();
+          final accepted = await _confirmSwitch(
+            fallbackIndex!,
+            index,
+            (target.previousMs / 1000).round(),
+            (length / 1000).round(),
+          );
           if (!mounted || revision != epoch) return;
           if (!accepted) {
             await _open(fallbackIndex!);
             return;
           }
           restoreTrack = null;
-          delayMs = captions.delayMs = 0;
+          delayMs = 0;
+          captions.changeCut();
           await _control(id, 'subtitleDelay', {'seconds': 0.0});
-          if (!mounted || revision != epoch) return;
-          await captions.select(null);
           if (!mounted || revision != epoch) return;
         } else if (!matches) {
           _message('实测片长与上次不同，已从头播放。');
@@ -1131,6 +1140,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       final tier = videoTier(size.$1, size.$2);
       final seconds = (duration / 1000).round();
+      final current = _cut(index);
       for (final (i, backup) in choices.routes.indexed) {
         if (backup.url != route.url &&
             backup.hls &&
@@ -1140,6 +1150,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             backup.knownSize &&
             backup.tier == tier &&
             matchingTimeline(seconds, backup.durationSeconds) &&
+            !current.conflicts(_cut(i)) &&
             position < backup.durationSeconds * 1000 &&
             _switchPermitted(route, backup)) {
           unawaited(_open(i, interruption: message));
@@ -1591,26 +1602,29 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final source = choices.routes[next];
     final reference = duration > 0 ? (duration / 1000).round() : route.durationSeconds;
     final restart =
+        _cut(index).conflicts(_cut(next)) ||
         !ended &&
-        position > 0 &&
-        source.durationSeconds > 0 &&
-        (!sameRendition(reference, source.durationSeconds) || position >= source.durationSeconds * 1000);
+            position > 0 &&
+            source.durationSeconds > 0 &&
+            (!sameRendition(reference, source.durationSeconds) || position >= source.durationSeconds * 1000);
     if (restart) {
-      final accepted = await _confirmSwitch();
+      final accepted = await _confirmSwitch(index, next, reference, source.durationSeconds);
       if (!mounted || !accepted || revision != epoch && error.isEmpty) return;
     }
     _allowSwitch = false;
     await _open(next, restart: restart);
   }
 
-  Future<bool> _confirmSwitch() async =>
+  Future<bool> _confirmSwitch(int from, int to, int currentSeconds, int nextSeconds) async =>
       await _sheet<bool>('从头播放新版本？', [
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-          child: Text('两个版本的剪辑可能不同，切换后会从头播放。', style: TextStyle(color: paper, height: 1.5)),
+        CutChangeNotice(
+          current: _cut(from),
+          next: _cut(to),
+          currentSeconds: currentSeconds,
+          nextSeconds: nextSeconds,
         ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
+        Wrap(
+          alignment: WrapAlignment.end,
           children: [
             _label('取消', () => Navigator.pop(context, false)),
             _label('切换版本', () => Navigator.pop(context, true), active: true),

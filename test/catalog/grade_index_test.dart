@@ -86,6 +86,62 @@ void main() {
     expect(index.sampledCards(), isEmpty);
   });
 
+  test('同名同年同片长的不同 IMDb 不共用会话、最近线路和画质证据', () {
+    final a = seed.copyWith(imdb: 'tt1111111');
+    final b = seed.copyWith(imdb: 'tt2222222');
+    final first = index.observe(route());
+    final second = index.observe(route(provider: 'two', url: 'https://media.example.org/second.mp4'));
+    final third = index.observe(route(provider: 'third', url: 'https://media.example.org/third.mp4'));
+    index.remember(live([first]).copyWith(imdb: a.imdb));
+    index.remember(live([second]));
+    for (final session in [true, false]) {
+      expect(index.resolve(a, includeSession: session).sources, hasLength(2));
+      expect(index.resolve(b, includeSession: session).sources, isEmpty);
+    }
+    expect(index.sampledGrades(b), isEmpty);
+    index.remember(live([third]).copyWith(imdb: b.imdb));
+    expect(index.resolve(b).sources.single.url, third.url);
+    expect(index.resolve(a, includeSession: true).sources, isEmpty);
+    index.clear();
+    index.remember(live([index.observe(first)]));
+    expect(index.resolve(a).imdb, a.imdb);
+  });
+
+  test('同名同年同片长精确取片在探测前排除不同 IMDb，缺编号仍按原规则匹配', () async {
+    const rule = SourceRule(name: '测试站', url: 'https://search.example.org/catalog');
+    final probes = <String>[];
+    final catalog = await Catalog.open(
+      p.absolute('content'),
+      rememberOnline: false,
+      fetch: (_, _) async => Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'code': 1,
+            'list': [
+              for (final (index, id) in ['tt1111111', 'tt2222222', ''].indexed)
+                {
+                  'vod_id': index + 1,
+                  'vod_name': seed.title,
+                  'vod_year': seed.year,
+                  'vod_imdb_id': id,
+                  'vod_duration': '100分钟',
+                  'vod_play_url': 'https://media.example.org/$index.mp4',
+                },
+            ],
+          }),
+        ),
+      ),
+      probe: (source, _) async {
+        probes.add(source.url);
+        return source.copyWith(width: 1920, height: 1080, measured: true);
+      },
+    );
+    final film = seed.copyWith(imdb: 'tt1111111');
+    final results = await catalog.resolve(film, enabled: {rule.id}, custom: [rule]).toList();
+    expect(probes, unorderedEquals(['https://media.example.org/0.mp4', 'https://media.example.org/2.mp4']));
+    expect(results.map((update) => update.film?.imdb).nonNulls, [film.imdb, film.imdb]);
+  });
+
   test('remember off still plays newly resolved movies, but no recent or sampled cards are populated', () {
     index.remember(live([index.observe(route())]));
     expect(index.recent(), hasLength(1));

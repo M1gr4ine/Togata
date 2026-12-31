@@ -121,6 +121,7 @@ class MobileLibrary extends ChangeNotifier {
           entry.updated,
           entry.finished,
           source: entry.source,
+          otherCuts: entry.otherCuts,
         ),
     ]);
   }
@@ -285,7 +286,9 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Future<bool> restoreHistory(Viewed entry) async {
-    if (profile.last(entry.film) != null || profile.history.length >= 300) return false;
+    if (profile.history.length >= 300 || profile.history.any((row) => sameFilm(row.film, entry.film))) {
+      return false;
+    }
     final history = [...profile.history, entry]..sort((a, b) => b.updated.compareTo(a.updated));
     profile.replaceSyncedLists(profile.watchlist, history);
     notifyListeners();
