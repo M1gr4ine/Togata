@@ -5,12 +5,17 @@ import '../worker.dart';
 const strictBtNotice = '严格防护已暂停 BT 播放和下载，包括磁力链接和本机种子。可选择在线线路或本机视频。';
 const savingNetworkNotice = '正在保存网络设置，请稍后重试。';
 
-extension BtProtection on Profile {
+extension MediaProtection on Profile {
+  NetworkPolicy get mediaPolicy {
+    if (changingNetwork) throw const WorkerProblem(savingNetworkNotice, 'policy-blocked');
+    return networkPolicy;
+  }
+
   String? btRestriction() {
-    if (savingNetwork) return savingNetworkNotice;
-    if (!strictProtection) return null;
-    recordProtection(ProtectionEvent.btRestricted);
-    return strictBtNotice;
+    if (changingNetwork) return savingNetworkNotice;
+    final reason = networkPolicy.isStrict ? strictBtNotice : null;
+    if (reason != null) recordProtection(ProtectionEvent.btRestricted);
+    return reason;
   }
 
   void requireBtAllowed() {

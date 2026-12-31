@@ -14,11 +14,22 @@
 
 ### 更新查询
 
-多用户 Worker 提供四个公开的 HTTPS GET 地址，不接受查询参数。稳定版请求 [最新正式版](https://togata-sync.togata.workers.dev/v1/releases/latest)。Beta 从 [发布列表第一页](https://togata-sync.togata.workers.dev/v1/releases/1) 开始，每页 100 条，满页才继续请求 `/v1/releases/2` 和 `/v1/releases/3`。四端在本机选择适用版本，直接向 GitHub Releases 获取 `SHA256SUMS.txt` 和安装包。私人试用 Worker 仅提供同步。
+多用户 Worker 提供四个公开的版本查询 HTTPS GET 地址，不接受查询参数。稳定版请求 [最新正式版](https://togata-sync.togata.workers.dev/v1/releases/latest)。Beta 从 [发布列表第一页](https://togata-sync.togata.workers.dev/v1/releases/1) 开始，每页 100 条，满页才继续请求 `/v1/releases/2` 和 `/v1/releases/3`。四端在本机选择适用版本，直接向 GitHub Releases 获取 `SHA256SUMS.txt` 和安装包。私人试用 Worker 仅提供同步。
 
 [更新器](../../lib/update.dart)只使用固定的官方 Worker 地址。版本查询与同步、配对分开计数，沿用每个来源每个节点每分钟 120 次的阈值，超限返回 429。查询直接读取随 Worker 部署的公开版本清单，不需要同步凭据或 GitHub 令牌。
 
 各个 [Cloudflare 节点](https://developers.cloudflare.com/workers/runtime-apis/cache/) 独立缓存每个地址的响应 300 秒，客户端响应带 `no-store`。缓存键包含清单的 SHA-256，新清单部署生效后立即使用新键。缓存过期时从同一份清单重新填充，不访问 GitHub API。
+
+### 独立更新来源拦截规则
+
+[客户端](../../lib/catalog/source_blocklist.dart)只向官方 Worker 的 `/v1/source-blocklist` 发出不带参数的 HTTPS GET。服务直接返回[随 Worker 部署的完整清单](source-blocklist.json)，不查同步空间或第三方情报服务，不接收用户片源或观看记录。请求按来源 IP 单独限流，响应带 `no-store`。客户端在本机保存上次校验通过的规则和检查状态。信任边界是固定的 HTTPS 服务和本机资料目录，清单没有单独的数字签名。
+
+首版四条规则覆盖 [localtest.me](https://prod-static-asp-blogs.azurewebsites.net/owscott/introducing-testing-domain-localtest-me/) 和 [localhost.direct](https://github.com/Upinel/localhost.direct/blob/master/README.md) 及其子域。两者提供指向本机回环地址的开发测试域名。禁止将这两组域名用作公网片源，可以在交给代理解析前拦下此类地址。规则涵盖整个域名范围，包括后者为开发者下载预留的 `get` 子域。这项限制针对片源用途，不代表这些开发服务本身有恶意。
+
+1. 核实新增风险域名的证据、影响范围和误拦风险。按需更新 `source-blocklist.json` 中的 `blocked` 数组，保留四条内置规则。只写规范的小写 ASCII 域名，国际化域名使用 Punycode。`*.` 只匹配子域名。不得禁止清单服务本身、整类公共后缀或未经核实的共享站点。最多 128 条，域名字符合计不超过 12 KiB，响应最多 16 KiB。
+2. 每次变动都递增清单的整数 `version`，与应用版本无关。撤销误报也要递增。客户端拒收低版本和同版本不同内容，失败时继续使用本机已有规则。关闭自动检查只停用自动请求。
+3. 在仓库根目录执行 `node tool/sync-cloudflare/check-source-blocklist.mjs` 和下方离线测试。再运行 `flutter test --no-pub test/source_blocklist_test.dart`，核对客户端可接收这份清单。
+4. 获得整个多用户 Worker 的部署授权后，按[同步发布清单](#同步发布清单)部署并核对。无需重新发布客户端。构建先校验规则，再刷新应用发布清单。部署后复核 HTTPS GET 的版本和内容，确认同步、配对及版本查询仍正常。
 
 ### 同步发布清单
 
@@ -70,5 +81,5 @@ node .tools/cloudflare-trial/node_modules/wrangler/bin/wrangler.js deploy --cwd 
 ```powershell
 npm install --prefix .tools/cloudflare-trial --no-save --no-package-lock --no-audit --no-fund wrangler@4.177.0
 $env:NODE_PATH = (Resolve-Path -LiteralPath '.tools/cloudflare-trial/node_modules').Path
-node --test tool/sync-cloudflare/prepare-releases.test.mjs tool/sync-cloudflare/worker.test.cjs
+node --test tool/sync-cloudflare/prepare-releases.test.mjs tool/sync-cloudflare/source-blocklist.test.mjs tool/sync-cloudflare/worker.test.cjs
 ```

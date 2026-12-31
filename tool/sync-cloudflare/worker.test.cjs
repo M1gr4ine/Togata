@@ -5,6 +5,7 @@ const { join } = require('node:path');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
+const blocklist = require('./source-blocklist.json');
 
 function startWorker(t, configFile, { bindings, snapshot = releaseSnapshot() } = {}) {
   const config = JSON.parse(readFileSync(join(__dirname, configFile), 'utf8'));
@@ -32,6 +33,11 @@ function startWorker(t, configFile, { bindings, snapshot = releaseSnapshot() } =
     if (config.main === 'spaces.mjs') {
       modules.push({
         type: 'ESModule',
+        path: join(__dirname, 'source-blocklist.json'),
+        contents: `export default ${JSON.stringify(blocklist)};`,
+      });
+      modules.push({
+        type: 'ESModule',
         path: join(__dirname, 'release-snapshot.json'),
         contents: `export default ${JSON.stringify(fixture)};`,
       });
@@ -53,6 +59,7 @@ test('私人试用校验授权、密文、并发创建和条件更新', async t 
   });
   const url = 'https://trial.invalid/sync.dat';
   assert.equal((await mf.dispatchFetch('https://trial.invalid/v1/releases/latest')).status, 400);
+  assert.equal((await mf.dispatchFetch('https://trial.invalid/v1/source-blocklist')).status, 400);
   const get = () => mf.dispatchFetch(url, { headers: { Authorization: auth } });
   const put = (data, conditions) => mf.dispatchFetch(url, {
     method: 'PUT', headers: { Authorization: auth, ...conditions }, body: data,
@@ -92,7 +99,39 @@ test('私人试用校验授权、密文、并发创建和条件更新', async t 
 const spacesUrl = 'https://spaces.invalid/v1/sync.dat';
 const pairUrl = 'https://spaces.invalid/v1/pair';
 const releaseUrl = 'https://spaces.invalid/v1/releases/';
+const blocklistUrl = 'https://spaces.invalid/v1/source-blocklist';
 const inviteHeader = 'X-Togata-Invite';
+
+test('来源规则只接受固定的公开 HTTPS GET，独立限流，不触及同步凭据和发布快照', async t => {
+  const { mf, config } = startWorker(t, 'wrangler.spaces.jsonc');
+  for (const url of [blocklistUrl + '?x=1', blocklistUrl + '?', blocklistUrl + '/', blocklistUrl.replace('https:', 'http:')]) {
+    assert.equal((await mf.dispatchFetch(url)).status, 400);
+  }
+  for (const method of ['HEAD', 'POST', 'PUT']) {
+    const refused = await mf.dispatchFetch(blocklistUrl, { method });
+    assert.equal(refused.status, 405);
+    assert.equal(refused.headers.get('allow'), 'GET');
+  }
+  const headers = { 'CF-Connecting-IP': '192.0.2.9' };
+  const get = () => mf.dispatchFetch(blocklistUrl, { headers });
+  const result = await get();
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get('cache-control'), /no-store/);
+  assert.match(result.headers.get('content-type'), /^application\/json/);
+  assert.equal(result.headers.get('set-cookie'), null);
+  assert.deepEqual(await result.json(), blocklist);
+  const rate = config.ratelimits[0].simple;
+  for (let i = 1; i < rate.limit; i++) {
+    const response = await get();
+    assert.equal(response.status, 200);
+    await response.body.cancel();
+  }
+  const limited = await get();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('retry-after'), String(rate.period));
+  assert.equal((await mf.dispatchFetch(releaseUrl + 'latest', { headers })).status, 200);
+  assert.equal((await mf.dispatchFetch(spacesUrl, { headers })).status, 401);
+});
 
 function release(tag, prerelease = false) {
   return { tag_name: tag, draft: false, prerelease, body: '更新说明', assets: [{ name: 'SHA256SUMS.txt' }] };

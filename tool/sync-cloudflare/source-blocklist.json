@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "blocked": [
+    "localtest.me",
+    "*.localtest.me",
+    "localhost.direct",
+    "*.localhost.direct"
+  ]
+}

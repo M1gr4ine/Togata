@@ -214,6 +214,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     WidgetsBinding.instance.addObserver(this);
     widget.pip?.setMethodCallHandler(_pipEvent);
     final profile = widget.library.profile;
+    profile.activePlayers++;
     final previous = profile.last(widget.film);
     final episodeBt = widget.film.isEpisode && route.provider == 'BT';
     final saved =
@@ -477,6 +478,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   @override
   void dispose() {
     ++epoch;
+    widget.library.profile.activePlayers--;
     ticker?.cancel();
     _switchTimeout?.cancel();
     hide?.cancel();

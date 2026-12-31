@@ -3,16 +3,22 @@ import 'package:material_ui/material_ui.dart';
 
 import '../catalog/domain_rules.dart';
 import '../catalog/protection.dart';
+import '../source_updates.dart';
 import 'settings_ui.dart';
 import 'theme.dart';
 
 Future<Map<String, DomainAction>?> editDomainRules(
   BuildContext context,
-  Map<String, DomainAction> current, {
+  NetworkPolicy policy, {
   required bool desktop,
-  required NetworkProtection mode,
+  SourceUpdates? sourceUpdates,
 }) {
-  Widget page(BuildContext context) => _DomainAccessEditor(current, desktop, mode);
+  Widget page(BuildContext context) => sourceUpdates == null
+      ? _DomainAccessEditor(policy, desktop)
+      : ListenableBuilder(
+          listenable: sourceUpdates,
+          builder: (_, _) => _DomainAccessEditor(policy.withBlocklist(sourceUpdates.value), desktop),
+        );
   if (desktop) return sideSheet<Map<String, DomainAction>>(context, page);
   return Navigator.of(context).push<Map<String, DomainAction>>(MaterialPageRoute(builder: page));
 }
@@ -46,17 +52,16 @@ Widget _domainField(
 );
 
 class _DomainAccessEditor extends StatefulWidget {
-  const _DomainAccessEditor(this.current, this.desktop, this.mode);
-  final Map<String, DomainAction> current;
+  const _DomainAccessEditor(this.policy, this.desktop);
+  final NetworkPolicy policy;
   final bool desktop;
-  final NetworkProtection mode;
 
   @override
   State<_DomainAccessEditor> createState() => _DomainAccessEditorState();
 }
 
 class _DomainAccessEditorState extends State<_DomainAccessEditor> {
-  late final _draft = Map<String, DomainAction>.of(widget.current);
+  late final _draft = Map<String, DomainAction>.of(widget.policy.domains);
   final _preview = TextEditingController();
   MapEntry<String, DomainAction>? _lastDeleted;
 
@@ -72,6 +77,7 @@ class _DomainAccessEditorState extends State<_DomainAccessEditor> {
       final host = normalizeDomainPattern(raw);
       if (host.startsWith('*.')) return const Hint('请输入具体域名，不含 *。', warning: true);
       final action = policy.action(host);
+      if (policy.blocklist.blocks(host)) return const Hint('来源拦截规则 · 禁止访问');
       if (action == null) return const Hint('未匹配自定义规则');
       final title = policy.isStrict && action == DomainAction.proxy ? '严格防护' : '草稿匹配结果';
       return Hint('$title · ${action.label}');
@@ -83,8 +89,7 @@ class _DomainAccessEditorState extends State<_DomainAccessEditor> {
   Future<void> _openRuleDialog([String? editKey]) async {
     final result = await showDialog<({String key, DomainAction action})>(
       context: context,
-      builder: (context) =>
-          _RuleEditorDialog(_draft, editKey, strict: widget.mode == NetworkProtection.strict),
+      builder: (context) => _RuleEditorDialog(_draft, editKey, strict: widget.policy.isStrict),
     );
     if (!mounted || result == null) return;
     setState(() {
@@ -100,6 +105,7 @@ class _DomainAccessEditorState extends State<_DomainAccessEditor> {
       entry.key,
       value: entry.value.label,
       detail: switch (effective) {
+        _ when policy.blocklist.blocks(entry.key) => '来源拦截规则已禁止访问',
         _ when effective == entry.value => '',
         DomainAction.proxy when policy.isStrict => '严格防护下按「${effective.label}」处理',
         _ => '与更严格的规则重叠，按「${effective.label}」处理',
@@ -119,7 +125,7 @@ class _DomainAccessEditorState extends State<_DomainAccessEditor> {
   @override
   Widget build(BuildContext context) {
     const title = '自定义网络规则';
-    final policy = NetworkPolicy(widget.mode, _draft);
+    final policy = widget.policy.withDomains(_draft);
     final entries = policy.domains.entries.toList();
     final body = ListView.builder(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -183,7 +189,7 @@ class _DomainAccessEditorState extends State<_DomainAccessEditor> {
         const Hint('返回后点「保存线路规则」生效。'),
         SettingsButton(
           '应用到草稿',
-          onPressed: mapEquals(_draft, widget.current)
+          onPressed: mapEquals(_draft, widget.policy.domains)
               ? null
               : () => Navigator.pop(context, Map<String, DomainAction>.unmodifiable(_draft)),
         ),

@@ -44,6 +44,7 @@ void main() {
         expect(body['mode'], 'system');
         expect(body['protection'], {
           'strict': true,
+          'blocked': policy.blocklist.blocked,
           'rules': {'*.blocked.example': 'block'},
         });
         return {'url': 'http://127.0.0.1:8000/movie'};

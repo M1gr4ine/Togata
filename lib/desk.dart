@@ -13,6 +13,7 @@ import 'player/bt_protection.dart';
 import 'player/engine.dart' show isDesktopFile;
 import 'player/ticket.dart';
 import 'profile.dart';
+import 'source_updates.dart';
 import 'transport.dart';
 import 'worker.dart';
 
@@ -39,10 +40,17 @@ class FilmDesk {
   late final downloads = MovieDownloads(
     paths.profile,
     mobile: false,
-    policy: () => profile.networkPolicy,
+    policy: () => profile.mediaPolicy,
     onBlocked: net.onBlocked,
     add: _addDownload,
     desktopDirectory: () => profile.downloadDirectory,
+  );
+  late final sourceUpdates = SourceUpdates(
+    profile,
+    net,
+    busy: () => downloads.active || media.active,
+    beforeChange: _stopNetworkProbes,
+    invalidate: _refreshNetworkRules,
   );
   bool _closing = false;
   Timer? _streamRefresh;
@@ -254,6 +262,7 @@ class FilmDesk {
   }
 
   Future<String> download(Ticket ticket) {
+    if (profile.changingNetwork) return Future.value(savingNetworkNotice);
     if (ticket.torrent) {
       if (ticket.film.isEpisode) throw const WorkerProblem('剧集 BT 版本仅支持播放。');
       if (profile.btRestriction() case final reason?) return Future.value(reason);
@@ -442,18 +451,31 @@ class FilmDesk {
     }
   }
 
+  Future<void> _stopNetworkProbes() async {
+    await cancelSurvey();
+    await cancelWarmup();
+    _warm.clear();
+  }
+
+  void _refreshNetworkRules() {
+    if (loaded) {
+      catalog.ratings.stopAutomatic();
+      clearOnline();
+    }
+    net.cancelCovers();
+    net.resetConnections();
+  }
+
   Future<void> saveNetworkRules(Map<String, int> rules, {BtNetwork? bt, NetworkPolicy? policy}) async {
     final previous = profile.networkRules;
     final before = profile.btNetwork;
     final protect = policy ?? profile.networkPolicy;
     final changed =
-        !protect.sameAs(profile.networkPolicy) ||
+        !protect.samePreferences(profile.networkPolicy) ||
         previous.length != rules.length ||
         rules.entries.any((e) => previous[e.key] != e.value);
     if (changed) {
-      await cancelSurvey();
-      await cancelWarmup();
-      _warm.clear();
+      await _stopNetworkProbes();
     } else if (bt == null || bt == before) {
       return;
     }
@@ -461,12 +483,9 @@ class FilmDesk {
       rules,
       bt ?? before,
       protect,
-      mediaActive: downloads.active || media.active,
+      mediaActive: downloads.active || media.active || profile.activePlayers > 0,
     );
-    if (changed) {
-      if (loaded) catalog.ratings.stopAutomatic();
-      net.resetConnections();
-    }
+    if (changed) _refreshNetworkRules();
   }
 
   void refreshSources() {
@@ -513,7 +532,7 @@ class FilmDesk {
     source.url,
     hls: false,
     mode: net.mediaMode(source),
-    policy: profile.networkPolicy,
+    policy: profile.mediaPolicy,
     onBlocked: net.onBlocked,
   );
 
@@ -523,7 +542,7 @@ class FilmDesk {
       'kind': source.hls ? 'hls' : 'file',
       'target': source.hls ? tier : 0,
       'mode': net.mediaMode(source),
-      ...profile.networkPolicy.mediaOptions,
+      ...profile.mediaPolicy.mediaOptions,
     });
   }
 
@@ -641,6 +660,7 @@ class FilmDesk {
     if (route == null || route.local || route.provider == 'BT' || route.url.isEmpty) return;
     final value = _warm[route.url];
     if (value != null && value.$1.isAfter(DateTime.now())) return;
+    if (profile.changingNetwork) return;
     final task = _warming = request('warm', route, route.targetHeight);
     _warmKey = _key(route, route.targetHeight);
     try {
@@ -661,6 +681,7 @@ class FilmDesk {
 
   Future<void> shutdown() async {
     _closing = true;
+    sourceUpdates.dispose();
     _streamRefresh?.cancel();
     if (loaded) catalog.arrivals.dispose();
     _arrivalsChanged = null;

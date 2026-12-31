@@ -7,11 +7,13 @@ import '../catalog/network_rules.dart';
 import '../catalog/protection.dart';
 import '../catalog/web.dart';
 import '../profile.dart';
+import '../source_updates.dart';
 import 'bt_network.dart';
 import 'domain_rules.dart';
 import 'protection_history.dart';
 import 'protection_selector.dart';
 import 'settings_ui.dart';
+import 'source_blocklist.dart';
 import 'theme.dart';
 
 String networkSummary(CatalogWeb net, BtNetwork bt) {
@@ -32,6 +34,7 @@ class NetworkSettings extends StatefulWidget {
     required this.profile,
     required this.desktop,
     required this.save,
+    required this.sourceUpdates,
     this.changes,
     super.key,
   });
@@ -39,6 +42,7 @@ class NetworkSettings extends StatefulWidget {
   final Profile profile;
   final bool desktop;
   final Listenable? changes;
+  final SourceUpdates sourceUpdates;
   final Future<void> Function(NetworkRuleDraft, BtNetwork, NetworkPolicy) save;
 
   @override
@@ -59,7 +63,9 @@ class _NetworkSettingsState extends State<NetworkSettings> {
   String? saveError;
   bool saving = false;
   bool get changed =>
-      draft.changed || bt != widget.profile.btNetwork || !policy.sameAs(widget.profile.networkPolicy);
+      draft.changed ||
+      bt != widget.profile.btNetwork ||
+      !policy.samePreferences(widget.profile.networkPolicy);
 
   @override
   void dispose() {
@@ -393,10 +399,15 @@ class _NetworkSettingsState extends State<NetworkSettings> {
   );
 
   Future<void> _editRules() async {
-    final rules = await editDomainRules(context, policy.domains, desktop: widget.desktop, mode: policy.mode);
+    final rules = await editDomainRules(
+      context,
+      policy,
+      desktop: widget.desktop,
+      sourceUpdates: widget.sourceUpdates,
+    );
     if (!mounted) return;
     if (widget.desktop) shortcuts.requestFocus();
-    if (rules != null) setState(() => policy = NetworkPolicy(policy.mode, rules));
+    if (rules != null) setState(() => policy = policy.withDomains(rules));
   }
 
   Widget _overview() {
@@ -408,7 +419,7 @@ class _NetworkSettingsState extends State<NetworkSettings> {
       children: [
         ProtectionSelector(
           value: policy.mode,
-          onChanged: saving ? null : (mode) => setState(() => policy = NetworkPolicy(mode, policy.domains)),
+          onChanged: saving ? null : (mode) => setState(() => policy = policy.withMode(mode)),
         ),
         if (!policy.protected) ...[
           _presets(),
@@ -488,6 +499,16 @@ class _NetworkSettingsState extends State<NetworkSettings> {
                     },
             ),
           ],
+        ),
+        const SizedBox(height: 12),
+        ListenableBuilder(
+          listenable: widget.sourceUpdates,
+          builder: (context, _) => SourceBlocklistSection(
+            value: widget.sourceUpdates.value,
+            onCheck: widget.sourceUpdates.check,
+            onAutoUpdate: widget.sourceUpdates.setAutomatic,
+            pendingChanges: changed || saving,
+          ),
         ),
       ],
     );

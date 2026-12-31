@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::{Result, ensure};
@@ -20,6 +20,29 @@ enum Action {
 struct Protection {
     strict: bool,
     rules: BTreeMap<String, Action>,
+    #[serde(default)]
+    blocked: Vec<String>,
+}
+
+fn valid_pattern(pattern: &str) -> bool {
+    let domain = pattern.strip_prefix("*.").unwrap_or(pattern);
+    let Some((_, tld)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    domain.len() <= 253
+        && tld.starts_with(|c: char| c.is_ascii_lowercase())
+        && !matches!(
+            tld,
+            "local" | "localhost" | "localdomain" | "internal" | "lan" | "home" | "arpa" | "onion"
+        )
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        })
 }
 
 #[derive(Deserialize)]
@@ -42,20 +65,16 @@ impl TryFrom<RequestPlan> for Plan {
 
     fn try_from(request: RequestPlan) -> Result<Self, Self::Error> {
         if let Some(protection) = &request.protection {
+            let blocked = &protection.blocked;
             if protection.rules.len() > 128
-                || !protection.rules.keys().all(|pattern| {
-                    let domain = pattern.strip_prefix("*.").unwrap_or(pattern);
-                    domain.len() <= 253
-                        && domain.contains('.')
-                        && domain.split('.').all(|label| {
-                            (1..=63).contains(&label.len())
-                                && !label.starts_with('-')
-                                && !label.ends_with('-')
-                                && label.bytes().all(|c| {
-                                    c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'
-                                })
-                        })
-                })
+                || blocked.len() > 128
+                || blocked.iter().map(String::len).sum::<usize>() > 12 * 1024
+                || blocked.iter().collect::<BTreeSet<_>>().len() != blocked.len()
+                || !protection
+                    .rules
+                    .keys()
+                    .chain(blocked)
+                    .all(|p| valid_pattern(p))
             {
                 return Err("网络规则格式无效。");
             }
@@ -91,14 +110,18 @@ impl Plan {
         };
         // url::Url has already normalized the DNS name and validated the authority.
         let host = url.host_str().unwrap_or_default().trim_end_matches('.');
-        let mut strongest = policy.rules.get(host).copied();
-        for (pattern, action) in &policy.rules {
-            if let Some(suffix) = pattern.strip_prefix('*')
-                && host.ends_with(suffix)
-            {
-                strongest = strongest.max(Some(*action));
-            }
-        }
+        let matches = |pattern: &str| {
+            pattern == host || pattern.strip_prefix('*').is_some_and(|s| host.ends_with(s))
+        };
+        ensure!(
+            !policy.blocked.iter().any(|pattern| matches(pattern)),
+            PolicyBlocked("来源拦截规则已禁止访问该媒体域名。")
+        );
+        let strongest = policy
+            .rules
+            .iter()
+            .filter_map(|(pattern, action)| matches(pattern).then_some(*action))
+            .max();
         ensure!(
             strongest != Some(Action::Block),
             PolicyBlocked("自定义规则已禁止访问该媒体域名。")
@@ -170,6 +193,48 @@ mod tests {
                 .unwrap_err()
                 .is::<PolicyBlocked>()
         );
+    }
+
+    #[test]
+    fn rejects_invalid_blocklist_snapshots() {
+        let too_many: Vec<_> = (0..129).map(|i| format!("{i}.example")).collect();
+        let too_long: Vec<_> = (0..128)
+            .map(|i| format!("{i}.{}.{}.example", "a".repeat(63), "b".repeat(32)))
+            .collect();
+        for blocked in [
+            vec!["*.example".to_owned()],
+            vec!["localhost.local".to_owned()],
+            vec!["127.0.0.1".to_owned()],
+            vec!["a.example".to_owned(); 2],
+            too_many,
+            too_long,
+        ] {
+            let policy = json!({"strict": false, "rules": {}, "blocked": blocked});
+            assert!(Plan::mobile(Mode::Direct, Some(&policy)).is_err());
+        }
+    }
+
+    #[test]
+    fn independent_blocklist_wins_over_user_rules_and_uses_complete_labels() -> Result<()> {
+        for strict in [false, true] {
+            let policy = json!({
+                "strict": strict, "rules": {"cdn.example.org": "system", "file.example.net": "proxy"},
+                "blocked": ["*.example.org", "file.example.net"]
+            });
+            let plan = Plan::mobile(Mode::Auto, Some(&policy))?;
+            for name in ["example.org", "cdnexample.org", "sub.file.example.net"] {
+                plan.restrict(&Url::parse(&format!("https://{name}/"))?, Mode::Auto)?;
+            }
+            for name in ["CDN.Example.Org.", "a.b.example.org", "file.example.net"] {
+                let url = Url::parse(&format!("https://{name}/"))?;
+                assert!(
+                    plan.restrict(&url, Mode::Auto)
+                        .unwrap_err()
+                        .is::<PolicyBlocked>()
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

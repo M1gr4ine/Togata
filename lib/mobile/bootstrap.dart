@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../player/bt_protection.dart';
 import '../transport.dart';
 import '../ui/startup_update.dart';
 import '../ui/theme.dart';
@@ -41,7 +43,7 @@ class _StartState extends State<_Start> {
     );
     // Playback and silent probes consult the same live profile as the catalogue.
     RustRelay.mediaMode = library.net.mediaRoute;
-    RustRelay.mediaPolicy = () => library.profile.networkPolicy;
+    RustRelay.mediaPolicy = () => library.profile.mediaPolicy;
     RustRelay.mediaBlocked = library.net.onBlocked;
     channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -59,6 +61,7 @@ class _StartState extends State<_Start> {
       }
       library.resetNetwork();
     });
+    unawaited(library.sourceUpdates.onStartup());
     return library;
   }
 

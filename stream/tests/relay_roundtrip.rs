@@ -410,6 +410,10 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
         let pattern = format!("*.{i:03}.{}.{label}.{label}.{label}", "x".repeat(57));
         rules[pattern] = json!("system");
     }
+    let blocked: Vec<_> = (0..128)
+        .map(|i| format!("*.{i:03}.{label}.{}.example", "x".repeat(18)))
+        .collect();
+    assert_eq!(blocked.iter().map(String::len).sum::<usize>(), 12 * 1024);
     for op in ["check", "warm", "open"] {
         let blocked = worker.send(json!({
             "op": op,
@@ -417,7 +421,9 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
             "kind": "hls",
             "target": 720,
             "mode": "system",
-            "protection": {"strict": false, "rules": rules}
+            "protection": {
+                "strict": false, "rules": rules, "blocked": blocked
+            }
         }));
         let reply = worker.response(blocked);
         assert_eq!(reply["code"], "policy-blocked");
@@ -432,16 +438,24 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
     assert_eq!(low["subtitles"].as_array().unwrap().len(), 1);
     assert_eq!(low["subtitles"][0]["label"], "中文,简体");
 
-    let fallback = worker.send(json!({
-        "op": "check", "url": "https://fixture.example/protected.m3u8",
-        "kind": "hls", "target": 1080, "mode": "system",
-        "protection": {"strict": false, "rules": {"denied.example": "block"}}
-    }));
-    assert_eq!(worker.ok(fallback)["width"], 854);
-    assert_eq!(
-        worker.events.pop(),
-        Some(json!({"event":"protection", "code":"policy-blocked"}))
-    );
+    // A cached master from another policy must not suppress the new block event.
+    for protection in [
+        json!({"strict": false, "rules": {"denied.example": "block"}}),
+        json!({
+            "strict": false, "rules": {"denied.example": "system"},
+            "blocked": ["denied.example"]
+        }),
+    ] {
+        let fallback = worker.send(json!({
+            "op": "check", "url": "https://fixture.example/protected.m3u8",
+            "kind": "hls", "target": 1080, "mode": "system", "protection": protection
+        }));
+        assert_eq!(worker.ok(fallback)["width"], 854);
+        assert_eq!(
+            worker.events.pop(),
+            Some(json!({"event":"protection", "code":"policy-blocked"}))
+        );
+    }
 
     let warm = worker.media("warm", "master.m3u8", "hls", 720);
     let open = worker.media("open", "master.m3u8", "hls", 720);

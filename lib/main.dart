@@ -63,7 +63,10 @@ Future<void> main(List<String> args) async {
         .map((value) => p.isAbsolute(value) || value.contains(':') ? value : p.absolute(value))
         .toList();
     final direct = initial.length == 1 && isMoviePath(initial.single) ? importMovie(initial.single) : null;
-    if (direct == null) await desk.load();
+    if (direct == null) {
+      await desk.load();
+      unawaited(desk.sourceUpdates.onStartup());
+    }
     final appearance = ValueNotifier(desk.profile.light);
     final studio = Studio(
       key: key,

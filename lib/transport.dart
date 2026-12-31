@@ -103,7 +103,7 @@ interface class RustRelay {
     final restriction = active?.action(Uri.parse(url).host);
     if (restriction == DomainAction.block) {
       report?.call(ProtectionEvent.blockedDomain);
-      throw const WorkerProblem('自定义规则已禁止访问该媒体域名。', 'policy-blocked');
+      throw const WorkerProblem('网络防护已禁止访问该媒体域名。', 'policy-blocked');
     }
     final selected = active?.protected == true || restriction != null
         ? 'system'

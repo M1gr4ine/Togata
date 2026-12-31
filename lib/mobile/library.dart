@@ -14,10 +14,12 @@ import '../downloads.dart';
 import '../environment.dart';
 import '../player/bt_protection.dart';
 import '../profile.dart';
+import '../source_updates.dart';
 import '../transport.dart';
 import '../ui/library_movies.dart';
 import '../worker.dart';
 import 'media.dart';
+import 'quality.dart' show mobileQuality;
 
 class MobileLibrary extends ChangeNotifier {
   MobileLibrary._(
@@ -136,11 +138,18 @@ class MobileLibrary extends ChangeNotifier {
   late final downloads = MovieDownloads(
     paths.profile,
     mobile: true,
-    policy: () => profile.networkPolicy,
+    policy: () => profile.mediaPolicy,
     onBlocked: net.onBlocked,
     add: (film) async {
       await addMobileImports([film]);
     },
+  );
+  late final sourceUpdates = SourceUpdates(
+    profile,
+    net,
+    busy: () => downloads.active,
+    beforeChange: _stopMobileProbes,
+    invalidate: () => _refreshNetworkRules(this),
   );
   final List<Film> _opened;
   BtCatalog? _bt;
@@ -162,6 +171,8 @@ class MobileLibrary extends ChangeNotifier {
 
   void resetNetwork() {
     catalog.ratings.stopAutomatic();
+    catalog.clearOnlineObservations();
+    mobileQuality(this).resetNetwork();
     net.cancelCovers();
     net.resetConnections();
     _coverRouteRevision++;
@@ -500,8 +511,8 @@ class MobileLibrary extends ChangeNotifier {
   Future<bool> openVideo(Film film, MovieSource source, {String? player}) async {
     final url = playableUrl(film, source);
     if (url == null) return false;
-    if (profile.savingNetwork) throw const WorkerProblem(savingNetworkNotice);
-    if (profile.networkPolicy.action(Uri.parse(url).host) != null) {
+    final policy = profile.mediaPolicy;
+    if (policy.action(Uri.parse(url).host) != null) {
       profile.recordProtection(ProtectionEvent.externalRestricted);
       throw WorkerProblem(
         profile.strictProtection ? '严格防护已暂停外部播放和分享，请使用内置播放器。' : '外部播放器无法执行此域名的网络规则，已停止交接链接。',
@@ -535,6 +546,7 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    sourceUpdates.dispose();
     await downloads.cancel();
     _arrivalsStarted = false;
     catalog.arrivals.dispose();
@@ -652,15 +664,30 @@ extension MobileBrowse on MobileLibrary {
   }
 }
 
+Future<void> _stopMobileProbes() async {
+  if (Platform.isAndroid || Platform.isIOS) await cancelMobileProbes();
+}
+
+void _refreshNetworkRules(MobileLibrary library) {
+  library.resetNetwork();
+  if (Platform.isAndroid || Platform.isIOS) RustRelay.networkChanged(routesOnly: true);
+}
+
 extension MobileNetworkSave on NetworkRuleDraft {
   Future<bool> save(MobileLibrary library, {BtNetwork? bt, NetworkPolicy? policy}) async {
     final profile = library.profile;
     final protect = policy ?? profile.networkPolicy;
-    final routesChanged = changed || !protect.sameAs(profile.networkPolicy);
+    final routesChanged = changed || !protect.samePreferences(profile.networkPolicy);
     final beforeBt = profile.btNetwork;
     if (!routesChanged && (bt == null || bt == beforeBt)) return false;
-    await profile.saveNetworkSettings(values, bt ?? beforeBt, protect, mediaActive: library.downloads.active);
-    if (routesChanged) library.resetNetwork();
+    if (routesChanged) await _stopMobileProbes();
+    await profile.saveNetworkSettings(
+      values,
+      bt ?? beforeBt,
+      protect,
+      mediaActive: library.downloads.active || profile.activePlayers > 0,
+    );
+    if (routesChanged) _refreshNetworkRules(library);
     return routesChanged;
   }
 }

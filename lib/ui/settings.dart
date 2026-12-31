@@ -390,6 +390,7 @@ class _SettingsState extends State<Settings> {
                 net: desk.net,
                 profile: prefs,
                 desktop: true,
+                sourceUpdates: desk.sourceUpdates,
                 save: (draft, bt, policy) => desk.saveNetworkRules({...draft.values}, bt: bt, policy: policy),
               ),
             );

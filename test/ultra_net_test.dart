@@ -13,6 +13,7 @@ import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/network_settings.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/source_updates.dart';
 import 'package:togata/ui/theme.dart';
 
 class _Downloads extends Fake implements MovieDownloads {
@@ -30,6 +31,13 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   final Profile profile;
   @override
   late final net = CatalogWeb(profile.networkRules, profile.paths.cache, policy: () => profile.networkPolicy);
+  @override
+  late final sourceUpdates = SourceUpdates(
+    profile,
+    net,
+    busy: () => downloads.active,
+    invalidate: resetNetwork,
+  );
   int resets = 0;
 
   @override
@@ -41,6 +49,7 @@ class _Library extends ChangeNotifier implements MobileLibrary {
 
   @override
   void dispose() {
+    sourceUpdates.dispose();
     net.dispose();
     super.dispose();
   }

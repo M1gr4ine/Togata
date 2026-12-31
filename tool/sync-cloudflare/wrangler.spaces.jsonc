@@ -1,7 +1,7 @@
 {
   "name": "togata-sync",
   "main": "spaces.mjs",
-  "build": { "command": "node prepare-releases.mjs", "cwd": "." },
+  "build": { "command": "node check-source-blocklist.mjs && node prepare-releases.mjs", "cwd": "." },
   "compatibility_date": "2026-07-01",
   "workers_dev": true,
   "preview_urls": false,

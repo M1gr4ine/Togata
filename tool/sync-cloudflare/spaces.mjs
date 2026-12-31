@@ -1,5 +1,6 @@
 import { cache, reply, servePair, serveSyncFile } from './space.mjs';
 import snapshot from './release-snapshot.json';
+import blocklist from './source-blocklist.json';
 export { SyncSpace } from './space.mjs';
 
 const utf8 = new TextEncoder();
@@ -16,12 +17,15 @@ export default {
     if (url.protocol !== 'https:' || url.href !== url.origin + url.pathname) return reply(400);
     const pair = url.pathname === '/v1/pair';
     const release = releasePaths.get(url.pathname);
-    if (!release && !pair && url.pathname !== '/v1/sync.dat') return reply(400);
-    if (release && request.method !== 'GET') return reply(405, { Allow: 'GET' });
+    const rules = url.pathname === '/v1/source-blocklist';
+    if (!release && !rules && !pair && url.pathname !== '/v1/sync.dat') return reply(400);
+    if ((release || rules) && request.method !== 'GET') return reply(405, { Allow: 'GET' });
 
     const source = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-    const { success } = await env.SOURCE_RATE_LIMIT.limit({ key: release ? `releases:${source}` : source });
+    const key = rules ? `blocklist:${source}` : release ? `releases:${source}` : source;
+    const { success } = await env.SOURCE_RATE_LIMIT.limit({ key });
     if (!success) return reply(429, { 'Retry-After': '60' });
+    if (rules) return Response.json(blocklist, { headers: cache });
     if (release) return serveRelease(url, release);
 
     // The allowed credentials are 76 ASCII bytes, including the colon.

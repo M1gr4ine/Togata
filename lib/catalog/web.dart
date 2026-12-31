@@ -13,6 +13,7 @@ import 'domain_rules.dart';
 import 'models.dart';
 import 'protection.dart';
 import 'site_covers.dart';
+import 'source_blocklist.dart';
 import 'windows_proxy.dart';
 
 typedef WebResponse = ({int status, Map<String, String> headers, Uint8List bytes});
@@ -215,10 +216,11 @@ final class CatalogWeb {
   }
 
   static bool _bundledHttps(Uri uri) =>
-      uri.scheme == 'https' &&
-      publicOrigin(uri) &&
-      _groupFor.containsKey(uri.host) &&
-      (!siteCoverHosts.containsValue(uri.host) || isSiteCover(uri.toString()));
+      uri == SourceBlocklist.endpoint ||
+      (uri.scheme == 'https' &&
+          publicOrigin(uri) &&
+          _groupFor.containsKey(uri.host) &&
+          (!siteCoverHosts.containsValue(uri.host) || isSiteCover(uri.toString())));
 
   static bool _bundledFakeIp(Uri uri, List<InternetAddress> answers) =>
       _bundledHttps(uri) && answers.isNotEmpty && answers.every(_fakeIp);
@@ -307,8 +309,10 @@ final class CatalogWeb {
         : uri.scheme == 'http'
         ? '$proxy ${uri.origin}'
         : proxy;
-    // A non-image path must not borrow a cover's existing Fake-IP tunnel.
-    final key = siteCoverHosts.containsValue(uri.host) && !isSiteCover(uri.toString())
+    // Other paths must not borrow a trusted cover or rule update's Fake-IP tunnel.
+    final key = uri == SourceBlocklist.endpoint
+        ? 'RULES $route'
+        : siteCoverHosts.containsValue(uri.host) && !isSiteCover(uri.toString())
         ? 'OTHER $route'
         : route;
     if (_disposed) throw StateError('网络客户端已经关闭。');
@@ -426,11 +430,15 @@ final class CatalogWeb {
   Future<Uint8List> fetchDataset(Uri uri, int limit) async =>
       (await _fetch(uri, limit, dataset: true)).response.bytes;
 
+  Future<Uint8List> fetchBlocklist(Uri uri, int limit) async =>
+      (await _fetch(uri, limit, blocklist: true)).response.bytes;
+
   Future<({Uri uri, WebResponse response})> _fetch(
     Uri uri,
     int limit, {
     String? coverUrl,
     bool dataset = false,
+    bool blocklist = false,
   }) async {
     if (_disposed) throw StateError('网络客户端已经关闭。');
     if (limit <= 0) throw RangeError.value(limit, 'maxBytes');
@@ -438,10 +446,11 @@ final class CatalogWeb {
     final maxTime = Duration(
       seconds: dataset
           ? 90
-          : coverUrl != null
+          : coverUrl != null || blocklist
           ? 8
           : 20,
     );
+    final version = _networkVersion;
     var raw = coverUrl;
     DomainAction? restriction;
     for (var hop = 0; hop < 5; hop++) {
@@ -450,15 +459,16 @@ final class CatalogWeb {
       }
       // A redirect may add a restriction, but cannot relax the original request's route.
       final action = policy.action(uri.host);
-      if (action == DomainAction.block) _block(ProtectionEvent.blockedDomain, '自定义规则已禁止访问该域名。');
+      if (action == DomainAction.block) _block(ProtectionEvent.blockedDomain, '网络防护已禁止访问该域名。');
       if (action != null && (restriction == null || action.index > restriction.index)) restriction = action;
-      if (restriction == DomainAction.proxy && uri.scheme != 'https') {
+      if ((restriction == DomainAction.proxy || blocklist) && uri.scheme != 'https') {
         _block(ProtectionEvent.insecureRedirect, '仅代理访问的资源必须使用 HTTPS。');
       }
       final left = maxTime - deadline.elapsed;
       if (left <= Duration.zero) throw TimeoutException('请求超时');
       final response = await _request(uri, limit, left, restriction, dataset: dataset);
-      if (_disposed) throw const HttpException('请求已取消。');
+      if (_disposed || version != _networkVersion) throw const HttpException('请求已取消。');
+      if (blocklist && response.status != HttpStatus.ok) throw const HttpException('规则清单暂时无法下载。');
       if (dataset && response.status != HttpStatus.ok) throw const HttpException('评分数据暂时无法下载。');
       final location = response.headers['location'];
       if (response.status >= 300 && response.status < 400 && location != null && uri.host != 'yts.pw') {

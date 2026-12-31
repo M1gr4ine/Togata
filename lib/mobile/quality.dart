@@ -92,6 +92,12 @@ class MobileQuality extends ChangeNotifier {
     if (_owner == owner) cancelAllWarmup();
   }
 
+  void resetNetwork() {
+    cancelAllWarmup();
+    _ordinary.reset();
+    _lastRequest = null;
+  }
+
   void cancelAllWarmup() {
     _delay?.cancel();
     _request?.close();

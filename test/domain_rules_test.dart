@@ -33,7 +33,7 @@ Future<void> _open(
         body: Builder(
           builder: (context) => TextButton(
             onPressed: () async =>
-                onClose(await editDomainRules(context, rules, desktop: desktop, mode: mode)),
+                onClose(await editDomainRules(context, NetworkPolicy(mode, rules), desktop: desktop)),
             child: const Text('打开'),
           ),
         ),

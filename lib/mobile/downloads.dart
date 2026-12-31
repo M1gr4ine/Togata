@@ -255,6 +255,7 @@ Future<void> startMobileDownload(
   String result;
   var cleanupFailed = false;
   try {
+    if (library.profile.changingNetwork) return notice(savingNetworkNotice);
     final job = downloads.start(
       film,
       source.copyWith(url: address, hls: source.hls),

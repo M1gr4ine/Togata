@@ -28,6 +28,7 @@ class Screening extends ChangeNotifier {
     this.onPlaybackSaved,
   }) : film = ticket.film {
     _relayEvents = desk.streams.events.listen(_relayEvent);
+    prefs.activePlayers++;
     if (desk.paths.macOS) window.onVideoFailure = _fail;
     engine = Future.sync(createEngine ?? () => Engine.create(desk.dll, window.video));
   }
@@ -1098,6 +1099,7 @@ class Screening extends ChangeNotifier {
   Future<void> finish() {
     if (_closed && _ending == null) return prefs.save();
     return _ending ??= _finish().whenComplete(() {
+      prefs.activePlayers--;
       _ending = null;
     });
   }

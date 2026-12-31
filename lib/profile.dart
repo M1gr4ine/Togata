@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 
 import 'catalog/catalog.dart';
 import 'catalog/protection.dart';
+import 'catalog/source_blocklist.dart';
 import 'environment.dart';
 import 'grade_index.dart';
 import 'protection_log.dart';
@@ -350,6 +351,8 @@ class Profile {
   late final protectionLog = ProtectionLog(paths.profile);
   void recordProtection(ProtectionEvent event, {int count = 1}) => protectionLog.record(event, count: count);
   bool get savingNetwork => _networkWrite != null;
+  bool get changingNetwork => _networkWrite?.changesRoutes ?? false;
+  int activePlayers = 0;
   bool get basicProtection => networkPolicy.protected;
   bool get strictProtection => networkPolicy.isStrict;
   BtNetwork get effectiveBtNetwork => basicProtection ? const BtNetwork() : btNetwork;
@@ -935,18 +938,25 @@ class Profile {
 
   bool _dirty = false;
   Future<void>? _writer;
-  JsonMap? _networkWrite;
+  ({JsonMap values, bool changesRoutes})? _networkWrite;
 
   Future<void> saveNetworkSettings(
     Map<String, int> rules,
     BtNetwork bt,
     NetworkPolicy policy, {
     required bool mediaActive,
+    SourceBlocklist? blocklist,
   }) async {
+    if (savingNetwork) throw StateError('网络设置正在保存，请稍后再试。');
+    // A draft can outlive a background update. Keep the latest verified list on ordinary saves.
+    policy = policy.withBlocklist(blocklist ?? networkPolicy.blocklist);
     if (mediaActive && !networkPolicy.sameAs(policy)) throw const NetworkInUse();
     final pending = {...rules};
     // Only the local writer sees the draft. Requests keep using the saved rules until the write succeeds.
-    _networkWrite = {'networkRules': pending, ...policy.toJson(), 'btNetwork': bt.toJson()};
+    _networkWrite = (
+      values: {'networkRules': pending, ...policy.toJson(), 'btNetwork': bt.toJson()},
+      changesRoutes: blocklist == null || blocklist.version != networkPolicy.blocklist.version,
+    );
     try {
       await save();
       networkRules
@@ -1044,7 +1054,7 @@ class Profile {
         _dirty = false;
         final snapshot = toJson();
         if (_disabledCustom.isNotEmpty) snapshot['disabledCustom'] = _disabledCustom;
-        if (_networkWrite case final draft?) snapshot.addAll(draft);
+        if (_networkWrite case final draft?) snapshot.addAll(draft.values);
         final bytes = await Isolate.run(() => utf8.encode(jsonEncode(snapshot)));
         await atomicWrite(paths.library, bytes);
       }

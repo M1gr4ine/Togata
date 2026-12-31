@@ -594,7 +594,12 @@ void main() {
     final cleared = Profile.read(data);
     expect(cleared.networkPolicy.sameAs(NetworkPolicy.basic), isTrue);
     expect(cleared.autoSwitchMobile, isTrue);
-    expect(cleared.networkPolicy.mediaOptions, isEmpty);
+    expect(cleared.networkPolicy.action('localtest.me'), DomainAction.block);
+    expect(cleared.networkPolicy.mediaOptions['protection'], {
+      'strict': false,
+      'rules': isEmpty,
+      'blocked': cleared.networkPolicy.blocklist.blocked,
+    });
   });
 
   test('旧资料重开后只启用仍可用的普通站和自定义站，保留想看', () async {
