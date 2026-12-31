@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/player.dart';
@@ -712,7 +713,7 @@ void main() {
       if (op == 'btMetadata') replies.add(body);
       return {};
     });
-    fixture.profile.basicProtection = false;
+    fixture.profile.networkPolicy = NetworkPolicy.custom;
     for (final mode in ['ok', 'timeout', 'io', 'invalid', 'webSeed', 'cancel']) {
       opens.clear();
       replies.clear();
@@ -883,7 +884,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
-    fixture.profile.basicProtection = false;
+    fixture.profile.networkPolicy = NetworkPolicy.custom;
     fixture.profile.btNetwork = fixture.profile.btNetwork.copyWith(autoPlayback: true);
     await switchTo('版本二');
     expect(transfers.first.closed, isTrue);

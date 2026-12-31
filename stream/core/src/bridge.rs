@@ -54,7 +54,13 @@ fn open(data: &Value) -> Result<Value> {
         None => "system",
         Some(value) => value.as_str().context("媒体线路格式无效")?,
     };
-    let relay = mobile::open_with_mode(url, hls, data["vodOnly"] == true, mode)?;
+    let relay = mobile::open_with_policy(
+        url,
+        hls,
+        data["vodOnly"] == true,
+        mode,
+        data.get("protection"),
+    )?;
     let reply = json!({"url": relay.url});
     RELAYS.lock().unwrap().insert(relay.url.clone(), relay);
     Ok(reply)
@@ -76,12 +82,19 @@ fn playback(data: &Value) -> Result<Value> {
     if data["op"] == "relaySeek" {
         relay.seek();
     }
-    Ok(json!({"failed": relay.playback_failed()}))
+    let mut result = json!({"failed": relay.playback_failed()});
+    if relay.policy_blocked() {
+        result["policyBlocked"] = json!(true);
+    }
+    Ok(result)
 }
 
 fn close(data: &Value) -> Result<Value> {
     let url = data["url"].as_str().context("缺少中继会话")?;
-    RELAYS.lock().unwrap().remove(url);
+    let relay = RELAYS.lock().unwrap().remove(url);
+    if relay.is_some_and(|relay| relay.had_policy_block()) {
+        return Ok(json!({"policyBlocked": true}));
+    }
     Ok(json!({}))
 }
 

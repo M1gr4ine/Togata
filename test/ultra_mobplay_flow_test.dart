@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/download_hls.dart' show HlsDownloadVariant;
 import 'package:togata/downloads.dart';
 import 'package:togata/environment.dart';
@@ -54,7 +55,7 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   @override
   late final profile = _Profile(paths)..showChineseSubtitles = false;
   @override
-  late final net = CatalogWeb(profile.networkRules, paths.cache);
+  late final net = CatalogWeb(profile.networkRules, paths.cache, policy: () => profile.networkPolicy);
   @override
   String get btCache => p.join(paths.profile, 'bt');
   @override
@@ -513,6 +514,8 @@ void main() {
     expect(native.opens.map((open) => open['positionMs']), [1000, 1830, 1830]);
     await tester.pumpWidget(const SizedBox());
     expect(library.profile.last(film)?.resume, 6);
+    await tester.runAsync(library.profile.protectionLog.settle);
+    expect(library.profile.protectionLog.entries.single.event, ProtectionEvent.networkChanged);
   });
 
   testWidgets('续播时主动回拖，以确认后的实际位置更新记录', (tester) async {

@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/domain_rules.dart';
+import 'package:togata/catalog/protection.dart';
 
 const _header = 'tconst\taverageRating\tnumVotes\n';
 const _series = 'CCEADE9413D9547F7FE929F0-101175';
@@ -56,6 +58,38 @@ void main() {
 
   tearDown(() async {
     await scratch.delete(recursive: true);
+  });
+
+  test('后台和手动更新评分使用当前网络规则，禁止域名不查询代理、严格模式无代理不下载', () async {
+    final blocked = <ProtectionEvent>[];
+    final proxies = <String>[];
+    final sent = <String>[];
+    var policy = NetworkPolicy(NetworkProtection.strict, {'datasets.imdbws.com': DomainAction.block});
+    final network = CatalogWeb(
+      {},
+      profile.path,
+      policy: () => policy,
+      onBlocked: blocked.add,
+      systemProxy: (origin) async {
+        proxies.add(origin);
+        return 'DIRECT';
+      },
+      transport: (uri, direct, maxBytes) async {
+        sent.add(uri.host);
+        return (status: 200, bytes: _snapshot(), headers: <String, String>{});
+      },
+    );
+    addTearDown(network.dispose);
+    await ratings.open(content, profile.path, network: network);
+    await ratings.onArrivals([Film(id: 'offline', title: '远帆', imdb: 'tt1000001')]);
+    expect(blocked, contains(ProtectionEvent.blockedDomain));
+    expect(proxies, isNot(contains('https://datasets.imdbws.com')));
+    policy = NetworkPolicy.strict;
+    await expectLater(ratings.refresh(), throwsA(isA<HttpException>()));
+    expect(proxies, contains('https://datasets.imdbws.com'));
+    expect(blocked, contains(ProtectionEvent.proxyRequired));
+    expect(sent, isEmpty);
+    expect(ratings.available, isFalse);
   });
 
   test('没有缓存或缓存损坏时，打开和查分均不联网，也不会自动创建评分文件', () async {

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
@@ -17,7 +18,7 @@ const _site = SourceRule(name: '自建', url: 'https://vod.example.org/api');
 
 class _Profile extends Profile {
   _Profile() : super(Paths('.', '.', offlineCovers: true)) {
-    basicProtection = false;
+    networkPolicy = NetworkPolicy.custom;
     warmup = true;
     custom.add(_site);
     selectedSites = {_site.id};
@@ -122,7 +123,7 @@ void main() {
     await desk.started[0].future;
     final manual = desk.index.survey(desk.catalog, desk.enabled, desk.profile.custom).last;
     await desk.started[1].future;
-    await desk.saveNetworkRules({}, basicProtection: true);
+    await desk.saveNetworkRules({}, policy: NetworkPolicy.basic);
     expect(desk.profile.effectiveWarmup, isFalse);
     expect(desk.cancelled, [0]);
     expect(await automatic, hasLength(1));

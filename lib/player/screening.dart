@@ -6,11 +6,13 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 
 import '../catalog/catalog.dart';
+import '../catalog/protection.dart';
 import '../desk.dart';
 import '../desktop.dart';
 import '../profile.dart';
 import '../transport.dart';
 import '../worker.dart';
+import 'bt_protection.dart';
 import 'bt_stats.dart';
 import 'captions.dart';
 import 'engine.dart';
@@ -333,7 +335,11 @@ class Screening extends ChangeNotifier {
         return;
       } catch (e) {
         if (!_current(revision)) return;
-        if (next.local || film.personal || request.fromHistory && request.route != null) rethrow;
+        if (e is WorkerProblem && e.code == 'policy-blocked' ||
+            next.local ||
+            film.personal ||
+            request.fromHistory && request.route != null)
+          rethrow;
         lastFailure = e;
         if (duration == 0) duration = next.durationSeconds;
         desk.forget(next.url);
@@ -408,7 +414,7 @@ class Screening extends ChangeNotifier {
       unawaited(_play(retry, automaticRetry: true));
       return;
     }
-    if (!ready || finished || bt || source!.local || film.personal) {
+    if (!ready || finished || bt || source!.local || film.personal || reason.code == 'policy-blocked') {
       _fail(reason);
       return;
     }
@@ -543,6 +549,7 @@ class Screening extends ChangeNotifier {
   }
 
   Future<void> _openBt(int revision) async {
+    prefs.requireBtAllowed();
     final networkRevision = _btNetworkRevision;
     RustBt.checkNetwork(networkRevision, allowNetworkChange: prefs.effectiveBtNetwork.allowNetworkChange);
     final version = ticket.edition;
@@ -787,10 +794,12 @@ class Screening extends ChangeNotifier {
     if (_closed || finished || _relay == null) return;
     if (event['event'] == 'disconnected' || event['event'] == 'fault' && event['stream'] == _relay) {
       final message = event['error'] ?? '流媒体中继中断。';
-      _transportFailed(WorkerProblem(
-        source!.hls && event['event'] == 'fault' ? '$hlsSegmentFailure$message' : message,
-        'transport',
-      ));
+      _transportFailed(
+        WorkerProblem(
+          source!.hls && event['event'] == 'fault' ? '$hlsSegmentFailure$message' : message,
+          event['code'] == 'policy-blocked' ? 'policy-blocked' : 'transport',
+        ),
+      );
     }
   }
 
@@ -917,6 +926,7 @@ class Screening extends ChangeNotifier {
     if (failed != null && !bt && !failed.local) desk.forget(failed.url);
     ready = seeking = false;
     btNetworkChanged = reason is WorkerProblem && reason.code == BtStats.networkChangedCode;
+    if (btNetworkChanged) prefs.recordProtection(ProtectionEvent.networkChanged);
     error = reason.toString();
     progress = '';
     window.showVideo(Rect.zero);

@@ -9,7 +9,9 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../transport.dart' show RustRelay;
+import 'domain_rules.dart';
 import 'models.dart';
+import 'protection.dart';
 import 'site_covers.dart';
 import 'windows_proxy.dart';
 
@@ -40,10 +42,6 @@ final class _DirectFakeIp extends HttpException {
   const _DirectFakeIp() : super('直连无法使用 Fake-IP，请在「网络加速」将对应线路改为「跟随系统」。');
 }
 
-final _localNames = RegExp(
-  r'\.(?:localhost|local|localdomain|internal|home|lan|arpa|onion)$',
-  caseSensitive: false,
-);
 final _unsafeReference = RegExp(r'[\s\\#\x00-\x1f\x7f-\x9f]|\{\$|%(?:[01][\da-f]|7f)', caseSensitive: false);
 final _authority = RegExp(r'^(?:https?:)?//([^/?]*)', caseSensitive: false);
 final _domain = RegExp(r'^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$', caseSensitive: false);
@@ -107,14 +105,15 @@ bool publicOrigin(Uri uri, {String? raw}) {
   final address = InternetAddress.tryParse(host);
   return address != null
       ? publicAddress(address)
-      : _domain.hasMatch(host) && !_localNames.hasMatch(host) && !_numericSuffix.hasMatch(host);
+      : _domain.hasMatch(host) && !localDomainName(host) && !_numericSuffix.hasMatch(host);
 }
 
 final class CatalogWeb {
   CatalogWeb(
     this.rules,
     String cacheDirectory, {
-    bool Function()? basicProtection,
+    NetworkPolicy Function()? policy,
+    this.onBlocked,
     WebTransport? transport,
     Future<List<InternetAddress>> Function(String)? lookup,
     Future<List<InternetAddress>> Function(String)? lookupIPv4,
@@ -123,7 +122,7 @@ final class CatalogWeb {
     DateTime Function()? clock,
     int memoryBytes = 88 * 1024 * 1024,
     int diskBytes = 96 * 1024 * 1024,
-  }) : _basicProtection = basicProtection,
+  }) : _policy = policy,
        _directory = Directory(cacheDirectory),
        _clock = clock ?? DateTime.now,
        _lookup = lookup ?? InternetAddress.lookup,
@@ -135,11 +134,12 @@ final class CatalogWeb {
        _memoryLimit = memoryBytes,
        _diskLimit = diskBytes;
 
-  // 抽样独占连接池，取消时关闭它不会打断手动查找或海报请求。
-  CatalogWeb forSurvey() => CatalogWeb(
+  // 抽样和评分各自拥有连接池，取消任务不会打断手动查找或海报请求。
+  CatalogWeb isolated() => CatalogWeb(
     rules,
     _directory.path,
-    basicProtection: _basicProtection,
+    policy: _policy,
+    onBlocked: onBlocked,
     transport: _override,
     lookup: _lookup,
     lookupIPv4: _lookupIPv4,
@@ -149,8 +149,9 @@ final class CatalogWeb {
   );
 
   final Map<String, int> rules;
-  final bool Function()? _basicProtection;
-  bool get basicProtection => _basicProtection?.call() ?? false;
+  final NetworkPolicy Function()? _policy;
+  NetworkPolicy get policy => _policy?.call() ?? NetworkPolicy.custom;
+  final void Function(ProtectionEvent)? onBlocked;
   final Directory _directory;
   final DateTime Function() _clock;
   final Future<List<InternetAddress>> Function(String) _lookup, _lookupIPv4;
@@ -263,6 +264,18 @@ final class CatalogWeb {
     return null;
   }
 
+  static final _proxyAddress = RegExp(r'^PROXY ([a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\]):([0-9]{1,5})$');
+
+  static bool _validProxy(String choice) {
+    final port = int.tryParse(_proxyAddress.firstMatch(choice)?.group(2) ?? '') ?? 0;
+    return port > 0 && port <= 65535;
+  }
+
+  Never _block(ProtectionEvent event, String message) {
+    onBlocked?.call(event);
+    throw HttpException(message);
+  }
+
   // Native proxy selection sees no path, query or credentials. Coalesce
   // simultaneous lookups only. A new default network invalidates pending work.
   Future<String> _systemRoute(Uri uri) async {
@@ -276,11 +289,7 @@ final class CatalogWeb {
       late final Future<String> pending;
       pending = Future.sync(() => resolve(origin))
           .then((choice) {
-            if (choice == 'DIRECT') return choice;
-            final match = RegExp(r'^PROXY ([a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\]):([0-9]{1,5})$')
-                .firstMatch(choice);
-            final port = int.tryParse(match?.group(2) ?? '') ?? 0;
-            if (port == 0 || port > 65535) throw const HttpException('不支持该系统代理。');
+            if (choice != 'DIRECT' && !_validProxy(choice)) throw const HttpException('不支持该系统代理。');
             return choice;
           })
           .whenComplete(() {
@@ -348,7 +357,7 @@ final class CatalogWeb {
   };
 
   String mode(String host) {
-    if (basicProtection) return 'system';
+    if (policy.protected || policy.action(host) != null) return 'system';
     final key = host.toLowerCase();
     final group = _groupFor[key];
     if (group == null) return 'system';
@@ -360,9 +369,9 @@ final class CatalogWeb {
   String mediaMode(MovieSource source) => mediaRoute(source.url, source.hls);
 
   String mediaRoute(String url, bool hls) {
-    if (basicProtection) return 'system';
+    if (policy.protected) return 'system';
     final uri = Uri.parse(url);
-    if (uri.scheme != 'https') return 'system';
+    if (uri.scheme != 'https' || policy.action(uri.host) != null) return 'system';
     // A poster host must not opt an unrelated stream into the poster rule.
     if (siteCoverHosts.containsValue(uri.host)) return hls ? _mode(rules[hlsRule]) : 'system';
     if (hls && !_groupFor.containsKey(uri.host)) return _mode(rules[hlsRule]);
@@ -391,6 +400,14 @@ final class CatalogWeb {
   }
 
   String reading(String host) {
+    switch (policy.action(host)) {
+      case DomainAction.block:
+        return '已禁止访问';
+      case DomainAction.proxy:
+        return '仅使用系统代理';
+      default:
+        break;
+    }
     final routeMode = mode(host);
     final route = _routes[host.toLowerCase()];
     if (routeMode == 'system') return '跟随系统';
@@ -406,24 +423,51 @@ final class CatalogWeb {
 
   Future<Uint8List> fetch(Uri uri, int maxBytes) async => (await _fetch(uri, maxBytes)).response.bytes;
 
-  Future<({Uri uri, WebResponse response})> _fetch(Uri uri, int limit, {String? coverUrl}) async {
+  Future<Uint8List> fetchDataset(Uri uri, int limit) async =>
+      (await _fetch(uri, limit, dataset: true)).response.bytes;
+
+  Future<({Uri uri, WebResponse response})> _fetch(
+    Uri uri,
+    int limit, {
+    String? coverUrl,
+    bool dataset = false,
+  }) async {
     if (_disposed) throw StateError('网络客户端已经关闭。');
     if (limit <= 0) throw RangeError.value(limit, 'maxBytes');
     final deadline = Stopwatch()..start();
-    final maxTime = Duration(seconds: coverUrl != null ? 8 : 20);
+    final maxTime = Duration(
+      seconds: dataset
+          ? 90
+          : coverUrl != null
+          ? 8
+          : 20,
+    );
     var raw = coverUrl;
+    DomainAction? restriction;
     for (var hop = 0; hop < 5; hop++) {
-      if (!publicOrigin(uri, raw: raw)) throw HttpException(_blockedSourceHint(mixedDns: false));
+      if (!publicOrigin(uri, raw: raw)) {
+        _block(ProtectionEvent.unsafeAddress, _blockedSourceHint(mixedDns: false));
+      }
+      // A redirect may add a restriction, but cannot relax the original request's route.
+      final action = policy.action(uri.host);
+      if (action == DomainAction.block) _block(ProtectionEvent.blockedDomain, '自定义规则已禁止访问该域名。');
+      if (action != null && (restriction == null || action.index > restriction.index)) restriction = action;
+      if (restriction == DomainAction.proxy && uri.scheme != 'https') {
+        _block(ProtectionEvent.insecureRedirect, '仅代理访问的资源必须使用 HTTPS。');
+      }
       final left = maxTime - deadline.elapsed;
       if (left <= Duration.zero) throw TimeoutException('请求超时');
-      final response = await _request(uri, limit, left);
+      final response = await _request(uri, limit, left, restriction, dataset: dataset);
       if (_disposed) throw const HttpException('请求已取消。');
+      if (dataset && response.status != HttpStatus.ok) throw const HttpException('评分数据暂时无法下载。');
       final location = response.headers['location'];
       if (response.status >= 300 && response.status < 400 && location != null && uri.host != 'yts.pw') {
         final next = Uri.tryParse(location);
-        if (next == null) throw HttpException(_blockedSourceHint(mixedDns: false));
+        if (next == null) _block(ProtectionEvent.unsafeAddress, _blockedSourceHint(mixedDns: false));
         final target = uri.resolveUri(next);
-        if (uri.scheme == 'https' && target.scheme != 'https') throw const HttpException('不安全的跳转。');
+        if (uri.scheme == 'https' && target.scheme != 'https') {
+          _block(ProtectionEvent.insecureRedirect, '不安全的跳转。');
+        }
         uri = target;
         raw = location;
         continue;
@@ -441,9 +485,15 @@ final class CatalogWeb {
     throw const HttpException('资源跳转次数过多。');
   }
 
-  Future<WebResponse> _request(Uri uri, int limit, Duration timeout) async {
+  Future<WebResponse> _request(
+    Uri uri,
+    int limit,
+    Duration timeout,
+    DomainAction? restriction, {
+    required bool dataset,
+  }) async {
     final version = _networkVersion;
-    final routeMode = _bundledHttps(uri) ? mode(uri.host) : 'system';
+    final routeMode = restriction == null && _bundledHttps(uri) ? mode(uri.host) : 'system';
     final route = routeMode == 'system' ? null : _routes.putIfAbsent(uri.host, _RouteRead.new);
     var (direct, sample) = routeMode == 'auto' ? route!.begin(_clock()) : (routeMode == 'direct', false);
     final deadline = Stopwatch()..start();
@@ -462,6 +512,22 @@ final class CatalogWeb {
 
     Future<WebResponse> send({Exception? fallback}) async {
       final transport = _override;
+      var proxy = 'DIRECT';
+      if (!direct && (transport == null || restriction == DomainAction.proxy)) {
+        try {
+          proxy = await _systemRoute(uri);
+        } on Exception {
+          if (restriction == DomainAction.proxy) onBlocked?.call(ProtectionEvent.proxyRequired);
+          rethrow;
+        }
+        if (timedOut) throw TimeoutException('请求超时');
+        if (version != _networkVersion) throw const HttpException('线路已切换。');
+        if (restriction == DomainAction.proxy) {
+          // A PAC response may include a DIRECT fallback. Never pass it to HttpClient.
+          proxy = proxy.split(';').first.trim();
+          if (!_validProxy(proxy)) _block(ProtectionEvent.proxyRequired, '没有可用的系统代理，已停止请求。');
+        }
+      }
       if (transport != null) {
         final response = await transport(uri, direct, limit);
         if (!timedOut) sampled(response.status);
@@ -471,9 +537,6 @@ final class CatalogWeb {
           headers: {for (final entry in response.headers.entries) entry.key.toLowerCase(): entry.value},
         );
       }
-      final proxy = direct ? 'DIRECT' : await _systemRoute(uri);
-      if (timedOut) throw TimeoutException('请求超时');
-      if (version != _networkVersion) throw const HttpException('线路已切换。');
       if (routeMode == 'auto' && !direct) route!.systemDirect = proxy == 'DIRECT';
       if (fallback != null && proxy == 'DIRECT' && (fallback is! _DirectFakeIp || _vpnRoutes == null)) {
         throw fallback;
@@ -491,6 +554,12 @@ final class CatalogWeb {
           throw TimeoutException('请求超时');
         }
         outgoing.followRedirects = false;
+        if (dataset) {
+          outgoing.headers.set(
+            HttpHeaders.userAgentHeader,
+            'TogataFilmIndex/3.2 (https://github.com/M1gr4ine/Togata)',
+          );
+        }
         final response = await outgoing.close();
         if (!timedOut) sampled(response.statusCode);
         final headers = <String, String>{};
@@ -602,7 +671,7 @@ final class CatalogWeb {
             proxyPort == null ||
             proxyPort <= 0 ||
             proxyPort > 65535)) {
-      throw const HttpException('代理目标无效。');
+      _block(ProtectionEvent.unsafeAddress, '代理目标无效。');
     }
     // Explicit direct tests use a bare origin, even for path-restricted image hosts.
     final routeMode = !allowVpn || _bundledHttps(uri) ? mode(host) : 'system';
@@ -633,6 +702,7 @@ final class CatalogWeb {
     }
     final syntheticOnly = addresses.isNotEmpty && addresses.every(_fakeIp);
     if (!syntheticOnly && !addresses.every(publicAddress)) {
+      onBlocked?.call(ProtectionEvent.unsafeAddress);
       if (addresses.any(publicAddress) || addresses.any(_fakeIp)) {
         throw HttpException(_blockedSourceHint(mixedDns: true));
       }

@@ -12,6 +12,7 @@ use url::Url;
 use crate::cache::{Cache, Ticket};
 use crate::net::{self, Incoming, Mode, Origin, Use};
 use crate::probe::{assign_tier, webm_info};
+use crate::protection::Plan;
 use crate::{Failure, Info};
 
 const BLOCK: usize = 256 * 1024;
@@ -40,7 +41,7 @@ fn not_applicable(message: &'static str) -> Failure {
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
     url: Url,
-    mode: Mode,
+    mode: Plan,
 }
 
 pub struct Files {
@@ -177,7 +178,7 @@ impl Files {
         }
     }
 
-    pub async fn check(&self, raw: &str, mode: Mode, open: bool) -> Result<Selection> {
+    pub async fn check(&self, raw: &str, mode: Plan, open: bool) -> Result<Selection> {
         let loopback = self
             .origin
             .fixture_range
@@ -204,8 +205,12 @@ impl Files {
         };
         let cold = fixture && url.path() != "/handoff.mp4";
         let key = Key {
+            mode: if real_fixture {
+                Mode::Direct.into()
+            } else {
+                mode.at(&url)?
+            },
             url,
-            mode: if real_fixture { Mode::Direct } else { mode },
         };
         let (source, work) = {
             let mut current = self.current.lock().unwrap();
@@ -299,7 +304,7 @@ impl Files {
             .origin
             .get(
                 &source.key.url,
-                source.key.mode,
+                source.key.mode.clone(),
                 Some((from, Some(to))),
                 Some(&selected.head.version),
                 Use::File,
@@ -374,7 +379,7 @@ async fn fill(origin: &Origin, source: &Source) -> Result<()> {
     let mut response = origin
         .get(
             &source.key.url,
-            source.key.mode,
+            source.key.mode.clone(),
             Some((0, Some(WINDOW - 1))),
             None,
             Use::File,

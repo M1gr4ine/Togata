@@ -33,6 +33,7 @@ abstract interface class MediaTransport {
 /// discard unrelated responses; a closed pipe settles every pending operation.
 class Worker implements MediaTransport {
   Worker(this.executable, [this.arguments = const []]);
+  void Function()? onPolicyBlocked;
 
   final String executable;
   final List<String> arguments;
@@ -60,6 +61,7 @@ class Worker implements MediaTransport {
             if (_live != process) return;
             try {
               final reply = jsonDecode(line) as Message;
+              if (reply['code'] == 'policy-blocked') onPolicyBlocked?.call();
               if (reply.containsKey('event')) {
                 _notifications.add(reply);
               } else {

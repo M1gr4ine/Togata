@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
+import '../player/bt_protection.dart';
 import '../ui/bt_network.dart';
 import '../ui/bt_versions_panel.dart' show mobileBtBackgroundNotice;
 import '../ui/settings_ui.dart';
@@ -114,6 +115,10 @@ class _ImportsState extends State<_Imports> {
   }
 
   Future<void> _playBt(String id, String title, String input, {required bool local}) async {
+    if (library.profile.btRestriction() case final reason?) {
+      status = reason;
+      return;
+    }
     List<String>? mirrors = const [];
     final consent = await showDialog<List<String>>(
       context: context,

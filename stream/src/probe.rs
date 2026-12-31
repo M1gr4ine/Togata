@@ -7,7 +7,8 @@ use http::StatusCode;
 use url::Url;
 
 use crate::cache::Cache;
-use crate::net::{self, Mode, Origin, Use};
+use crate::net::{self, Origin, Use};
+use crate::protection::Plan;
 use crate::{Failure, Info, quality};
 
 const HEAD: usize = 4096;
@@ -15,7 +16,7 @@ const CHUNK: u64 = 16 * 1024;
 
 pub struct FileProbe {
     origin: Arc<Origin>,
-    results: Arc<Cache<(Url, Mode), Info>>,
+    results: Arc<Cache<(Url, Plan), Info>>,
 }
 
 impl FileProbe {
@@ -26,12 +27,13 @@ impl FileProbe {
         }
     }
 
-    pub async fn check(&self, raw: &str, mode: Mode) -> Result<Info> {
+    pub async fn check(&self, raw: &str, mode: Plan) -> Result<Info> {
         let url = net::resolve(raw, None)?;
+        let mode = mode.at(&url)?;
         let origin = self.origin.clone();
         let info = self
             .results
-            .load((url.clone(), mode), move || async move {
+            .load((url.clone(), mode.clone()), move || async move {
                 tokio::time::timeout(Duration::from_secs(9), inspect(&origin, &url, mode))
                     .await
                     .context("文件视频头核验超时。")?
@@ -42,11 +44,11 @@ impl FileProbe {
     }
 }
 
-async fn inspect(origin: &Origin, url: &Url, mode: Mode) -> Result<Info> {
+async fn inspect(origin: &Origin, url: &Url, mode: Plan) -> Result<Info> {
     let mut response = origin
         .get(
             url,
-            mode,
+            mode.clone(),
             Some((0, Some(HEAD as u64 - 1))),
             None,
             Use::Probe,
@@ -136,7 +138,7 @@ struct Atom {
 struct Reader<'a> {
     origin: &'a Origin,
     url: Url,
-    mode: Mode,
+    mode: Plan,
     tag: Option<String>,
     length: Option<u64>,
     blocks: Vec<(u64, Bytes)>,
@@ -176,7 +178,7 @@ impl Reader<'_> {
             .origin
             .get(
                 &self.url,
-                self.mode,
+                self.mode.clone(),
                 Some((from, Some(end))),
                 self.tag.as_deref(),
                 Use::Probe,

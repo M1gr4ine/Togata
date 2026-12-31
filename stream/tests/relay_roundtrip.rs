@@ -176,6 +176,10 @@ impl TestRun {
         self.write("changed.m3u8", &playlist("0.ts?split=245760&change=1"));
         self.write("private.m3u8", &playlist("https://10.0.0.1/t.ts"));
         self.write(
+            "protected.m3u8",
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nhttps://denied.example/main.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x478\nsmall.m3u8\n",
+        );
+        self.write(
             "encrypted.m3u8",
             &playlist("#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n0.ts"),
         );
@@ -399,6 +403,26 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
     assert_eq!(top["codec"], "H.265");
     assert_eq!(top["measured"], true);
     let low = worker.ok(low);
+    // A cached probe of the identical media URL cannot bypass a newly saved block.
+    let mut rules = json!({"fixture.example": "block"});
+    let label = "a".repeat(63);
+    for i in 0..127 {
+        let pattern = format!("*.{i:03}.{}.{label}.{label}.{label}", "x".repeat(57));
+        rules[pattern] = json!("system");
+    }
+    for op in ["check", "warm", "open"] {
+        let blocked = worker.send(json!({
+            "op": op,
+            "url": "https://fixture.example/master.m3u8",
+            "kind": "hls",
+            "target": 720,
+            "mode": "system",
+            "protection": {"strict": false, "rules": rules}
+        }));
+        let reply = worker.response(blocked);
+        assert_eq!(reply["code"], "policy-blocked");
+        assert!(reply.get("result").is_none());
+    }
     assert_eq!(
         (low["width"].as_u64(), low["height"].as_u64()),
         (Some(854), Some(478))
@@ -407,6 +431,17 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
     assert_eq!(low["subtitles"][0]["url"], "");
     assert_eq!(low["subtitles"].as_array().unwrap().len(), 1);
     assert_eq!(low["subtitles"][0]["label"], "中文,简体");
+
+    let fallback = worker.send(json!({
+        "op": "check", "url": "https://fixture.example/protected.m3u8",
+        "kind": "hls", "target": 1080, "mode": "system",
+        "protection": {"strict": false, "rules": {"denied.example": "block"}}
+    }));
+    assert_eq!(worker.ok(fallback)["width"], 854);
+    assert_eq!(
+        worker.events.pop(),
+        Some(json!({"event":"protection", "code":"policy-blocked"}))
+    );
 
     let warm = worker.media("warm", "master.m3u8", "hls", 720);
     let open = worker.media("open", "master.m3u8", "hls", 720);
@@ -529,9 +564,12 @@ fn stdio_and_real_loopback_cover_quality_subtitles_ranges_and_cleanup() {
     }
     assert_eq!(worker.events[0]["event"], "fault");
     assert_eq!(worker.events[0]["stream"], changed["stream"]);
-    for forbidden in ["private.m3u8", "encrypted.m3u8"] {
+    for (forbidden, code) in [
+        ("private.m3u8", "policy-blocked"),
+        ("encrypted.m3u8", "failed"),
+    ] {
         let rejected = worker.media("check", forbidden, "hls", 0);
-        assert_eq!(worker.response(rejected)["code"], "failed");
+        assert_eq!(worker.response(rejected)["code"], code);
     }
 
     let plain = worker.media("check", "public/tail.mp4", "file", 0);

@@ -1076,7 +1076,9 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
               ),
               SettingsRow(
                 '网络加速',
-                value: profile.basicProtection ? '基础防护' : networkSummary(library.net, profile.effectiveBtNetwork),
+                value: profile.basicProtection
+                    ? profile.networkPolicy.mode.label
+                    : networkSummary(library.net, profile.effectiveBtNetwork),
                 icon: Icons.route_outlined,
                 onTap: () async {
                   await showMobileNetworkSettings(context, library);
@@ -1106,7 +1108,7 @@ class _MobileHomeState extends State<_MobileHome> with WidgetsBindingObserver {
               SettingsSwitch(
                 '候选预读',
                 detail: profile.basicProtection
-                    ? '基础防护已暂停预读。如需开启，请在「网络加速」中切换到自定义。'
+                    ? '${profile.networkPolicy.mode.label}已暂停预读。如需开启，请在「网络加速」中切换到自定义。'
                     : '停留时预读普通线路的片头或清单，每 30 秒至多一次，会消耗流量。',
                 value: quality.warmup,
                 onChanged: profile.basicProtection || savingWarmup

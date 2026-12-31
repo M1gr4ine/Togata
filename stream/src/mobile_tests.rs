@@ -418,7 +418,7 @@ async fn automatic_vod_looks_ahead_without_holding_the_current_body_or_repeating
         true,
         false,
         Mode::Auto,
-        move |url, method, range, _| async move {
+        move |url, method, range, _, _| async move {
             assert_eq!(method, Method::GET);
             Ok(match url.path() {
                 "/movie" => response(
@@ -522,7 +522,7 @@ async fn foreground_requests_bypass_cancelled_and_failed_prefetches() -> Result<
         true,
         false,
         Mode::Auto,
-        |url, method, range, _| async move {
+        |url, method, range, _, _| async move {
             assert_eq!(method, Method::GET);
             Ok(match (url.path(), range.as_deref()) {
                 ("/movie", None) => response(
@@ -881,6 +881,11 @@ async fn rejects_unsafe_manifest_references_and_unrewritten_manifests_disguised_
         let rejected = player.get(&relay.url).send().await?;
         assert_eq!(rejected.status(), StatusCode::BAD_GATEWAY);
         assert!(rejected.bytes().await?.is_empty());
+        let blocked = matches!(path, "private" | "private-redirect");
+        assert_eq!(relay.policy_blocked(), blocked);
+        assert_eq!(relay.playback_failed(), blocked);
+        relay.seek();
+        assert!(!relay.policy_blocked());
     }
     Ok(())
 }

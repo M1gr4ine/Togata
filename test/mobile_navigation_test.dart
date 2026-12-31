@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/browser.dart';
 import 'package:togata/mobile/discovery.dart';
@@ -101,8 +102,8 @@ void main() {
   });
 
   testWidgets('我的 → 自定义时可直接开关候选预读，不改变片库画质', (tester) async {
-    library.profile.basicProtection = false;
-    addTearDown(() => library.profile.basicProtection = true);
+    library.profile.networkPolicy = NetworkPolicy.custom;
+    addTearDown(() => library.profile.networkPolicy = NetworkPolicy.basic);
     await launch(tester, sources: {});
     await tap(tester, find.widgetWithText(InkWell, '我的'));
     final quality = mobileQuality(library);
@@ -127,9 +128,9 @@ void main() {
   testWidgets('我的 → 网络加速，切换到自定义、只改 BT 播放择优都会刷新线路摘要', (tester) async {
     await launch(tester, size: const Size(360, 720), sources: {});
     final profile = library.profile;
-    final previous = (profile.basicProtection, profile.btNetwork);
+    final previous = (profile.networkPolicy, profile.btNetwork);
     addTearDown(() {
-      profile.basicProtection = previous.$1;
+      profile.networkPolicy = previous.$1;
       profile.btNetwork = previous.$2;
     });
     Future<void> save() async {

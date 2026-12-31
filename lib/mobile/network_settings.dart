@@ -15,10 +15,9 @@ Future<void> showMobileNetworkSettings(BuildContext context, MobileLibrary libra
           profile: library.profile,
           changes: library,
           desktop: false,
-          save: (draft, bt, basic) async {
-            final enablingProtection = basic && !library.profile.basicProtection;
-            final routesChanged = await draft.save(library, bt: bt, basicProtection: basic);
-            if (enablingProtection) mobileQuality(library).cancelAllWarmup();
+          save: (draft, bt, policy) async {
+            final routesChanged = await draft.save(library, bt: bt, policy: policy);
+            if (routesChanged) mobileQuality(library).cancelAllWarmup();
             if (routesChanged && (Platform.isAndroid || Platform.isIOS)) {
               RustRelay.networkChanged(routesOnly: true);
             }

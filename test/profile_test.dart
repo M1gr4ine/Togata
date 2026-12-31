@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/domain_rules.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/profile.dart';
@@ -463,7 +465,7 @@ void main() {
     final fresh = Profile.read(data);
     expect(fresh.basicProtection, isTrue);
     expect(fresh.effectiveWarmup, isFalse);
-    fresh.basicProtection = false;
+    fresh.networkPolicy = NetworkPolicy.custom;
     expect(fresh.effectiveWarmup, isFalse);
     await fresh.save();
     expect(Profile.read(data).basicProtection, isFalse);
@@ -505,7 +507,7 @@ void main() {
       allowNetworkChange: true,
     );
     final custom = Profile(data)
-      ..basicProtection = false
+      ..networkPolicy = NetworkPolicy.custom
       ..btNetwork = preferences
       ..warmup = true;
     final local = Profile(data);
@@ -517,7 +519,7 @@ void main() {
     final restored = Profile.read(data);
     expect(restored.effectiveBtNetwork, const BtNetwork());
     expect(restored.effectiveWarmup, isFalse);
-    restored.basicProtection = false;
+    restored.networkPolicy = NetworkPolicy.custom;
     expect(restored.effectiveWarmup, isTrue);
     expect(restored.effectiveBtNetwork, preferences);
     final remote = SyncMerge(restored).preview().remoteData;
@@ -534,16 +536,19 @@ void main() {
     try {
       final blocked = await Directory(data.library).create();
       final rules = {'group:海报': 1, 'image.tmdb.org': 0, CatalogWeb.hlsRule: 2};
-      await expectLater(desk.saveNetworkRules(rules, basicProtection: false), throwsA(isA<FileSystemException>()));
+      await expectLater(
+        desk.saveNetworkRules(rules, policy: NetworkPolicy.custom),
+        throwsA(isA<FileSystemException>()),
+      );
       expect(profile.basicProtection, isTrue);
       expect(profile.networkRules, isEmpty);
       await blocked.delete();
-      await desk.saveNetworkRules(rules, basicProtection: false);
+      await desk.saveNetworkRules(rules, policy: NetworkPolicy.custom);
       expect(Profile.read(data).networkRules, rules);
       expect(desk.net.mode('image.tmdb.org'), 'system');
       expect(desk.net.mode('images.metahub.space'), 'auto');
       expect(desk.net.mediaMode(MovieSource(url: 'https://media.example.org/list.m3u8')), 'direct');
-      await desk.saveNetworkRules(rules, basicProtection: true);
+      await desk.saveNetworkRules(rules, policy: NetworkPolicy.basic);
       expect(desk.net.mode('images.metahub.space'), 'system');
       expect(desk.net.mediaMode(MovieSource(url: 'https://media.example.org/list.m3u8')), 'system');
       final reopened = Profile.read(data);
@@ -553,6 +558,26 @@ void main() {
     } finally {
       await desk.shutdown();
     }
+  });
+
+  test('严格模式和域名规则重开仍生效，删除的规则不回流', () async {
+    final profile = Profile(data)..warmup = true;
+    final protected = NetworkPolicy(NetworkProtection.strict, {
+      '*.example.org': DomainAction.block,
+      'cdn.example.net': DomainAction.system,
+    });
+    await profile.saveNetworkSettings({}, const BtNetwork(), protected, mediaActive: false);
+    final local = Profile.read(data);
+    expect(local.strictProtection, isTrue);
+    expect(local.effectiveWarmup, isFalse);
+    expect(local.networkPolicy.action('media.example.org'), DomainAction.block);
+    expect(local.networkPolicy.action('cdn.example.net'), DomainAction.proxy);
+    expect(local.networkPolicy.action('unknown.example.com'), DomainAction.proxy);
+    expect(local.toJson()['basicProtection'], isTrue);
+    await local.saveNetworkSettings({}, const BtNetwork(), NetworkPolicy.basic, mediaActive: false);
+    final cleared = Profile.read(data);
+    expect(cleared.networkPolicy.sameAs(NetworkPolicy.basic), isTrue);
+    expect(cleared.networkPolicy.mediaOptions, isEmpty);
   });
 
   test('旧资料重开后只启用仍可用的普通站和自定义站，保留想看', () async {

@@ -41,6 +41,8 @@ class _StartState extends State<_Start> {
     );
     // Playback and silent probes consult the same live profile as the catalogue.
     RustRelay.mediaMode = library.net.mediaRoute;
+    RustRelay.mediaPolicy = () => library.profile.networkPolicy;
+    RustRelay.mediaBlocked = library.net.onBlocked;
     channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'networkChanged':

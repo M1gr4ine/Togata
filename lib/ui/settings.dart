@@ -315,7 +315,7 @@ class _SettingsState extends State<Settings> {
                   }
                 },
           detail: prefs.basicProtection
-              ? '基础防护已暂停预读。如需开启，请在「片源 → 网络加速」中切换到自定义。'
+              ? '${prefs.networkPolicy.mode.label}已暂停预读。如需开启，请在「片源 → 网络加速」中切换到自定义。'
               : '停在海报上时，预读一部影片的片头。HLS 最多预读前两个分片。',
         ),
         Padding(
@@ -379,7 +379,9 @@ class _SettingsState extends State<Settings> {
       children: [
         SettingsRow(
           '网络加速',
-          value: prefs.basicProtection ? '基础防护' : networkSummary(desk.net, prefs.effectiveBtNetwork),
+          value: prefs.basicProtection
+              ? prefs.networkPolicy.mode.label
+              : networkSummary(desk.net, prefs.effectiveBtNetwork),
           icon: Icons.route_outlined,
           onTap: () async {
             await sideSheet<void>(
@@ -388,8 +390,7 @@ class _SettingsState extends State<Settings> {
                 net: desk.net,
                 profile: prefs,
                 desktop: true,
-                save: (draft, bt, basic) =>
-                    desk.saveNetworkRules({...draft.values}, bt: bt, basicProtection: basic),
+                save: (draft, bt, policy) => desk.saveNetworkRules({...draft.values}, bt: bt, policy: policy),
               ),
             );
             if (mounted) setState(() {});

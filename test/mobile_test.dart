@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/library.dart';
@@ -166,11 +167,11 @@ void main() {
     expect(net.mediaRoute(media, true), 'system');
     await expectLater(net.testDirect(host), throwsStateError);
     final draft = NetworkRuleDraft(net);
-    expect(await draft.save(library, basicProtection: false), isTrue);
+    expect(await draft.save(library, policy: NetworkPolicy.custom), isTrue);
     expect(net.mode(host), 'direct');
     expect(net.mediaRoute(media, true), 'direct');
     expect(net.canTestDirect(host), isTrue);
-    expect(await draft.save(library, basicProtection: true), isTrue);
+    expect(await draft.save(library, policy: NetworkPolicy.basic), isTrue);
     expect(net.mode(host), 'system');
     expect(net.mediaRoute(media, true), 'system');
     expect(library.profile.networkRules['group:海报'], 2);
@@ -179,7 +180,7 @@ void main() {
   });
 
   test('海报线路持久化，保留其他分组并清除海报域名覆盖', () async {
-    library.profile.basicProtection = false;
+    library.profile.networkPolicy = NetworkPolicy.custom;
     expect(library.coversEnabled, isFalse);
     expect(library.coverRoute, 0);
     expect(library.profile.networkRules, isEmpty);
@@ -211,7 +212,7 @@ void main() {
   });
 
   test('海报线路保存失败时还原原分组和单站覆盖，重试后才应用新线路', () async {
-    library.profile.basicProtection = false;
+    library.profile.networkPolicy = NetworkPolicy.custom;
     const saved = {'group:海报': 1, 'image.tmdb.org': 0, 'group:普通片源': 2};
     library.profile.networkRules.addAll(saved);
     final obstruction = await Directory(library.paths.library).create();

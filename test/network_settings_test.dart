@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
@@ -59,7 +60,12 @@ void main() {
     expect(find.descendant(of: api, matching: find.textContaining('服务商、模型和密钥')), findsOneWidget);
     await tap('片源');
     await tap('网络加速');
-    expect(tester.widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>)).selected, {true});
+    expect(
+      tester
+          .widget<SegmentedButton<NetworkProtection>>(find.byType(SegmentedButton<NetworkProtection>))
+          .selected,
+      {NetworkProtection.basic},
+    );
     expect(find.text('普通 HLS 播放'), findsNothing);
     expect(desk.net.mode('rutor.info'), 'system');
     await tap('自定义');

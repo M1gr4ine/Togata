@@ -8,7 +8,9 @@ import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:path/path.dart' as p;
 
 import 'catalog/catalog.dart';
+import 'catalog/protection.dart';
 import 'download_hls.dart';
+import 'player/bt_protection.dart';
 import 'player/bt_stats.dart';
 import 'transport.dart';
 import 'worker.dart';
@@ -24,6 +26,8 @@ class MovieDownloads extends ChangeNotifier {
     required this.mobile,
     required this.add,
     this.desktopDirectory,
+    this.policy,
+    this.onBlocked,
     this.openRelay = RustRelay.open,
     this.createBt = RustBt.new,
   });
@@ -34,7 +38,16 @@ class MovieDownloads extends ChangeNotifier {
   String get directory =>
       mobile ? p.join(profile, 'imports') : desktopDirectory?.call() ?? p.join(profile, 'downloads');
   final Future<void> Function(Film film) add;
-  final RustRelay Function(String, {required bool hls, required bool vodOnly, required String mode})
+  final NetworkPolicy Function()? policy;
+  final void Function(ProtectionEvent)? onBlocked;
+  final RustRelay Function(
+    String, {
+    required bool hls,
+    required bool vodOnly,
+    required String mode,
+    NetworkPolicy? policy,
+    void Function(ProtectionEvent)? onBlocked,
+  })
   openRelay;
   final MediaTransport Function() createBt;
 
@@ -182,6 +195,9 @@ class MovieDownloads extends ChangeNotifier {
         rethrow;
       }
     } catch (error) {
+      if (error is WorkerProblem && error.code == BtStats.networkChangedCode) {
+        onBlocked?.call(ProtectionEvent.networkChanged);
+      }
       final reason = switch (error) {
         FormatException(:final message) => message,
         WorkerProblem(:final message) => message,
@@ -217,8 +233,17 @@ class MovieDownloads extends ChangeNotifier {
       late final Uri root;
       int? expected;
       if (torrentRequest != null) {
+        void checkProtection() {
+          if (policy?.call().isStrict == true) {
+            onBlocked?.call(ProtectionEvent.btRestricted);
+            throw const WorkerProblem(strictBtNotice);
+          }
+        }
+
+        checkProtection();
         final body = await torrentRequest();
         _checkCancelled();
+        checkProtection();
         RustBt.checkNetwork(networkRevision, allowNetworkChange: body['allowNetworkChange'] == true);
         bt = createBt();
         _opening = bt.begin('btOpen', body);
@@ -232,6 +257,7 @@ class MovieDownloads extends ChangeNotifier {
           'kind': 'hls',
           'target': downloadTiers.contains(source.targetHeight) ? source.targetHeight : 0,
           'mode': mode,
+          ...?policy?.call().mediaOptions,
         });
         final reply = await _opening!.result;
         handle = reply['stream'];
@@ -256,7 +282,14 @@ class MovieDownloads extends ChangeNotifier {
         }
         root = Uri.parse(reply['url']);
       } else {
-        relay = openRelay(source.url, hls: source.hls, vodOnly: true, mode: mode);
+        relay = openRelay(
+          source.url,
+          hls: source.hls,
+          vodOnly: true,
+          mode: mode,
+          policy: policy?.call(),
+          onBlocked: onBlocked,
+        );
         root = relay.uri;
       }
       _opening = null;

@@ -16,6 +16,7 @@ use serde::Deserialize;
 use url::{Host, Url};
 
 use crate::Settings;
+use crate::protection::Plan;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -23,7 +24,20 @@ pub enum Mode {
     System,
     Auto,
     Direct,
+    #[serde(skip)]
+    Proxy,
 }
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PolicyBlocked(pub &'static str);
+
+impl std::fmt::Display for PolicyBlocked {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.0)
+    }
+}
+
+impl std::error::Error for PolicyBlocked {}
 
 pub fn resolve(raw: &str, base: Option<&Url>) -> Result<Url> {
     resolve_https(raw, base, 4096, false)
@@ -34,7 +48,7 @@ pub fn resolve_mobile(raw: &str, base: Option<&Url>) -> Result<Url> {
 }
 
 fn resolve_https(raw: &str, base: Option<&Url>, limit: usize, mobile: bool) -> Result<Url> {
-    let bad_url = || anyhow!("播放源必须使用公开 HTTPS 域名和默认端口。");
+    let bad_url = || anyhow!(PolicyBlocked("播放源必须使用公开 HTTPS 域名和默认端口。"));
     ensure!(
         !raw.is_empty()
             && raw.len() <= limit
@@ -176,7 +190,9 @@ fn routed_answers(
         ensure!(!routed.is_empty(), FakeIpError);
         return Ok(routed);
     }
-    bail!("播放源解析包含非公网地址，已拦截访问，请换线或检查网络与 DNS 设置。")
+    bail!(PolicyBlocked(
+        "播放源解析包含非公网地址，已拦截访问，请换线或检查网络与 DNS 设置。"
+    ))
 }
 
 fn desktop_tunnel_allowed(
@@ -186,7 +202,7 @@ fn desktop_tunnel_allowed(
     current_proxy: bool,
     proxy_available: bool,
 ) -> bool {
-    mode != Mode::Direct
+    matches!(mode, Mode::Auto | Mode::System)
         && url.scheme() == "https"
         && url.port_or_known_default() == Some(443)
         && url.host_str().is_some_and(|host| bundled_media_host(host, usage))
@@ -532,7 +548,10 @@ fn approve_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) 
     if public_answers(addresses) {
         return Ok(());
     }
-    ensure!(only_fake_ips(addresses), "代理目标含非公开地址。");
+    ensure!(
+        only_fake_ips(addresses),
+        PolicyBlocked("代理目标含非公开地址。")
+    );
     ensure!(
         bundled_media_host(host, usage) && loopback_connect(proxy, bundled_hls_host(host, usage)),
         FakeIpError
@@ -1013,12 +1032,26 @@ impl Origin {
         let segment = use_case == Use::Segment && method == Method::GET
             && matches!(range, None | Some("bytes=0-"));
         let (direct, trial) = match mode {
-            Mode::System => (false, None),
+            Mode::System | Mode::Proxy => (false, None),
             Mode::Auto => self.route(host, segment),
             Mode::Direct => (true, None),
         };
         let picks = if direct {
             vec![None]
+        } else if mode == Mode::Proxy {
+            let blocked = PolicyBlocked("没有可用的系统代理，已停止媒体请求。");
+            let choices = self.system_choices(&uri).await.map_err(|_| blocked)?;
+            let proxies: Vec<_> = choices
+                .into_iter()
+                .take_while(|choice| {
+                    matches!(
+                        choice.as_ref().and_then(Uri::scheme_str),
+                        Some("http" | "https")
+                    )
+                })
+                .collect();
+            ensure!(!proxies.is_empty(), blocked);
+            proxies
         } else {
             self.system_choices(&uri).await?
         };
@@ -1151,6 +1184,8 @@ impl Origin {
         let response = received.map_err(|error| {
             if caused_by_fake_ip(&error) {
                 anyhow!(FakeIpError)
+            } else if let Some(block) = network_cause::<PolicyBlocked>(&error) {
+                anyhow!(*block)
             } else if error.is_timeout() {
                 anyhow!("播放源请求超时。")
             } else if error.is_connect() {
@@ -1180,7 +1215,7 @@ impl Origin {
                 !proxy_host
                     .trim_end_matches('.')
                     .eq_ignore_ascii_case(origin_host.trim_end_matches('.')),
-                "片源域名不能与系统代理目标相同。"
+                PolicyBlocked("片源域名不能与系统代理目标相同。")
             );
             let mut clients = self.clients.lock().unwrap();
             if let Some(client) = clients.proxies.get(proxy) {
@@ -1193,7 +1228,7 @@ impl Origin {
                     ) && proxy
                         .authority()
                         .is_some_and(|authority| !authority.as_str().contains('@')),
-                    "系统代理协议不支持，或地址包含账号口令。"
+                    PolicyBlocked("系统代理协议不支持，或地址包含账号口令。")
                 );
                 let config = Proxy::all(proxy.to_string()).context("系统代理地址无效。")?;
                 let client = Self::client()
@@ -1215,13 +1250,16 @@ impl Origin {
     pub async fn get(
         &self,
         url: &Url,
-        mode: Mode,
+        plan: impl Into<Plan>,
         range: Option<(u64, Option<u64>)>,
         validator: Option<&str>,
         use_case: Use,
     ) -> Result<Incoming> {
+        let plan = plan.into();
+        let mut mode = plan.mode;
         let mut current = url.clone();
         for hop in 0..=3 {
+            mode = plan.restrict(&current, mode)?;
             let response = match self.send(&current, mode, range, validator, use_case).await {
                 Err(error) if error.is::<FakeIpError>() => {
                     let stage = match use_case {
@@ -1275,8 +1313,8 @@ impl Origin {
         unreachable!("redirect limit is enforced above")
     }
 
-    pub async fn text(&self, url: &Url, mode: Mode, limit: usize) -> Result<(Url, String, usize)> {
-        let mut response = self.get(url, mode, None, None, Use::Text).await?;
+    pub async fn text(&self, url: &Url, mode: &Plan, limit: usize) -> Result<(Url, String, usize)> {
+        let mut response = self.get(url, mode.clone(), None, None, Use::Text).await?;
         let data = response.read(limit, false).await?;
         let text = std::str::from_utf8(&data).context("播放清单或字幕不是 UTF-8。")?;
         Ok((
@@ -1288,14 +1326,20 @@ impl Origin {
 }
 
 fn caused_by_fake_ip(error: &(dyn std::error::Error + 'static)) -> bool {
+    network_cause::<FakeIpError>(error).is_some()
+}
+
+fn network_cause<'a, T: std::error::Error + 'static>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a T> {
     let mut cause = Some(error);
     while let Some(current) = cause {
-        if current.downcast_ref::<FakeIpError>().is_some() {
-            return true;
+        if let Some(typed) = current.downcast_ref::<T>() {
+            return Some(typed);
         }
         cause = current.source();
     }
-    false
+    None
 }
 
 // Hyper's pinned HttpConnector wraps errors from the TCP connect operation
@@ -2275,6 +2319,49 @@ mod tests {
             },
         );
         origin
+    }
+
+    #[tokio::test]
+    async fn strict_playback_never_uses_direct_or_a_direct_pac_fallback() {
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = target.local_addr().unwrap().port();
+        let unavailable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy: Uri = format!("http://{}", unavailable.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        drop(unavailable);
+        let url = Url::parse("http://archive.org/test").unwrap();
+        let strict = serde_json::json!({"strict": true, "rules": {}});
+        for mode in [Mode::System, Mode::Direct, Mode::Auto] {
+            let plan = Plan::mobile(mode, Some(&strict)).unwrap();
+            let socks: Uri = format!("socks5://127.0.0.1:{port}").parse().unwrap();
+            for choices in [
+                vec![],
+                vec![None],
+                vec![None, Some(proxy.clone())],
+                vec![Some(socks.clone()), Some(proxy.clone())],
+            ] {
+                let origin = preferred_direct_route(port, choices);
+                let result = origin
+                    .get(&url, plan.clone(), None, None, Use::Segment)
+                    .await;
+                assert!(matches!(result, Err(error) if error.is::<PolicyBlocked>()));
+            }
+            for fallback in [None, Some(socks)] {
+                let origin = preferred_direct_route(port, vec![Some(proxy.clone()), fallback]);
+                let request = origin.get(&url, plan.clone(), None, None, Use::Segment);
+                tokio::select! {
+                    biased;
+                    _ = target.accept() => panic!("unexpected direct or SOCKS fallback"),
+                    result = request => assert!(result.is_err()),
+                }
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), target.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

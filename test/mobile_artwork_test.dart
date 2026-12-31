@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/widgets.dart';
 import 'package:togata/environment.dart';
@@ -311,7 +312,7 @@ void main() {
     expect(requests, [(url, false), (url, false)]);
     expect((source(tester) as ResizeImage).imageProvider, isA<MemoryImage>());
 
-    library.profile.basicProtection = false;
+    library.profile.networkPolicy = NetworkPolicy.custom;
     await changeAndLoad(() => library.setCoverRoute(2));
     expect(requests, [(url, false), (url, false), (url, true)]);
 

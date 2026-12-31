@@ -7,6 +7,7 @@ import 'dart:ui' show Rect;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/desktop.dart';
 import 'package:togata/environment.dart';
@@ -406,7 +407,7 @@ void main() {
     test('${macOS ? 'macOS' : 'Windows'} 续播回退五秒，连续快进沿用待定位目标，同剪辑换线保留速度和暂停', () async {
       final desk = await _desk(macOS: macOS);
       final decoder = _Decoder();
-      desk.profile.basicProtection = false;
+      desk.profile.networkPolicy = NetworkPolicy.custom;
       desk.profile.btNetwork = const BtNetwork(autoPlayback: true);
       desk.profile.record(_film, 130, 7200);
       final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
@@ -851,7 +852,7 @@ void main() {
 
   test('桌面 YTS 择优先开流，换版本后只补当前会话的清单', () async {
     final desk = await _desk();
-    desk.profile.basicProtection = false;
+    desk.profile.networkPolicy = NetworkPolicy.custom;
     desk.profile.btNetwork = const BtNetwork(autoPlayback: true);
     final first = _yts(_hybrid.split('&').first);
     final next = _yts('magnet:?xt=urn:btih:${'B' * 40}');
@@ -901,7 +902,7 @@ void main() {
   ]) {
     test('桌面 YTS ${mode}时先等目录清单再开流', () async {
       final desk = await _desk();
-      desk.profile.basicProtection = false;
+      desk.profile.networkPolicy = NetworkPolicy.custom;
       desk.profile.btNetwork = network;
       final started = Completer<void>();
       final reply = Completer<Uint8List>();
@@ -928,7 +929,7 @@ void main() {
 
   test('下载只预取匹配的 V1 清单，错误格式直接拒绝，网络失败允许核心取清单', () async {
     final desk = await _desk();
-    desk.profile.basicProtection = false;
+    desk.profile.networkPolicy = NetworkPolicy.custom;
     desk.profile.btNetwork = const BtNetwork(autoPlayback: true);
     var calls = 0;
     desk.bt = await _catalog(desk, (uri, maxBytes) async {

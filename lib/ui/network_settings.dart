@@ -4,10 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/network_rules.dart';
+import '../catalog/protection.dart';
 import '../catalog/web.dart';
 import '../profile.dart';
 import 'bt_network.dart';
 import 'protection_history.dart';
+import 'protection_selector.dart';
 import 'settings_ui.dart';
 import 'theme.dart';
 
@@ -36,7 +38,7 @@ class NetworkSettings extends StatefulWidget {
   final Profile profile;
   final bool desktop;
   final Listenable? changes;
-  final Future<void> Function(NetworkRuleDraft, BtNetwork, bool) save;
+  final Future<void> Function(NetworkRuleDraft, BtNetwork, NetworkPolicy) save;
 
   @override
   State<NetworkSettings> createState() => _NetworkSettingsState();
@@ -49,14 +51,14 @@ class _NetworkSettingsState extends State<NetworkSettings> {
   Key? _anchor(String rule) => widget.desktop ? anchors.putIfAbsent(rule, GlobalKey.new) : null;
   late final draft = NetworkRuleDraft(net);
   late BtNetwork bt = widget.profile.btNetwork;
-  late bool basic = widget.profile.basicProtection;
+  late NetworkPolicy policy = widget.profile.networkPolicy;
   final testing = ValueNotifier<String?>(null);
   late final readings = Listenable.merge([widget.changes, testing]);
   final failures = <String, String>{};
   String? saveError;
   bool saving = false;
   bool get changed =>
-      draft.changed || bt != widget.profile.btNetwork || basic != widget.profile.basicProtection;
+      draft.changed || bt != widget.profile.btNetwork || !policy.sameAs(widget.profile.networkPolicy);
 
   @override
   void dispose() {
@@ -71,13 +73,16 @@ class _NetworkSettingsState extends State<NetworkSettings> {
       saveError = null;
     });
     try {
-      await widget.save(draft, bt, basic);
+      await widget.save(draft, bt, policy);
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (!mounted) return;
       setState(() {
         saving = false;
-        saveError = widget.desktop ? errorText(e) : '线路保存失败，请检查可用空间后重试。';
+        saveError = switch (e) {
+          NetworkInUse() => e.toString(),
+          _ => widget.desktop ? errorText(e) : '线路保存失败，请检查可用空间后重试。',
+        };
       });
     }
   }
@@ -256,7 +261,7 @@ class _NetworkSettingsState extends State<NetworkSettings> {
         ),
         Hint('已生效 · ${net.reading(host)}'),
         if (failures[host] case final message?) Hint(message, warning: true),
-        if (net.canTestDirect(host) && draft.mode(host, group: group) != 0)
+        if (policy.action(host) == null && net.canTestDirect(host) && draft.mode(host, group: group) != 0)
           Align(
             alignment: Alignment.centerLeft,
             child: OutlinedButton(
@@ -386,28 +391,6 @@ class _NetworkSettingsState extends State<NetworkSettings> {
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
   );
 
-  Widget _privacyMode(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      const Section('网络隐私模式'),
-      SegmentedButton<bool>(
-        style: _segmentStyle(context),
-        showSelectedIcon: false,
-        segments: const [
-          ButtonSegment(value: true, label: Text('基础防护')),
-          ButtonSegment(value: false, label: Text('自定义')),
-        ],
-        selected: {basic},
-        onSelectionChanged: saving ? null : (selected) => setState(() => basic = selected.single),
-      ),
-      const SizedBox(height: 10),
-      Text(
-        basic ? '跟随系统，不额外尝试直连。暂停候选预读、BT 择优和进阶连接。检测到切网后停止 BT 传输。' : '按下方规则连接。切回基础防护时会保留自定义设置。',
-        style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.4),
-      ),
-      const Hint('跟随系统仍可能直连。BT 节点能看到出口 IP。切网保护不能替代系统 VPN。'),
-    ],
-  );
 
   Widget _overview() {
     final active = BtConnectionOptions.enabledCount(bt);
@@ -416,8 +399,11 @@ class _NetworkSettingsState extends State<NetworkSettings> {
           ? const EdgeInsets.fromLTRB(30, 0, 30, 16)
           : const EdgeInsets.fromLTRB(16, 8, 16, 16),
       children: [
-        _privacyMode(context),
-        if (!basic) ...[
+        ProtectionSelector(
+          value: policy.mode,
+          onChanged: saving ? null : (mode) => setState(() => policy = NetworkPolicy(mode, policy.domains)),
+        ),
+        if (!policy.protected) ...[
           _presets(),
           if (draft.values.containsValue(2) ||
               net.groups.values.expand((hosts) => hosts).any(draft.values.containsKey))
@@ -507,7 +493,7 @@ class _NetworkSettingsState extends State<NetworkSettings> {
             Hint(saveError!, warning: true)
           else if (testing.value != null)
             const Hint('正在测试直连，完成后可保存。')
-          else if (!basic && draft.values.values.any((mode) => mode != 0))
+          else if (!policy.protected && draft.values.values.any((mode) => mode != 0))
             const Hint(_ipNotice)
           else if (changed)
             const Hint('保存后仅对新请求和新连接生效'),

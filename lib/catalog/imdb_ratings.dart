@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
+import 'web.dart';
 
 part 'rating_index.dart';
 part 'douban.dart';
@@ -34,7 +35,7 @@ final class ImdbRatings {
   DateTime? updated, _lastAttempt;
   int _generation = 0;
   Set<String> _arrivals = const {};
-  HttpClient? _automaticClient;
+  CatalogWeb? _network, _automaticClient;
 
   bool get available => _scores.isNotEmpty;
   bool get canUpdate => _cache != null;
@@ -55,8 +56,9 @@ final class ImdbRatings {
     return _douban[id] ?? _titles.doubanScore(item, id);
   }
 
-  Future<void> open(String content, String profile) async {
+  Future<void> open(String content, String profile, {CatalogWeb? network}) async {
     stopAutomatic();
+    _network = network;
     _updating = null;
     _scores = const {};
     _douban = const {};
@@ -74,7 +76,7 @@ final class ImdbRatings {
   void stopAutomatic() {
     _generation++;
     _arrivals = const {};
-    _automaticClient?.close(force: true);
+    _automaticClient?.dispose();
     _automaticClient = null;
   }
 
@@ -147,11 +149,9 @@ final class ImdbRatings {
   Future<void> _download(int? generation) async {
     final cache = _cache;
     if (cache == null) throw StateError('评分缓存没有初始化');
-    final client = HttpClient()
-      ..userAgent = 'TogataFilmIndex/3.2 (https://github.com/M1gr4ine/Togata)'
-      ..connectionTimeout = const Duration(seconds: 15);
+    final client = _network?.isolated() ?? CatalogWeb({}, cache.parent.path);
     if (generation != null) _automaticClient = client;
-    final download = fetch ?? (Uri uri, int limit) => _get(client, uri, limit);
+    final download = fetch ?? client.fetchDataset;
     final content = _content!;
     bool current() => identical(cache, _cache) && (generation == null || generation == _generation);
     final previous = _titles;
@@ -171,7 +171,7 @@ final class ImdbRatings {
         if (current()) _titles = titles;
       }
       if (identical(_automaticClient, client)) _automaticClient = null;
-      client.close(force: true);
+      client.dispose();
     }
   }
 
@@ -220,21 +220,6 @@ Future<void> _replace(File file, Uint8List bytes, bool Function() current) async
   } finally {
     if (await pending.exists()) await pending.delete();
   }
-}
-
-Future<Uint8List> _get(HttpClient client, Uri url, int limit) async {
-  final request = await client.getUrl(url);
-  request.followRedirects = false;
-  final response = await request.close().timeout(const Duration(seconds: 35));
-  if (response.statusCode != HttpStatus.ok || response.contentLength > limit) {
-    throw const HttpException('评分数据暂时无法下载');
-  }
-  final bytes = BytesBuilder(copy: false);
-  await for (final chunk in response.timeout(const Duration(seconds: 30))) {
-    if (bytes.length + chunk.length > limit) throw const FormatException('评分表过大');
-    bytes.add(chunk);
-  }
-  return bytes.takeBytes();
 }
 
 Future<List<List<Object>>?> _recent(_Fetch download) async {

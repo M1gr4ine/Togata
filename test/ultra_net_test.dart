@@ -5,24 +5,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/network_rules.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/catalog/web.dart';
+import 'package:togata/downloads.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/network_settings.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/ui/theme.dart';
 
+class _Downloads extends Fake implements MovieDownloads {
+  @override
+  bool active = false;
+}
+
 class _Library extends ChangeNotifier implements MobileLibrary {
   _Library(this.profile);
 
   @override
+  final _Downloads downloads = _Downloads();
+
+  @override
   final Profile profile;
   @override
-  late final net = CatalogWeb(
-    profile.networkRules,
-    profile.paths.cache,
-    basicProtection: () => profile.basicProtection,
-  );
+  late final net = CatalogWeb(profile.networkRules, profile.paths.cache, policy: () => profile.networkPolicy);
   int resets = 0;
 
   @override
@@ -88,6 +94,22 @@ Future<void> _offline(List<String> sockets, Future<void> Function() run) => Http
 );
 
 void main() {
+  test('下载尚未结束时不能让严格模式从界面上提前生效，停止后可保存', () async {
+    final profile = _Profile();
+    final library = _Library(profile);
+    addTearDown(library.dispose);
+    library.downloads.active = true;
+    final draft = NetworkRuleDraft(library.net);
+    await expectLater(draft.save(library, policy: NetworkPolicy.strict), throwsA(isA<NetworkInUse>()));
+    expect(profile.saves, 0);
+    expect(profile.strictProtection, isFalse);
+    expect(library.resets, 0);
+    library.downloads.active = false;
+    expect(await draft.save(library, policy: NetworkPolicy.strict), isTrue);
+    expect(profile.strictProtection, isTrue);
+    expect(library.resets, 1);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('保留的 IPv6、过渡网段与映射私网地址不能进入可用公网候选', () {
@@ -164,7 +186,7 @@ void main() {
     draft.select('suoniapi.com', 2);
     draft.select(CatalogWeb.hlsRule, 2);
     expect(draft.changed, isTrue);
-    await draft.save(library, basicProtection: false);
+    await draft.save(library, policy: NetworkPolicy.custom);
     expect(library.resets, 1);
     expect(draft.changed, isFalse);
     expect(Profile.read(paths).networkRules, draft.values);
@@ -192,7 +214,7 @@ void main() {
     addTearDown(library.dispose);
     final draft = NetworkRuleDraft(library.net)..select('group:海报', 2);
     const bt = BtNetwork(allowNetworkChange: true);
-    final saving = draft.save(library, basicProtection: false, bt: bt);
+    final saving = draft.save(library, policy: NetworkPolicy.custom, bt: bt);
     expect(library.net.mode('image.tmdb.org'), 'system');
     expect(library.net.rules, isEmpty);
     expect(profile.effectiveBtNetwork.allowNetworkChange, isFalse);
@@ -203,7 +225,7 @@ void main() {
     expect(profile.basicProtection, isTrue);
     expect(draft.changed, isTrue);
     profile.refuse = false;
-    await draft.save(library, basicProtection: false, bt: bt);
+    await draft.save(library, policy: NetworkPolicy.custom, bt: bt);
     expect(profile.effectiveBtNetwork.allowNetworkChange, isTrue);
     expect(library.resets, 1);
     expect(profile.saves, 1);
@@ -567,7 +589,7 @@ void main() {
 
   testWidgets('只改 BT 切网选项不重置线路，基础防护暂停自定义且保存失败可重试', (tester) async {
     final profile = _Profile()
-      ..basicProtection = false
+      ..networkPolicy = NetworkPolicy.custom
       ..warmup = true
       ..networkRules['image.tmdb.org'] = 2
       ..btNetwork = const BtNetwork(autoPlayback: true);
@@ -610,7 +632,7 @@ void main() {
 
   testWidgets('海报分组覆盖需确认，恢复线路后保留 BT 进阶开关，返回总览可弃稿', (tester) async {
     final profile = _Profile()
-      ..basicProtection = false
+      ..networkPolicy = NetworkPolicy.custom
       ..networkRules.addAll({'image.tmdb.org': 2, 'group:海报': 1})
       ..btNetwork = const BtNetwork(autoPlayback: true);
     final library = await openSettings(tester, profile);
@@ -636,7 +658,7 @@ void main() {
 
   testWidgets('大字模式能修改 HLS 与海报线路，单站可重新跟随分组', (tester) async {
     final profile = _Profile()
-      ..basicProtection = false
+      ..networkPolicy = NetworkPolicy.custom
       ..networkRules['image.tmdb.org'] = 2;
     final library = await openSettings(tester, profile, scale: 1.65);
     await tapSetting(tester, '普通 HLS 播放', scroll: 160);

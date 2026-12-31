@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/media.dart';
@@ -642,6 +643,9 @@ void main() {
     expect(find.text('确认网络并重连'), findsOneWidget);
     expect(fake.btOpens, 1);
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(library.profile.protectionLog.settle);
+    expect(library.profile.protectionLog.entries.single.event, ProtectionEvent.networkChanged);
+    expect(library.profile.protectionLog.entries.single.count, 2);
   });
 
   testWidgets('BT 切网时即使解码器报片尾也需手动重连', (tester) async {
@@ -680,6 +684,8 @@ void main() {
     await tester.pump();
     expect(opens, 2);
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(library.profile.protectionLog.settle);
+    expect(library.profile.protectionLog.entries.single.event, ProtectionEvent.networkChanged);
   });
 
   testWidgets('BT 播放中断自动续播一次，再次失败显示中断并可手动重试', (tester) async {

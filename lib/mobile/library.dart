@@ -9,8 +9,10 @@ import 'package:path/path.dart' as p;
 import '../catalog/browse_options.dart' as options;
 import '../catalog/catalog.dart';
 import '../catalog/network_rules.dart';
+import '../catalog/protection.dart';
 import '../downloads.dart';
 import '../environment.dart';
+import '../player/bt_protection.dart';
 import '../profile.dart';
 import '../transport.dart';
 import '../ui/library_movies.dart';
@@ -45,7 +47,8 @@ class MobileLibrary extends ChangeNotifier {
     final net = CatalogWeb(
       profile.networkRules,
       paths.cache,
-      basicProtection: () => profile.basicProtection,
+      policy: () => profile.networkPolicy,
+      onBlocked: profile.recordProtection,
       vpnRoutes: Platform.isIOS
           ? RustRelay.vpnRoutes
           : (address) async => await channel.invokeMethod<bool>('vpnRoutes', address.rawAddress) == true,
@@ -57,7 +60,7 @@ class MobileLibrary extends ChangeNotifier {
         probe: probeMobileSource,
         rememberOnline: false,
       );
-      await catalog.ratings.open(paths.content, paths.profile);
+      await catalog.ratings.open(paths.content, paths.profile, network: net);
       net.approveCovers(catalog.bundledCoverUrls);
       profile.bind(catalog);
       await importPrevious(profile, catalog);
@@ -132,6 +135,8 @@ class MobileLibrary extends ChangeNotifier {
   late final downloads = MovieDownloads(
     paths.profile,
     mobile: true,
+    policy: () => profile.networkPolicy,
+    onBlocked: net.onBlocked,
     add: (film) async {
       await addMobileImports([film]);
     },
@@ -155,6 +160,7 @@ class MobileLibrary extends ChangeNotifier {
   }
 
   void resetNetwork() {
+    catalog.ratings.stopAutomatic();
     net.cancelCovers();
     net.resetConnections();
     _coverRouteRevision++;
@@ -491,6 +497,13 @@ class MobileLibrary extends ChangeNotifier {
   Future<bool> openVideo(Film film, MovieSource source, {String? player}) async {
     final url = playableUrl(film, source);
     if (url == null) return false;
+    if (profile.savingNetwork) throw const WorkerProblem(savingNetworkNotice);
+    if (profile.networkPolicy.action(Uri.parse(url).host) != null) {
+      profile.recordProtection(ProtectionEvent.externalRestricted);
+      throw WorkerProblem(
+        profile.strictProtection ? '严格防护已暂停外部播放和分享，请使用内置播放器。' : '外部播放器无法执行此域名的网络规则，已停止交接链接。',
+      );
+    }
     final accepted =
         await channel.invokeMethod<bool>('openVideo', {'url': url, 'title': film.title, 'player': ?player}) ??
         false;
@@ -637,14 +650,13 @@ extension MobileBrowse on MobileLibrary {
 }
 
 extension MobileNetworkSave on NetworkRuleDraft {
-  Future<bool> save(MobileLibrary library, {BtNetwork? bt, bool? basicProtection}) async {
+  Future<bool> save(MobileLibrary library, {BtNetwork? bt, NetworkPolicy? policy}) async {
     final profile = library.profile;
-    final wasProtected = profile.basicProtection;
-    final protect = basicProtection ?? wasProtected;
-    final routesChanged = changed || protect != wasProtected;
+    final protect = policy ?? profile.networkPolicy;
+    final routesChanged = changed || !protect.sameAs(profile.networkPolicy);
     final beforeBt = profile.btNetwork;
     if (!routesChanged && (bt == null || bt == beforeBt)) return false;
-    await profile.saveNetworkSettings(values, bt ?? beforeBt, protect);
+    await profile.saveNetworkSettings(values, bt ?? beforeBt, protect, mediaActive: library.downloads.active);
     if (routesChanged) library.resetNetwork();
     return routesChanged;
   }

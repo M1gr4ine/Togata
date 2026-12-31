@@ -6,8 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/catalog/network_rules.dart';
 import 'package:togata/desk.dart';
+import 'package:togata/downloads.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/imports.dart';
 import 'package:togata/mobile/library.dart';
@@ -34,6 +36,8 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   @override
   Paths get paths => profile.paths;
   @override
+  late final downloads = MovieDownloads(paths.profile, mobile: true, add: (_) async {});
+  @override
   late final net = CatalogWeb(profile.networkRules, paths.cache);
   @override
   String get btCache => p.join(paths.profile, 'bt');
@@ -52,6 +56,7 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   });
   @override
   void dispose() {
+    downloads.dispose();
     net.dispose();
     super.dispose();
   }
@@ -240,7 +245,7 @@ void main() {
     final protected = await desk.torrentRequest(picked);
     expect(protected.containsKey('webSeedUrls'), isFalse);
     expect(protected['allowNetworkChange'], isNot(true));
-    profile.basicProtection = false;
+    profile.networkPolicy = NetworkPolicy.custom;
     final play = await desk.torrentRequest(picked);
     expect(play['allowNetworkChange'], isTrue);
     expect(play['directory'], isTrue);
@@ -285,7 +290,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final profile = Profile(Paths(_root.path, _root.path))
-      ..basicProtection = false
+      ..networkPolicy = NetworkPolicy.custom
       ..btNetwork = _on;
     final library = _Library(profile);
     addTearDown(library.dispose);

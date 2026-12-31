@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, ensure};
 use bytes::{Bytes, BytesMut};
 use http::StatusCode;
-use tokio::sync::watch;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
 use url::Url;
 
 use crate::cache::{Cache, Ticket};
-use crate::net::{self, Incoming, Mode, Origin, Use};
+use crate::net::{self, Incoming, Origin, Use};
+use crate::protection::Plan;
 use crate::{Info, Subtitle, quality, transport};
 
 const MANIFEST_LIMIT: usize = 1024 * 1024;
@@ -24,7 +26,7 @@ const TTL: Duration = Duration::from_secs(90);
 struct Key {
     url: Url,
     target: u32,
-    mode: Mode,
+    plan: Plan,
 }
 
 pub struct Part {
@@ -106,6 +108,7 @@ struct Probe {
 
 pub struct Hls {
     pub origin: Arc<Origin>,
+    output: mpsc::UnboundedSender<Value>,
     ids: AtomicU64,
     checks: Arc<Cache<Key, Asset>>,
     segments: Arc<Cache<(u64, usize), Bytes>>,
@@ -114,9 +117,10 @@ pub struct Hls {
 }
 
 impl Hls {
-    pub fn new(origin: Arc<Origin>) -> Self {
+    pub fn new(origin: Arc<Origin>, output: mpsc::UnboundedSender<Value>) -> Self {
         Self {
             origin,
+            output,
             ids: AtomicU64::new(1),
             checks: Cache::new(4, 8, 8, TTL, |_| 1),
             segments: Cache::new(3, 4, 48 * 1024 * 1024, TTL, Bytes::len),
@@ -125,16 +129,18 @@ impl Hls {
         }
     }
 
-    pub async fn check(&self, url: &str, target: u32, mode: Mode) -> Result<Arc<Asset>> {
+    pub async fn check(&self, url: &str, target: u32, plan: Plan) -> Result<Arc<Asset>> {
+        let url = net::resolve(url, None)?;
         let key = Key {
-            url: net::resolve(url, None)?,
+            plan: plan.at(&url)?,
+            url,
             target,
-            mode,
         };
+        let output = self.output.clone();
         let origin = self.origin.clone();
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
         let ticket = self.checks.load(key.clone(), move || async move {
-            tokio::time::timeout(Duration::from_secs(14), inspect(origin, key, id))
+            tokio::time::timeout(Duration::from_secs(14), inspect(origin, key, id, &output))
                 .await
                 .context("HLS 核验超时。")?
         })?;
@@ -197,7 +203,7 @@ impl Hls {
         self.subtitles
             .load((asset.id, index), move || async move {
                 let source = &asset.captions[index].source;
-                crate::captions::load(&origin, &asset, source, asset.key.mode).await
+                crate::captions::load(&origin, &asset, source, &asset.key.plan).await
             })?
             .get()
             .await
@@ -539,8 +545,13 @@ fn master(base: &Url, lines: &[&str]) -> Result<(Vec<Variant>, Vec<Caption>)> {
     Ok((variants, tracks))
 }
 
-async fn inspect(origin: Arc<Origin>, key: Key, id: u64) -> Result<Asset> {
-    let (base, text, _) = origin.text(&key.url, key.mode, MANIFEST_LIMIT).await?;
+async fn inspect(
+    origin: Arc<Origin>,
+    key: Key,
+    id: u64,
+    output: &mpsc::UnboundedSender<Value>,
+) -> Result<Asset> {
+    let (base, text, _) = origin.text(&key.url, &key.plan, MANIFEST_LIMIT).await?;
     let root = lines(&text)?;
     let has_master = root
         .iter()
@@ -588,6 +599,7 @@ async fn inspect(origin: Arc<Origin>, key: Key, id: u64) -> Result<Asset> {
     let mut best = None;
     let mut rank = (false, i32::MIN, 0);
     let mut last = None;
+    let mut blocked = None;
     let mut cutoff = None;
     for (index, option) in options.iter().take(4).enumerate() {
         let tier = declared[index];
@@ -596,12 +608,13 @@ async fn inspect(origin: Arc<Origin>, key: Key, id: u64) -> Result<Asset> {
         }
         let candidate = async {
             let list = if has_master {
-                let (variant, text, _) = origin.text(&option.url, key.mode, MANIFEST_LIMIT).await?;
+                let (variant, text, _) =
+                    origin.text(&option.url, &key.plan, MANIFEST_LIMIT).await?;
                 playlist(&variant, &lines(&text)?, false)?
             } else {
                 playlist(&base, &root, false)?
             };
-            let probe = probe(&origin, &list.parts[0].url, key.mode).await?;
+            let probe = probe(&origin, &list.parts[0].url, key.plan.clone()).await?;
             Ok::<_, anyhow::Error>((list, probe))
         };
         let result = if let Some(cutoff) = cutoff {
@@ -615,7 +628,11 @@ async fn inspect(origin: Arc<Origin>, key: Key, id: u64) -> Result<Asset> {
         let (list, probe) = match result {
             Ok(success) => success,
             Err(error) => {
-                last = Some(error);
+                if crate::Failure::blocked(&error) {
+                    blocked = Some(error);
+                } else {
+                    last = Some(error);
+                }
                 declared[index] = 0;
                 continue;
             }
@@ -659,8 +676,15 @@ async fn inspect(origin: Arc<Origin>, key: Key, id: u64) -> Result<Asset> {
             break;
         }
     }
-    let (list, probe, mut info, group) =
-        best.ok_or_else(|| last.unwrap_or_else(|| anyhow!("HLS 主清单没有可用的视频轨。")))?;
+    let Some((list, probe, mut info, group)) = best else {
+        return Err(blocked
+            .or(last)
+            .unwrap_or_else(|| anyhow!("HLS 主清单没有可用的视频轨。")));
+    };
+    // A blocked variant does not invalidate a different verified rendition.
+    if blocked.is_some() {
+        let _ = output.send(json!({"event": "protection", "code": "policy-blocked"}));
+    }
     let descending = |tiers: BTreeSet<u32>| tiers.into_iter().rev().collect();
     info.tiers = descending(declared.into_iter().filter(|&tier| tier > 0).collect());
     info.measured_tiers = descending(
@@ -688,7 +712,7 @@ async fn inspect(origin: Arc<Origin>, key: Key, id: u64) -> Result<Asset> {
     })
 }
 
-async fn probe(origin: &Origin, url: &Url, mode: Mode) -> Result<Probe> {
+async fn probe(origin: &Origin, url: &Url, mode: Plan) -> Result<Probe> {
     let mut incoming = origin
         .get(
             url,
@@ -809,7 +833,7 @@ async fn fetch_segment(origin: &Origin, asset: &Asset, index: usize) -> Result<B
         let mut incoming = origin
             .get(
                 &part.url,
-                asset.key.mode,
+                asset.key.plan.clone(),
                 requested,
                 version.as_deref(),
                 Use::Segment,

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../download_hls.dart' show HlsDownloadVariant;
+import '../player/bt_protection.dart';
 import '../ui/theme.dart';
 import '../worker.dart';
 import 'library.dart';
@@ -196,6 +197,7 @@ Future<void> startMobileDownload(
   }
   final bt = source.provider == 'BT';
   if (bt) {
+    if (library.profile.btRestriction() case final reason?) return notice(reason);
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -209,6 +211,7 @@ Future<void> startMobileDownload(
       ),
     );
     if (accepted != true || !context.mounted) return;
+    if (library.profile.btRestriction() case final reason?) return notice(reason);
   }
 
   Uint8List? pickedSeed;
@@ -232,6 +235,7 @@ Future<void> startMobileDownload(
       input = copy.path;
     } else if (version case final option? when option.hasManifest) {
       final catalog = await library.torrents();
+      library.profile.requireBtAllowed();
       try {
         metadata = await catalog.manifest(option).timeout(const Duration(seconds: 4));
       } on IOException catch (error) {

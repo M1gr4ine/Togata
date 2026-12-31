@@ -7,6 +7,8 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
+import 'catalog/domain_rules.dart';
+import 'catalog/protection.dart';
 import 'player/bt_stats.dart';
 import 'worker.dart';
 
@@ -59,7 +61,7 @@ const hlsEarlyEnd = '视频流提前结束，影片尚未播完。';
 const hlsSegmentFailure = '分片加载失败，已停止播放以免跳过内容。';
 
 interface class RustRelay {
-  RustRelay._(this.uri, this._command, this._prefetchSupported);
+  RustRelay._(this.uri, this._command, this._prefetchSupported, this._onBlocked);
 
   static Future<bool> vpnRoutes(InternetAddress address) async {
     try {
@@ -73,6 +75,8 @@ interface class RustRelay {
   }
 
   static String Function(String url, bool hls)? mediaMode;
+  static NetworkPolicy Function()? mediaPolicy;
+  static void Function(ProtectionEvent)? mediaBlocked;
 
   static Future<String> systemProxy(String origin) =>
       Isolate.run(() => _Core.command('systemProxy', {'origin': origin})['proxy'] as String);
@@ -90,21 +94,34 @@ interface class RustRelay {
     required bool hls,
     bool vodOnly = false,
     String? mode,
+    NetworkPolicy? policy,
+    void Function(ProtectionEvent)? onBlocked,
     Message Function(String, Message) command = _Core.command,
   }) {
-    final selected = mode ?? mediaMode?.call(url, hls) ?? 'system';
+    final active = policy ?? mediaPolicy?.call();
+    final report = onBlocked ?? mediaBlocked;
+    final restriction = active?.action(Uri.parse(url).host);
+    if (restriction == DomainAction.block) {
+      report?.call(ProtectionEvent.blockedDomain);
+      throw const WorkerProblem('自定义规则已禁止访问该媒体域名。', 'policy-blocked');
+    }
+    final selected = active?.protected == true || restriction != null
+        ? 'system'
+        : mode ?? mediaMode?.call(url, hls) ?? 'system';
     final reply = command('relayOpen', {
       'url': url,
       'hls': hls,
       'vodOnly': vodOnly,
       'mode': selected,
+      ...?active?.mediaOptions,
     });
-    return RustRelay._(Uri.parse(reply['url']), command, hls && !vodOnly && selected == 'auto');
+    return RustRelay._(Uri.parse(reply['url']), command, hls && !vodOnly && selected == 'auto', report);
   }
 
   final Uri uri;
   final Message Function(String, Message) _command;
   final bool _prefetchSupported;
+  final void Function(ProtectionEvent)? _onBlocked;
 
   static void prefetch(RustRelay relay, {required bool enabled}) {
     if (relay._prefetchSupported) {
@@ -115,9 +132,15 @@ interface class RustRelay {
   static bool playbackFailed(RustRelay relay) =>
       relay._command('relayPlaybackIssue', {'url': relay.uri.toString()})['failed'] as bool;
 
+  static bool policyBlocked(RustRelay relay) =>
+      relay._command('relayPlaybackIssue', {'url': relay.uri.toString()})['policyBlocked'] == true;
+
   static void seek(RustRelay relay) => relay._command('relaySeek', {'url': relay.uri.toString()});
 
-  void close() => _command('relayClose', {'url': uri.toString()});
+  void close() {
+    final result = _command('relayClose', {'url': uri.toString()});
+    if (result['policyBlocked'] == true) _onBlocked?.call(ProtectionEvent.mediaBlocked);
+  }
 }
 
 final class RustBt implements MediaTransport {

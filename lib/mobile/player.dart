@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
+import '../catalog/protection.dart';
+import '../player/bt_protection.dart';
 import '../player/bt_stats.dart';
 import '../player/caption_project.dart' show TranslationMode;
 import '../profile.dart' show Frame, HistorySource;
@@ -492,6 +494,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     try {
       final catalog = await library.torrents();
       if (!mounted || epoch != revision) return null;
+      library.profile.requireBtAllowed();
       return await catalog.manifest(version).timeout(const Duration(seconds: 4));
     } on IOException catch (e) {
       library.paths.log('bt manifest ${e.runtimeType}; using peer metadata');
@@ -629,6 +632,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       var address = url;
       var torrentBytes = 0;
       if (route.provider == 'BT') {
+        widget.library.profile.requireBtAllowed();
         final network = widget.library.profile.effectiveBtNetwork;
         RustBt.checkNetwork(networkRevision, allowNetworkChange: network.allowNetworkChange);
         final bt = transfer = widget.library.createBtTransfer();
@@ -655,6 +659,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           if (manifest != null) {
             final metadata = await _manifest(manifest, revision);
             if (!mounted || epoch != revision) return;
+            widget.library.profile.requireBtAllowed();
             RustBt.checkNetwork(networkRevision, allowNetworkChange: network.allowNetworkChange);
             if (metadata != null) request['metadata'] = base64Encode(metadata);
           }
@@ -1026,6 +1031,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       texture = null;
     }
     unawaited(_closeSource());
+    if (code == BtStats.networkChangedCode) {
+      widget.library.profile.recordProtection(ProtectionEvent.networkChanged);
+    }
     setState(() {
       _pipAvailable = _pipActive = _pipEntering = _locked = false;
       playing = buffering = false;

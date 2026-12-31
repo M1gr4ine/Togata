@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:togata/catalog/domain_rules.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/transport.dart';
 import 'package:togata/worker.dart';
 
@@ -29,6 +31,48 @@ void main() {
       expect(RustRelay.playbackFailed(relay), isFalse);
     });
   }
+
+  test('手机中继接收真实规则，代理模式不预读，拦截只在关闭时记一次', () {
+    final policy = NetworkPolicy(NetworkProtection.strict, {'*.blocked.example': DomainAction.block});
+    RustRelay.mediaPolicy = () => policy;
+    addTearDown(() => RustRelay.mediaPolicy = null);
+    final events = <ProtectionEvent>[];
+    final sent = <String>[];
+    Message command(String op, Message body) {
+      sent.add(op);
+      if (op == 'relayOpen') {
+        expect(body['mode'], 'system');
+        expect(body['protection'], {
+          'strict': true,
+          'rules': {'*.blocked.example': 'block'},
+        });
+        return {'url': 'http://127.0.0.1:8000/movie'};
+      }
+      return {'policyBlocked': true};
+    }
+
+    final relay = RustRelay.open(
+      'https://video.example.org/a.m3u8',
+      hls: true,
+      mode: 'auto',
+      command: command,
+      onBlocked: events.add,
+    );
+    RustRelay.prefetch(relay, enabled: true);
+    expect(RustRelay.policyBlocked(relay), isTrue);
+    relay.close();
+    expect(
+      () => RustRelay.open(
+        'https://a.blocked.example/file.mp4',
+        hls: false,
+        command: command,
+        onBlocked: events.add,
+      ),
+      throwsA(isA<WorkerProblem>().having((error) => error.code, 'code', 'policy-blocked')),
+    );
+    expect(sent, ['relayOpen', 'relayPlaybackIssue', 'relayClose']);
+    expect(events, [ProtectionEvent.mediaBlocked, ProtectionEvent.blockedDomain]);
+  });
 
   for (final (hls, vodOnly, mode) in [
     (true, false, 'auto'),

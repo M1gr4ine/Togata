@@ -225,6 +225,7 @@ fn tracker_clients() -> Result<Arc<net::TrackerClients>> {
 /// A handle owns the loopback listener and its in-flight requests.
 pub struct Relay {
     pub url: String,
+    blocked: Arc<AtomicBool>,
     cancel: CancellationToken,
     issue: Arc<OnceLock<String>>,
     prefetch: Arc<Mutex<Prefetch>>,
@@ -243,7 +244,25 @@ impl Relay {
     }
 
     pub fn playback_failed(&self) -> bool {
-        self.prefetch.lock().unwrap().failed.load(Ordering::Relaxed)
+        self.prefetch
+            .lock()
+            .unwrap()
+            .issue
+            .failed
+            .load(Ordering::Acquire)
+    }
+
+    pub fn had_policy_block(&self) -> bool {
+        self.blocked.load(Ordering::Relaxed)
+    }
+
+    pub fn policy_blocked(&self) -> bool {
+        self.prefetch
+            .lock()
+            .unwrap()
+            .issue
+            .blocked
+            .load(Ordering::Relaxed)
     }
 
     pub fn seek(&self) {
@@ -251,7 +270,7 @@ impl Relay {
         state.serial = state.serial.wrapping_add(1);
         state.pending = None;
         // In-flight reads retain their own flag and cannot poison a later seek.
-        state.failed = Arc::default();
+        state.issue = Arc::default();
     }
 }
 
@@ -347,10 +366,11 @@ impl Playlist {
         source: Url,
         separate_tracks: bool,
         deadline: Instant,
+        plan: &crate::protection::Plan,
         upstream: F,
     ) -> Result<Self>
     where
-        F: Fn(Url) -> T,
+        F: Fn(Url, Mode) -> T,
         T: Future<Output = Result<Incoming>>,
     {
         ensure!(
@@ -370,7 +390,7 @@ impl Playlist {
             // second snapshot isn't evidence of moving inserts.
             let base = &playlist.url;
             let compare = async move {
-                let mut other = follow_redirects(source, None, deadline, upstream).await?;
+                let mut other = follow_redirects(source, None, deadline, plan, upstream).await?;
                 ensure!(
                     other.url == *base && other.status == StatusCode::OK,
                     hls::INVALID
@@ -393,17 +413,36 @@ struct Prefetch {
     enabled: bool,
     serial: u64,
     pending: Option<Pending>,
-    failed: Arc<AtomicBool>,
+    issue: Arc<PlaybackIssue>,
+}
+
+#[derive(Default)]
+struct PlaybackIssue {
+    failed: AtomicBool,
+    blocked: AtomicBool,
 }
 
 // Only a decoder GET can fail playback. Socket writes belong to the decoder
 // (it closes them on seek), so report upstream/validation failures explicitly.
-struct MediaFault(Option<Arc<AtomicBool>>);
+struct MediaFault {
+    playback: Option<Arc<PlaybackIssue>>,
+    blocked: Arc<AtomicBool>,
+}
 
 impl MediaFault {
     fn report(&self) {
-        if let Some(flag) = &self.0 {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(issue) = &self.playback {
+            issue.failed.store(true, Ordering::Release);
+        }
+    }
+
+    fn check_policy(&self, error: &anyhow::Error) {
+        if crate::Failure::blocked(error) {
+            self.blocked.store(true, Ordering::Relaxed);
+            if let Some(issue) = &self.playback {
+                issue.blocked.store(true, Ordering::Relaxed);
+                self.report();
+            }
         }
     }
 
@@ -453,7 +492,7 @@ impl Drop for SegmentRequest<'_> {
 impl SegmentRequest<'_> {
     fn start_next<F, T>(&self, url: Url, range: Option<String>, generation: u64, upstream: F)
     where
-        F: Fn(Url, Method, Option<String>, Kind) -> T + Send + 'static,
+        F: Fn(Url, Method, Option<String>, Use) -> T + Send + 'static,
         T: Future<Output = Result<Incoming>> + Send + 'static,
     {
         let mut network = NETWORK_GENERATION.subscribe();
@@ -483,7 +522,7 @@ impl SegmentRequest<'_> {
             let fetched = async move {
                 tokio::time::timeout(
                     UPSTREAM_TIMEOUT,
-                    upstream(url, Method::GET, range, Kind::Segment),
+                    upstream(url, Method::GET, range, Use::Segment),
                 )
                 .await
                 .ok()
@@ -509,6 +548,8 @@ impl SegmentRequest<'_> {
 }
 
 struct Session {
+    plan: crate::protection::Plan,
+    blocked: Arc<AtomicBool>,
     vod_only: bool,
     auto: bool,
     issue: Arc<OnceLock<String>>,
@@ -529,15 +570,34 @@ pub fn open(url: &str, hls: bool, vod_only: bool) -> Result<Relay> {
 /// The root route governs every rewritten child, including redirects and
 /// encryption keys. Eligibility for a proxy or VPN is checked on every host.
 pub fn open_with_mode(url: &str, hls: bool, vod_only: bool, mode: &str) -> Result<Relay> {
+    open_with_policy(url, hls, vod_only, mode, None)
+}
+
+pub fn open_with_policy(
+    url: &str,
+    hls: bool,
+    vod_only: bool,
+    mode: &str,
+    protection: Option<&serde_json::Value>,
+) -> Result<Relay> {
     let mode = match mode {
         "system" => Mode::System,
         "auto" => Mode::Auto,
         "direct" => Mode::Direct,
         _ => return Err(anyhow!("未知媒体线路。")),
     };
-    open_relay(url, hls, vod_only, mode, move |url, method, range, kind| {
-        fetch(url, method, range, mode, kind)
-    })
+    let plan = crate::protection::Plan::mobile(mode, protection)?;
+    open_relay(
+        url,
+        hls,
+        vod_only,
+        plan,
+        |url, method, range, request, mode| async move {
+            media_origin()?
+                .send_request(&url, mode, method, range.as_deref(), None, request)
+                .await
+        },
+    )
 }
 
 #[cfg(test)]
@@ -551,13 +611,19 @@ where
         hls,
         vod_only,
         Mode::System,
-        move |url, method, range, _| upstream(url, method, range),
+        move |url, method, range, _, _| upstream(url, method, range),
     )
 }
 
-fn open_relay<F, T>(url: &str, hls: bool, vod_only: bool, mode: Mode, upstream: F) -> Result<Relay>
+fn open_relay<F, T>(
+    url: &str,
+    hls: bool,
+    vod_only: bool,
+    plan: impl Into<crate::protection::Plan>,
+    upstream: F,
+) -> Result<Relay>
 where
-    F: Fn(Url, Method, Option<String>, Kind) -> T + Copy + Send + 'static,
+    F: Fn(Url, Method, Option<String>, Use, Mode) -> T + Copy + Send + 'static,
     T: Future<Output = Result<Incoming>> + Send + 'static,
 {
     let root = Resource {
@@ -568,6 +634,8 @@ where
         auxiliary: false,
         timing: None,
     };
+    let plan = plan.into().at(&root.url)?;
+    let blocked = Arc::new(AtomicBool::new(false));
     let (listener, address, token) = relay::bind()?;
     let prefix = format!("/{token}/");
     let name = root.name(0);
@@ -577,7 +645,9 @@ where
     let prefetch = Arc::new(Mutex::default());
     let session = Arc::new(Session {
         vod_only,
-        auto: mode == Mode::Auto && !vod_only && hls,
+        auto: plan.mode == Mode::Auto && !vod_only && hls,
+        plan,
+        blocked: blocked.clone(),
         issue: issue.clone(),
         address,
         prefix,
@@ -631,6 +701,7 @@ where
     });
     Ok(Relay {
         url,
+        blocked,
         cancel,
         issue,
         prefetch,
@@ -645,7 +716,7 @@ impl Session {
         upstream: F,
     ) -> Result<()>
     where
-        F: Fn(Url, Method, Option<String>, Kind) -> T + Copy + Send + 'static,
+        F: Fn(Url, Method, Option<String>, Use, Mode) -> T + Copy + Send + 'static,
         T: Future<Output = Result<Incoming>> + Send + 'static,
     {
         let name = request.path.strip_prefix(&self.prefix).unwrap_or_default();
@@ -684,6 +755,25 @@ impl Session {
             Kind::File => "视频文件",
         };
         let kind = entry.kind;
+        let generation = *NETWORK_GENERATION.borrow();
+        let (fault, usage) = {
+            let state = self.prefetch.lock().unwrap();
+            let fault = MediaFault {
+                playback: (!request.head
+                    && !self.vod_only
+                    && !entry.auxiliary
+                    && kind != Kind::File)
+                    .then(|| state.issue.clone()),
+                blocked: self.blocked.clone(),
+            };
+            let usage = match kind {
+                Kind::Playlist | Kind::Auxiliary => Use::Text,
+                Kind::Segment | Kind::Key => Use::Segment,
+                Kind::File => Use::File,
+            };
+            (fault, usage)
+        };
+        let plan = self.plan.clone();
         let request_upstream = move |url,
                                      method: Method,
                                      range: Option<String>,
@@ -703,8 +793,8 @@ impl Session {
                 }
                 _ => None,
             };
-            let result = follow_redirects(url, first, deadline, move |url| {
-                upstream(url, method.clone(), range.clone(), kind)
+            let result = follow_redirects(url, first, deadline, &plan, move |url, mode| {
+                upstream(url, method.clone(), range.clone(), usage, mode)
             })
             .await;
             if vod_only {
@@ -725,7 +815,6 @@ impl Session {
             }
             result
         };
-        let generation = *NETWORK_GENERATION.borrow();
         if matches!(kind, Kind::Playlist | Kind::Auxiliary) {
             let key = (entry.url.clone(), generation, entry.separate_tracks);
             let pinned = self
@@ -741,6 +830,7 @@ impl Session {
                     return Ok(data);
                 }
                 let source = entry.url.clone();
+                let snapshot_plan = self.plan.clone();
                 let ticket = self.playlists.load(key, async move || {
                     // Leave the mobile decoder time to open the first segment within
                     // its 12 second network timeout, even on a slow manifest fetch.
@@ -752,7 +842,8 @@ impl Session {
                         source,
                         entry.separate_tracks,
                         deadline,
-                        move |url| upstream(url, Method::GET, None, Kind::Playlist),
+                        &snapshot_plan,
+                        move |url, mode| upstream(url, Method::GET, None, Use::Text, mode),
                     )
                     .await
                 })?;
@@ -794,7 +885,8 @@ impl Session {
                     )
                     .await
                 }
-                Err(_) => {
+                Err(error) => {
+                    fault.check_policy(&error);
                     if self.vod_only {
                         self.issue.get_or_init(|| "播放清单读取或格式校验失败。".to_owned());
                     }
@@ -807,14 +899,14 @@ impl Session {
         } else {
             Method::GET
         };
-        let fault;
         let (mut segment, pending) = {
             let mut prefetch = self.prefetch.lock().unwrap();
-            fault = MediaFault(
-                (!request.head && !self.vod_only && !entry.auxiliary && kind != Kind::File)
-                    .then(|| prefetch.failed.clone()),
-            );
-            if self.auto && prefetch.enabled && kind == Kind::Segment && !request.head {
+            if self.auto
+                && prefetch.enabled
+                && kind == Kind::Segment
+                && !entry.auxiliary
+                && !request.head
+            {
                 prefetch.serial = prefetch.serial.wrapping_add(1);
                 let pending = prefetch.pending.take().filter(|pending| {
                     pending.generation == generation
@@ -851,7 +943,8 @@ impl Session {
                     Ok::<_, anyhow::Error>(video_pts(&prefix))
                 })
                 .await;
-            if anchor.is_err() {
+            if let Err(error) = anchor {
+                fault.check_policy(&error);
                 return fault.reject(write, "502 Bad Gateway").await;
             }
         }
@@ -861,9 +954,12 @@ impl Session {
             .range
             .clone()
             .filter(|value| timing.is_none() || value == "bytes=0-");
-        let received = request_upstream(entry.url, method, upstream_range, pending).await;
-        let Ok(received) = received else {
-            return fault.reject(write, "502 Bad Gateway").await;
+        let received = match request_upstream(entry.url, method, upstream_range, pending).await {
+            Ok(response) => response,
+            Err(error) => {
+                fault.check_policy(&error);
+                return fault.reject(write, "502 Bad Gateway").await;
+            }
         };
         let duration = entry.duration.filter(|_| {
             self.auto && !request.head && range_header.as_deref().is_none_or(|r| r == "bytes=0-")
@@ -881,8 +977,16 @@ impl Session {
             move |received| {
                 if let (Some(segment), Some(next)) = (segment_request, next)
                     && received.url.origin() == origin
+                    && let Ok(mode) = self.plan.restrict(&next, self.plan.mode)
                 {
-                    segment.start_next(next, range_header, generation, upstream);
+                    segment.start_next(
+                        next,
+                        range_header,
+                        generation,
+                        move |url, method, range, request| {
+                            upstream(url, method, range, request, mode)
+                        },
+                    );
                 }
             },
         )
@@ -947,7 +1051,7 @@ impl Session {
                     staged.insert(key, name.clone());
                     name
                 };
-            if self.auto && kind == Kind::Segment {
+            if self.auto && !auxiliary && kind == Kind::Segment {
                 sequence.push(name.clone());
             }
             Ok(format!("http://{}{}{name}", self.address, self.prefix))
@@ -986,23 +1090,6 @@ impl Session {
     }
 }
 
-async fn fetch(
-    url: Url,
-    method: Method,
-    range: Option<String>,
-    mode: Mode,
-    kind: Kind,
-) -> Result<Incoming> {
-    let usage = match kind {
-        Kind::Playlist | Kind::Auxiliary => Use::Text,
-        Kind::Segment | Kind::Key => Use::Segment,
-        Kind::File => Use::File,
-    };
-    media_origin()?
-        .send_request(&url, mode, method, range.as_deref(), None, usage)
-        .await
-}
-
 fn is_redirect(status: StatusCode) -> bool {
     matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
 }
@@ -1011,16 +1098,20 @@ async fn follow_redirects<F, T>(
     mut url: Url,
     mut first: Option<Incoming>,
     deadline: Instant,
+    plan: &crate::protection::Plan,
     send: F,
 ) -> Result<Incoming>
 where
-    F: Fn(Url) -> T,
+    F: Fn(Url, Mode) -> T,
     T: Future<Output = Result<Incoming>>,
 {
+    let mut mode = plan.mode;
     for hop in 0..=5 {
+        // Include a prefetched first response in the route of the redirect chain.
+        mode = plan.restrict(&url, mode)?;
         let response = match first.take() {
             Some(response) => response,
-            None => tokio::time::timeout_at(deadline, send(url.clone()))
+            None => tokio::time::timeout_at(deadline, send(url.clone(), mode))
                 .await
                 .context("媒体来源未响应。")??,
         };

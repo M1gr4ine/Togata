@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../catalog/catalog.dart';
 import '../desk.dart';
 import '../downloads.dart' show downloadTiers;
+import '../player/bt_protection.dart';
 import '../player/ticket.dart';
 import 'bt_network.dart';
 import 'bt_versions_panel.dart';
@@ -64,6 +65,9 @@ Iterable<Widget> downloadVersionRows(BuildContext context, Film film, MovieSourc
 
 const _peerNote = '将连接 BT 节点，可能公开 IP 并上传分片。';
 
+Future<Ticket?> _restricted(BuildContext context, String reason) =>
+    centeredPanel<Ticket>(context, (_) => Panel.list('BT 传输已暂停', [Hint(reason)]));
+
 Future<Ticket?> chooseEpisodeTorrent(
   BuildContext context,
   FilmDesk desk,
@@ -71,6 +75,7 @@ Future<Ticket?> chooseEpisodeTorrent(
   bool switching = false,
   double? position,
 }) async {
+  if (desk.profile.btRestriction() case final reason?) return _restricted(context, reason);
   final option = await chooseEpisodeBt(context, episode, desk.torrents, desktop: true);
   if (option == null || !context.mounted) return null;
   if (switching && !await confirm(context, '确认切换', '切换后将从本集开头播放。', '确认切换')) return null;
@@ -90,10 +95,13 @@ Future<Ticket?> chooseTorrent(
   bool switching = false,
   bool downloading = false,
   String? exclude,
-}) => sideSheet<Ticket>(
-  context,
-  (ctx) => _Versions(desk, movie, title, query, filter, position, switching, downloading, exclude),
-);
+}) {
+  if (desk.profile.btRestriction() case final reason?) return _restricted(context, reason);
+  return sideSheet<Ticket>(
+    context,
+    (ctx) => _Versions(desk, movie, title, query, filter, position, switching, downloading, exclude),
+  );
+}
 
 class _Versions extends StatefulWidget {
   const _Versions(

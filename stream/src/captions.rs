@@ -6,7 +6,8 @@ use bytes::Bytes;
 use url::Url;
 
 use crate::hls::{self, Asset};
-use crate::net::{Mode, Origin};
+use crate::net::Origin;
+use crate::protection::Plan;
 
 const MAX: usize = 2 * 1024 * 1024;
 const PTS_WRAP: i64 = 1_i64 << 33;
@@ -31,7 +32,7 @@ struct Cue {
     body: String,
 }
 
-pub async fn load(origin: &Origin, asset: &Asset, url: &Url, mode: Mode) -> Result<Bytes> {
+pub async fn load(origin: &Origin, asset: &Asset, url: &Url, mode: &Plan) -> Result<Bytes> {
     let (url, text, length) = origin.text(url, mode, MAX).await?;
     let milliseconds = (asset.list.seconds * 1000.0).round() as i64;
     let pts = if asset.list.resets == 0 {

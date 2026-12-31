@@ -73,7 +73,7 @@ void main() {
         mobile: mobile,
         add: add ?? (movie) async => saved.add(movie),
         desktopDirectory: () => profile?.downloadDirectory,
-        openRelay: (url, {required hls, required vodOnly, required mode}) {
+        openRelay: (url, {required hls, required vodOnly, required mode, policy, onBlocked}) {
           expect(mode, 'direct');
           expect(vodOnly, isTrue);
           expect(url, hls ? 'https://media.example.org/film.m3u8' : direct.url);

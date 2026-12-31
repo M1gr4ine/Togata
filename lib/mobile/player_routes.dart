@@ -211,16 +211,20 @@ class _MobileRoutePickerState extends State<_MobileRoutePicker> {
           ),
         ],
         const SizedBox(height: 10),
-        if (bt && rows.isNotEmpty) const Text(mobileBtPlaybackNotice, style: TextStyle(color: paper)),
-        for (final (i, route) in rows)
-          if (tier == 0 || _grade(route) == tier) _row(i, route),
-        if (message.isNotEmpty) Text(message, style: const TextStyle(color: paper)),
-        if (!widget.film.personal && !pending)
-          ActionRow(
-            bt ? '查找 BT 版本' : '重新查找普通片源',
-            icon: Icons.search_rounded,
-            onTap: bt ? _findBt : _findDirect,
-          ),
+        if (bt && widget.library.profile.strictProtection)
+          const Text(strictBtNotice, style: TextStyle(color: paper))
+        else ...[
+          if (bt && rows.isNotEmpty) const Text(mobileBtPlaybackNotice, style: TextStyle(color: paper)),
+          for (final (i, route) in rows)
+            if (tier == 0 || _grade(route) == tier) _row(i, route),
+          if (message.isNotEmpty) Text(message, style: const TextStyle(color: paper)),
+          if (!widget.film.personal && !pending)
+            ActionRow(
+              bt ? '查找 BT 版本' : '重新查找普通片源',
+              icon: Icons.search_rounded,
+              onTap: bt ? _findBt : _findDirect,
+            ),
+        ],
       ],
     );
   }

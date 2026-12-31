@@ -10,6 +10,7 @@ mod net;
 #[cfg(windows)]
 mod pac;
 mod probe;
+mod protection;
 mod relay;
 mod transport;
 #[cfg(any(target_vendor = "apple", test))]
@@ -49,7 +50,18 @@ impl Failure {
         if let Some(failure) = error.downcast_ref::<Self>() {
             return failure.clone();
         }
+        if Self::blocked(&error) {
+            return Self::new("policy-blocked", error.to_string());
+        }
         Self::new("failed", error.to_string())
+    }
+
+    fn blocked(error: &anyhow::Error) -> bool {
+        error.is::<net::PolicyBlocked>()
+            || error.is::<net::FakeIpError>()
+            || error
+                .downcast_ref::<Self>()
+                .is_some_and(|failure| failure.code == "policy-blocked")
     }
 }
 
@@ -124,19 +136,22 @@ enum Operation {
         url: String,
         target: u32,
         kind: Kind,
-        mode: net::Mode,
+        #[serde(flatten)]
+        mode: protection::Plan,
     },
     Warm {
         url: String,
         target: u32,
         kind: Kind,
-        mode: net::Mode,
+        #[serde(flatten)]
+        mode: protection::Plan,
     },
     Open {
         url: String,
         target: u32,
         kind: Kind,
-        mode: net::Mode,
+        #[serde(flatten)]
+        mode: protection::Plan,
     },
     Seek {
         stream: String,
@@ -348,16 +363,18 @@ impl Settings {
 }
 
 fn spawn_input() -> mpsc::Receiver<Result<Vec<u8>>> {
+    // A full policy with 128 domain patterns can exceed 33 KiB before the media URL.
+    const LINE_LIMIT: u64 = 64 * 1024;
     let (tx, rx) = mpsc::channel(32);
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut input = stdin.lock();
         loop {
             let mut line = Vec::new();
-            let mut limited = std::io::Read::take(&mut input, 32_769);
+            let mut limited = std::io::Read::take(&mut input, LINE_LIMIT + 1);
             let result = match limited.read_until(b'\n', &mut line) {
                 Ok(0) => return,
-                Ok(32_769) => Err(anyhow!("请求行超过 32 KiB。")),
+                Ok(size) if size as u64 > LINE_LIMIT => Err(anyhow!("请求行超过 64 KiB。")),
                 Ok(_) => Ok(line),
                 Err(error) => Err(error.into()),
             };
@@ -398,7 +415,7 @@ pub async fn run_cli() -> Result<()> {
         file_probe: probe::FileProbe::new(origin.clone()),
         #[cfg(feature = "fixture")]
         file: Arc::new(file::Files::new(origin.clone())),
-        hls: Arc::new(hls::Hls::new(origin)),
+        hls: Arc::new(hls::Hls::new(origin, output.clone())),
         relays: Default::default(),
         output: output.clone(),
     });

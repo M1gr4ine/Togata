@@ -5,9 +5,11 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'catalog/catalog.dart';
+import 'catalog/protection.dart';
 import 'downloads.dart';
 import 'environment.dart';
 import 'grade_index.dart';
+import 'player/bt_protection.dart';
 import 'player/engine.dart' show isDesktopFile;
 import 'player/ticket.dart';
 import 'profile.dart';
@@ -20,10 +22,12 @@ class FilmDesk {
       net = CatalogWeb(
         profile.networkRules,
         paths.cache,
-        basicProtection: () => profile.basicProtection,
+        policy: () => profile.networkPolicy,
+        onBlocked: profile.recordProtection,
         vpnRoutes: RustRelay.vpnRoutes,
       ),
       streams = Worker(paths.exe(paths.macOS ? 'togata-stream' : 'togata-stream.exe')) {
+    streams.onPolicyBlocked = () => profile.recordProtection(ProtectionEvent.mediaBlocked);
     profile.remember = true;
   }
 
@@ -35,6 +39,8 @@ class FilmDesk {
   late final downloads = MovieDownloads(
     paths.profile,
     mobile: false,
+    policy: () => profile.networkPolicy,
+    onBlocked: net.onBlocked,
     add: _addDownload,
     desktopDirectory: () => profile.downloadDirectory,
   );
@@ -108,7 +114,7 @@ class FilmDesk {
   Future<void> _load() async {
     if (loaded) return;
     catalog = await Catalog.open(paths.content, fetch: net.fetch, probe: probe, rememberOnline: false);
-    await catalog.ratings.open(paths.content, paths.profile);
+    await catalog.ratings.open(paths.content, paths.profile, network: net);
     index.reset();
     net.approveCovers(catalog.bundledCoverUrls);
     profile.bind(catalog);
@@ -174,6 +180,7 @@ class FilmDesk {
     if (saved == null && !oldBt) return null;
     final original = view.film.id.startsWith('bt-film:') ? view.film : movie;
     if (saved?.bt ?? true) {
+      profile.requireBtAllowed();
       final directory = await torrents();
       if (movie.isEpisode) {
         final versions = await directory.episodeVersions(movie, reference: saved!.episodeRef);
@@ -249,6 +256,7 @@ class FilmDesk {
   Future<String> download(Ticket ticket) {
     if (ticket.torrent) {
       if (ticket.film.isEpisode) throw const WorkerProblem('剧集 BT 版本仅支持播放。');
+      if (profile.btRestriction() case final reason?) return Future.value(reason);
       return downloads.start(
         ticket.film,
         ticket.route ?? ticket.edition?.route ?? MovieSource(provider: 'BT'),
@@ -304,6 +312,7 @@ class FilmDesk {
   }
 
   Message _torrentInput(BtOption option) {
+    profile.requireBtAllowed();
     final local = option.provider == '本机';
     final input = local ? option.magnet : cleanMagnet(option.magnet);
     if (input == null) throw const WorkerProblem('磁力链接里的 BT 标识无效或有冲突。');
@@ -321,6 +330,7 @@ class FilmDesk {
   Future<List<int>?> _manifest(BtOption option, {bool parallel = false}) async {
     try {
       final catalog = bt ?? await torrents();
+      profile.requireBtAllowed();
       final fetch = catalog.manifest(option);
       return await (parallel ? fetch.timeout(const Duration(seconds: 4)) : fetch);
     } on IOException catch (e) {
@@ -350,15 +360,12 @@ class FilmDesk {
     final transport = media;
     final network = profile.effectiveBtNetwork;
     final request = _torrentInput(option)..['autoPlayback'] = network.autoPlayback;
-    if (transport is RustBt && network.canRaceManifest(option, request['input'])) {
-      return () {
-        RustBt.checkNetwork(networkRevision, allowNetworkChange: network.allowNetworkChange);
-        return transport.beginWithMetadata(request, () => _manifest(option, parallel: true));
-      };
-    }
-    await _attachManifest(option, request);
+    final parallel = transport is RustBt && network.canRaceManifest(option, request['input']);
+    if (!parallel) await _attachManifest(option, request);
     return () {
+      profile.requireBtAllowed();
       RustBt.checkNetwork(networkRevision, allowNetworkChange: network.allowNetworkChange);
+      if (parallel) return transport.beginWithMetadata(request, () => _manifest(option, parallel: true));
       return transport.begin('btOpen', request);
     };
   }
@@ -435,13 +442,12 @@ class FilmDesk {
     }
   }
 
-  Future<void> saveNetworkRules(Map<String, int> rules, {BtNetwork? bt, bool? basicProtection}) async {
+  Future<void> saveNetworkRules(Map<String, int> rules, {BtNetwork? bt, NetworkPolicy? policy}) async {
     final previous = profile.networkRules;
     final before = profile.btNetwork;
-    final wasProtected = profile.basicProtection;
-    final protect = basicProtection ?? wasProtected;
+    final protect = policy ?? profile.networkPolicy;
     final changed =
-        protect != wasProtected ||
+        !protect.sameAs(profile.networkPolicy) ||
         previous.length != rules.length ||
         rules.entries.any((e) => previous[e.key] != e.value);
     if (changed) {
@@ -451,8 +457,16 @@ class FilmDesk {
     } else if (bt == null || bt == before) {
       return;
     }
-    await profile.saveNetworkSettings(rules, bt ?? before, protect);
-    if (changed) net.resetConnections();
+    await profile.saveNetworkSettings(
+      rules,
+      bt ?? before,
+      protect,
+      mediaActive: downloads.active || media.active,
+    );
+    if (changed) {
+      if (loaded) catalog.ratings.stopAutomatic();
+      net.resetConnections();
+    }
   }
 
   void refreshSources() {
@@ -495,8 +509,13 @@ class FilmDesk {
         });
   }
 
-  RustRelay openFileRelay(MovieSource source) =>
-      RustRelay.open(source.url, hls: false, mode: net.mediaMode(source));
+  RustRelay openFileRelay(MovieSource source) => RustRelay.open(
+    source.url,
+    hls: false,
+    mode: net.mediaMode(source),
+    policy: profile.networkPolicy,
+    onBlocked: net.onBlocked,
+  );
 
   WorkerCall request(String op, MovieSource source, int tier) {
     return streams.begin(op, {
@@ -504,6 +523,7 @@ class FilmDesk {
       'kind': source.hls ? 'hls' : 'file',
       'target': source.hls ? tier : 0,
       'mode': net.mediaMode(source),
+      ...profile.networkPolicy.mediaOptions,
     });
   }
 
@@ -547,7 +567,7 @@ class FilmDesk {
     if (_surveyWeb != null) await cancelSurvey();
     if (!profile.effectiveWarmup || _closing) return;
     final epoch = index.epoch;
-    final web = _surveyWeb = net.forSurvey();
+    final web = _surveyWeb = net.isolated();
     bool active() => identical(web, _surveyWeb) && profile.effectiveWarmup && epoch == index.epoch;
     void checkActive() {
       if (!active()) throw const WorkerProblem('自动抽样已取消。', 'cancelled');

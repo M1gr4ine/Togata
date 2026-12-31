@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show SynchronousFuture, defaultTargetPl
 import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
+import '../player/bt_protection.dart';
 import '../profile.dart' show Frame, HistorySource;
 import '../transport.dart' show RustBt;
 import '../ui/bt_versions_panel.dart' show mobileBtBackgroundNotice, mobileBtPlaybackNotice;
@@ -15,6 +16,7 @@ import '../ui/episode_bt.dart';
 import '../ui/imdb.dart';
 import '../ui/synopsis.dart';
 import '../ui/theme.dart';
+import '../worker.dart' show WorkerProblem;
 import 'downloads.dart';
 import 'library.dart';
 import 'media.dart';
@@ -479,6 +481,10 @@ class _MobileDetailState extends State<MobileDetail> {
 
   Future<void> _findBt({HistorySource? resume}) async {
     if (btLooking) return;
+    if (library.profile.btRestriction() case final reason?) {
+      _updateVersions(() => btStatus = reason);
+      return;
+    }
     final networkRevision = RustBt.networkRevision;
     final current = ++btRevision;
     _updateVersions(() {
@@ -561,6 +567,10 @@ class _MobileDetailState extends State<MobileDetail> {
   }
 
   Future<void> _findEpisodeBt() async {
+    if (library.profile.btRestriction() case final reason?) {
+      setState(() => btStatus = reason);
+      return;
+    }
     final option = await chooseEpisodeBt(context, film, library.torrents);
     if (mounted && option != null) await _playBt(option);
   }
@@ -671,6 +681,10 @@ class _MobileDetailState extends State<MobileDetail> {
       await _startPlayer([source]);
       return;
     }
+    if (library.profile.btRestriction() case final reason?) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
+      return;
+    }
     if (film.isEpisode) {
       await _resumeEpisodeBt(previous);
       return;
@@ -733,6 +747,8 @@ class _MobileDetailState extends State<MobileDetail> {
         final message = player == null ? '无法打开该线路，请检查系统播放器。' : '无法打开 $player，请检查是否已安装。';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
       }
+    } on WorkerProblem catch (error) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
     } catch (_) {
       if (context.mounted)
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('打开失败，请检查系统播放器。')));
@@ -1025,7 +1041,9 @@ class _MobileDetailState extends State<MobileDetail> {
                     _tools(routes, bt: bt),
                     if (resumeLast && historySource?.bt == true && !film.personal)
                       Text(
-                        '继续播放将连接 BT 节点，可能公开 IP 并上传分片。$mobileBtBackgroundNotice',
+                        library.profile.strictProtection
+                            ? strictBtNotice
+                            : '继续播放将连接 BT 节点，可能公开 IP 并上传分片。$mobileBtBackgroundNotice',
                         style: TextStyle(color: context.muted),
                       ),
                     FilmSynopsis(

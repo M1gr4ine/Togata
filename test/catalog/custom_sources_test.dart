@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/quality.dart';
@@ -145,7 +146,7 @@ void main() {
       height: 1080,
     );
     expect(allowsWarmup(mobile, movie, source), isFalse);
-    restored.basicProtection = false;
+    restored.networkPolicy = NetworkPolicy.custom;
     expect(allowsWarmup(mobile, movie, source), isTrue);
     expect(allowsWarmup(mobile, movie, source.copyWith(url: 'https://10.0.0.1/movie.mp4')), isFalse);
     expect(allowsWarmup(mobile, movie, source.copyWith(url: 'https://video.example.org/plugin.js')), isFalse);

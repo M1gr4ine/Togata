@@ -304,9 +304,12 @@ class Profile {
   final Paths paths;
   final networkRules = <String, int>{};
   BtNetwork btNetwork = const BtNetwork();
-  bool basicProtection = true;
+  NetworkPolicy networkPolicy = NetworkPolicy.basic;
   late final protectionLog = ProtectionLog(paths.profile);
   void recordProtection(ProtectionEvent event, {int count = 1}) => protectionLog.record(event, count: count);
+  bool get savingNetwork => _networkWrite != null;
+  bool get basicProtection => networkPolicy.protected;
+  bool get strictProtection => networkPolicy.isStrict;
   BtNetwork get effectiveBtNetwork => basicProtection ? const BtNetwork() : btNetwork;
   bool get effectiveWarmup => !basicProtection && warmup;
   bool qualityPicked = false, directVerifiedBt = false;
@@ -441,11 +444,12 @@ class Profile {
       if (mode < 0 || mode > 2) throw const FormatException('未知线路模式。');
       networkRules[entry.key] = mode;
     }
-    basicProtection =
+    final basicProtection =
         data['basicProtection'] as bool? ??
         (networkRules.values.every((mode) => mode == 0) &&
             btNetwork == const BtNetwork() &&
             !(warmup && mobileWarmupOptIn));
+    networkPolicy = NetworkPolicy.read(data, basicProtection: basicProtection);
     Iterable<JsonMap> rows(String name) => (data[name] as List? ?? []).cast<JsonMap>();
     final configured = data['custom'] as List? ?? const [];
     custom.addAll(readSourceRules(configured));
@@ -828,7 +832,7 @@ class Profile {
     'directVerifiedBt': directVerifiedBt,
     'remember': remember,
     'networkRules': networkRules,
-    'basicProtection': basicProtection,
+    ...networkPolicy.toJson(),
     'btNetwork': btNetwork.toJson(),
     'translateCaptions': translateCaptions,
     'warmup': warmup,
@@ -852,17 +856,23 @@ class Profile {
   Future<void>? _writer;
   JsonMap? _networkWrite;
 
-  Future<void> saveNetworkSettings(Map<String, int> rules, BtNetwork bt, bool protect) async {
+  Future<void> saveNetworkSettings(
+    Map<String, int> rules,
+    BtNetwork bt,
+    NetworkPolicy policy, {
+    required bool mediaActive,
+  }) async {
+    if (mediaActive && !networkPolicy.sameAs(policy)) throw const NetworkInUse();
     final pending = {...rules};
     // Only the local writer sees the draft. Requests keep using the saved rules until the write succeeds.
-    _networkWrite = {'networkRules': pending, 'basicProtection': protect, 'btNetwork': bt.toJson()};
+    _networkWrite = {'networkRules': pending, ...policy.toJson(), 'btNetwork': bt.toJson()};
     try {
       await save();
       networkRules
         ..clear()
         ..addAll(pending);
       btNetwork = bt;
-      basicProtection = protect;
+      networkPolicy = policy;
     } finally {
       _networkWrite = null;
     }

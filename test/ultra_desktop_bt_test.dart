@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/protection.dart';
 import 'package:togata/desk.dart';
 import 'package:togata/environment.dart';
 import 'package:togata/profile.dart';
@@ -219,7 +220,7 @@ void main() {
     );
     addTearDown(desk.shutdown);
     for (final protect in [true, false]) {
-      profile.basicProtection = protect;
+      profile.networkPolicy = protect ? NetworkPolicy.basic : NetworkPolicy.custom;
       final begin = await desk.prepareBtPlayback(_option(_v1), networkRevision: RustBt.networkRevision);
       RustBt.networkChanged();
       await expectLater(
