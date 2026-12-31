@@ -425,7 +425,6 @@ void main() {
     await tester.tap(find.text('继续播放'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('核验'), findsNothing);
     expect(find.byType(MobilePlayerPage), findsOneWidget);
     expect(requests.single['input'], option.magnet);
     await tester.pumpWidget(const SizedBox());

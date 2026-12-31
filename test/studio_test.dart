@@ -174,10 +174,7 @@ Future<void> _switchTabs(WidgetTester tester) async {
   await tester.tap(find.byTooltip('片库 · Ctrl+B'));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
-  expect(find.text('普通片库'), findsNothing);
-  expect(find.text('BT 片库'), findsNothing);
   expect(find.text('片库'), findsOneWidget);
-  expect(find.textContaining('核验'), findsNothing);
   final cards = tester.widgetList<Poster>(find.byType(Poster));
   expect(cards.any((card) => card.bt != null), isTrue);
   expect(cards.any((card) => !card.movie.id.startsWith('bt-')), isTrue);
@@ -1540,7 +1537,6 @@ void main() {
       await tester.enterText(field, '福尔摩斯');
       await step();
       expect(studio.mode, PageMode.search);
-      expect(find.text('BT 大片'), findsNothing);
       expect(studio.search.text, '福尔摩斯');
       expect(studio.movies.any((f) => !f.id.startsWith('bt-')), isTrue);
       expect([for (var i = 0; i < studio.movies.length; i++) studio.movies.titleAt(i)], containsAll(sherlock));

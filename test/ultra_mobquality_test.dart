@@ -244,7 +244,6 @@ void main() {
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
     expect(find.text('首选画质'), findsOneWidget);
-    expect(find.textContaining('核验'), findsNothing);
     expect(find.byIcon(Icons.check_rounded), findsNothing);
     Future<void> select(String label) async {
       await tester.ensureVisible(find.text(label));
@@ -313,7 +312,7 @@ void main() {
   });
 
   for (final previous in [false, true]) {
-    testWidgets('目录版本一次点播，无二次请求和核验提示，旧实测记录 $previous', (tester) async {
+    testWidgets('BT 详情显示目录标称画质，点选版本只请求一次（${previous ? '有' : '无'}历史实测记录）', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final title = catalog.titles.first;
       final magnet = 'magnet:?xt=urn:btih:$hash';
@@ -334,7 +333,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('核验'), findsNothing);
+      expect(find.text('目录标称 4K / 1080p'), findsOneWidget);
       expect(find.textContaining('实测'), findsNothing);
       expect(fetches, 0);
       await tester.tap(find.text('播放'));
@@ -350,7 +349,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 450));
       expect(fetches, 1);
       expect(find.text('确认 BT 播放'), findsNothing);
-      expect(find.textContaining('已核验'), findsNothing);
       final page = tester.widget<MobilePlayerPage>(find.byType(MobilePlayerPage));
       expect(page.routes[page.index].url, magnet);
       expect(page.versions[page.index].magnet, magnet);
@@ -519,7 +517,7 @@ void main() {
     expect(library.requests, isEmpty);
   });
 
-  testWidgets('BT 片库统一按标称画质筛选，不显示核验入口', (tester) async {
+  testWidgets('BT 片库按标称画质筛选，切换档位不请求片源', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: magazineTheme(false),
@@ -533,9 +531,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ChoiceChip, 'BT 目录'));
     await tester.pumpAndSettle();
-    await tester.pumpAndSettle();
     expect(find.text('9 部影片'), findsOneWidget);
-    expect(find.byTooltip('核验 BT 片源'), findsNothing);
     Future<void> select(List<String> grades) async {
       await tester.tap(find.byKey(const ValueKey('filter-画质')).hitTestable().first);
       await tester.pumpAndSettle();

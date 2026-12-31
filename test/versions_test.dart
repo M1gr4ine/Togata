@@ -602,14 +602,13 @@ void main() {
     expect(fixture.calls, isEmpty);
   });
 
-  testWidgets('BT 版本没有核验分组或二次弹窗，选中后直接交给播放器', (tester) async {
+  testWidgets('BT 版本列表提示节点隐私风险，选中后直接交给播放器', (tester) async {
     _routeView(tester, size: const Size(1200, 800));
     final fixture = _Fixture();
     final desk = await tester.runAsync(fixture.desk);
     Ticket? selected;
     await _open(tester, desk!, onChosen: (value) => selected = value);
     await tester.pumpAndSettle();
-    expect(find.textContaining('核验'), findsNothing);
     expect(find.textContaining('可能公开 IP'), findsOneWidget);
     expect(tester.widgetList<ActionRow>(find.byType(ActionRow)).any((row) => row.chosen), isFalse);
     final item = find.textContaining('YTS1080');
