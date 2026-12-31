@@ -615,7 +615,6 @@ void main() {
     await tester.ensureVisible(item);
     await tester.tap(item);
     await tester.pumpAndSettle();
-    expect(find.text('确认 BT 播放'), findsNothing);
     expect(selected?.bt?.fingerprint, btFingerprint('magnet:?xt=urn:btih:$_yts1080Hash'));
     expect(selected?.edition, isNull);
     expect(selected?.listing?.provider, 'YTS');

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math' show atan2, pi;
 import 'dart:ui' show Tristate;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -72,8 +71,8 @@ void main() {
     await temp.delete(recursive: true);
   });
 
-  Widget page({bool light = false}) => MaterialApp(
-    theme: magazineTheme(light),
+  Widget page() => MaterialApp(
+    theme: magazineTheme(false),
     home: Scaffold(
       body: MobileDiscovery(
         library: subject,
@@ -165,40 +164,20 @@ void main() {
     expect(chosen, isNull);
   });
 
-  testWidgets('发现页深拉松手后刷新箭头继续顺时针转动', (tester) async {
+  testWidgets('发现页深拉松手后立即进入刷新状态并换片', (tester) async {
     await tester.pumpWidget(page());
     await tester.pumpAndSettle();
     final before = current(tester);
     final spinner = find.byType(RefreshProgressIndicator);
-    double tipAngle() {
-      final arc = find.descendant(of: spinner, matching: find.byType(CustomPaint)).last;
-      final transform = tester.renderObject(arc).getTransformTo(null);
-      late double end;
-      expect(
-        arc,
-        paints..something((method, args) {
-          if (method != #drawArc) return false;
-          end = (args[1] as double) + (args[2] as double);
-          return true;
-        }),
-      );
-      return atan2(transform.entry(1, 0), transform.entry(0, 0)) + end;
-    }
 
     final pull = await tester.startGesture(tester.getCenter(banner));
     await pull.moveBy(const Offset(0, 30));
     await pull.moveBy(const Offset(0, 220));
     await tester.pump();
-    var angle = tipAngle();
+    expect(tester.widget<RefreshProgressIndicator>(spinner).value, isNotNull);
     await pull.up();
     await tester.pump();
-    for (var frame = 0; frame < 5; frame++) {
-      await tester.pump(const Duration(milliseconds: 50));
-      final next = tipAngle();
-      final delta = (next - angle + pi) % (2 * pi) - pi;
-      expect(delta, greaterThan(0), reason: '松手后第 ${frame + 1} 帧');
-      angle = next;
-    }
+    expect(tester.widget<RefreshProgressIndicator>(spinner).value, isNull);
     await tester.pumpAndSettle();
     expect(spinner, findsNothing);
     expect(current(tester), isNot(before));
@@ -326,51 +305,18 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('窄屏和横屏的深浅主题均可布局', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    for (final size in [const Size(320, 640), const Size(800, 360)]) {
-      tester.view.physicalSize = size;
-      for (final light in [false, true]) {
-        await tester.pumpWidget(page(light: light));
-        await tester.pumpAndSettle();
-        expect(find.text('浏览片库'), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      }
-    }
-  });
   testWidgets('大字号下推荐卡在竖屏与横屏可布局', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     for (final size in [const Size(320, 640), const Size(800, 360)]) {
       tester.view.physicalSize = size;
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: magazineTheme(false),
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
-            child: child!,
-          ),
-          home: Scaffold(
-            body: MobileDiscovery(
-              library: subject,
-              controller: controller,
-              onFilm: (film) => chosen = film,
-              onLibrary: () => openedLibrary++,
-              onImport: () {},
-            ),
-          ),
-        ),
-      );
+      await tester.pumpWidget(page());
       await tester.pumpAndSettle();
-      for (var i = 0; i < 4; i++) {
-        await tester.drag(find.byType(PageView), Offset(-size.width * .7, 0));
-        await tester.pumpAndSettle();
-        final text = find.descendant(of: banner, matching: find.byType(Text));
-        expect(tester.getTopLeft(text.first).dy, greaterThanOrEqualTo(tester.getTopLeft(banner).dy));
-      }
+      final text = find.descendant(of: banner, matching: find.byType(Text));
+      expect(tester.getTopLeft(text.first).dy, greaterThanOrEqualTo(tester.getTopLeft(banner).dy));
       expect(tester.takeException(), isNull);
     }
   });

@@ -138,7 +138,9 @@ Dialogue: 0,0:00:06.00,0:65:00.00,Default,Invalid
   });
 
   test('SRT and WebVTT exclude notes and malformed, oversized or binary input', () {
-    expect(parseMobileCaptions(_srt).map((c) => c.start), [1000, 2000, 30000]);
+    final cues = parseMobileCaptions(_srt);
+    expect(cues.map((c) => c.start), [1000, 2000, 30000]);
+    expect(cues.first.end, 3000);
     const vtt = '''WEBVTT
 
 NOTE ignored

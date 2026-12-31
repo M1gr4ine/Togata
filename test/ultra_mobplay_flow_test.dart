@@ -403,9 +403,7 @@ void main() {
     await tap(tester, find.text('1080p'));
     expect(native.opens, hasLength(1));
     expect(library.btCalls, isEmpty);
-    expect(find.textContaining('可能公开 IP'), findsOneWidget);
     await tap(tester, find.text('实测乙'));
-    expect(find.text('确认 BT 播放'), findsNothing);
     expect(native.opens.last['positionMs'], 23456);
     expect(native.opens.last['torrentBytes'], 4194304);
     await tap(tester, find.byTooltip('更多操作'));

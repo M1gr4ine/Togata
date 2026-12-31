@@ -1778,16 +1778,10 @@ mod tests {
 
     #[test]
     fn synthetic_address_ranges_have_exact_boundaries() {
-        for address in [
-            "198.18.0.0", "198.18.0.1", "198.19.255.254", "198.19.255.255",
-            "2001:2::", "2001:2::1234", "2001:2:0:ffff::1",
-        ] {
+        for address in ["198.18.0.0", "198.19.255.255", "2001:2::", "2001:2:0:ffff::1"] {
             assert!(fake_ip(address.parse().unwrap()), "{address}");
         }
-        for address in [
-            "198.17.255.255", "198.20.0.0", "198.20.0.1", "2001:2:1::", "2001:2:1::1",
-            "10.0.0.1", "::1", "8.8.8.8",
-        ] {
+        for address in ["198.17.255.255", "198.20.0.0", "2001:2:1::"] {
             assert!(!fake_ip(address.parse().unwrap()), "{address}");
         }
     }

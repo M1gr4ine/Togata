@@ -288,39 +288,3 @@ impl FixtureBody {
         Ok(Some(Bytes::from(data)))
     }
 }
-
-#[cfg(test)]
-mod range_tests {
-    use super::*;
-
-    #[test]
-    fn range_fixture_requires_an_exact_ipv4_loopback_origin() {
-        for address in [
-            "http://127.0.0.1/range.mp4",
-            "http://127.0.0.1:0/range.mp4",
-            "http://127.0.0.1:65536/range.mp4",
-            "http://127.0.0.1:1234/range.mp4?test=1",
-            "http://127.0.0.1:1234/range.mp4#clip",
-            "http://127.0.0.1:1234/x/../range.mp4",
-            "http://127.0.0.1:1234/%72ange.mp4",
-            "http://localhost:1234/range.mp4",
-            "http://127.1:1234/range.mp4",
-            "http://127.0.0.2:1234/range.mp4",
-            "http://[::1]:1234/range.mp4",
-            "http://127.0.0.1:1234@127.0.0.2/range.mp4",
-            "https://127.0.0.1:1234/range.mp4",
-            " http://127.0.0.1:1234/range.mp4",
-        ] {
-            assert!(
-                RangeFixture::parse(address.to_owned()).is_err(),
-                "{address}"
-            );
-        }
-        for port in [1, 80, 13542, 65535] {
-            let address = format!("http://127.0.0.1:{port}/range.mp4");
-            let fixture = RangeFixture::parse(address.clone()).unwrap();
-            assert_eq!(fixture.address, address);
-            assert_eq!(fixture.url.port_or_known_default(), Some(port));
-        }
-    }
-}

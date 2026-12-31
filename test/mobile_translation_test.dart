@@ -441,16 +441,6 @@ void main() {
     expect(await tester.runAsync(() => File(library.paths.secrets).readAsBytes()), before);
   });
 
-  test('SRT and VTT timeline, overlap and malformed inputs', () {
-    final cues = parseMobileCaptions(sample);
-    expect(cues.map((c) => c.start), [1000, 5000]);
-    expect(cues.first.end, 4000);
-    final vtt = parseMobileCaptions('WEBVTT\n\n00:01.200 --> 00:02.300 align:start\n<i>Hi</i>\n');
-    expect(vtt.single, (start: 1200, end: 2300, text: 'Hi'));
-    expect(() => parseMobileCaptions('bad'), throwsFormatException);
-    expect(() => parseMobileCaptions('x\x00y'), throwsFormatException);
-  });
-
   test('store uses vault channel and restores selected profile', () async {
     final entry = api();
     await store.save([entry], entry.id);

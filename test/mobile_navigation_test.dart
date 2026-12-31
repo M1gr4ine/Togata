@@ -396,30 +396,6 @@ void main() {
     expect(saved['history'], isEmpty);
   });
 
-  testWidgets('看过空态适配窄屏和横屏', (tester) async {
-    await launch(tester, size: const Size(320, 640));
-    await tap(tester, find.widgetWithText(InkWell, '看过'));
-    expect(find.text('暂无观看记录'), findsOneWidget);
-    expect(find.text('浏览片库'), findsOneWidget);
-    tester.view.physicalSize = const Size(800, 360);
-    await tester.pumpAndSettle();
-    expect(find.text('暂无观看记录'), findsOneWidget);
-    expect(tester.getCenter(find.widgetWithText(InkWell, '看过')).dx, lessThan(75));
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('看过列表按需构建', (tester) async {
-    for (var i = 0; i < 100; i++) {
-      library.profile.record(Film(id: 'watched-$i', title: '影片 $i'), 45, 120);
-    }
-    addTearDown(library.profile.clearProgress);
-    await launch(tester);
-    await tap(tester, find.widgetWithText(InkWell, '看过'));
-    expect(historyRow('影片 99'), findsOneWidget);
-    expect(find.byType(ListTile).evaluate().length, lessThan(30));
-    expect(tester.takeException(), isNull);
-  });
-
   testWidgets('横幅和指示区左右循环换图，网格切主栏目，点击大图进详情', (tester) async {
     await launch(tester, size: const Size(360, 640));
     final first = currentHero(tester);

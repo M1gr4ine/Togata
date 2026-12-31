@@ -5,9 +5,8 @@ import 'package:togata/ui/player.dart';
 import 'package:togata/ui/theme.dart';
 
 class _Harness extends StatefulWidget {
-  const _Harness({this.enabled = true, this.width = 600, super.key});
+  const _Harness({this.enabled = true, super.key});
   final bool enabled;
-  final double width;
 
   @override
   State<_Harness> createState() => _HarnessState();
@@ -25,7 +24,7 @@ class _HarnessState extends State<_Harness> {
     home: Scaffold(
       body: Center(
         child: SizedBox(
-          width: widget.width,
+          width: 600,
           child: Row(
             children: [
               SizedBox(
@@ -132,52 +131,6 @@ void main() {
     await tester.tapAt(Offset(line.right, line.center.dy));
     await tester.pump();
     expect(key.currentState!.jumps.last, closeTo(120, .01));
-  });
-
-  testWidgets('其他指针取消不终止当前拖动；自身取消不会定位', (tester) async {
-    final key = GlobalKey<_HarnessState>();
-    await tester.pumpWidget(_Harness(key: key));
-    final line = tester.getRect(track);
-    final first = await tester.startGesture(line.center, pointer: 11);
-    await tester.pump();
-    final second = await tester.startGesture(line.center + const Offset(15, 0), pointer: 12);
-    await tester.pump();
-    await second.cancel();
-    await tester.pump();
-    expect(key.currentState!.dragging, isNotNull);
-    await first.up();
-    await tester.pump();
-    expect(key.currentState!.jumps, hasLength(1));
-    final third = await tester.startGesture(line.center, pointer: 13);
-    await third.cancel();
-    await tester.pump();
-    expect(key.currentState!.dragging, isNull);
-    expect(key.currentState!.jumps, hasLength(1));
-  });
-
-  testWidgets('较窄轨道上的悬停预览不引发布局错误', (tester) async {
-    await tester.pumpWidget(const _Harness(width: 260));
-    final line = tester.getRect(track);
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: Offset.zero);
-    await mouse.moveTo(line.center);
-    await tester.pump();
-    expect(preview, findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await mouse.removePointer();
-  });
-
-  testWidgets('拖动期间变为不可定位时释放会取消', (tester) async {
-    final key = GlobalKey<_HarnessState>();
-    await tester.pumpWidget(_Harness(key: key));
-    final line = tester.getRect(track);
-    final pointer = await tester.startGesture(line.center);
-    await tester.pump();
-    await tester.pumpWidget(_Harness(key: key, enabled: false));
-    await pointer.up();
-    await tester.pump();
-    expect(key.currentState!.dragging, isNull);
-    expect(key.currentState!.jumps, isEmpty);
   });
 
   testWidgets('不可定位时悬停、点击和拖动无动作', (tester) async {

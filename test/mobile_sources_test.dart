@@ -466,7 +466,6 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(fetches, lookups);
-    expect(find.text('确认 BT 播放'), findsNothing);
     expect(requests.single['input'], 'magnet:?xt=urn:btih:$hash');
     expect(requests.single['directory'], isTrue);
     expect(seeks, [27000]);
@@ -485,7 +484,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('上次的 BT 版本不可用，请重新选择版本。'), findsOneWidget);
     expect(find.textContaining('Dune: Part One (2021)'), findsNWidgets(2));
-    expect(find.text('确认 BT 播放'), findsNothing);
     expect(find.byType(MobilePlayerPage), findsNothing);
     expect(library.profile.history.single.resume, 32);
     failure = null;
@@ -503,7 +501,6 @@ void main() {
     await tester.tap(find.text('继续播放'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Dune: Part One (2021)'), findsNWidgets(2));
-    expect(find.text('确认 BT 播放'), findsNothing);
     expect(find.byType(MobilePlayerPage), findsNothing);
   });
 
@@ -887,10 +884,8 @@ void main() {
     await tester.tap(find.textContaining('Fixture Film (2024)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('确认 BT 播放'), findsNothing);
     expect(find.byType(MobilePlayerPage), findsOneWidget);
     expect(requests.single['input'], 'magnet:?xt=urn:btih:${'A' * 40}');
-    expect(requests.single.containsKey('probe'), isFalse);
     await tester.pumpWidget(const SizedBox());
     expect(mediaCalls, isEmpty);
   });

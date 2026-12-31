@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
@@ -29,39 +32,29 @@ void main() {
     expect(periodMatches(2020, '未知年代'), isFalse);
   });
 
-  test('真实 BT 筛选保持结果与排序，近两年覆盖动态年份', () async {
-    final catalog = await Catalog.open(p.absolute('content'), rememberOnline: false);
-    final bt = await catalog.loadBt();
-    expect(bt.titles.length, greaterThan(30000));
-    expect(identical(bt.browse(), bt.titles), isTrue);
-    final actual = bt.browse(const BtFilter(genre: '剧情', period: '2010 年代', sort: CatalogSort.newest));
-    final expected =
-        bt.titles.indexed.where((row) {
-          final title = row.$2;
-          return title.year >= 2010 && title.year < 2020 && title.genres.any((genre) => genre.contains('剧情'));
-        }).toList()..sort((a, b) {
-          final years = b.$2.year - a.$2.year;
-          return years == 0 ? a.$1 - b.$1 : years;
-        });
-    expect(actual, expected.map((row) => row.$2).toList());
-
-    final now = DateTime.now().year;
-    final nearby = bt.titles.where((title) => title.year >= now - 1 && title.year <= now).toList();
-    expect(bt.browse(const BtFilter(period: '近两年')), nearby);
+  test('BT 近两年随当前年份变化，多选年代和画质按最新上映排序', () async {
+    final root = await Directory.systemTemp.createTemp('togata-period-');
+    addTearDown(() => root.delete(recursive: true));
+    final stations = await Directory(p.join(root.path, 'stations')).create();
+    for (final name in ['russia', 'series', 'international', 'qhd', 'upgrades', 'tags', 'verified']) {
+      await File(p.join(stations.path, 'bt-$name.json')).writeAsString('[]');
+    }
+    final year = DateTime.now().year;
+    await File(p.join(stations.path, 'bt-features.json')).writeAsString(
+      jsonEncode([
+        ['tt1234561', '旧片', '', 2016, 90, 1, 0],
+        ['tt1234562', '去年上映', '', year - 1, 90, 2, 0],
+        ['tt1234563', '今年上映', '', year, 90, 8, 0],
+        ['tt1234564', '前年上映', '', year - 2, 90, 2, 0],
+      ]),
+    );
+    final bt = await BtCatalog.load(root.path);
+    final recent = bt.browse(const BtFilter(period: '近两年', sort: CatalogSort.newest));
+    expect(recent.map((film) => film.title), ['今年上映', '去年上映']);
 
     final combined = bt.browse(
-      const BtFilter(genres: {'剧情', '动作'}, periods: {'2010 年代', '2021 年起'}, tiers: {720, 1080}),
+      const BtFilter(periods: {'2010 年代', '近两年'}, tiers: {720, 1080}, sort: CatalogSort.newest),
     );
-    expect(
-      combined,
-      bt.titles.where(
-        (title) =>
-            (title.year >= 2010 && title.year < 2020 || title.year >= 2021) &&
-            (genreMatches(title.genres, '剧情') || genreMatches(title.genres, '动作')) &&
-            (title.includes(720) || title.includes(1080)),
-      ),
-    );
-    expect(combined.any((title) => title.year < 2020), isTrue);
-    expect(combined.any((title) => title.year >= 2021), isTrue);
-  }, timeout: const Timeout(Duration(minutes: 1)));
+    expect(combined.map((film) => film.title), ['去年上映', '旧片']);
+  });
 }

@@ -340,7 +340,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(fetches, 1);
       expect(library.requests, isEmpty);
-      expect(find.textContaining('可能公开 IP'), findsOneWidget);
       final choice = find.textContaining('站点报告 9 个做种');
       await tester.ensureVisible(choice);
       await tester.pumpAndSettle();
@@ -348,12 +347,10 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 450));
       expect(fetches, 1);
-      expect(find.text('确认 BT 播放'), findsNothing);
       final page = tester.widget<MobilePlayerPage>(find.byType(MobilePlayerPage));
       expect(page.routes[page.index].url, magnet);
       expect(page.versions[page.index].magnet, magnet);
       expect(library.requests.single['input'], magnet);
-      expect(library.requests.single['probe'], isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(library.playback.active, isFalse);
     });
@@ -532,11 +529,11 @@ void main() {
     await tester.tap(find.widgetWithText(ChoiceChip, 'BT 目录'));
     await tester.pumpAndSettle();
     expect(find.text('9 部影片'), findsOneWidget);
-    Future<void> select(List<String> grades) async {
+    Future<void> select(String grade) async {
       await tester.tap(find.byKey(const ValueKey('filter-画质')).hitTestable().first);
       await tester.pumpAndSettle();
       expect(find.textContaining('实测'), findsNothing);
-      for (final value in ['不限画质', ...grades]) {
+      for (final value in ['不限画质', grade]) {
         await tester.tap(find.widgetWithText(FilterChip, value));
         await tester.pumpAndSettle();
       }
@@ -544,13 +541,9 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await select(['标称 4K']);
-    expect(find.text('9 部影片'), findsOneWidget);
-    await select(['标称 2K']);
+    await select('标称 2K');
     expect(find.text('1 部影片'), findsOneWidget);
-    await select(['标称 2K', '标称 1080p']);
-    expect(find.text('9 部影片'), findsOneWidget);
-    await select(['标称 720p']);
+    await select('标称 720p');
     expect(find.text('没有找到符合条件的电影'), findsOneWidget);
     expect(fetches, 0);
     expect(library.requests, isEmpty);

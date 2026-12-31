@@ -210,10 +210,8 @@ void main() {
     await tester.tap(find.text('查找版本'));
     await tester.pumpAndSettle();
     expect(requests.last.path, endsWith('/tt0108778:2:2.json'));
-    expect(find.textContaining('可能公开 IP'), findsOneWidget);
     await tester.tap(find.text('Fixture.S02E02.mkv'));
     await tester.pumpAndSettle();
-    expect(find.text('确认 BT 播放'), findsNothing);
     expect((await selection)!.bt!.episodeFile, 'Fixture.S02E02.mkv');
   });
 
