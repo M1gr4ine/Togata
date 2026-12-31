@@ -537,8 +537,8 @@ private final class IOSPlaybackSession {
       ("hr-seek-demuxer-offset", String(seekPreroll)),
       ("vo", "libmpv"), ("hwdec", "videotoolbox-copy"), ("keep-open", "yes"),
       ("sub-visibility", "no"), ("sid", "no"), ("osd-level", "0"),
-      // Match Android's buffer and A/V smoothing when switching playback speed.
-      ("audio-buffer", "0.12"), ("autosync", "30"),
+      // Limit old-speed audio before a 2× hold. Changing this on press would reopen the audio output.
+      ("audio-buffer", "0.08"), ("autosync", "30"),
       ("pause", paused ? "yes" : "no"),
       ("demuxer-max-bytes", "\(IOSBTRecovery.budgetMiB)MiB"), ("demuxer-max-back-bytes", bt ? "32MiB" : "16MiB"),
       ("speed", String(speed)), ("volume", String(volume * 100)), ("start", String(position)),
