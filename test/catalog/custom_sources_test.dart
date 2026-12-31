@@ -26,6 +26,25 @@ void main() {
     'basicProtection': false,
     'headers': {'Authorization': 'ignored'},
   };
+  test('导入只记录安全拒绝，跳过重复项和不支持的类型时不记拦截', () {
+    final data = jsonEncode([
+      imported,
+      imported,
+      {'name': '非普通来源', 'type': 3, 'api': 'https://other.example.org/api'},
+      {'name': '私网', 'api': 'https://127.0.0.1/list'},
+      {'name': '含密钥参数', 'api': 'https://media.example.org/list?token=sample'},
+      {'name': '脚本', 'api': 'https://media.example.org/a.js'},
+    ]);
+    for (final mobile in [false, true]) {
+      var refused = 0;
+      final valid = mobile
+          ? mobileSourceRules(data, onUnsafe: () => refused++)
+          : importRules(data, onUnsafe: () => refused++);
+      expect(valid.single.url, api);
+      expect(refused, 3);
+    }
+  });
+
   final rows = [
     null,
     {'name': '脚本', 'url': 'https://example.org/loader%2eJs/'},

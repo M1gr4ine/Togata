@@ -7,6 +7,7 @@ import '../catalog/network_rules.dart';
 import '../catalog/web.dart';
 import '../profile.dart';
 import 'bt_network.dart';
+import 'protection_history.dart';
 import 'settings_ui.dart';
 import 'theme.dart';
 
@@ -470,6 +471,25 @@ class _NetworkSettingsState extends State<NetworkSettings> {
             ],
           ),
         ],
+        const Section('防护管理'),
+        SettingsGroup(
+          children: [
+            SettingsRow(
+              '本地防护记录',
+              detail: '只保留拦截原因、时间和次数，可以清空或关闭。',
+              onTap: saving
+                  ? null
+                  : () async {
+                      await showProtectionHistory(
+                        context,
+                        widget.profile.protectionLog,
+                        desktop: widget.desktop,
+                      );
+                      if (mounted && widget.desktop) shortcuts.requestFocus();
+                    },
+            ),
+          ],
+        ),
       ],
     );
   }

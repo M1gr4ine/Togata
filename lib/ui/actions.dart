@@ -66,7 +66,10 @@ extension StudioActions on StudioState {
                       row is JsonMap &&
                       (row.containsKey('api') || row.containsKey('name') && !row.containsKey('title')),
                 )) {
-          final rules = importRules(text);
+          final rules = importRules(
+            text,
+            onUnsafe: () => prefs.recordProtection(ProtectionEvent.unsafeSource),
+          );
           if (rules.isEmpty) throw const FormatException('没有可用的 HTTPS 片源。');
           if (!desk.loaded) await desk.load();
           final known = {

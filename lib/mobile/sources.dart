@@ -4,15 +4,21 @@ import 'dart:isolate';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
+import '../catalog/protection.dart';
 import '../ui/settings_ui.dart';
 import '../ui/source_protection_hint.dart';
 import '../ui/theme.dart';
 import 'imports.dart' show pickMobileText;
 import 'library.dart';
 
-List<SourceRule> mobileSourceRules(String data) => importRules(data, allowDirectoryOnly: false);
+List<SourceRule> mobileSourceRules(String data, {VoidCallback? onUnsafe}) =>
+    importRules(data, allowDirectoryOnly: false, onUnsafe: onUnsafe);
 
-Future<List<SourceRule>> _readRules(String data) => Isolate.run(() => mobileSourceRules(data));
+Future<(List<SourceRule>, int)> _readRules(String data) => Isolate.run(() {
+  var rejected = 0;
+  final rules = mobileSourceRules(data, onUnsafe: () => rejected++);
+  return (rules, rejected);
+});
 
 /// Only explicit confirmation changes the selected providers; opening does no lookup.
 Future<bool?> chooseMobileSources(BuildContext context, MobileLibrary library) => showModalBottomSheet<bool>(
@@ -50,7 +56,7 @@ class _SourceChoicesState extends State<_SourceChoices> {
         builder: (_) => _EditSource(previous, {
           for (final row in [...rules, ...custom])
             if (row != previous) row.id,
-        }),
+        }, () => widget.library.profile.recordProtection(ProtectionEvent.unsafeSource)),
       ),
     );
     if (rule == null || !mounted) return;
@@ -76,8 +82,10 @@ class _SourceChoicesState extends State<_SourceChoices> {
     try {
       final text = await pickMobileText(widget.library, sources: true);
       if (text == null || !mounted) return;
-      final parsed = await _readRules(text);
+      final (parsed, rejected) = await _readRules(text);
       if (!mounted) return;
+      if (rejected > 0)
+        widget.library.profile.recordProtection(ProtectionEvent.unsafeSource, count: rejected);
       final known = {...rules, ...custom}.map((r) => r.id).toSet();
       final additions = parsed.where((rule) => known.add(rule.id)).toList();
       if (additions.isEmpty) {
@@ -264,7 +272,8 @@ class _SourceChoicesState extends State<_SourceChoices> {
 }
 
 class _EditSource extends StatefulWidget {
-  const _EditSource(this.previous, this.used);
+  const _EditSource(this.previous, this.used, this.onUnsafe);
+  final VoidCallback onUnsafe;
   final SourceRule? previous;
   final Set<String> used;
 
@@ -291,6 +300,7 @@ class _EditSourceState extends State<_EditSource> {
         jsonEncode([
           {'name': name.text, 'url': address.text, 'featureOnly': widget.previous?.featureOnly == true},
         ]),
+        onUnsafe: widget.onUnsafe,
       ).firstOrNull;
     } on FormatException {
       rule = null;

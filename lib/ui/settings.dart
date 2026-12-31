@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog.dart';
+import '../catalog/protection.dart';
 import '../desk.dart';
 import '../desktop.dart';
 import '../grade_index.dart';
@@ -239,6 +240,7 @@ class _SettingsState extends State<Settings> {
                 jsonEncode([
                   {'name': name.trim(), 'url': address.trim()},
                 ]),
+                onUnsafe: () => prefs.recordProtection(ProtectionEvent.unsafeSource),
               ).firstOrNull;
               if (row == null) {
                 set(() => error = '请填写名称和公开的 HTTPS 接口地址，请勿附带密钥。');

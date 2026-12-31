@@ -9,8 +9,10 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'catalog/catalog.dart';
+import 'catalog/protection.dart';
 import 'environment.dart';
 import 'grade_index.dart';
+import 'protection_log.dart';
 
 const qualityModes = [0, 1080, 720, 1440, 2160];
 
@@ -303,6 +305,8 @@ class Profile {
   final networkRules = <String, int>{};
   BtNetwork btNetwork = const BtNetwork();
   bool basicProtection = true;
+  late final protectionLog = ProtectionLog(paths.profile);
+  void recordProtection(ProtectionEvent event, {int count = 1}) => protectionLog.record(event, count: count);
   BtNetwork get effectiveBtNetwork => basicProtection ? const BtNetwork() : btNetwork;
   bool get effectiveWarmup => !basicProtection && warmup;
   bool qualityPicked = false, directVerifiedBt = false;
@@ -951,6 +955,7 @@ class Profile {
 
   Future<void> close() async {
     await settle();
+    await protectionLog.settle();
     await _lock?.close();
     _lock = null;
   }

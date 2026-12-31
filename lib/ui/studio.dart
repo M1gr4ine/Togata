@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/browse_options.dart' as options;
 import '../catalog/catalog.dart';
+import '../catalog/protection.dart';
 import '../desk.dart';
 import '../desktop.dart';
 import '../grade_index.dart';

@@ -85,15 +85,25 @@ final _sourceBidi = RegExp(r'[\u202a-\u202e\u2066-\u2069]');
 final _scriptPath = RegExp(r'\.(?:[cm]?js|jar)(?:[/;]|$)', caseSensitive: false);
 const _secretParameters = {'key', 'apikey', 'token', 'password', 'secret', 'authorization', 'accesstoken'};
 
-List<SourceRule> importRules(String data, {bool bundled = false, bool allowDirectoryOnly = true}) {
+List<SourceRule> importRules(
+  String data, {
+  bool bundled = false,
+  bool allowDirectoryOnly = true,
+  void Function()? onUnsafe,
+}) {
   if (data.length > 4000000) throw const FormatException('片源配置过大。');
   final raw = jsonDecode(data);
   final rows = raw is JsonMap ? raw['sources'] ?? raw['sites'] : raw;
   if (rows is! List) throw const FormatException('应为 JSON 片源数组或包含 sources 的配置。');
-  return readSourceRules(rows, bundled: bundled, allowDirectoryOnly: allowDirectoryOnly);
+  return readSourceRules(rows, bundled: bundled, allowDirectoryOnly: allowDirectoryOnly, onUnsafe: onUnsafe);
 }
 
-List<SourceRule> readSourceRules(List rows, {bool bundled = false, bool allowDirectoryOnly = true}) {
+List<SourceRule> readSourceRules(
+  List rows, {
+  bool bundled = false,
+  bool allowDirectoryOnly = true,
+  void Function()? onUnsafe,
+}) {
   final seen = <String>{};
   final result = <SourceRule>[];
   for (final row in rows.take(200).whereType<JsonMap>()) {
@@ -108,15 +118,21 @@ List<SourceRule> readSourceRules(List rows, {bool bundled = false, bool allowDir
         _sourceBidi.hasMatch(rule.name))
       continue;
     final uri = publicWeb(rule.url);
-    if (uri == null || uri.scheme != 'https') continue;
+    if (uri == null || uri.scheme != 'https') {
+      onUnsafe?.call();
+      continue;
+    }
     try {
       if (_scriptPath.hasMatch(uri.pathSegments.join('/')) ||
           uri.queryParameters.keys.any(
             (key) => _secretParameters.contains(key.toLowerCase().replaceAll(RegExp('[-_]'), '')),
-          ))
+          )) {
+        onUnsafe?.call();
         continue;
+      }
     } on FormatException {
       // A malformed UTF-8 escape in one endpoint must not discard the other sites.
+      onUnsafe?.call();
       continue;
     }
     if (seen.add(rule.id)) result.add(rule);
