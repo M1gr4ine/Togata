@@ -27,12 +27,14 @@ bool _hasFiniteMilliseconds(double seconds) => (seconds * 1000).isFinite;
 /// A local lookup key, never a playable address. Only resolve it against the
 /// current catalogue and enabled sources, including normal BT consent checks.
 final class HistorySource {
-  const HistorySource._(this.bt, this.fingerprint, this.tier, [this.episodeRef]);
+  const HistorySource._(this.bt, this.fingerprint, this.tier, [this.episodeRef, this._hls = false]);
 
   final bool bt;
   final String fingerprint;
   final int tier;
   final EpisodeRef? episodeRef;
+  // Only used when recording the active stream. Stored history already has the final decision.
+  final bool _hls;
 
   static HistorySource? capture(MovieSource route, {BtOption? option}) {
     if (option != null || route.provider == 'BT') {
@@ -41,7 +43,7 @@ final class HistorySource {
       return HistorySource._(true, key, route.tier > 0 ? route.tier : option?.tier ?? 0, option?.episodeRef);
     }
     if (route.url.isEmpty) return null;
-    return HistorySource._(false, _routeKey(route), route.tier);
+    return HistorySource._(false, _routeKey(route), route.tier, null, route.hls);
   }
 
   static String _routeKey(MovieSource route) => stableId(jsonEncode([route.provider, route.url]));
@@ -687,6 +689,7 @@ class Profile {
         !_hasFiniteMilliseconds(duration) ||
         !_hasFiniteMilliseconds(position))
       return false;
+    final nearEnd = duration > 60 && duration - position >= 0 && duration - position < 3;
     removeRecord(film);
     _history.insert(
       0,
@@ -695,7 +698,7 @@ class Profile {
         position,
         duration,
         DateTime.now(),
-        finished || duration > 60 && duration - position >= 0 && duration - position < 3,
+        finished || nearEnd && source?.bt != true && source?._hls != true,
         source: source,
       ),
     );

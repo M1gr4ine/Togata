@@ -292,7 +292,9 @@ fn write_attributes(
     let reference_kind = match tag {
         "#EXT-X-KEY" | "#EXT-X-SESSION-KEY" => Some(Kind::Key),
         "#EXT-X-MAP" => Some(Kind::Segment),
-        "#EXT-X-MEDIA" | "#EXT-X-I-FRAME-STREAM-INF" => Some(Kind::Playlist),
+        "#EXT-X-MEDIA" if fields.get("TYPE") == Some(&"SUBTITLES") => Some(Kind::Auxiliary),
+        "#EXT-X-I-FRAME-STREAM-INF" => Some(Kind::Auxiliary),
+        "#EXT-X-MEDIA" => Some(Kind::Playlist),
         _ => None,
     };
     let uri = fields.get("URI");

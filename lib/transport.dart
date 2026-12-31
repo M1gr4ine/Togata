@@ -52,6 +52,12 @@ abstract final class PortableBridge {
   static String call(String op, Map<String, dynamic> args) => _Core.command(op, args)['value'] as String;
 }
 
+// Use the same three-second end tolerance as viewing history, including short HLS clips.
+bool earlyHlsEnd(double position, double duration) => duration > 0 && position < duration - 3;
+
+const hlsEarlyEnd = '视频流提前结束，影片尚未播完。';
+const hlsSegmentFailure = '分片加载失败，已停止播放以免跳过内容。';
+
 interface class RustRelay {
   RustRelay._(this.uri, this._command, this._prefetchSupported);
 
@@ -105,6 +111,11 @@ interface class RustRelay {
       relay._command('relayPrefetch', {'url': relay.uri.toString(), 'enabled': enabled});
     }
   }
+
+  static bool playbackFailed(RustRelay relay) =>
+      relay._command('relayPlaybackIssue', {'url': relay.uri.toString()})['failed'] as bool;
+
+  static void seek(RustRelay relay) => relay._command('relaySeek', {'url': relay.uri.toString()});
 
   void close() => _command('relayClose', {'url': uri.toString()});
 }

@@ -495,6 +495,111 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('HLS 首轮缺时钟不能用续播目标确认完播，短版按自己的片长结束', (tester) async {
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final film = Film(id: 'hls-clock', title: '分段样本');
+    final route = MovieSource(url: 'https://example.org/movie.m3u8', verified: true, durationSeconds: 7200);
+    var length = 0, ended = true;
+    messenger.setMockMethodCallHandler(bridge, (call) async => switch (call.method) {
+      'open' => 1,
+      'state' => {
+        'durationMs': length,
+        'positionMs': ended ? length : length - 1000,
+        'actualPositionMs': ended ? null : length - 1000,
+        'playing': !ended,
+        'frameReady': !ended,
+        'ended': ended,
+      },
+      _ => null,
+    });
+    Future<void> start(MovieSource source, int position) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(
+          key: ValueKey(source.url),
+          library: fake,
+          film: film,
+          routes: [source],
+          positionMs: position,
+          previousDurationMs: 7200000,
+        ),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
+    }
+
+    await start(route, 7199000);
+    expect(find.textContaining('提前结束'), findsOneWidget);
+    expect(library.profile.last(film), isNull);
+
+    length = 1200000;
+    ended = false;
+    await start(route.copyWith(url: 'https://example.org/short.m3u8', durationSeconds: 1200), 0);
+    ended = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    expect(library.profile.last(film)?.finished, isTrue);
+    expect(library.profile.last(film)?.duration, 1200);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('HLS 提前 EOF 保留真实进度，可重试续播，正常片尾才记完', (tester) async {
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final route = MovieSource(url: 'https://example.org/video.m3u8', verified: true, durationSeconds: 7200);
+    final film = Film(id: 'hls-test', title: '回环样本', sources: [route]);
+    final starts = <int>[];
+    var actual = 1800000, ended = false, length = 7200000;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      switch (call.method) {
+        case 'open':
+          starts.add(call.arguments['positionMs'] as int);
+          return starts.length;
+        case 'state':
+          return {
+            'durationMs': length,
+            'positionMs': ended ? length : actual,
+            'actualPositionMs': ended ? null : actual,
+            'playing': !ended,
+            'frameReady': true,
+            'ended': ended,
+          };
+      }
+      return null;
+    });
+    await tester.pumpWidget(MaterialApp(
+      theme: magazineTheme(false),
+      home: MobilePlayerPage(library: fake, film: film, routes: [route]),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    length = 1800000;
+    await tester.pump(const Duration(milliseconds: 240));
+    ended = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    expect(find.textContaining('提前结束'), findsOneWidget);
+    expect(find.textContaining('30:00'), findsOneWidget);
+    expect(library.profile.last(film)?.finished, isFalse);
+    expect(library.profile.last(film)?.position, 1800);
+    expect(library.profile.last(film)?.duration, 7200);
+    length = 7200000;
+    ended = false;
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(starts, [0, 1800000]);
+    actual = 7199000;
+    await tester.pump(const Duration(milliseconds: 240));
+    ended = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    expect(find.text('放映结束'), findsOneWidget);
+    expect(library.profile.last(film)?.finished, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('BT 续播查找期间切网，确认前不连接节点，自动恢复也保留上次确认时的网络', (tester) async {
     final fake = _TestLibrary(library);
     addTearDown(fake.dispose);

@@ -381,11 +381,10 @@ impl Relay {
                 let Some(index) = numbered(path, ".ts", asset.list.parts.len()) else {
                     return reply::empty(write, "404 Not Found").await;
                 };
-                let ticket = match engine.segment(asset.clone(), index) {
-                    Ok(ticket) => ticket,
-                    Err(_) => return reply::empty(write, "503 Service Unavailable").await,
-                };
                 if request.head {
+                    let Ok(ticket) = engine.segment(asset.clone(), index) else {
+                        return reply::empty(write, "503 Service Unavailable").await;
+                    };
                     let loaded = ticket.get().await;
                     return match loaded {
                         Ok(segment) => reply::full(write, "video/mp2t", &segment, &request).await,
@@ -393,6 +392,15 @@ impl Relay {
                     };
                 }
                 let (current, old) = self.begin_get(index);
+                let ticket = match engine.segment(asset.clone(), index) {
+                    Ok(ticket) => ticket,
+                    Err(error) => {
+                        if self.latest(&current) {
+                            self.fault(Failure::classify(error));
+                        }
+                        return reply::empty(write, "503 Service Unavailable").await;
+                    }
+                };
                 let received = tokio::select! {
                     _ = current.cancel.cancelled() => return Ok(()),
                     result = ticket.get() => result,

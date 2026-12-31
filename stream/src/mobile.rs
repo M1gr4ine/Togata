@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -240,6 +241,18 @@ impl Relay {
         prefetch.serial = prefetch.serial.wrapping_add(1);
         prefetch.pending = None;
     }
+
+    pub fn playback_failed(&self) -> bool {
+        self.prefetch.lock().unwrap().failed.load(Ordering::Relaxed)
+    }
+
+    pub fn seek(&self) {
+        let mut state = self.prefetch.lock().unwrap();
+        state.serial = state.serial.wrapping_add(1);
+        state.pending = None;
+        // In-flight reads retain their own flag and cannot poison a later seek.
+        state.failed = Arc::default();
+    }
 }
 
 impl Drop for Relay {
@@ -253,6 +266,7 @@ impl Drop for Relay {
 enum Kind {
     File,
     Playlist,
+    Auxiliary,
     Segment,
     Key,
 }
@@ -263,6 +277,7 @@ struct Resource {
     url: Url,
     duration: Option<Duration>,
     separate_tracks: bool,
+    auxiliary: bool,
     timing: Option<SegmentTime>,
 }
 
@@ -276,7 +291,7 @@ struct SegmentTime {
 impl Resource {
     fn name(&self, index: usize) -> String {
         let extension = match self.kind {
-            Kind::Playlist => ".m3u8".to_owned(),
+            Kind::Playlist | Kind::Auxiliary => ".m3u8".to_owned(),
             Kind::Key => ".key".to_owned(),
             _ => self
                 .url
@@ -378,6 +393,36 @@ struct Prefetch {
     enabled: bool,
     serial: u64,
     pending: Option<Pending>,
+    failed: Arc<AtomicBool>,
+}
+
+// Only a decoder GET can fail playback. Socket writes belong to the decoder
+// (it closes them on seek), so report upstream/validation failures explicitly.
+struct MediaFault(Option<Arc<AtomicBool>>);
+
+impl MediaFault {
+    fn report(&self) {
+        if let Some(flag) = &self.0 {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    async fn reject(&self, write: &mut OwnedWriteHalf, status: &str) -> Result<()> {
+        self.report();
+        reply::empty(write, status).await
+    }
+
+    async fn next(&self, received: &mut Incoming) -> Result<Option<Bytes>> {
+        received.next().await.inspect_err(|_| self.report())
+    }
+
+    fn check_length(&self, valid: bool) -> Result<()> {
+        if valid {
+            return Ok(());
+        }
+        self.report();
+        Err(anyhow!("媒体响应长度不符。"))
+    }
 }
 
 struct Pending {
@@ -520,6 +565,7 @@ where
         url: net::resolve_mobile(url, None)?,
         duration: None,
         separate_tracks: false,
+        auxiliary: false,
         timing: None,
     };
     let (listener, address, token) = relay::bind()?;
@@ -632,7 +678,7 @@ impl Session {
         let issue = self.issue.clone();
         let vod_only = self.vod_only;
         let stage = match entry.kind {
-            Kind::Playlist => "播放清单",
+            Kind::Playlist | Kind::Auxiliary => "播放清单",
             Kind::Key => "分片密钥",
             Kind::Segment => "视频分片",
             Kind::File => "视频文件",
@@ -680,7 +726,7 @@ impl Session {
             result
         };
         let generation = *NETWORK_GENERATION.borrow();
-        if entry.kind == Kind::Playlist {
+        if matches!(kind, Kind::Playlist | Kind::Auxiliary) {
             let key = (entry.url.clone(), generation, entry.separate_tracks);
             let pinned = self
                 .resources
@@ -731,7 +777,12 @@ impl Session {
             }
             .await;
             let bytes = fetched.and_then(|data| {
-                self.rewrite_playlist(&data.body, &data.url, entry.separate_tracks)
+                self.rewrite_playlist(
+                    &data.body,
+                    &data.url,
+                    entry.separate_tracks,
+                    entry.auxiliary,
+                )
             });
             return match bytes {
                 Ok(bytes) => {
@@ -756,8 +807,13 @@ impl Session {
         } else {
             Method::GET
         };
+        let fault;
         let (mut segment, pending) = {
             let mut prefetch = self.prefetch.lock().unwrap();
+            fault = MediaFault(
+                (!request.head && !self.vod_only && !entry.auxiliary && kind != Kind::File)
+                    .then(|| prefetch.failed.clone()),
+            );
             if self.auto && prefetch.enabled && kind == Kind::Segment && !request.head {
                 prefetch.serial = prefetch.serial.wrapping_add(1);
                 let pending = prefetch.pending.take().filter(|pending| {
@@ -796,7 +852,7 @@ impl Session {
                 })
                 .await;
             if anchor.is_err() {
-                return reply::empty(write, "502 Bad Gateway").await;
+                return fault.reject(write, "502 Bad Gateway").await;
             }
         }
         // Ranges into an adjusted segment refer to the retimed bytes, including
@@ -807,7 +863,7 @@ impl Session {
             .filter(|value| timing.is_none() || value == "bytes=0-");
         let received = request_upstream(entry.url, method, upstream_range, pending).await;
         let Ok(received) = received else {
-            return reply::empty(write, "502 Bad Gateway").await;
+            return fault.reject(write, "502 Bad Gateway").await;
         };
         let duration = entry.duration.filter(|_| {
             self.auto && !request.head && range_header.as_deref().is_none_or(|r| r == "bytes=0-")
@@ -821,6 +877,7 @@ impl Session {
             range,
             duration,
             timing,
+            &fault,
             move |received| {
                 if let (Some(segment), Some(next)) = (segment_request, next)
                     && received.url.origin() == origin
@@ -836,7 +893,13 @@ impl Session {
         result
     }
 
-    fn rewrite_playlist(&self, body: &[u8], base: &Url, separate_tracks: bool) -> Result<String> {
+    fn rewrite_playlist(
+        &self,
+        body: &[u8],
+        base: &Url,
+        separate_tracks: bool,
+        auxiliary: bool,
+    ) -> Result<String> {
         let text = std::str::from_utf8(body)?.trim_start_matches('\u{feff}');
         let separate_tracks = separate_tracks || text.contains("#EXT-X-MEDIA:");
         // Use the desktop parser only for independent, clear TS VOD. The mobile
@@ -864,7 +927,9 @@ impl Session {
                 kind,
                 url: net::resolve_mobile(reference, Some(base))?,
                 duration,
-                separate_tracks: kind == Kind::Playlist && separate_tracks,
+                separate_tracks: matches!(kind, Kind::Playlist | Kind::Auxiliary)
+                    && separate_tracks,
+                auxiliary: auxiliary || kind == Kind::Auxiliary,
                 timing: parts.next().map(|part| SegmentTime {
                     first: first.as_ref().unwrap().clone(),
                     start: Duration::from_secs_f64(part.start),
@@ -929,7 +994,7 @@ async fn fetch(
     kind: Kind,
 ) -> Result<Incoming> {
     let usage = match kind {
-        Kind::Playlist => Use::Text,
+        Kind::Playlist | Kind::Auxiliary => Use::Text,
         Kind::Segment | Kind::Key => Use::Segment,
         Kind::File => Use::File,
     };
@@ -1076,6 +1141,7 @@ async fn send_media(
     range: Option<Range>,
     duration: Option<Duration>,
     timing: Option<(SegmentTime, Arc<OnceCell<Option<i64>>>)>,
+    fault: &MediaFault,
     start_next: impl FnOnce(&Incoming),
 ) -> Result<()> {
     let head = request.head;
@@ -1085,6 +1151,10 @@ async fn send_media(
             .and_then(|value| value.strip_prefix("bytes */"))
             .and_then(decimal)
     {
+        // Only a probe at/past a non-empty resource's EOF can legitimately get 416.
+        if !matches!(range, Some(Range::Offset(start, _)) if total > 0 && start >= total) {
+            fault.report();
+        }
         return reply::unsatisfied(write, total).await;
     }
     let mime = received.mime();
@@ -1101,7 +1171,7 @@ async fn send_media(
             .iter()
             .any(|suffix| path.ends_with(suffix))
     {
-        return reply::empty(write, "502 Bad Gateway").await;
+        return fault.reject(write, "502 Bad Gateway").await;
     }
 
     let mut length = received.length();
@@ -1119,7 +1189,7 @@ async fn send_media(
                 .header(header::CONTENT_RANGE)
                 .and_then(|value| Some((value, range?.response_size(value, length)?)))
             else {
-                return reply::empty(write, "502 Bad Gateway").await;
+                return fault.reject(write, "502 Bad Gateway").await;
             };
             content_range = Some(value.to_owned());
             length = Some(size);
@@ -1132,9 +1202,9 @@ async fn send_media(
                 code.as_u16(),
                 code.canonical_reason().unwrap_or("Upstream Error")
             );
-            return reply::empty(write, &status).await;
+            return fault.reject(write, &status).await;
         }
-        _ => return reply::empty(write, "502 Bad Gateway").await,
+        _ => return fault.reject(write, "502 Bad Gateway").await,
     };
 
     // No unrewritten playlists reach the decoder through a disguised media URL.
@@ -1143,10 +1213,10 @@ async fn send_media(
     if !head {
         if kind == Kind::Key {
             let Ok(key) = received.read(16, false).await else {
-                return reply::empty(write, "502 Bad Gateway").await;
+                return fault.reject(write, "502 Bad Gateway").await;
             };
             if key.len() != 16 || length.is_some_and(|length| length != 16) {
-                return reply::empty(write, "502 Bad Gateway").await;
+                return fault.reject(write, "502 Bad Gateway").await;
             }
             length = Some(16);
             front.extend_from_slice(&key);
@@ -1158,7 +1228,7 @@ async fn send_media(
                 match received.next().await {
                     Ok(Some(chunk)) => front.extend_from_slice(&chunk),
                     Ok(None) => break,
-                    Err(_) => return reply::empty(write, "502 Bad Gateway").await,
+                    Err(_) => return fault.reject(write, "502 Bad Gateway").await,
                 }
                 if timing.is_some()
                     && front.len() >= 3 * transport::PACKET
@@ -1167,8 +1237,8 @@ async fn send_media(
                     break;
                 }
             }
-            if is_manifest(&front) {
-                return reply::empty(write, "502 Bad Gateway").await;
+            if kind == Kind::Segment && front.is_empty() || is_manifest(&front) {
+                return fault.reject(write, "502 Bad Gateway").await;
             }
             if let Some((time, first)) = &timing {
                 let actual = video_pts(&front);
@@ -1185,7 +1255,7 @@ async fn send_media(
         }
     }
     if length.is_some_and(|size| front.len() as u64 > size) {
-        return reply::empty(write, "502 Bad Gateway").await;
+        return fault.reject(write, "502 Bad Gateway").await;
     }
     if timing.is_some()
         && length.is_none()
@@ -1194,9 +1264,9 @@ async fn send_media(
     {
         // A chunked response has no total to resolve a range against. Only this
         // case needs a whole segment, bounded like the desktop relay.
-        while let Some(chunk) = received.next().await? {
+        while let Some(chunk) = fault.next(&mut received).await? {
             if front.len() + chunk.len() > crate::hls::LARGE {
-                return reply::empty(write, "502 Bad Gateway").await;
+                return fault.reject(write, "502 Bad Gateway").await;
             }
             front.extend_from_slice(&chunk);
         }
@@ -1210,7 +1280,7 @@ async fn send_media(
             return reply::unsatisfied(write, total).await;
         };
         reply::headers(write, &mime, total, request.range.is_some(), from, to).await?;
-        return send_ts(write, received, front, delta, from, to, duration).await;
+        return send_ts(write, received, front, delta, from, to, duration, fault).await;
     }
     let mut headers = format!(
         "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
@@ -1230,7 +1300,7 @@ async fn send_media(
     headers.push_str("\r\n");
     write.write_all(headers.as_bytes()).await?;
     if delta != 0 {
-        return send_ts(write, received, front, delta, 0, u64::MAX, duration).await;
+        return send_ts(write, received, front, delta, 0, u64::MAX, duration, fault).await;
     }
     if !head {
         let mut written = front.len() as u64;
@@ -1239,19 +1309,13 @@ async fn send_media(
             start_next(&received);
         }
         if kind != Kind::Key {
-            while let Some(bytes) = received.next().await? {
+            while let Some(bytes) = fault.next(&mut received).await? {
                 written += bytes.len() as u64;
-                ensure!(
-                    length.is_none_or(|size| written <= size),
-                    "媒体响应超过声明长度。"
-                );
+                fault.check_length(length.is_none_or(|size| written <= size))?;
                 write.write_all(&bytes).await?;
             }
         }
-        ensure!(
-            length.is_none_or(|size| written == size),
-            "媒体响应长度不符。"
-        );
+        fault.check_length(length.is_none_or(|size| written == size))?;
         if let Some(duration) = complete_segment.filter(|_| written != 0) {
             received.finish_segment(duration.as_secs_f64(), written);
         }
@@ -1267,6 +1331,7 @@ async fn send_ts(
     from: u64,
     to: u64,
     duration: Option<Duration>,
+    fault: &MediaFault,
 ) -> Result<()> {
     let mut offset = 0;
     let mut eof = false;
@@ -1289,12 +1354,12 @@ async fn send_ts(
         if end > to || eof {
             break;
         }
-        match received.next().await? {
+        match fault.next(&mut received).await? {
             Some(data) => pending.extend_from_slice(&data),
             None => eof = true,
         }
     }
-    ensure!(to == u64::MAX || offset > to, "媒体响应长度不符。");
+    fault.check_length(to == u64::MAX || offset > to)?;
     if let Some(duration) = duration {
         received.finish_segment(duration.as_secs_f64(), offset);
     }

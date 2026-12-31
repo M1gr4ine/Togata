@@ -42,6 +42,8 @@ class Screening extends ChangeNotifier {
   Film film;
   MovieSource? source;
   Ticket? original;
+  Ticket? _hlsRetry;
+  double _resumeCheckpoint = 0;
   BtOption? torrent;
   PlaybackSnapshot state = const PlaybackSnapshot();
   String progress = '', error = '';
@@ -93,7 +95,10 @@ class Screening extends ChangeNotifier {
   bool get canSeek => ready && state.duration > 0;
   int get tier => videoTier(state.width, state.height);
   double get at => destination ?? state.position;
+  double get _recordingDuration =>
+      source!.hls ? math.max(state.duration, source!.durationSeconds.toDouble()) : state.duration;
   Ticket get retryTicket {
+    if (_hlsRetry case final retry?) return retry;
     if (!bt || !hadFrame || state.duration <= 0) return ticket;
     return Ticket(
       film,
@@ -101,6 +106,7 @@ class Screening extends ChangeNotifier {
       bt: torrent ?? ticket.bt,
       listing: ticket.listing,
       position: at,
+      resumeCheckpoint: _resumeCheckpoint,
       previousDuration: state.duration,
       paused: state.paused,
     );
@@ -161,6 +167,7 @@ class Screening extends ChangeNotifier {
         film,
         route: source,
         position: at,
+        resumeCheckpoint: _resumeCheckpoint,
         previousDuration: state.duration,
         paused: state.paused,
       );
@@ -170,6 +177,7 @@ class Screening extends ChangeNotifier {
     if (!same) speed = 1;
     _savePosition();
     ready = finished = seeking = false;
+    _hlsRetry = null;
     btNetworkChanged = false;
     error = '';
     progress = automaticRetry
@@ -374,6 +382,17 @@ class Screening extends ChangeNotifier {
       loading.completeError(reason);
       return;
     }
+    if (ready && !finished && source!.hls) {
+      _hlsRetry = Ticket(
+        film,
+        route: source,
+        tier: _target(ticket),
+        position: at,
+        resumeCheckpoint: _resumeCheckpoint,
+        previousDuration: _recordingDuration,
+        paused: state.paused,
+      );
+    }
     if (ready && !finished && bt && !_retriedBt && torrent != null) {
       _retriedBt = true;
       final retry = Ticket(
@@ -382,6 +401,7 @@ class Screening extends ChangeNotifier {
         bt: torrent,
         listing: ticket.listing,
         position: at,
+        resumeCheckpoint: _resumeCheckpoint,
         previousDuration: state.duration,
         paused: state.paused,
       );
@@ -403,7 +423,8 @@ class Screening extends ChangeNotifier {
       route: next,
       tier: _target(ticket),
       position: at,
-      previousDuration: state.duration,
+      resumeCheckpoint: _resumeCheckpoint,
+      previousDuration: _recordingDuration,
       paused: state.paused,
       reopened: seeking,
     );
@@ -503,7 +524,10 @@ class Screening extends ChangeNotifier {
       height: played.height,
       codec: played.codec,
       measured: true,
-      durationSeconds: played.duration.round(),
+      // Keep this relay's verified VOD length even if mpv starts with an incomplete timeline.
+      durationSeconds: route.hls
+          ? math.max(source!.durationSeconds, played.duration.round())
+          : played.duration.round(),
       verified: true,
       audioCodec: played.audio,
       measuredTiers: changed ? const [] : null,
@@ -665,6 +689,8 @@ class Screening extends ChangeNotifier {
       }
       final mismatch =
           wanted > 0 && previous > 0 && !sameRendition(previous.round(), decoded.duration.round());
+      final checkpoint = request.position == null ? view?.resume ?? 0.0 : request.resumeCheckpoint;
+      _resumeCheckpoint = (bt || source!.hls) ? resumeAt(checkpoint, previous, decoded.duration.round()) : 0;
       if (mismatch) message('版本片长不同，已从头播放。');
       final correct = mismatch ? 0.0 : wanted;
       // A load-time start is only a request to the decoder. Do not accept a
@@ -735,6 +761,7 @@ class Screening extends ChangeNotifier {
     _stallAt = null;
     ready = true;
     hadFrame = true;
+    _hlsRetry = null;
     progress = error = '';
     _savedAt = _clock.elapsedMilliseconds;
     _lastUpdate = _savedAt;
@@ -757,14 +784,18 @@ class Screening extends ChangeNotifier {
   }
 
   void _relayEvent(Message event) {
-    if (_closed || _relay == null) return;
+    if (_closed || finished || _relay == null) return;
     if (event['event'] == 'disconnected' || event['event'] == 'fault' && event['stream'] == _relay) {
-      _transportFailed(WorkerProblem(event['error'] ?? '流媒体中继中断。', 'transport'));
+      final message = event['error'] ?? '流媒体中继中断。';
+      _transportFailed(WorkerProblem(
+        source!.hls && event['event'] == 'fault' ? '$hlsSegmentFailure$message' : message,
+        'transport',
+      ));
     }
   }
 
   void _event(PlaybackEvent event) {
-    if (_closed || event.generation != _generation) return;
+    if (_closed || finished || event.generation != _generation) return;
     final next = event.state;
     final signal = _started;
     if (event.name == 'started' && signal != null && !signal.isCompleted) {
@@ -785,7 +816,7 @@ class Screening extends ChangeNotifier {
       _transportFailed(WorkerProblem(hint, 'transport'));
       return;
     }
-    if (!ready || finished) return;
+    if (!ready) return;
     if (desk.paths.diagnostics) {
       final now = elapsed;
       _longestUpdateGap = math.max(_longestUpdateGap, now - _lastUpdate);
@@ -796,6 +827,11 @@ class Screening extends ChangeNotifier {
       // In that case the last playback snapshot is the reliable position.
       final endDuration = next.duration > 0 ? next.duration : state.duration;
       final endPosition = next.duration > 0 && next.position > 0 ? next.position : state.position;
+      if (source!.hls && earlyHlsEnd(endPosition, math.max(endDuration, _recordingDuration))) {
+        if (next.duration >= state.duration && next.position > 0 && !seeking) state = next;
+        _transportFailed(const WorkerProblem(hlsEarlyEnd, 'transport'));
+        return;
+      }
       if (bt && endDuration > 60 && endPosition <= 0) {
         _fail(const WorkerProblem('无法确认结束时的播放位置，请重试。', 'transport'));
         return;
@@ -821,6 +857,7 @@ class Screening extends ChangeNotifier {
     }
     if (state.paused != next.paused) _wake(!next.paused);
     state = next;
+    if (next.position >= _resumeCheckpoint) _resumeCheckpoint = 0;
     if (next.buffering && !next.paused && !seeking) {
       final since = _stallAt ??= elapsed;
       if (elapsed - since > (bt ? 90000 : 16000)) {
@@ -849,11 +886,12 @@ class Screening extends ChangeNotifier {
 
   bool _recordPosition({bool end = false}) {
     if (!ready || finished || seeking) return false;
+    if (!end && state.position < _resumeCheckpoint) return false;
     _savedAt = _clock.elapsedMilliseconds;
     final recorded = prefs.record(
       film,
       state.position,
-      state.duration,
+      _recordingDuration,
       finished: end,
       source: HistorySource.capture(source!, option: bt ? torrent : null),
     );
@@ -911,6 +949,7 @@ class Screening extends ChangeNotifier {
 
   Future<void> seek(double seconds) async {
     if (!canSeek) return;
+    _resumeCheckpoint = 0;
     final jump = ++_jump;
     final revision = _revision;
     final target = seconds.clamp(0.0, math.max(0.0, state.duration - .05)).toDouble();

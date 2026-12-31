@@ -178,6 +178,8 @@ async fn probe_and_playback_keep_the_movie_in_order_across_moving_inserts() -> R
     const A: &str = "#EXTINF:4,\na.ts\n";
     const B: &str = "#EXTINF:3.5,\nb.ts\n";
     const C: &str = "#EXTINF:2,\nc.ts\n";
+    // The second GET asserts a cached playlist. A network switch intentionally invalidates it.
+    let _network = NETWORK_TEST.lock().await;
     let player = Client::builder().no_proxy().build()?;
     let movie = "https://film.example/index.m3u8";
     let read = async |url: &str,
@@ -615,6 +617,144 @@ async fn foreground_requests_bypass_cancelled_and_failed_prefetches() -> Result<
     tokio::time::timeout(Duration::from_secs(2), CANCELLED.notified()).await?;
     assert_eq!(consuming.await?.error_for_status()?.bytes().await?, "second complete TS payload");
     assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 6);
+    assert!(!relay.playback_failed());
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_range_probe_past_the_segment_end_can_return_416_without_a_fault() -> Result<()> {
+    let relay = open_with(
+        "https://entry.example/video",
+        true,
+        false,
+        |url, _, _| async move {
+            if url.path() == "/video" {
+                return Ok(response(
+                    url,
+                    StatusCode::OK,
+                    "application/vnd.apple.mpegurl",
+                    "#EXTM3U\n#EXTINF:2,\npart.ts\n#EXTINF:2,\nempty.ts\n#EXT-X-ENDLIST\n",
+                ));
+            }
+            let size = if url.path() == "/empty.ts" { 0 } else { 16 };
+            Ok(reqwest::Response::from(
+                http::Response::builder()
+                    .url(url)
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                    .body("")
+                    .unwrap(),
+            )
+            .into())
+        },
+    )?;
+    let client = Client::builder().no_proxy().build()?;
+    let manifest = client.get(&relay.url).send().await?.text().await?;
+    let links = urls(&manifest);
+    for (segment, range, failed) in [
+        (0, "bytes=16-", false),
+        (0, "bytes=32-", false),
+        (0, "bytes=0-", true),
+        (0, "bytes=15-15", true),
+        (0, "bytes=-1", true),
+        (1, "bytes=0-", true),
+    ] {
+        relay.seek();
+        let result = client
+            .get(links[segment])
+            .header(header::RANGE, range)
+            .send()
+            .await?;
+        assert_eq!(result.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(relay.playback_failed(), failed, "{segment}: {range}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn decoder_segment_failure_survives_the_next_get_but_not_a_seek() -> Result<()> {
+    static STARTED: Notify = Notify::const_new();
+    static RELEASE: Notify = Notify::const_new();
+    let relay = open_with(
+        "https://entry.example/master",
+        true,
+        false,
+        |url, _, _| async move {
+            let playlist = "application/vnd.apple.mpegurl";
+            Ok(match url.path() {
+                "/master" => response(
+                    url,
+                    StatusCode::OK,
+                    playlist,
+                    "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"CC\",URI=\"sub\"\n\
+                     #EXT-X-STREAM-INF:BANDWIDTH=1000,SUBTITLES=\"cc\"\nvideo\n",
+                ),
+                "/sub" => response(
+                    url,
+                    StatusCode::OK,
+                    playlist,
+                    "#EXTM3U\n#EXTINF:2,\nbad\n#EXT-X-ENDLIST\n",
+                ),
+                "/video" => response(
+                    url,
+                    StatusCode::OK,
+                    playlist,
+                    "#EXTM3U\n#EXTINF:2,\nslow\n#EXTINF:2,\nbad\n#EXTINF:2,\ngood\n\
+                     #EXTINF:2,\nempty\n#EXTINF:2,\nshort\n#EXT-X-ENDLIST\n",
+                ),
+                "/good" => response(url, StatusCode::OK, "video/mp2t", "complete payload"),
+                "/empty" => response(url, StatusCode::OK, "video/mp2t", ""),
+                "/short" => reqwest::Response::from(
+                    http::Response::builder()
+                        .url(url)
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "video/mp2t")
+                        .header(header::CONTENT_LENGTH, 512)
+                        .body("truncated payload")
+                        .unwrap(),
+                )
+                .into(),
+                "/slow" => {
+                    STARTED.notify_one();
+                    RELEASE.notified().await;
+                    return Err(anyhow!("stale request"));
+                }
+                "/bad" => response(url, StatusCode::BAD_GATEWAY, "text/plain", "upstream"),
+                _ => panic!("unexpected fixture path"),
+            })
+        },
+    )?;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()?;
+    let master = client.get(&relay.url).send().await?.text().await?;
+    let tracks = urls(&master);
+    let sub = client.get(tracks[0]).send().await?.text().await?;
+    let video = client.get(tracks[1]).send().await?.text().await?;
+    let links = urls(&video);
+    assert_eq!(client.get(urls(&sub)[0]).send().await?.status(), 502);
+    assert_eq!(client.head(links[1]).send().await?.status(), 502);
+    assert!(!relay.playback_failed());
+    let stale = tokio::spawn(client.get(links[0]).send());
+    tokio::time::timeout(Duration::from_secs(2), STARTED.notified()).await?;
+    relay.seek();
+    RELEASE.notify_one();
+    assert_eq!(stale.await??.status(), 502);
+    assert!(!relay.playback_failed());
+    assert_eq!(client.get(links[1]).send().await?.status(), 502);
+    assert_eq!(
+        client.get(links[2]).send().await?.bytes().await?,
+        "complete payload"
+    );
+    assert!(relay.playback_failed());
+    relay.seek();
+    assert!(!relay.playback_failed());
+    assert_eq!(client.get(links[3]).send().await?.status(), 502);
+    assert!(relay.playback_failed());
+    relay.seek();
+    assert!(client.get(links[4]).send().await?.bytes().await.is_err());
+    assert!(relay.playback_failed());
     Ok(())
 }
 

@@ -63,7 +63,7 @@ class _Library extends ChangeNotifier implements MobileLibrary {
   Future<void> setAutoPip(bool enabled) => profile.setAutoPip(enabled);
 
   final btCalls = <String>[];
-  bool failed = false, headerReady = true;
+  bool failed = false, networkChanged = false, headerReady = true;
 
   @override
   String internalUrl(Film film, MovieSource source) => source.url;
@@ -84,6 +84,7 @@ class _Library extends ChangeNotifier implements MobileLibrary {
           'connecting': 1,
           'handshakes': 9,
           if (failed) 'failure': '连接意外终止',
+          if (networkChanged) ...{'failureCode': 'bt-network-changed', 'failure': '网络已变化'},
         };
       case 'btKeep':
         expect(body, {'stream': 'current'});
@@ -477,6 +478,78 @@ void main() {
     }
   }
 
+  testWidgets('HLS 续播回看期间提前结束，重试按中断位置，追上原进度后才更新记录', (tester) async {
+    await library.remember(film, 6000, 12000);
+    native.length = 12000;
+    await start(tester, [hls.copyWith(durationSeconds: 12)]);
+    expect(native.opens.single['positionMs'], 1000);
+    native.position = 1830;
+    native.ended = true;
+    await sampleSeek(tester, 1);
+    expect(library.profile.last(film)?.resume, 6);
+    await tap(tester, find.text('重试'));
+    expect(native.opens.last['positionMs'], 1830);
+    await tap(tester, find.byTooltip('暂停'));
+    expect(library.profile.last(film)?.resume, 6);
+    native.position = 7350;
+    await sampleSeek(tester, 1);
+    await tester.pumpWidget(const SizedBox());
+    expect(library.profile.last(film)?.resume, 7.35);
+  });
+
+  testWidgets('BT 回看期间自动重试再切网，保留上次进度，确认后从实际中断位置重连', (tester) async {
+    await library.remember(film, 6000, 600000);
+    await start(tester, [bt]);
+    native.position = 1830;
+    native.ended = true;
+    await sampleSeek(tester, 2);
+    expect(native.opens.map((open) => open['positionMs']), [1000, 1830]);
+    expect(library.profile.last(film)?.resume, 6);
+    library.networkChanged = true;
+    await sampleSeek(tester, 1);
+    expect(library.profile.last(film)?.resume, 6);
+    library.networkChanged = false;
+    await tap(tester, find.text('确认网络并重连'));
+    expect(native.opens.map((open) => open['positionMs']), [1000, 1830, 1830]);
+    await tester.pumpWidget(const SizedBox());
+    expect(library.profile.last(film)?.resume, 6);
+  });
+
+  testWidgets('续播时主动回拖，以确认后的实际位置更新记录', (tester) async {
+    await library.remember(film, beforeAdSeek + 5000, 600000);
+    await start(tester, [hls]);
+    await tap(tester, find.byTooltip('暂停'));
+    await tester.dragFrom(const Offset(260, 400), const Offset(-130, 0));
+    await sampleSeek(tester, 8);
+    expect(native.seeks, [beforeAdSeek, hlsTarget]);
+    await tester.pumpWidget(const SizedBox());
+    expect(library.profile.last(film)?.resume, hlsTarget / 1000);
+  });
+
+  testWidgets('续播实测为另一剪辑，从头重播后保存新片进度', (tester) async {
+    await library.remember(film, 6000, 600000);
+    native.length = 900000;
+    await start(tester, [hls]);
+    expect(native.position, 0);
+    native.position = 4100;
+    await sampleSeek(tester, 1);
+    await tester.pumpWidget(const SizedBox());
+    expect(library.profile.last(film)?.resume, 4.1);
+    expect(library.profile.last(film)?.duration, 900);
+  });
+
+  for (final (action, startMs) in [('自动续播', null), ('从头重播', 0), ('跳到留影', 1700)]) {
+    testWidgets('旧进度不足五秒，$action按对应位置保存', (tester) async {
+      await library.remember(film, 4100, 600000);
+      await start(tester, [hls], positionMs: startMs);
+      expect(native.opens.single['positionMs'], startMs ?? 0);
+      native.position = 2010;
+      await sampleSeek(tester, 1);
+      await tester.pumpWidget(const SizedBox());
+      expect(library.profile.last(film)?.position, startMs == null ? 4.1 : 2.01);
+    });
+  }
+
   testWidgets('在线 HLS 缓冲时短暂报告目标，出画后跳回则按同一路线目标重开', (tester) async {
     await start(tester, [hls], positionMs: beforeAdSeek);
     await tap(tester, find.byTooltip('暂停'));
@@ -692,20 +765,22 @@ void main() {
     expect(library.profile.last(film)?.resume, lastConfirmed / 1000);
   });
 
-  testWidgets('未标片长线路解码后不符，取消可回到原线路同一位置', (tester) async {
-    native.lengths[2] = 900000;
-    await start(tester, [direct, next.copyWith(durationSeconds: 0)], positionMs: 27123);
-    await tap(tester, find.text('画质'));
-    await tap(tester, find.text('普通乙'));
-    expect(native.opens.last['paused'], isTrue);
-    expect(find.text('从头播放新版本？'), findsOneWidget);
-    await tap(tester, find.text('取消'));
-    expect(native.opens, hasLength(3));
-    expect(native.opens.last['url'], direct.url);
-    expect(native.opens.last['positionMs'], 27123);
-    expect(native.paused, isFalse);
-    await tester.pumpWidget(const SizedBox());
-  });
+  for (final candidate in [next.copyWith(durationSeconds: 0), hls]) {
+    testWidgets('未标片长的${candidate.label}解码后不符，取消可回到原线路同一位置', (tester) async {
+      native.lengths[2] = 900000;
+      await start(tester, [direct, candidate], positionMs: 27123);
+      await tap(tester, find.text('画质'));
+      await tap(tester, find.text(candidate.label));
+      expect(native.opens.last['paused'], isTrue);
+      expect(find.text('从头播放新版本？'), findsOneWidget);
+      await tap(tester, find.text('取消'));
+      expect(native.opens, hasLength(3));
+      expect(native.opens.last['url'], direct.url);
+      expect(native.opens.last['positionMs'], 27123);
+      expect(native.paused, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('BT 换 BT 同剪辑不回退，另一剪辑确认前不切换', (tester) async {
     final second = bt.copyWith(url: 'magnet:?xt=urn:btih:${'c' * 40}', label: '实测丙');

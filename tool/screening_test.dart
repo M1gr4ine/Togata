@@ -211,6 +211,47 @@ void main() {
     return (profile: profile, inputs: inputs);
   }
 
+  if (Platform.environment['TOGATA_TEST_STREAM_FIXTURE'] case final fixture?) {
+    test('离线 HLS 续播时缺末段，真实中继和解码器保留原断点', () async {
+      desk.fixture = Worker(fixture, ['--fixture', work.path]);
+      final film = importMovie('https://fixture.example/resume.m3u8');
+      session = Screening(desk, _Headless(), Ticket(film, route: film.sources.single), notices.add);
+      final result = await Process.run(ffmpeg, [
+        '-nostdin',
+        '-loglevel',
+        'error',
+        '-i',
+        sources.first.url,
+        '-c',
+        'copy',
+        '-f',
+        'hls',
+        '-hls_time',
+        '2',
+        '-hls_playlist_type',
+        'vod',
+        '-hls_segment_filename',
+        '%d.ts',
+        'resume.m3u8',
+      ], workingDirectory: work.path);
+      expect(result.exitCode, 0, reason: result.stderr);
+      final playlist = File(p.join(work.path, 'resume.m3u8'));
+      final text = await playlist.readAsString();
+      expect(text, contains('4.ts'));
+      await playlist.writeAsString(text.replaceFirst('4.ts', 'missing.ts'));
+      desk.profile.record(film, 6, 9, source: HistorySource.capture(film.sources.single));
+      await desk.profile.save();
+      await session.start();
+      await waitFor(() => session.error.isNotEmpty || session.finished, '等待缺段中断');
+      expect(session.error, contains('分片'));
+      expect(session.finished, isFalse);
+      await desk.profile.settle();
+      final saved = Profile.read(desk.paths).last(film)!;
+      expect(saved.finished, isFalse);
+      expect(saved.resume, greaterThanOrEqualTo(6));
+    });
+  }
+
   test('下载的 HLS 保存为本机 TS 后能暂停定位到两个关键帧之间', () async {
     final path = p.join(work.path, '下载.ts');
     final result = await Process.run(ffmpeg, [

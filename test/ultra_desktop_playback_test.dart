@@ -206,6 +206,7 @@ class _Desk extends FilmDesk {
   final closedFiles = <String>[];
   List<MovieSource>? playbackRoutes;
   String? failRelayFor;
+  int hlsSeconds = 7200;
 
   @override
   Film current(Film film) => playbackRoutes == null ? super.current(film) : film;
@@ -236,7 +237,7 @@ class _Desk extends FilmDesk {
           : Future.value({
               'stream': 'r',
               'url': _relay,
-              'seconds': 7200,
+              'seconds': hlsSeconds,
               'subtitles': [],
               'width': 1920,
               'height': 1080,
@@ -578,6 +579,128 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(desk.btFixture.requests, hasLength(2));
   });
+
+  test('HLS 沿用当前清单片长，首轮缺时钟或片长突然缩短不能误记看完', () async {
+    final desk = await _desk();
+    final decoder = _Decoder()..duration = 0;
+    final route = MovieSource(url: 'https://fixture.invalid/movie.m3u8');
+    final session = _session(desk, decoder, Ticket(_film, route: route));
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    decoder.emit('ended', 0);
+    expect(session.finished, isFalse);
+    expect(session.error, contains('提前结束'));
+    expect(desk.profile.last(_film), isNull);
+    expect(session.retryTicket.previousDuration, 7200);
+
+    decoder.duration = 7200;
+    await session.play(session.retryTicket);
+    decoder.emit('state', 1799);
+    decoder.duration = 1800;
+    decoder.emit('state', 1800);
+    decoder.emit('ended', 1800);
+    expect(session.finished, isFalse);
+    expect(desk.profile.last(_film)?.position, 1800);
+    expect(desk.profile.last(_film)?.duration, 7200);
+    expect(session.retryTicket.previousDuration, 7200);
+
+    desk.hlsSeconds = 1200;
+    decoder.duration = 1200;
+    final shorter = MovieSource(url: 'https://fixture.invalid/short.m3u8');
+    await session.play(Ticket(_film, route: shorter, position: 0));
+    decoder.emit('state', 1199);
+    decoder.emit('ended', 1200);
+    expect(session.finished, isTrue);
+    expect(desk.profile.last(_film)?.duration, 1200);
+  });
+
+  test('HLS 续播回放时断流不覆盖旧断点，重试仍从中断处播放，主动回拖可以改写进度', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final route = MovieSource(url: 'https://fixture.invalid/resume.m3u8');
+    desk.profile.record(_film, 6, 7200);
+    final session = _session(desk, decoder, Ticket(_film, route: route));
+    await session.start();
+    expect(session.at, 1);
+    decoder.emit('state', 1.8);
+    decoder.emit('error', 1.8);
+    expect(desk.profile.last(_film)?.resume, 6);
+    await session.play(session.retryTicket);
+    expect(session.at, 1.8);
+    decoder.emit('state', 2.3);
+    decoder.emit('ended', 2.3);
+    expect(desk.profile.last(_film)?.resume, 6);
+    await session.play(session.retryTicket);
+    expect(session.at, 2.3);
+    decoder.emit('state', 5);
+    await session.seek(4);
+    decoder.emit('seeked', 4);
+    decoder.emit('error', 4);
+    expect(desk.profile.last(_film)?.resume, 4);
+  });
+
+  test('BT 切网打断续播回放时保留原断点，确认后从中断处接着播', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    desk.profile.record(_film, 130, 7200);
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
+    await session.start();
+    expect(session.at, 125);
+    decoder.emit('state', 126);
+    desk.btFixture.networkChanged = true;
+    decoder.emit('error', 126);
+    expect(desk.profile.last(_film)?.resume, 130);
+    desk.btFixture.networkChanged = false;
+    await session.play(session.retryTicket);
+    expect(session.at, 126);
+    decoder.emit('state', 134);
+    await session.finish();
+    expect(desk.profile.last(_film)?.resume, 134);
+  });
+
+  test('HLS 中途 EOF 留下真实进度，重试仍走中继，正常片尾才记完', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final route = MovieSource(url: 'https://fixture.invalid/film.m3u8');
+    final session = _session(desk, decoder, Ticket(_film, route: route));
+    await session.start();
+    expect(session.ready, isTrue, reason: session.error);
+    decoder.emit('state', 1800);
+    decoder._events.add(PlaybackEvent(decoder.generation, 'ended', const PlaybackSnapshot()));
+    expect(session.finished, isFalse);
+    expect(session.error, contains('提前结束'));
+    expect(desk.profile.last(_film)?.finished, isFalse);
+    expect(desk.profile.last(_film)?.position, 1800);
+    expect(session.retryTicket.position, 1800);
+    await session.play(session.retryTicket);
+    expect(session.ready, isTrue, reason: session.error);
+    expect(decoder.lastStart, 1800);
+    expect(decoder.loadedUrls, [_relay, _relay]);
+    decoder.emit('state', 7199);
+    decoder.emit('error', 7199);
+    expect(desk.profile.last(_film)?.finished, isFalse);
+    await session.play(session.retryTicket);
+    decoder.emit('ended', 7199);
+    expect(session.finished, isTrue);
+    expect(desk.profile.last(_film)?.finished, isTrue);
+  });
+
+  for (final event in ['ended', 'error']) {
+    test('BT 切网先于解码器 $event 生效，保留进度并等待手动重连', () async {
+      final desk = await _desk();
+      final decoder = _Decoder();
+      final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
+      await session.start();
+      decoder.emit('state', 7199);
+      desk.btFixture.networkChanged = true;
+      decoder.emit(event, 7200);
+      expect(session.finished, isFalse);
+      expect(session.btNetworkChanged, isTrue);
+      expect(desk.profile.last(_film)?.finished, isFalse);
+      expect(session.retryTicket.position, 7199);
+      expect(desk.btFixture.requests, hasLength(1));
+    });
+  }
 
   test('BT 提前结束会原地重连，片尾结束正常停止', () async {
     final desk = await _desk();

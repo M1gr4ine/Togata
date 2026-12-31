@@ -648,6 +648,8 @@ class PlayerViewState extends State<PlayerView> {
   Widget _status() {
     final failed = session.error.isNotEmpty;
     final offerRetry = session.offerBtRetry;
+    final retry = session.retryTicket;
+    final resume = failed && session.hadFrame && retry.route?.hls == true && (retry.position ?? 0) > 0;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -684,7 +686,7 @@ class PlayerViewState extends State<PlayerView> {
                   Padding(
                     padding: const EdgeInsets.only(top: 13),
                     child: Text(
-                      session.error,
+                      resume ? '${session.error} 点「重试」将从 ${clockText(retry.position!)} 继续。' : session.error,
                       style: const TextStyle(color: flame),
                       textAlign: TextAlign.center,
                     ),
@@ -706,7 +708,7 @@ class PlayerViewState extends State<PlayerView> {
                   children: [
                     if (failed || session.finished || offerRetry)
                       FilledButton(
-                        onPressed: () => session.finished ? session.toggle() : replace(session.retryTicket),
+                        onPressed: () => session.finished ? session.toggle() : replace(retry),
                         child: Text(session.finished ? '再看一次' : session.btNetworkChanged ? '确认网络并重连' : '重试'),
                       ),
                     if (session.original case final original?)

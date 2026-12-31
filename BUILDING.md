@@ -154,6 +154,14 @@ cargo test --locked --features fixture --manifest-path stream/Cargo.toml --targe
 cargo test --locked --lib --manifest-path stream/core/Cargo.toml --target-dir artifacts/bt-check
 ```
 
+要复测续播时缺少 HLS 末段的情况，先完成上面的 `fixture` 测试。单独指定离线中继，核对真实 libmpv 报错后磁盘上的断点。离线中继不要复制到安装目录。
+
+```powershell
+$env:TOGATA_TEST_STREAM_FIXTURE = (Resolve-Path 'artifacts/win3-stream-fixture/debug/togata-stream.exe').Path
+flutter test --no-pub tool/screening_test.dart --plain-name '离线 HLS 续播'
+Remove-Item Env:TOGATA_TEST_STREAM_FIXTURE
+```
+
 - 只改 Windows 打包或更新时，可先运行 `./test/update_bundle.ps1` 和 `flutter test --no-pub test/update_test.dart`。它们覆盖旧组件残留、资料保留、异常 ZIP 和逐文件比对。正式交付仍要对完整构建运行 `package.ps1`。
 - BT 播放由用户选中具体版本后启动，参见[统计与测试范围](stream/README.md#四端共享-bt-核心与统计契约)。核心测试覆盖 V1、V2、混合种子的本机回环读取和拒绝异常数据，公网供片情况需另测。
 - Android 运行 `python android/test/relay_android.py` 检查本地目录、回环地址和 VPN 路由，运行 `./test/ultra_imports_android.ps1` 验证文件选择和导入。需要 Android 35 SDK、缓存的 Flutter Android 引擎和 `.tools/android-framework/{jars,sdk}` 中的 Robolectric。
