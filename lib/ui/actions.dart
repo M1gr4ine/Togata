@@ -149,6 +149,7 @@ extension StudioActions on StudioState {
     try {
       final movie = ticket.film;
       if (movie.isSeries) return await _openSeries(movie);
+      final networkRevision = RustBt.networkRevision;
       // Explicit online playback still resumes by time, never by a saved BT route.
       final history = onlineOnly ? null : await desk.historyTicket(ticket);
       if (!mounted || quitting) return;
@@ -200,9 +201,9 @@ extension StudioActions on StudioState {
       final player = playerKey.currentState;
       if (player != null) {
         _popSheets();
-        await player.replace(ticket);
+        await player.replace(ticket, networkRevision);
       } else {
-        _start(ticket);
+        _start(ticket, networkRevision);
       }
     } catch (e) {
       report(e);

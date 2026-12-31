@@ -88,7 +88,8 @@ void main() {
   }
 
   const fullHd = '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\n3.m3u8\n';
-  const masterPlaylist = '''#EXTM3U
+  const masterPlaylist =
+      '''#EXTM3U
 ${fullHd}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="separate",NAME="外置",URI="4.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=3840x2160,AUDIO="separate"
 5.m3u8
@@ -109,7 +110,8 @@ ${fullHd}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="separate",NAME="外置",URI="4.m3u8"
   Future<void> serveHls(HttpRequest request, {String? master}) async {
     final data = switch (request.uri.pathSegments.last) {
       '0.m3u8' when master != null => utf8.encode(master),
-      '0.m3u8' || '6.m3u8' => utf8.encode('#EXTM3U\n#EXTINF:1.5,\n1.ts\n#EXTINF:1.5,\n2.ts\n#EXT-X-ENDLIST\n'),
+      '0.m3u8' ||
+      '6.m3u8' => utf8.encode('#EXTM3U\n#EXTINF:1.5,\n1.ts\n#EXTINF:1.5,\n2.ts\n#EXT-X-ENDLIST\n'),
       '3.m3u8' => utf8.encode('#EXTM3U\n#EXTINF:2.0,\n2.ts\n#EXT-X-ENDLIST\n'),
       '1.ts' => firstPart,
       '2.ts' => secondPart,
@@ -355,9 +357,56 @@ ${fullHd}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="separate",NAME="外置",URI="4.m3u8"
     expect(saved.single.sources.single.provider, isEmpty);
   });
 
-  for (final (truncated, detail) in const [
-    (false, 'BT 正片大小不符'),
-    (true, '影片传输中断'),
+  test('等待 BT 清单期间换网，默认不再启动节点连接，确认后可重开', () async {
+    final started = Completer<void>();
+    final manifest = Completer<Message>();
+    var opens = 0;
+    final size = await sample.length();
+    server.listen(serveSample);
+    final job = MovieDownloads(
+      work.path,
+      mobile: true,
+      add: (movie) async => saved.add(movie),
+      createBt: () => RustBt.forTesting((op, body) {
+        if (op == 'btOpen') {
+          opens++;
+          return {'stream': token};
+        }
+        if (op == 'btClose') return {};
+        return {
+          'stream': token,
+          'url': root.resolve('video.mp4').toString(),
+          'bytes': size,
+          'headerReady': true,
+        };
+      }),
+    );
+    final source = MovieSource(provider: 'BT');
+    final pending = job.start(
+      film,
+      source,
+      mode: 'system',
+      torrentRequest: () {
+        started.complete();
+        return manifest.future;
+      },
+    );
+    await started.future;
+    RustBt.networkChanged();
+    manifest.complete({});
+    expect(await pending, contains('网络已变化'));
+    expect(opens, 0);
+    expect(saved, isEmpty);
+    expect(Directory(job.directory).listSync(), isEmpty);
+    expect(await job.start(film, source, mode: 'system', torrentRequest: () async => {}), contains('已下载'));
+    expect(opens, 1);
+    expect(saved, hasLength(1));
+  });
+
+  for (final (truncated, networkChanged, detail) in const [
+    (false, false, 'BT 正片大小不符'),
+    (true, false, '影片传输中断'),
+    (true, true, '网络已变化，BT 下载已停止'),
   ]) {
     test('BT 下载失败会关闭会话并清理临时文件 · $detail', () async {
       final calls = <String>[];
@@ -382,6 +431,9 @@ ${fullHd}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="separate",NAME="外置",URI="4.m3u8"
           expect(body['stream'], token);
           if (op == 'btClose') return {};
           expect(op, 'btStats');
+          if (networkChanged && calls.length > 2) {
+            return {'failureCode': 'bt-network-changed', 'failure': '网络已变化'};
+          }
           return {
             'stream': token,
             'url': root.resolve('video.mp4').toString(),
@@ -398,7 +450,7 @@ ${fullHd}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="separate",NAME="外置",URI="4.m3u8"
       );
       expect(result, contains(detail));
       expect(result, isNot(contains(token)));
-      expect(calls, ['btOpen', 'btStats', 'btClose']);
+      expect(calls, ['btOpen', 'btStats', 'btStats', 'btClose']);
       expect(job.active, isFalse);
       expect(saved, isEmpty);
       expect(Directory(p.join(work.path, 'downloads')).listSync(), isEmpty);

@@ -63,7 +63,7 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
         .build()
         .expect("media transport runtime")
 });
-static OPEN: LazyLock<Mutex<HashMap<String, Arc<Transfer>>>> = LazyLock::new(Default::default);
+static OPEN: LazyLock<Mutex<HashMap<String, BtSession>>> = LazyLock::new(Default::default);
 static RECENT: LazyLock<Mutex<HashMap<Identity, Recent>>> = LazyLock::new(Default::default);
 const RECENT_AGE: Duration = Duration::from_secs(600);
 
@@ -102,6 +102,7 @@ struct Open {
 #[serde(rename_all = "camelCase", default)]
 struct BtNetwork {
     auto_playback: bool,
+    allow_network_change: bool,
     listen: bool,
     upnp: bool,
     holepunch: bool,
@@ -126,7 +127,34 @@ impl BtNetwork {
     }
 }
 
+// Leave only a terminal snapshot for the player. Holding the Transfer until
+// btClose would also keep the mirror connection pools alive in the background.
+enum BtSession {
+    Active(Arc<Transfer>),
+    Interrupted(Value),
+}
+
+impl BtSession {
+    fn network_changed(&mut self) {
+        let Self::Active(transfer) = self else { return };
+        if transfer.allow_network_change || transfer.stop.is_cancelled() {
+            return;
+        }
+        transfer.stop.cancel();
+        let mut state = transfer.stats();
+        state["failureCode"] = json!("bt-network-changed");
+        state["failure"] = json!("网络已变化，BT 传输已停止。请确认网络后手动重连。");
+        state["url"] = Value::Null;
+        state["recovery"] = Value::Null;
+        for field in ["peers", "connecting", "rate", "webSeedRate", "waitSeconds"] {
+            state[field] = json!(0);
+        }
+        *self = Self::Interrupted(state);
+    }
+}
+
 struct Transfer {
+    allow_network_change: bool,
     directory_reply: Mutex<Option<tokio::sync::oneshot::Sender<manifest::DirectoryReply>>>,
     quota: Option<Arc<librqbit::PeerQuota>>,
     stop: CancellationToken,
@@ -175,6 +203,20 @@ impl Drop for PendingRead<'_> {
 }
 
 impl Transfer {
+    fn stats(&self) -> Value {
+        let mut state = self.state.lock().unwrap().clone();
+        self.connection_stats(&mut state);
+        state["videoServedBytes"] = json!(self.served.load(Ordering::Relaxed));
+        if let Some(seeds) = self.webseed.get()
+            && let Value::Object(fields) = seeds.stats()
+        {
+            state.as_object_mut().unwrap().extend(fields);
+        }
+        let waiting = self.read.lock().unwrap().waiting;
+        state["waitSeconds"] = json!(waiting.map_or(0., |at| at.elapsed().as_secs_f64()));
+        state
+    }
+
     // Read the connector's cumulative events directly, even between monitor
     // ticks or after the last live torrent was dropped on failure.
     fn connection_stats(&self, state: &mut Value) {
@@ -242,6 +284,7 @@ impl Transfer {
         #[cfg(test)]
         let limit = request.probe_bytes.unwrap_or(limit).min(limit);
         let transfer = Arc::new(Transfer {
+            allow_network_change: request.network.allow_network_change,
             directory_reply: Mutex::new(directory_reply),
             quota: request
                 .probe
@@ -263,7 +306,7 @@ impl Transfer {
         {
             let mut active = OPEN.lock().unwrap();
             ensure!(active.len() < 8, "BT 同时播放的会话过多");
-            active.insert(key.clone(), transfer.clone());
+            active.insert(key.clone(), BtSession::Active(transfer.clone()));
         }
         RUNTIME.spawn(async move {
             let probe = request.probe;
@@ -396,7 +439,8 @@ impl Transfer {
                 let renew = dht
                     .handle()
                     .filter(|_| {
-                        network.auto_playback
+                        network.allow_network_change
+                            && network.auto_playback
                             && matches!(magnet.as_ref().map(|m| m.id), Some(Identity::V1(_)))
                     })
                     .map(|worker| worker.cancellation_token().clone());
@@ -944,7 +988,7 @@ pub fn command(input: &[u8]) -> Result<Value> {
     let stream = data["stream"].as_str().context("缺少 BT 播放标识")?;
     let mut active = OPEN.lock().unwrap();
     if data["op"] == "btClose" {
-        if let Some(transfer) = active.remove(stream) {
+        if let Some(BtSession::Active(transfer)) = active.remove(stream) {
             transfer.stop.cancel();
             if transfer.keep.load(Ordering::Relaxed)
                 && transfer.state.lock().unwrap()["failure"].is_null()
@@ -955,7 +999,20 @@ pub fn command(input: &[u8]) -> Result<Value> {
         }
         return Ok(json!({}));
     }
-    let transfer = active.get(stream).context("BT 会话已结束")?;
+    let transfer = match active.get(stream).context("BT 会话已结束")? {
+        BtSession::Active(transfer) => transfer,
+        BtSession::Interrupted(state) => {
+            return match data["op"].as_str() {
+                Some("btStats") => Ok(state.clone()),
+                // A directory fetch may finish after the network notification
+                // but before the next opening poll. Discard it without masking the failure.
+                Some("btMetadata") => Ok(json!({})),
+                Some("btSeekArm") => Ok(json!({"ticket": null})),
+                Some("btSeek") => Ok(json!({"interrupted": false})),
+                _ => anyhow::bail!("网络已变化，BT 传输已停止。"),
+            };
+        }
+    };
     match data["op"].as_str() {
         Some("btMetadata") => {
             use manifest::DirectoryReply;
@@ -971,19 +1028,7 @@ pub fn command(input: &[u8]) -> Result<Value> {
             }
             Ok(json!({}))
         }
-        Some("btStats") => {
-            let mut state = transfer.state.lock().unwrap().clone();
-            transfer.connection_stats(&mut state);
-            state["videoServedBytes"] = json!(transfer.served.load(Ordering::Relaxed));
-            if let Some(seeds) = transfer.webseed.get()
-                && let Value::Object(fields) = seeds.stats()
-            {
-                state.as_object_mut().unwrap().extend(fields);
-            }
-            let waiting = transfer.read.lock().unwrap().waiting;
-            state["waitSeconds"] = json!(waiting.map_or(0., |at| at.elapsed().as_secs_f64()));
-            Ok(state)
-        }
+        Some("btStats") => Ok(transfer.stats()),
         Some("btSeekArm") => {
             let current = transfer.read.lock().unwrap();
             Ok(json!({"ticket":current.waiting.map(|_| current.ticket)}))

@@ -14,11 +14,14 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -113,8 +116,8 @@ public class MobileDnsChecks {
 
     @Test public void defaultNetworkBurstAndLossInvalidateOnceAndIgnoreStaleEvents() {
         List<Boolean> seen = new ArrayList<>();
-        MobileDns.Changes changes = new MobileDns.Changes(new Handler(Looper.getMainLooper()), seen::add);
         Network first = ShadowNetwork.newInstance(11);
+        MobileDns.Changes changes = new MobileDns.Changes(new Handler(Looper.getMainLooper()), first, seen::add);
         Network second = ShadowNetwork.newInstance(12);
         LinkProperties link = new LinkProperties();
         NetworkCapabilities caps = new NetworkCapabilities();
@@ -125,45 +128,46 @@ public class MobileDnsChecks {
         changes.onCapabilitiesChanged(first, caps);
         assertTrue(seen.isEmpty());
         flush();
-        assertEquals(Arrays.asList(true), seen);
+        assertEquals(Arrays.asList(false), seen);
         shadow.setLinkDownstreamBandwidthKbps(5000);
         changes.onCapabilitiesChanged(first, caps);
         changes.onLinkPropertiesChanged(first, new LinkProperties());
         changes.onAvailable(first);
         flush();
-        assertEquals(Arrays.asList(true), seen);
+        assertEquals(Arrays.asList(false), seen);
         shadow.addTransportType(NetworkCapabilities.TRANSPORT_VPN);
         changes.onCapabilitiesChanged(first, caps);
+        assertEquals(Arrays.asList(false, true), seen);
         changes.onCapabilitiesChanged(first, caps);
         flush();
-        assertEquals(Arrays.asList(true, false), seen);
+        assertEquals(Arrays.asList(false, true), seen);
         link.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 8888));
         changes.onLinkPropertiesChanged(first, link);
         changes.onLinkPropertiesChanged(first, link);
         flush();
-        assertEquals(Arrays.asList(true, false, false), seen);
+        assertEquals(Arrays.asList(false, true, false), seen);
         changes.onAvailable(second);
         flush();
         changes.onLost(first);
         changes.onCapabilitiesChanged(first, caps);
         changes.onLinkPropertiesChanged(first, link);
         flush();
-        assertEquals(Arrays.asList(true, false, false, true), seen);
+        assertEquals(Arrays.asList(false, true, false, true), seen);
         changes.onLost(second);
         changes.onLost(second);
         flush();
-        assertEquals(Arrays.asList(true, false, false, true, false), seen);
+        assertEquals(Arrays.asList(false, true, false, true, true), seen);
         changes.onAvailable(first);
         changes.close();
         changes.onAvailable(second);
         flush();
-        assertEquals(5, seen.size());
+        assertEquals(6, seen.size());
     }
 
     @Test public void dnsAndRouteEditsOnSameNetworkRefreshThePool() throws Exception {
         List<Boolean> seen = new ArrayList<>();
-        MobileDns.Changes changes = new MobileDns.Changes(new Handler(Looper.getMainLooper()), seen::add);
         Network net = ShadowNetwork.newInstance(23);
+        MobileDns.Changes changes = new MobileDns.Changes(new Handler(Looper.getMainLooper()), net, seen::add);
         LinkProperties link = new LinkProperties();
         changes.onAvailable(net);
         changes.onLinkPropertiesChanged(net, link);
@@ -177,7 +181,7 @@ public class MobileDnsChecks {
         changes.onLost(net);
         changes.onAvailable(ShadowNetwork.newInstance(25));
         flush();
-        assertEquals(Arrays.asList(true, false, false, true), seen);
+        assertEquals(Arrays.asList(false, false, true, true, true), seen);
         changes.close();
     }
 
@@ -238,6 +242,28 @@ public class MobileDnsChecks {
                 MobileDns.trackerProxy(proxy);
                 fail("Invalid proxy accepted");
             } catch (IOException expected) {}
+        }
+    }
+
+    @Test public void changingRouteInterruptsAPendingTrackerConnectOnTheLocalProxy() throws Exception {
+        MobileDns dns = new MobileDns(RuntimeEnvironment.getApplication());
+        ProxySelector previous = ProxySelector.getDefault();
+        try (ServerSocket local = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            local.setSoTimeout(3000);
+            ProxySelector.setDefault(ProxySelector.of((InetSocketAddress) local.getLocalSocketAddress()));
+            String proxy = "http://127.0.0.1:" + local.getLocalPort();
+            FutureTask<byte[]> pending = new FutureTask<>(() ->
+                dns.trackerRequest("https://t1.hloli.org/announce?test", proxy));
+            new Thread(pending).start();
+            // The local proxy accepts CONNECT but never opens an outbound connection.
+            try (Socket tunnel = local.accept()) {
+                tunnel.setSoTimeout(3000);
+                assertEquals('C', tunnel.getInputStream().read());
+                MobileDns.cancelTrackerRequests();
+                assertArrayEquals(new byte[]{7}, pending.get(2, TimeUnit.SECONDS));
+            }
+        } finally {
+            ProxySelector.setDefault(previous);
         }
     }
 

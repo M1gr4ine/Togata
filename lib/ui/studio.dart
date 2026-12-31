@@ -15,6 +15,7 @@ import '../grade_index.dart';
 import '../player/ticket.dart';
 import '../profile.dart';
 import '../sync/settings.dart' show profileSyncChanges, startProfileSync, stopProfileSync;
+import '../transport.dart' show RustBt;
 import '../update.dart';
 import 'artwork.dart';
 import 'download.dart';
@@ -94,6 +95,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
   bool _choosingClose = false, _trayFailed = false;
   Timer? debounce, toastTimer, prepare, expiry;
   Ticket? watching;
+  int? _playbackNetwork;
   List<Film> focus = [], online = [];
   LibraryMovies movies = LibraryMovies([]);
   List<_Shelf> shelves = [];
@@ -518,13 +520,14 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
     return false;
   }
 
-  void _start(Ticket ticket) {
+  void _start(Ticket ticket, int networkRevision) {
     _popSheets();
     _cancelBrowsing();
     if (scroll.hasClients) positions[_positionKey] = scroll.offset;
     change(() {
       toast = '';
       watching = ticket;
+      _playbackNetwork = networkRevision;
     });
   }
 
@@ -677,6 +680,7 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         desk: desk,
         desktop: desktop,
         ticket: ticket,
+        networkRevision: _playbackNetwork,
         leave: _leave,
         exit: requestClose,
         open: _import,

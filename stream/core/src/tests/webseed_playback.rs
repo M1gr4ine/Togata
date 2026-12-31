@@ -86,7 +86,15 @@ async fn directory_mirror_supplies_verified_head_and_tail_without_a_peer() -> Re
         Ok::<_, anyhow::Error>(stats())
     })
     .await;
-    ffi(json!({"op":"btClose","stream":id}));
+    let state = result??;
+    assert_eq!(ffi(json!({"op":"btKeep","stream":id})), json!({}));
+    OPEN.lock().unwrap().get_mut(id).unwrap().network_changed();
+    let stopped = stats();
+    assert_eq!(stopped["failureCode"], "bt-network-changed");
+    assert!(stopped["url"].is_null());
+    assert_eq!(stopped["webSeedRate"], 0);
+    assert_eq!(stopped["videoServedBytes"], state["videoServedBytes"]);
+    assert!(ffi(json!({"op":"btKeep","stream":id}))["error"].is_string());
     server.abort();
     std::fs::remove_file(&path)?;
     timeout(Duration::from_secs(4), async {
@@ -95,8 +103,13 @@ async fn directory_mirror_supplies_verified_head_and_tail_without_a_peer() -> Re
         }
     })
     .await
-    .context("WebSeed cache not removed after close")?;
-    let state = result??;
+    .context("WebSeed cache not removed after network change")?;
+    assert!(
+        range(state["url"].as_str().unwrap(), "0-127")
+            .await
+            .is_err()
+    );
+    ffi(json!({"op":"btClose","stream":id}));
     assert_eq!(state["webSeedCount"], 1);
     assert!(state["webSeedAttempts"].as_u64().unwrap() >= 4);
     assert!(state["webSeedLastError"].is_null());

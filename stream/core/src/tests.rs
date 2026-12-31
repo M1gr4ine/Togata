@@ -18,6 +18,7 @@ pub(crate) fn ffi(request: Value) -> Value {
 
 pub(crate) fn test_transfer() -> Arc<Transfer> {
     Arc::new(Transfer {
+        allow_network_change: false,
         directory_reply: Mutex::default(),
         quota: None,
         stop: CancellationToken::new(),
@@ -36,19 +37,19 @@ fn network_permissions_are_opt_in_and_disabled_for_every_probe() -> Result<()> {
     let original: Open = serde_json::from_value(json!({"input":"original"}))?;
     let defaults = original.network.for_open(false)?;
     assert!(!defaults.listen && !defaults.holepunch && !defaults.upnp && !defaults.web_seed);
-    assert!(!defaults.auto_playback);
+    assert!(!defaults.auto_playback && !defaults.allow_network_change);
     let options = json!({
-        "input":"example", "listen":true, "upnp":true, "autoPlayback":true,
+        "input":"example", "listen":true, "upnp":true, "autoPlayback":true, "allowNetworkChange":true,
         "holepunch":true, "webSeed":true, "webSeedUrls":["https://cdn.example/movie.mp4"]
     });
     let open: Open = serde_json::from_value(options.clone())?;
     let enabled = open.network.for_open(false)?;
     assert!(enabled.listen && enabled.upnp && enabled.holepunch && enabled.web_seed);
-    assert!(enabled.auto_playback);
+    assert!(enabled.auto_playback && enabled.allow_network_change);
     assert_eq!(enabled.web_seed_urls.len(), 1);
     let probe = enabled.for_open(true)?;
     assert!(!probe.listen && !probe.upnp && !probe.holepunch && !probe.web_seed);
-    assert!(!probe.auto_playback);
+    assert!(!probe.auto_playback && !probe.allow_network_change);
     assert!(probe.web_seed_urls.is_empty());
 
     let no_listener: Open = serde_json::from_value(json!({"input":"sample","upnp":true}))?;
@@ -104,6 +105,49 @@ async fn directory_and_peer_manifests_race_without_losing_ready_suppliers() -> R
 }
 
 #[tokio::test]
+async fn change_while_opening_disconnects_protected_peers_and_ignores_late_metadata() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let input = Magnet::from_id20(Id20::new([5; 20]), vec![], None).to_string();
+    for allow in [false, true] {
+        let opened = ffi(json!({
+            "op":"btOpen", "input":input, "peer":listener.local_addr()?,
+            "folder":root.path(), "directory":true, "autoPlayback":true,
+            "pendingMetadata":true, "allowNetworkChange":allow,
+        }));
+        let id = opened["stream"].as_str().context("open failed")?;
+        let (mut peer, _) = timeout(Duration::from_secs(3), listener.accept()).await??;
+        peer.read_exact(&mut [0; 68]).await?;
+        // Target only this session. Other offline tests use the same FFI registry.
+        OPEN.lock().unwrap().get_mut(id).unwrap().network_changed();
+        let stats = || ffi(json!({"op":"btStats","stream":id}));
+        if allow {
+            assert!(stats()["failure"].is_null());
+            assert!(
+                timeout(Duration::from_millis(100), peer.read(&mut [0]))
+                    .await
+                    .is_err()
+            );
+        } else {
+            assert_eq!(
+                timeout(Duration::from_secs(3), peer.read(&mut [0])).await??,
+                0
+            );
+            assert_eq!(
+                ffi(json!({"op":"btMetadata","stream":id,"invalid":true})),
+                json!({})
+            );
+            assert_eq!(stats()["failureCode"], "bt-network-changed");
+            assert!(stats()["url"].is_null());
+        }
+        ffi(json!({"op":"btClose","stream":id}));
+        assert!(stats()["error"].is_string());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn late_directory_manifest_cannot_replace_the_requested_identity() -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let root = tempfile::tempdir()?;
@@ -149,7 +193,9 @@ async fn late_directory_manifest_cannot_replace_the_requested_identity() -> Resu
 fn seek_interrupts_only_the_captured_read() {
     let transfer = test_transfer();
     let id = "seek-test";
-    OPEN.lock().unwrap().insert(id.into(), transfer.clone());
+    OPEN.lock()
+        .unwrap()
+        .insert(id.into(), BtSession::Active(transfer.clone()));
     let capture = || ffi(json!({"op":"btSeekArm","stream":id}))["ticket"].clone();
     let interrupt = |ticket: &Value| {
         ffi(json!({"op":"btSeek","stream":id,"ticket":ticket}))["interrupted"] == true

@@ -215,6 +215,12 @@ pub(crate) fn generation() -> u64 {
 }
 
 pub(crate) fn network_changed() {
+    // Stop protected users before invalidating the DHT wakes discovery retries.
+    // Serialize with btOpen/btClose so new users get only the fresh routes.
+    let mut active = crate::OPEN.lock().unwrap();
+    for session in active.values_mut() {
+        session.network_changed();
+    }
     let mut recent = RECENT.lock().unwrap();
     DHT.invalidate();
     for entry in recent.values_mut() {

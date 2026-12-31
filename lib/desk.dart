@@ -39,6 +39,7 @@ class FilmDesk {
     desktopDirectory: () => profile.downloadDirectory,
   );
   bool _closing = false;
+  Timer? _streamRefresh;
   void Function()? _arrivalsChanged;
 
   void configureArrivals(void Function() onChanged) {
@@ -61,11 +62,18 @@ class FilmDesk {
 
   void networkChanged() {
     if (_closing) return;
+    RustRelay.networkChanged();
     _warm.clear();
     net.resetConnections();
     _surveyWeb?.resetConnections();
-    RustRelay.networkChanged();
-    if (streams.active) unawaited(_resetStreamNetwork());
+    // A single VPN transition can produce many route notifications. Only the
+    // desktop HTTP worker refresh can wait for the burst to settle.
+    if (streams.active) {
+      _streamRefresh ??= Timer(const Duration(milliseconds: 100), () {
+        _streamRefresh = null;
+        if (streams.active) unawaited(_resetStreamNetwork());
+      });
+    }
   }
 
   Future<void> _resetStreamNetwork() async {
@@ -338,15 +346,21 @@ class FilmDesk {
   }
 
   // Start only after Screening has rechecked the selection and subscribed to progress.
-  Future<WorkerCall Function()> prepareBtPlayback(BtOption option) async {
+  Future<WorkerCall Function()> prepareBtPlayback(BtOption option, {required int networkRevision}) async {
     final transport = media;
     final network = profile.effectiveBtNetwork;
     final request = _torrentInput(option)..['autoPlayback'] = network.autoPlayback;
     if (transport is RustBt && network.canRaceManifest(option, request['input'])) {
-      return () => transport.beginWithMetadata(request, () => _manifest(option, parallel: true));
+      return () {
+        RustBt.checkNetwork(networkRevision, allowNetworkChange: network.allowNetworkChange);
+        return transport.beginWithMetadata(request, () => _manifest(option, parallel: true));
+      };
     }
     await _attachManifest(option, request);
-    return () => transport.begin('btOpen', request);
+    return () {
+      RustBt.checkNetwork(networkRevision, allowNetworkChange: network.allowNetworkChange);
+      return transport.begin('btOpen', request);
+    };
   }
 
   List<int> grades(Film film) {
@@ -624,6 +638,7 @@ class FilmDesk {
 
   Future<void> shutdown() async {
     _closing = true;
+    _streamRefresh?.cancel();
     if (loaded) catalog.arrivals.dispose();
     _arrivalsChanged = null;
     try {

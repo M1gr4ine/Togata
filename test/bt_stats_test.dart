@@ -198,6 +198,22 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('共享 BT 统计契约与状态诊断', () {
+    test('切网中止时，起播和传输详情都优先提示手动重连', () {
+      final stopped = <String, dynamic>{
+        'failureCode': 'bt-network-changed',
+        'stage': 'metadata',
+        'recovery': 'reconnecting',
+      };
+      for (final text in [
+        BtStats.startup(stopped),
+        BtStats.mobileStartup(stopped),
+        BtStats.desktopSummary(stopped, (bytes) => '$bytes'),
+      ]) {
+        expect(text, contains('BT 传输已停止'));
+        expect(text, contains('手动重连'));
+      }
+    });
+
     test('已开播后节点断开时显示恢复阶段，只接受已知状态和路由', () {
       final state = <String, dynamic>{
         'peers': 0,

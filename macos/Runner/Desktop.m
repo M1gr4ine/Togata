@@ -230,9 +230,11 @@ void listenWindow(WindowListener callback) {
       if (networkMonitor) {
         // Handler and listener replacement are serialized on the main queue.
         // A queued callback from a cancelled monitor cannot reach a new listener.
+        __block nw_path_t previousPath = nil;
         nw_path_monitor_set_update_handler(networkMonitor, ^(nw_path_t path) {
-          (void)path;
-          if (epoch == networkEpoch) notifyWindow(13);
+          if (epoch != networkEpoch) return;
+          if (previousPath && !nw_path_is_equal(previousPath, path)) notifyWindow(13);
+          previousPath = path;
         });
         nw_path_monitor_set_queue(networkMonitor, dispatch_get_main_queue());
         nw_path_monitor_start(networkMonitor);

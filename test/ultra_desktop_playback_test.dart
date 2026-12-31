@@ -152,6 +152,7 @@ class _Decoder extends Fake implements Engine {
 class _BtFixture {
   final calls = <String>[], requests = <Message>[], metadata = <Message>[];
   bool headerTimeout = false;
+  bool networkChanged = false;
   bool waitingForMetadata = false;
   late final transport = RustBt.forTesting((op, body) {
     calls.add(op);
@@ -167,6 +168,7 @@ class _BtFixture {
       return {};
     }
     if (op == 'btStats') {
+      if (networkChanged) return {'failureCode': 'bt-network-changed', 'failure': '网络已变化'};
       if (waitingForMetadata) return {'stage': 'metadata', 'headerReady': false};
       if (headerTimeout) {
         return {
@@ -487,6 +489,48 @@ void main() {
     await session.play(session.original!);
     expect(session.ready, isTrue, reason: session.error);
     expect(session.at, 125);
+  });
+
+  test('BT 在目录恢复或播放器准备时切网，确认重连后才能发起连接', () async {
+    final desk = await _desk();
+    final ticket = Ticket(_film, bt: _option(_hybrid));
+    final session = _session(desk, _Decoder(), ticket);
+    final initial = session.start();
+    RustBt.networkChanged();
+    await initial;
+    expect(session.btNetworkChanged, isTrue);
+    expect(desk.btFixture.requests, isEmpty);
+
+    final beforeLookup = RustBt.networkRevision;
+    RustBt.networkChanged();
+    await session.play(ticket, networkRevision: beforeLookup);
+    expect(session.btNetworkChanged, isTrue);
+    expect(desk.btFixture.requests, isEmpty);
+    await session.play(session.retryTicket);
+    expect(session.ready, isTrue, reason: session.error);
+    expect(desk.btFixture.requests, hasLength(1));
+  });
+
+  test('BT 自动恢复正在关闭旧会话时切网，不再发起连接，手动重试沿用断点', () async {
+    final desk = await _desk();
+    final decoder = _Decoder();
+    final session = _session(desk, decoder, Ticket(_film, bt: _option(_hybrid)));
+    await session.start();
+    decoder.emit('state', 1781);
+    final stopped = Completer<void>();
+    session.addListener(() {
+      if (session.btNetworkChanged && !stopped.isCompleted) stopped.complete();
+    });
+    decoder.emit('error', 1781);
+    RustBt.networkChanged();
+    await stopped.future.timeout(const Duration(seconds: 3));
+    expect(session.finished, isFalse);
+    expect(session.retryTicket.position, 1781);
+    expect(desk.btFixture.requests, hasLength(1));
+    await session.play(session.retryTicket);
+    expect(session.ready, isTrue, reason: session.error);
+    expect(desk.btFixture.requests, hasLength(2));
+    expect(decoder.seeks, contains(1781));
   });
 
   test('BT 播放中断时同线路自动重开一次并保留进度，连续中断保留错误', () async {

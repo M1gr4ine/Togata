@@ -13,6 +13,7 @@ import 'package:togata/mobile/player.dart';
 import 'package:togata/mobile/translation.dart';
 import 'package:togata/player/translation.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/transport.dart';
 import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
 
@@ -31,10 +32,13 @@ class _TestLibrary extends ChangeNotifier implements MobileLibrary {
   MethodChannel get channel => real.channel;
   @override
   String get btCache => real.btCache;
+  bool networkChanged = false;
+  int btOpens = 0;
   @override
   MediaTransport createBtTransfer() => MockMobileBt(
     (op, body) => switch (op) {
-      'btOpen' => {'stream': 'media', 'url': 'http://127.0.0.1:40123/${'a' * 48}/video.mp4'},
+      'btOpen' => {'stream': 'media-${++btOpens}', 'url': 'http://127.0.0.1:40123/${'a' * 48}/video.mp4'},
+      'btStats' when networkChanged => {'failureCode': 'bt-network-changed', 'failure': '网络已变化'},
       'btStats' => {'peers': 1, 'rate': 1048576},
       _ => throw ArgumentError.value(op),
     },
@@ -489,6 +493,88 @@ void main() {
     expect(calls, [true, false, true, false]);
     expect(find.byType(MobilePlayerPage), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('BT 续播查找期间切网，确认前不连接节点，自动恢复也保留上次确认时的网络', (tester) async {
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final beforeLookup = RustBt.networkRevision;
+    RustBt.networkChanged();
+    var broken = false;
+    messenger.setMockMethodCallHandler(bridge, (call) async => switch (call.method) {
+      'open' => fake.btOpens,
+      'state' => {
+        'durationMs': 7200000,
+        'positionMs': 60000,
+        'playing': true,
+        if (broken) 'error': '连接中断',
+      },
+      _ => null,
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: magazineTheme(false),
+        home: MobilePlayerPage(
+          library: fake,
+          film: Film(id: 'bt-pending', title: '续播样本'),
+          routes: [
+            MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567'),
+          ],
+          networkRevision: beforeLookup,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(fake.btOpens, 0);
+    await tester.tap(find.text('确认网络并重连'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(fake.btOpens, 1);
+    RustBt.networkChanged();
+    broken = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    expect(find.text('确认网络并重连'), findsOneWidget);
+    expect(fake.btOpens, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('BT 切网时即使解码器报片尾也需手动重连', (tester) async {
+    final fake = _TestLibrary(library);
+    addTearDown(fake.dispose);
+    final film = Film(id: 'test-bt-network', title: '回环样本');
+    final routes = [
+      MovieSource(provider: 'BT', url: 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567'),
+    ];
+    var opens = 0;
+    messenger.setMockMethodCallHandler(bridge, (call) async => switch (call.method) {
+      'open' => ++opens,
+      'state' => {
+        'durationMs': 7200000,
+        'positionMs': fake.networkChanged ? 7200000 : 7199000,
+        'playing': !fake.networkChanged,
+        'ended': fake.networkChanged,
+      },
+      _ => null,
+    });
+    await tester.pumpWidget(MaterialApp(
+      theme: magazineTheme(false),
+      home: MobilePlayerPage(library: fake, film: film, routes: routes),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    fake.networkChanged = true;
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    expect(opens, 1);
+    expect(find.text('确认网络并重连'), findsOneWidget);
+    expect(library.profile.last(film)?.position, 7199);
+    expect(library.profile.last(film)?.finished, isFalse);
+    fake.networkChanged = false;
+    await tester.tap(find.text('确认网络并重连'));
+    await tester.pump();
+    expect(opens, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('BT 播放中断自动续播一次，再次失败显示中断并可手动重试', (tester) async {

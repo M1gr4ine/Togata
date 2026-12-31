@@ -4,8 +4,8 @@ import '../catalog/catalog.dart';
 import 'artwork.dart';
 import 'theme.dart';
 
-const btPlaybackNotice = '选择版本将连接 BT 节点，可能公开 IP 并上传分片。';
-const mobileBtBackgroundNotice = '切到后台暂停后保留连接 2 分钟，期间仍可能传输分片。';
+const btPlaybackNotice = 'BT 播放或下载会连接其他节点，可能公开 IP 并上传分片。';
+const mobileBtBackgroundNotice = '切到后台暂停后最多保留连接 2 分钟，期间仍可能收发分片。';
 const mobileBtPlaybackNotice = '$btPlaybackNotice$mobileBtBackgroundNotice';
 
 String btOptionDetail(BtOption option) => sentence([
@@ -39,7 +39,7 @@ Panel btVersionsPanel({
     ),
     const SizedBox(height: 14),
     if (busy) const LinearProgressIndicator(minHeight: 2),
-    if (!downloading) const Hint(btPlaybackNotice),
+    const Hint(btPlaybackNotice),
     ...messages,
     for (final option in options)
       ActionRow(option.name, maxLines: 3, detail: btOptionDetail(option), onTap: () => onSelect(option)),

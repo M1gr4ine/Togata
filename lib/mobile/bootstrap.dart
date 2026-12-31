@@ -42,11 +42,19 @@ class _StartState extends State<_Start> {
     // Playback and silent probes consult the same live profile as the catalogue.
     RustRelay.mediaMode = library.net.mediaRoute;
     channel.setMethodCallHandler((call) async {
-      if (call.method != 'networkAvailable' && call.method != 'networkChanged') {
-        throw MissingPluginException();
+      switch (call.method) {
+        case 'networkChanged':
+          if (Platform.isIOS) {
+            RustRelay.networkChanged();
+          } else {
+            // Android has already stopped affected sessions in its native callback.
+            RustBt.networkChanged();
+          }
+        case 'networkRefresh':
+          RustRelay.networkChanged(routesOnly: true);
+        default:
+          throw MissingPluginException();
       }
-      // Android invalidates the native pool itself in its network callback.
-      if (Platform.isIOS) RustRelay.networkChanged();
       library.resetNetwork();
     });
     return library;

@@ -75,12 +75,11 @@ import UniformTypeIdentifiers
         result(FlutterMethodNotImplemented)
       }
     }
+    var previousPath: NWPath?
     network.pathUpdateHandler = { path in
-      if path.status == .satisfied {
-        mobile.invokeMethod("networkAvailable", arguments: nil)
-      } else {
-        mobile.invokeMethod("networkChanged", arguments: nil)
-      }
+      defer { previousPath = path }
+      guard let previousPath, previousPath != path else { return }
+      mobile.invokeMethod("networkChanged", arguments: nil)
     }
     network.start(queue: .main)
   }

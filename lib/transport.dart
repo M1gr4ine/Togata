@@ -71,7 +71,10 @@ interface class RustRelay {
   static Future<String> systemProxy(String origin) =>
       Isolate.run(() => _Core.command('systemProxy', {'origin': origin})['proxy'] as String);
 
-  static void networkChanged() => _Core.command('networkChanged', const {});
+  static void networkChanged({bool routesOnly = false}) {
+    if (!routesOnly) RustBt.networkChanged();
+    _Core.command('networkChanged', {if (routesOnly) 'routesOnly': true});
+  }
 
   static String? probeIssue(Uri uri) =>
       _Core.command('relayProbeIssue', {'url': uri.toString()})['issue'] as String?;
@@ -109,6 +112,17 @@ interface class RustRelay {
 final class RustBt implements MediaTransport {
   RustBt() : _command = _Core.command;
   RustBt.forTesting(this._command);
+
+  // A directory lookup can outlive the network on which the user started it.
+  static int _networkRevision = 0;
+  static int get networkRevision => _networkRevision;
+  static void networkChanged() => _networkRevision++;
+
+  static void checkNetwork(int revision, {required bool allowNetworkChange}) {
+    if (revision != _networkRevision && !allowNetworkChange) {
+      throw const WorkerProblem('网络已变化，请确认网络后重新连接 BT。', BtStats.networkChangedCode);
+    }
+  }
 
   static final _endpoint = RegExp(
     r'^http://127\.0\.0\.1:([1-9]\d{3,4})/([a-f0-9]{48})/video\.[A-Za-z0-9]{1,8}$',
@@ -160,6 +174,8 @@ final class RustBt implements MediaTransport {
     if (state['probeLimit'] == true) return WorkerProblem('本项已达到 64 MiB 限额。', code ?? 'bt-probe-limit');
     return null;
   }
+
+  WorkerProblem? activeFailure(String stream) => failure(_command('btStats', {'stream': stream}));
 
   Future<void> _supplyMetadata(int id, String stream, Future<List<int>?> Function() read) async {
     final reply = <String, dynamic>{'stream': stream};

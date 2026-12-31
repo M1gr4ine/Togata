@@ -204,6 +204,34 @@ void main() {
     });
   }
 
+  test('桌面准备后换网，基础防护拦截旧请求，自定义明确允许才连接', () async {
+    final paths = Paths(p.absolute('_work'), p.absolute('_work', 'ultra-desktop', 'sandbox'));
+    final profile = Profile(paths)..btNetwork = const BtNetwork(allowNetworkChange: true);
+    final requests = <Message>[];
+    final desk = FilmDesk(
+      paths,
+      profile,
+      media: RustBt.forTesting((op, body) {
+        expect(op, 'btOpen');
+        requests.add(body);
+        throw const WorkerProblem('已抵达模拟节点连接入口', 'fixture-open');
+      }),
+    );
+    addTearDown(desk.shutdown);
+    for (final protect in [true, false]) {
+      profile.basicProtection = protect;
+      final begin = await desk.prepareBtPlayback(_option(_v1), networkRevision: RustBt.networkRevision);
+      RustBt.networkChanged();
+      await expectLater(
+        Future.sync(() => begin().result),
+        throwsA(
+          isA<WorkerProblem>().having((e) => e.code, 'code', protect ? 'bt-network-changed' : 'fixture-open'),
+        ),
+      );
+    }
+    expect(requests.single['allowNetworkChange'], isTrue);
+  });
+
   test('取消尚未就绪的请求只关闭对应会话，成功播放的缓存及关闭命令独立', () async {
     final progress = <Message>[], calls = <String>[];
     final token = 'a' * 48;

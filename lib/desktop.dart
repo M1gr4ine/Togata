@@ -30,7 +30,6 @@ class Desktop {
   final void Function({required bool quit}) onClose;
   final void Function() onWindowChanged;
   void Function()? onNetworkChanged;
-  Timer? _networkTimer;
   void Function(Object)? onVideoFailure;
   bool full = false, maximized = false;
   bool mini = false;
@@ -87,9 +86,7 @@ class Desktop {
       case 12:
         onVideoFailure?.call(StateError('无法渲染视频帧，请退出放映后检查 libmpv 和可用内存。'));
       case 13:
-        // A single VPN transition can change many routes at once.
-        _networkTimer?.cancel();
-        _networkTimer = Timer(const Duration(milliseconds: 300), () => onNetworkChanged?.call());
+        onNetworkChanged?.call();
       case 14:
         final path = argument == nullptr ? null : argument.toDartString();
         if (argument != nullptr) _free(argument.cast());
@@ -168,7 +165,6 @@ class Desktop {
   void keepAwake(bool on) => _command(on ? 8 : 9);
   void close() {
     onNetworkChanged = null;
-    _networkTimer?.cancel();
     _subscribe(nullptr);
     _signal.close();
     _command(3);

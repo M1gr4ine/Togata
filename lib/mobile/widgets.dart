@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../catalog/catalog.dart';
 import '../profile.dart' show Frame, HistorySource;
+import '../transport.dart' show RustBt;
 import '../ui/bt_versions_panel.dart' show mobileBtBackgroundNotice, mobileBtPlaybackNotice;
 import '../ui/episode_bt.dart';
 import '../ui/imdb.dart';
@@ -373,7 +374,9 @@ class _MobileDetailState extends State<MobileDetail> {
     List<MovieSource> sources, {
     int index = 0,
     List<BtOption> versions = const [],
+    int? networkRevision,
   }) async {
+    final startNetwork = networkRevision ?? RustBt.networkRevision;
     await _stopLookup();
     if (!mounted) return;
     // A directory lookup for a saved version may finish after the app is hidden.
@@ -389,6 +392,7 @@ class _MobileDetailState extends State<MobileDetail> {
       sources,
       index: index,
       versions: versions,
+      networkRevision: startNetwork,
       positionMs: frame == null ? null : (frame.position * 1000).round(),
       previousDurationMs: frame == null ? null : (frame.duration * 1000).round(),
     );
@@ -475,6 +479,7 @@ class _MobileDetailState extends State<MobileDetail> {
 
   Future<void> _findBt({HistorySource? resume}) async {
     if (btLooking) return;
+    final networkRevision = RustBt.networkRevision;
     final current = ++btRevision;
     _updateVersions(() {
       btLooking = true;
@@ -525,7 +530,7 @@ class _MobileDetailState extends State<MobileDetail> {
       if (mounted && current == btRevision) _updateVersions(() => btLooking = false);
     }
     if (resume == null || !mounted || ModalRoute.isCurrentOf(context) != true) return;
-    if (option != null) await _playBt(option, fromHistory: true);
+    if (option != null) await _playBt(option, fromHistory: true, networkRevision: networkRevision);
   }
 
   Future<void> _openBt() async {
@@ -538,7 +543,7 @@ class _MobileDetailState extends State<MobileDetail> {
     });
   }
 
-  Future<void> _playBt(BtOption option, {bool fromHistory = false}) async {
+  Future<void> _playBt(BtOption option, {bool fromHistory = false, int? networkRevision}) async {
     final singleVersion = film.isEpisode || fromHistory;
     final versions = singleVersion
         ? [option]
@@ -547,7 +552,12 @@ class _MobileDetailState extends State<MobileDetail> {
       for (final version in versions)
         MovieSource(provider: 'BT', url: version.magnet, label: version.name, tier: version.tier),
     ];
-    await _startPlayer(sources, index: versions.indexOf(option), versions: versions);
+    await _startPlayer(
+      sources,
+      index: versions.indexOf(option),
+      versions: versions,
+      networkRevision: networkRevision,
+    );
   }
 
   Future<void> _findEpisodeBt() async {
@@ -556,6 +566,7 @@ class _MobileDetailState extends State<MobileDetail> {
   }
 
   Future<void> _resumeEpisodeBt(HistorySource previous) async {
+    final networkRevision = RustBt.networkRevision;
     setState(() {
       btLooking = true;
       btStatus = '正在查找上次的 BT 版本…';
@@ -578,7 +589,7 @@ class _MobileDetailState extends State<MobileDetail> {
       return;
     }
     setState(() => btStatus = '');
-    await _playBt(option);
+    await _playBt(option, networkRevision: networkRevision);
   }
 
   Future<void> _download(List<MovieSource> routes, {required bool bt}) async {

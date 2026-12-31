@@ -34,6 +34,7 @@ Future<void> playMobile(
   List<MovieSource> routes, {
   int index = 0,
   List<BtOption> versions = const [],
+  int? networkRevision,
   int? positionMs,
   int? previousDurationMs,
 }) async {
@@ -45,6 +46,7 @@ Future<void> playMobile(
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('该线路不适合在本机播放。')));
     return;
   }
+  final startNetwork = networkRevision ?? RustBt.networkRevision;
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => MobilePlayerPage(
@@ -54,6 +56,7 @@ Future<void> playMobile(
         routes: routes,
         index: index,
         versions: versions,
+        networkRevision: startNetwork,
         positionMs: positionMs,
         previousDurationMs: previousDurationMs,
       ),
@@ -75,6 +78,7 @@ class MobilePlayerPage extends StatefulWidget {
     this.pip,
     this.index = 0,
     this.versions = const [],
+    this.networkRevision,
     this.positionMs,
     this.previousDurationMs,
     super.key,
@@ -84,6 +88,7 @@ class MobilePlayerPage extends StatefulWidget {
   final Film film;
   final List<MovieSource> routes;
   final List<BtOption> versions;
+  final int? networkRevision;
   final int index;
 
   /// An explicit time (including zero) bypasses the saved history lead-in.
@@ -164,6 +169,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   Timer? _btExpiry;
   DateTime? _btDeadline;
   bool _btSuspended = false;
+  bool _btNetworkChanged = false;
+  late int _btNetworkRevision;
   bool _locked = false;
   bool _pipAvailable = false, _pipEntering = false, _pipActive = false;
   ({bool auto, double aspect})? _pipConfig;
@@ -201,7 +208,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         : null;
     position = widget.positionMs ?? ((saved?.resume ?? 0) * 1000).round();
     duration = widget.previousDurationMs ?? ((saved?.duration ?? 0) * 1000).round();
-    unawaited(_open(index, saved: saved != null));
+    unawaited(_open(index, saved: saved != null, startNetwork: widget.networkRevision));
   }
 
   @override
@@ -495,6 +502,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     bool saved = false,
     bool restart = false,
     bool automaticRetry = false,
+    int? startNetwork,
     _HlsSeek? reopeningSeek,
   }) async {
     if (!automaticRetry && reopeningSeek == null) {
@@ -518,6 +526,8 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       return;
     }
     fallbackIndex = !restart && !ended && next != index && position > 0 ? index : null;
+    if (!automaticRetry) _btNetworkRevision = startNetwork ?? RustBt.networkRevision;
+    final networkRevision = _btNetworkRevision;
     final revision = ++epoch;
     ticker?.cancel();
     hide?.cancel();
@@ -562,6 +572,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
     setState(() {
       _pipAvailable = _pipActive = _pipEntering = _btSuspended = false;
+      _btNetworkChanged = false;
       _pipConfig = null;
       _hlsSeek = locating;
       pendingStart = target != null && target.targetMs > 0 && target.previousMs > 0 ? target : null;
@@ -602,6 +613,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       var torrentBytes = 0;
       if (route.provider == 'BT') {
         final network = widget.library.profile.effectiveBtNetwork;
+        RustBt.checkNetwork(networkRevision, allowNetworkChange: network.allowNetworkChange);
         final bt = transfer = widget.library.createBtTransfer();
         bt.events.listen((event) {
           if (!mounted || revision != epoch || transfer != bt || stream != null) return;
@@ -626,6 +638,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           if (manifest != null) {
             final metadata = await _manifest(manifest, revision);
             if (!mounted || epoch != revision) return;
+            RustBt.checkNetwork(networkRevision, allowNetworkChange: network.allowNetworkChange);
             if (metadata != null) request['metadata'] = base64Encode(metadata);
           }
           opened = await bt.call('btOpen', request);
@@ -680,12 +693,15 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       await _poll();
     } catch (e) {
       if (!mounted || revision != epoch) return;
-      _failPlayback(switch (e) {
-        WorkerProblem() => e.message,
-        PlatformException() => e.message ?? '播放失败',
-        FormatException() when version != null => 'BT 清单格式异常，请换个版本。',
-        _ => '无法启动内置播放器。',
-      });
+      _failPlayback(
+        switch (e) {
+          WorkerProblem() => e.message,
+          PlatformException() => e.message ?? '播放失败',
+          FormatException() when version != null => 'BT 清单格式异常，请换个版本。',
+          _ => '无法启动内置播放器。',
+        },
+        code: e is WorkerProblem ? e.code : null,
+      );
     }
   }
 
@@ -708,7 +724,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           await bt.call('btSeek', {'stream': stream, 'ticket': ticket});
           if (!current()) return;
         }
-        if (refreshStats) {
+        if (refreshStats || state['ended'] == true || (state['error'] as String?)?.isNotEmpty == true) {
           final info = await bt.call('btStats', {'stream': stream});
           if (!current()) return;
           btInfo = {'bytes': btInfo['bytes'] ?? 0, ...info};
@@ -946,7 +962,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         _save();
       }
     } on WorkerProblem catch (e) {
-      if (current()) _failPlayback(e.message);
+      if (current()) _failPlayback(e.message, code: e.code);
     } on PlatformException catch (e) {
       if (current()) _failPlayback(e.message ?? '播放中断，请重试。');
     } finally {
@@ -954,7 +970,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     }
   }
 
-  void _failPlayback(String message, {bool retryable = false}) {
+  void _failPlayback(String message, {bool retryable = false, String? code}) {
     if (retryable && foreground && route.provider == 'BT' && started && !ended && !retriedBt) {
       retriedBt = true;
       unawaited(_open(index, seekTo: position, automaticRetry: true));
@@ -973,6 +989,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     setState(() {
       _pipAvailable = _pipActive = _pipEntering = _locked = false;
       playing = buffering = false;
+      _btNetworkChanged = code == BtStats.networkChangedCode;
       error = message;
       controls = true;
     });
@@ -1008,7 +1025,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       // Speed is local. Let the regular ticker refresh playback and BT stats.
       if (name != 'speed') await _poll();
     } on WorkerProblem catch (e) {
-      if (current()) _failPlayback(e.message);
+      if (current()) _failPlayback(e.message, code: e.code);
     } on PlatformException catch (e) {
       if (!current()) return;
       if (locating == null) {
@@ -2101,7 +2118,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                     FilledButton(
                       onPressed: () => _open(index, reopeningSeek: _hlsSeek),
                       style: FilledButton.styleFrom(backgroundColor: paper, foregroundColor: background),
-                      child: const Text('重试'),
+                      child: Text(_btNetworkChanged ? '确认网络并重连' : '重试'),
                     ),
                     if (choices.routes.length > 1 || !widget.film.personal)
                       TextButton(

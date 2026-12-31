@@ -30,6 +30,7 @@ class PlayerView extends StatefulWidget {
     required this.desk,
     required this.desktop,
     required this.ticket,
+    this.networkRevision,
     required this.leave,
     required this.exit,
     required this.open,
@@ -42,6 +43,7 @@ class PlayerView extends StatefulWidget {
   final FilmDesk desk;
   final Desktop desktop;
   final Ticket ticket;
+  final int? networkRevision;
   final Future<void> Function() leave, exit, open;
   final Future<void> Function(Ticket) changeMovie;
   final Future<String> Function(Ticket) download;
@@ -75,7 +77,7 @@ class PlayerViewState extends State<PlayerView> {
       onPlaybackSaved: syncPlayback,
     );
     session.addListener(_update);
-    unawaited(session.start());
+    unawaited(session.start(networkRevision: widget.networkRevision));
   }
 
   void _update() {
@@ -128,7 +130,8 @@ class PlayerViewState extends State<PlayerView> {
     if (mounted) setState(() {});
   }
 
-  Future<void> replace(Ticket ticket) => session.play(ticket);
+  Future<void> replace(Ticket ticket, [int? networkRevision]) =>
+      session.play(ticket, networkRevision: networkRevision);
 
   Future<void> importMovie() => _overlay(widget.open);
   Future<void> addSubtitle(String path) async {
@@ -704,7 +707,7 @@ class PlayerViewState extends State<PlayerView> {
                     if (failed || session.finished || offerRetry)
                       FilledButton(
                         onPressed: () => session.finished ? session.toggle() : replace(session.retryTicket),
-                        child: Text(session.finished ? '再看一次' : '重试'),
+                        child: Text(session.finished ? '再看一次' : session.btNetworkChanged ? '确认网络并重连' : '重试'),
                       ),
                     if (session.original case final original?)
                       FilledButton(onPressed: () => replace(original), child: const Text('返回原直连')),

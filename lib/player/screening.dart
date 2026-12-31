@@ -47,6 +47,8 @@ class Screening extends ChangeNotifier {
   String progress = '', error = '';
   bool ready = false, finished = false, seeking = false;
   bool hadFrame = false, _retriedBt = false;
+  bool btNetworkChanged = false;
+  late int _btNetworkRevision;
   double? destination;
   double speed = 1;
   Message stats = {};
@@ -108,7 +110,8 @@ class Screening extends ChangeNotifier {
   Message _btStats(Message state) =>
       {...state}..removeWhere((key, _) => key == 'url' || key == 'audioUrl' || key == 'stream');
 
-  Future<void> start() async {
+  Future<void> start({int? networkRevision}) async {
+    _btNetworkRevision = networkRevision ?? RustBt.networkRevision;
     try {
       final player = _engine = await engine;
       if (_closed) {
@@ -131,7 +134,8 @@ class Screening extends ChangeNotifier {
     }
   }
 
-  Future<void> play(Ticket request) {
+  Future<void> play(Ticket request, {int? networkRevision}) {
+    _btNetworkRevision = networkRevision ?? RustBt.networkRevision;
     _pausedForTray = false;
     return _play(request);
   }
@@ -165,6 +169,7 @@ class Screening extends ChangeNotifier {
     if (!same) speed = 1;
     _savePosition();
     ready = finished = seeking = false;
+    btNetworkChanged = false;
     error = '';
     progress = automaticRetry
         ? '连接中断，正在恢复播放'
@@ -526,6 +531,8 @@ class Screening extends ChangeNotifier {
   }
 
   Future<void> _openBt(int revision) async {
+    final networkRevision = _btNetworkRevision;
+    RustBt.checkNetwork(networkRevision, allowNetworkChange: prefs.effectiveBtNetwork.allowNetworkChange);
     final version = ticket.edition;
     final option = ticket.bt ?? await desk.option(version!);
     if (!_current(revision)) return;
@@ -536,7 +543,7 @@ class Screening extends ChangeNotifier {
       throw const WorkerProblem('BT 标识与所选版本不符，请重新选择。');
     }
     torrent = option;
-    final begin = await desk.prepareBtPlayback(option);
+    final begin = await desk.prepareBtPlayback(option, networkRevision: networkRevision);
     if (!_current(revision)) return;
     progress = '准备 BT 播放 · ${option.provider}';
     notifyListeners();
@@ -776,6 +783,14 @@ class Screening extends ChangeNotifier {
       signal.complete(next);
       return;
     }
+    // The decoder may report EOF or an error before the next BT stats tick.
+    final transport = desk.media;
+    if ((event.name == 'ended' || event.name == 'error') && _peer != null && transport is RustBt) {
+      if (transport.activeFailure(_peer!) case final problem?) {
+        _fail(problem);
+        return;
+      }
+    }
     if (event.name == 'error' || event.name == 'ended' && !ready) {
       _transportFailed(WorkerProblem(event.message.isEmpty ? '视频流提前结束。' : event.message, 'transport'));
       return;
@@ -873,6 +888,7 @@ class Screening extends ChangeNotifier {
     final failed = source;
     if (failed != null && !bt && !failed.local) desk.forget(failed.url);
     ready = seeking = false;
+    btNetworkChanged = reason is WorkerProblem && reason.code == BtStats.networkChangedCode;
     error = reason.toString();
     progress = '';
     window.showVideo(Rect.zero);

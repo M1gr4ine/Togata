@@ -158,15 +158,28 @@ final class MobileDns {
     }
 
     private static final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1);
+    private static final HashSet<HttpsURLConnection> announces = new HashSet<>();
+    private static volatile long routeVersion;
     static {
         deadlines.setRemoveOnCancelPolicy(true);
         deadlines.setKeepAliveTime(10, TimeUnit.SECONDS);
         deadlines.allowCoreThreadTimeOut(true);
     }
 
+    // Rust can drop its future while the Android HTTP stack is still reading.
+    // Never block the main network callback on an in-flight socket.
+    static void cancelTrackerRequests() {
+        synchronized (announces) {
+            routeVersion++;
+            for (HttpsURLConnection request : announces) deadlines.execute(request::disconnect);
+            announces.clear();
+        }
+    }
+
     // A valid bencoded dictionary cannot be one byte. Use single-byte status
     // codes for JNI so exception strings and signed URLs never leave this call.
     byte[] trackerRequest(String raw, String selected) {
+        long version = routeVersion;
         HttpsURLConnection request = null;
         ScheduledFuture<?> deadline = null;
         try {
@@ -175,14 +188,18 @@ final class MobileDns {
             Proxy proxy = trackerProxy(selected);
             if (!proxy.equals(trackerProxy(systemProxy("https://" + url.getHost())))) return new byte[]{1};
             request = (HttpsURLConnection) url.toURL().openConnection(proxy);
-            // A read timeout alone does not stop a trickle of response bytes.
-            deadline = deadlines.schedule(request::disconnect, 5, TimeUnit.SECONDS);
             request.setInstanceFollowRedirects(false);
             request.setUseCaches(false);
             request.setConnectTimeout(3000);
             request.setReadTimeout(3000);
             request.setRequestProperty("Accept-Encoding", "identity");
             request.setRequestProperty("User-Agent", "Togata/3 (https://github.com/M1gr4ine/Togata)");
+            synchronized (announces) {
+                if (version != routeVersion) return new byte[]{7};
+                announces.add(request);
+            }
+            // A read timeout alone does not stop a trickle of response bytes.
+            deadline = deadlines.schedule(request::disconnect, 5, TimeUnit.SECONDS);
             if (request.getResponseCode() != 200) return new byte[]{2};
             String encoding = request.getContentEncoding();
             if (encoding != null && !"identity".equalsIgnoreCase(encoding)) return new byte[]{3};
@@ -207,7 +224,12 @@ final class MobileDns {
             return new byte[]{7};
         } finally {
             if (deadline != null) deadline.cancel(false);
-            if (request != null) request.disconnect();
+            if (request != null) {
+                synchronized (announces) {
+                    announces.remove(request);
+                }
+                request.disconnect();
+            }
         }
     }
 
@@ -217,17 +239,25 @@ final class MobileDns {
         private final Handler handler;
         private final Consumer<Boolean> changed;
         private Network current;
-        private List<Object> link;
+        private List<Object> path, link;
         private int capabilities = -1;
-        private boolean closed, pending, available;
+        private boolean closed, pending;
         private final Runnable flush = this::flush;
 
-        Changes(Handler handler, Consumer<Boolean> changed) {
+        Changes(Handler handler, Network initial, Consumer<Boolean> changed) {
             this.handler = handler;
+            current = initial;
             this.changed = changed;
         }
 
-        private void schedule() {
+        private void notifyChange(boolean routeChanged) {
+            // Do not wait for DNS and capability updates before stopping BT.
+            if (routeChanged) {
+                if (pending) handler.removeCallbacks(flush);
+                pending = false;
+                changed.accept(true);
+                return;
+            }
             // Coalesce a bounded burst. Continuous notifications must not
             // postpone a necessary refresh indefinitely.
             if (!pending) {
@@ -239,40 +269,39 @@ final class MobileDns {
         private void flush() {
             if (closed) return;
             pending = false;
-            boolean becameAvailable = available;
-            available = false;
-            changed.accept(becameAvailable);
+            changed.accept(false);
         }
 
         @Override public void onAvailable(Network network) {
             if (closed || network.equals(current)) return;
             current = network;
-            link = null;
+            path = link = null;
             capabilities = -1;
-            available = true;
-            schedule();
+            notifyChange(true);
         }
 
         @Override public void onLost(Network network) {
             if (closed || !network.equals(current)) return;
             current = null;
-            link = null;
+            path = link = null;
             capabilities = -1;
-            available = false;
-            schedule();
+            notifyChange(true);
         }
 
         @Override public void onLinkPropertiesChanged(Network network, LinkProperties info) {
             if (closed || !network.equals(current)) return;
-            List<Object> next = Arrays.asList(info.getInterfaceName(), info.getDomains(),
-                new ArrayList<>(info.getDnsServers()), new HashSet<>(info.getRoutes()),
-                new HashSet<>(info.getLinkAddresses()), info.getHttpProxy(), info.getMtu(),
+            List<Object> nextPath = Arrays.asList(info.getInterfaceName(), new HashSet<>(info.getRoutes()),
+                new HashSet<>(info.getLinkAddresses()));
+            List<Object> next = Arrays.asList(nextPath, info.getDomains(),
+                new ArrayList<>(info.getDnsServers()), info.getHttpProxy(), info.getMtu(),
                 Build.VERSION.SDK_INT >= 28 && info.isPrivateDnsActive(),
                 Build.VERSION.SDK_INT >= 28 ? info.getPrivateDnsServerName() : null,
                 Build.VERSION.SDK_INT >= 30 ? info.getNat64Prefix() : null);
             if (!next.equals(link)) {
+                boolean routeChanged = path != null && !nextPath.equals(path);
+                path = nextPath;
                 link = next;
-                schedule();
+                notifyChange(routeChanged);
             }
         }
 
@@ -290,8 +319,10 @@ final class MobileDns {
                 | (Build.VERSION.SDK_INT >= 28 &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) ? 256 : 0);
             if (next != capabilities) {
+                // A captive-portal or validation update alone does not change the egress.
+                boolean routeChanged = capabilities != -1 && ((next ^ capabilities) & (1 | 2 | 4 | 8 | 128)) != 0;
                 capabilities = next;
-                schedule();
+                notifyChange(routeChanged);
             }
         }
 
@@ -299,7 +330,7 @@ final class MobileDns {
             closed = true;
             handler.removeCallbacks(flush);
             current = null;
-            link = null;
+            path = link = null;
         }
     }
 }

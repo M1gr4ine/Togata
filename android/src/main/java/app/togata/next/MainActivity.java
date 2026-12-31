@@ -117,11 +117,15 @@ public final class MainActivity extends FlutterActivity {
             }
         });
         Handler networkHandler = new Handler(Looper.getMainLooper());
-        networkChanges = new MobileDns.Changes(networkHandler, available -> {
-            networkChanged();
-            if (channel != null) channel.invokeMethod(available ? "networkAvailable" : "networkChanged", null);
+        ConnectivityManager networks = getSystemService(ConnectivityManager.class);
+        networkChanges = new MobileDns.Changes(networkHandler, networks.getActiveNetwork(), routeChanged -> {
+            if (routeChanged) {
+                networkChanged();
+                MobileDns.cancelTrackerRequests();
+            }
+            if (channel != null) channel.invokeMethod(routeChanged ? "networkChanged" : "networkRefresh", null);
         });
-        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networkChanges, networkHandler);
+        networks.registerDefaultNetworkCallback(networkChanges, networkHandler);
     }
 
     @Override public void cleanUpFlutterEngine(@NonNull FlutterEngine engine) {

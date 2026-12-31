@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import 'catalog/catalog.dart';
 import 'download_hls.dart';
+import 'player/bt_stats.dart';
 import 'transport.dart';
 import 'worker.dart';
 
@@ -115,6 +116,7 @@ class MovieDownloads extends ChangeNotifier {
     MediaTransport? streams,
     Future<int?> Function(List<HlsDownloadVariant>)? chooseHls,
   ) async {
+    final networkRevision = RustBt.networkRevision;
     try {
       final folder = Directory(directory);
       await folder.create(recursive: true);
@@ -126,7 +128,16 @@ class MovieDownloads extends ChangeNotifier {
       var file = await File(p.join(folder.path, '.$key.part')).create(exclusive: true);
       try {
         _checkCancelled();
-        final saved = await _transfer(file, film, source, mode, torrentRequest, streams, chooseHls);
+        final saved = await _transfer(
+          file,
+          film,
+          source,
+          mode,
+          torrentRequest,
+          streams,
+          chooseHls,
+          networkRevision,
+        );
         source = saved.source;
         _checkCancelled();
         // Once publishing starts, the file and its library entry must commit together.
@@ -197,19 +208,22 @@ class MovieDownloads extends ChangeNotifier {
     Future<Message> Function()? torrentRequest,
     MediaTransport? streams,
     Future<int?> Function(List<HlsDownloadVariant>)? chooseHls,
+    int networkRevision,
   ) async {
     MediaTransport? bt;
     RustRelay? relay;
-    String? handle;
+    String? handle, btStream;
     try {
       late final Uri root;
       int? expected;
       if (torrentRequest != null) {
         final body = await torrentRequest();
         _checkCancelled();
+        RustBt.checkNetwork(networkRevision, allowNetworkChange: body['allowNetworkChange'] == true);
         bt = createBt();
         _opening = bt.begin('btOpen', body);
         final reply = await _opening!.result;
+        btStream = reply['stream'];
         root = Uri.parse(reply['url']);
         expected = reply['bytes'] as int;
       } else if (source.hls && streams != null) {
@@ -309,6 +323,14 @@ class MovieDownloads extends ChangeNotifier {
         await output.close();
       }
       return (extension: extension, bytes: bytes, source: source);
+    } on Exception {
+      if (!_cancelled &&
+          bt is RustBt &&
+          btStream != null &&
+          bt.activeFailure(btStream)?.code == BtStats.networkChangedCode) {
+        throw const WorkerProblem('网络已变化，BT 下载已停止。请确认网络后重新下载。', BtStats.networkChangedCode);
+      }
+      rethrow;
     } finally {
       _opening = null;
       relay?.close();

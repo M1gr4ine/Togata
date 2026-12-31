@@ -240,9 +240,13 @@ class BtSnapshot {
 class BtStats {
   BtStats(this.bytes);
 
+  static const networkChangedCode = 'bt-network-changed';
+  static const networkChanged = '网络已变化，BT 传输已停止。请确认网络后手动重连。';
+
   static BtSnapshot parse(Json data) => BtSnapshot.parse(data);
 
   static String startup(Json data) {
+    if (data['failureCode'] == networkChangedCode) return networkChanged;
     final s = BtSnapshot.parse(data);
     if (s.stage == 'manifest') return '正在核验种子清单';
     if (s.lookupProgress case final progress?) return progress;
@@ -273,6 +277,7 @@ class BtStats {
   }
 
   static String mobileStartup(Json data) {
+    if (data['failureCode'] == networkChangedCode) return networkChanged;
     final s = BtSnapshot.parse(data);
     if (s.stage == 'manifest') return '正在核对 BT 清单';
     if (s.lookupProgress case final progress?) return progress;
@@ -314,6 +319,7 @@ class BtStats {
   }
 
   static String desktopSummary(Json data, String Function(num bytes) formatBytes) {
+    if (data['failureCode'] == networkChangedCode) return networkChanged;
     final s = BtSnapshot.parse(data);
     final connection = '连接中 ${s.connecting ?? 0}';
     final note = s.protocolLine;
@@ -475,6 +481,7 @@ class BtStats {
   double seconds(int now) => (_millis + now - (_stall ?? now)) / 1000;
 
   String reason(PlaybackSnapshot state, Json stats, {required bool positioning}) {
+    if (stats['failureCode'] == networkChangedCode) return networkChanged;
     if (!positioning) {
       if (state.paused) return '已暂停';
       if (!state.buffering) return '当前未在缓冲';
