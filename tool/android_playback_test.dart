@@ -7,6 +7,8 @@ import 'package:togata/mobile/android_mpv.dart';
 import 'package:togata/mobile/android_probe.dart';
 import 'package:togata/player/engine.dart';
 
+import '../test/support/android_mpv.dart';
+
 const _bridge = MethodChannel('app.togata/player');
 
 void main() {
@@ -18,6 +20,7 @@ void main() {
       : '需要本机 libmpv 和 FFmpeg（TOGATA_TEST_MPV_DLL、TOGATA_TEST_FFMPEG）。';
   late String movie;
   late AndroidMpv player;
+  late Engine engine;
   late List<(String, int, bool?)> hostCalls;
   Directory? work;
   Uri? playlist;
@@ -121,12 +124,7 @@ void main() {
       createEngine: (options) async {
         expect(options['hwdec'], 'mediacodec,mediacodec-copy');
         expect(options['gpu-context'], 'android');
-        final headless = Map<String, String>.of(options);
-        for (final key in ['wid', 'gpu-api', 'gpu-context', 'opengl-es', 'android-surface-size']) {
-          headless.remove(key);
-        }
-        headless.addAll({'vo': 'null', 'ao': 'null', 'hwdec': 'no'});
-        return Engine.create(lib, 0, mobileOptions: headless);
+        return engine = await headlessAndroidEngine(lib, options);
       },
     );
   });
@@ -234,6 +232,21 @@ void main() {
           (state['positionMs'] as int) > 120 &&
           (state['positionMs'] as int) < 1500,
     );
+  }, skip: skip);
+
+  test('切到 2× 时限制旧速音频引起的时钟回退，切回后恢复 1×', () async {
+    final id = await open();
+    await waitFor(id, '样片稳定播放', (s) => s['playing'] == true && s['positionMs'] > 400);
+
+    // mpv subtracts speed × output delay from the written audio PTS. On a
+    // 1× → 2× jump the old queue moves that clock back, making video wait.
+    final before = await engine.call('get', 'audio-pts') as double;
+    await player.control(id, 'speed', {'speed': 2.0});
+    final after = await engine.call('get', 'audio-pts') as double;
+    expect(await engine.call('get', 'speed'), 2.0);
+    expect(before - after, lessThan(3 / 24), reason: '24 fps 样片的音频时钟不应回退三帧');
+    await player.control(id, 'speed', {'speed': 1.0});
+    expect(await engine.call('get', 'speed'), 1.0);
   }, skip: skip);
 
   test('同一条回环 HLS 点播线路可先静音核验，再用播放器出帧', () async {

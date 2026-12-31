@@ -8,6 +8,8 @@ import 'package:togata/mobile/android_mpv.dart';
 import 'package:togata/player/engine.dart';
 import 'package:togata/worker.dart';
 
+import 'support/android_mpv.dart';
+
 class _LocalTransfer extends Fake implements MediaTransport {
   final calls = <String>[];
 
@@ -250,14 +252,7 @@ checkRecovery()
         return null;
       });
       player = AndroidMpv(
-        createEngine: (options) async {
-          final headless = Map.of(options);
-          for (final key in ['wid', 'gpu-api', 'gpu-context', 'opengl-es', 'android-surface-size']) {
-            headless.remove(key);
-          }
-          headless.addAll({'vo': 'null', 'ao': 'null', 'hwdec': 'no'});
-          return engine = await Engine.create(dll, 0, mobileOptions: headless);
-        },
+        createEngine: (options) async => engine = await headlessAndroidEngine(dll, options),
       );
     });
 

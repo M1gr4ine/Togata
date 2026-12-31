@@ -92,9 +92,12 @@ class AndroidMpv {
         'hwdec': 'mediacodec,mediacodec-copy',
         'hwdec-codecs': 'h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1',
         'hwdec-software-fallback': 'yes',
-        'ao': 'audiotrack,opensles',
-        // Limit queued audio at the old speed and spread the A/V correction over several frames.
-        'audio-buffer': '0.12',
+        // mpv sizes its queue to at least the device buffer. AudioTrack's large
+        // writes leave old-speed audio queued, stalling video on a jump to 2×.
+        'ao': 'aaudio,audiotrack,opensles',
+        'aaudio-performance-mode': 'low-latency',
+        'aaudio-buffer-capacity': '1024',
+        'audio-buffer': '0.05',
         'autosync': '30',
         'volume-max': '100',
         'demuxer-max-bytes': '64MiB',
