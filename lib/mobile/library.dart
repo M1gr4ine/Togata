@@ -675,10 +675,4 @@ final _videoRef = RegExp(
 );
 final _torrentRef = RegExp(r'^imports/[a-f0-9]{32}\.torrent$');
 
-bool mobileVideoLink(String value) {
-  final url = publicWeb(value);
-  return url != null &&
-      url.scheme == 'https' &&
-      isProviderMedia(value) &&
-      !url.path.toLowerCase().endsWith('.mpd');
-}
+bool mobileVideoLink(String value) => isProviderMedia(value);

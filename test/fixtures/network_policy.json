@@ -1,0 +1,32 @@
+{
+  "public": [
+    "8.8.8.8", "100.128.0.1", "172.32.0.1", "192.0.3.1", "198.20.0.1",
+    "2606:4700::1", "::ffff:8.8.8.8"
+  ],
+  "reserved": [
+    "0.0.0.0", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1",
+    "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.1",
+    "192.88.99.1", "192.168.1.1", "198.18.0.1", "198.19.255.255", "198.51.100.1",
+    "203.0.113.1", "224.0.0.1", "240.0.0.1", "255.255.255.255",
+    "::", "::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:192.88.99.1",
+    "::ffff:203.0.113.1", "64:ff9b::7f00:1", "100::1", "2001::1", "2001:2::1",
+    "2001:db8::1", "2002:7f00:1::", "3fff::1", "fc00::1", "fe80::1", "ff02::1"
+  ],
+  "allowed": [
+    "https://cdn.example/video", "https://cdn.example.:443/video",
+    "https://cdn.example/one%20two?q=a@b", "https://cdn.example/?next=https://a@b.example/"
+  ],
+  "blocked": [
+    "file:///clip", "ftp://cdn.example/clip", "https://@cdn.example/clip",
+    "https://name@cdn.example/clip", "https://name:pwd@cdn.example/clip",
+    "https://cdn.example:/clip", "https://cdn.example:0/clip", "https://cdn.example:8443/clip",
+    "https://localhost/clip", "https://dev.localhost/clip", "https://dev.localdomain./clip",
+    "https://dev.local./clip", "https://dev.internal/clip", "https://dev.home/clip",
+    "https://dev.lan/clip", "https://test.arpa/clip", "https://dev.onion/clip",
+    "https://a..example/clip", "https://cdn.example../clip", "https://cdn.example/clip#fragment",
+    "https://cdn.example/a%0db", "https://cdn.example/a%7Fb", "https://cdn.example/a b",
+    "https://cdn.example/{$segment}", "https:///cdn.example/clip",
+    "https://2130706433/clip", "https://127.1/clip", "https://0x7f.0x0.0x0.0x1/clip",
+    "https://[::ffff:127.0.0.1]/clip", "https://[fe80::1%25en0]/clip"
+  ]
+}

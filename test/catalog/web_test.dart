@@ -380,7 +380,7 @@ void main() {
     final client = CatalogWeb(
       {'image.tmdb.org': 2},
       cache,
-      lookup: (host) async => [InternetAddress('203.0.113.10')],
+      lookup: (host) async => [InternetAddress('8.8.8.8')],
     );
     clients.add(client);
     final request = IOOverrides.runZoned(

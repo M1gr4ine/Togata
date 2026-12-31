@@ -150,12 +150,19 @@ impl Routes {
     // never share a proxy or a DNS override with a different mirror.
     pub(super) async fn for_url(
         &self,
-        direct: &Client,
+        direct: &std::sync::Mutex<(u64, Client)>,
         url: &Url,
     ) -> Result<(Client, &'static str), Failure> {
         use togata_stream::mobile::{self, WebSeedRoute};
         if !mobile::trusted_webseed(url) {
-            return Ok((direct.clone(), "direct"));
+            // An opted-in transfer may outlive the route that resolved the host.
+            // A pooled socket would otherwise skip the new network's DNS checks.
+            let mut pool = direct.lock().unwrap();
+            let generation = crate::peer_pool::generation();
+            if pool.0 != generation {
+                *pool = (generation, client().ok_or(Failure::Connection)?);
+            }
+            return Ok((pool.1.clone(), "direct"));
         }
         let host = url.host_str().ok_or(Failure::DnsBlocked)?;
         let mut slot = self.0.lock().await;

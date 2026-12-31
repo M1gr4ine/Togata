@@ -25,16 +25,18 @@ const _movieExtensions = {
   '.vob',
   '.av1',
 };
-const _providerExtensions = {'.mp4', '.m4v', '.mkv', '.webm', '.mov', '.m3u8', '.mpd', '.avi', '.ogv'};
+const _providerExtensions = {'.mp4', '.m4v', '.mkv', '.webm', '.mov', '.m3u8', '.avi', '.ogv'};
 
 Uri? publicWeb(String value) {
   final uri = webUri(value);
-  return uri != null && publicOrigin(uri) ? uri : null;
+  return uri != null && publicOrigin(uri, raw: value) ? uri : null;
 }
 
 bool isProviderMedia(String value) {
   final uri = publicWeb(value);
-  return uri != null && _providerExtensions.contains(p.posix.extension(uri.path).toLowerCase());
+  return uri != null &&
+      uri.scheme == 'https' &&
+      _providerExtensions.contains(p.posix.extension(uri.path).toLowerCase());
 }
 
 String trimLength(String value, int limit) => value.length <= limit

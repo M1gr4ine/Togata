@@ -43,12 +43,21 @@ fn resolve_https(raw: &str, base: Option<&Url>, limit: usize, mobile: bool) -> R
             && !raw.chars().any(|c| c.is_control() || c.is_whitespace()),
         bad_url()
     );
-    if let Some(authority) = raw
-        .strip_prefix("//")
-        .or_else(|| raw.split_once("://").map(|(_, authority)| authority))
+    // Check the original authority before URL normalization drops empty
+    // userinfo or an empty port. A URL inside a signed query is not a host.
+    let reference = if raw
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https:"))
     {
+        ensure!(raw[6..].starts_with("//"), bad_url());
+        &raw[6..]
+    } else {
+        raw
+    };
+    if let Some(rest) = reference.strip_prefix("//") {
+        let authority = rest.split(['/', '?']).next().unwrap();
         ensure!(
-            !authority.split(['/', '?']).next().unwrap().contains('@'),
+            !authority.is_empty() && !authority.contains('@') && !authority.ends_with(':'),
             bad_url()
         );
     }
@@ -73,16 +82,24 @@ fn resolve_https(raw: &str, base: Option<&Url>, limit: usize, mobile: bool) -> R
         Some(Host::Ipv6(addr)) if mobile && public_address(addr.into()) => return Ok(url),
         _ => return Err(bad_url()),
     };
-    let host = host.trim_end_matches('.');
+    let host = host.strip_suffix('.').unwrap_or(host);
     let Some((_, tld)) = host.rsplit_once('.') else {
         return Err(bad_url());
     };
     ensure!(
-        !host.split('.').any(str::is_empty)
-            && !(mobile && tld == "onion")
+        host.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            && !host.split('.').any(str::is_empty)
             && !matches!(
                 tld,
-                "local" | "localhost" | "internal" | "lan" | "home" | "arpa"
+                "local"
+                    | "localhost"
+                    | "localdomain"
+                    | "internal"
+                    | "lan"
+                    | "home"
+                    | "arpa"
+                    | "onion"
             ),
         bad_url()
     );
@@ -99,6 +116,7 @@ pub(crate) fn public_address(address: IpAddr) -> bool {
                 | [172, 16..=31, ..]
                 | [192, 168, ..]
                 | [192, 0, 0 | 2, _]
+                | [192, 88, 99, _]
                 | [198, 18 | 19, ..]
                 | [198, 51, 100, _]
                 | [203, 0, 113, _]
@@ -138,64 +156,27 @@ fn only_fake_ips(addresses: &[SocketAddr]) -> bool {
     !addresses.is_empty() && addresses.iter().all(|addr| fake_ip(addr.ip()))
 }
 
-fn public_answers(addresses: &[SocketAddr]) -> Result<Vec<SocketAddr>> {
-    // A fake address mixed with a private or reserved answer is ambiguous,
-    // including on a direct route where another answer happens to be public.
-    if addresses.iter().any(|addr| fake_ip(addr.ip()))
-        && addresses
-            .iter()
-            .any(|addr| !fake_ip(addr.ip()) && !public_address(addr.ip()))
-    {
-        bail!("播放源解析到混合的 Fake-IP 和非公开网络地址。");
-    }
-    let public = addresses
-        .iter()
-        .copied()
-        .filter(|addr| public_address(addr.ip()))
-        .collect::<Vec<_>>();
-    if public.is_empty() {
-        if only_fake_ips(addresses) {
-            return Err(FakeIpError.into());
-        }
-        bail!("播放源解析到本机或非公开网络地址。");
-    }
-    Ok(public)
+pub fn public_answers(answers: &[SocketAddr]) -> bool {
+    !answers.is_empty() && answers.iter().all(|a| public_address(a.ip()))
 }
 
-fn mobile_answers(
+fn routed_answers(
     answers: &[SocketAddr],
     vpn_routes: impl Fn(IpAddr) -> bool,
 ) -> Result<Vec<SocketAddr>> {
-    ensure!(
-        answers
+    if public_answers(answers) {
+        return Ok(answers.to_vec());
+    }
+    if only_fake_ips(answers) {
+        let routed: Vec<_> = answers
             .iter()
-            .all(|addr| public_address(addr.ip()) || fake_ip(addr.ip())),
-        "播放源解析到本机或非公开网络地址。"
-    );
-    match public_answers(answers) {
-        Err(error) if error.is::<FakeIpError>() => {
-            let routed: Vec<_> = answers
-                .iter()
-                .copied()
-                .filter(|addr| vpn_routes(addr.ip()))
-                .collect();
-            ensure!(!routed.is_empty(), error);
-            Ok(routed)
-        }
-        resolved => resolved,
+            .copied()
+            .filter(|addr| vpn_routes(addr.ip()))
+            .collect();
+        ensure!(!routed.is_empty(), FakeIpError);
+        return Ok(routed);
     }
-}
-
-// Preserve the desktop's existing public-address behavior, and allow a
-// synthetic address only when its specific route is a verified VPN tunnel.
-fn desktop_tunnel_answers(
-    answers: &[SocketAddr],
-    vpn_routes: impl Fn(IpAddr) -> bool,
-) -> Result<Vec<SocketAddr>> {
-    match public_answers(answers) {
-        Err(error) if error.is::<FakeIpError>() => mobile_answers(answers, vpn_routes),
-        other => other,
-    }
+    bail!("播放源解析包含非公网地址，已拦截访问，请换线或检查网络与 DNS 设置。")
 }
 
 fn desktop_tunnel_allowed(
@@ -224,7 +205,6 @@ pub(crate) fn guarded_client(mobile: bool, tunnel: bool) -> Result<Client> {
     };
     builder
         .dns_resolver(Arc::new(GuardedDns {
-            mobile,
             tunnel,
             ..GuardedDns::default()
         }))
@@ -388,13 +368,7 @@ pub enum WebSeedRoute {
     Tunnel(Vec<SocketAddr>),
 }
 
-pub fn public_webseed_answers(answers: &[SocketAddr]) -> bool {
-    !answers.is_empty() && answers.iter().all(|addr| {
-        let ip = addr.ip().to_canonical();
-        public_address(ip)
-            && !matches!(ip, IpAddr::V4(v) if matches!(v.octets(), [192, 88, 99, _]))
-    })
-}
+pub use public_answers as public_webseed_answers;
 
 fn checked_webseed_route(
     answers: &[SocketAddr],
@@ -487,7 +461,7 @@ impl TrackerClients {
         ipv4: impl Future<Output = Option<Vec<std::net::Ipv4Addr>>>,
     ) -> Result<TrackerRoute> {
         ensure!(fixed_tracker_endpoint(url), "BT Tracker 地址无效");
-        let v4 = match mobile_answers(answers, |ip| !prefer_system_proxy && routed(ip)) {
+        let v4 = match routed_answers(answers, |ip| !prefer_system_proxy && routed(ip)) {
             Ok(addresses) => return Ok(TrackerRoute::Pinned(addresses)),
             Err(error) if error.is::<FakeIpError>() => None,
             Err(error) => Some(tracker_ipv4_candidates(answers).ok_or(error)?),
@@ -505,7 +479,7 @@ impl TrackerClients {
                     && v4.iter().all(|a| checked.iter().any(|ip| IpAddr::V4(*ip) == a.ip())),
                 "BT Tracker 两次解析的 IPv4 地址不一致"
             );
-            let verified = mobile_answers(&v4, routed)?;
+            let verified = routed_answers(&v4, routed)?;
             if let Some(proxy) = proxy {
                 // Only delegate the fixed hostname after all A records also
                 // pass the VPN route check. Never connect to the ULA.
@@ -520,7 +494,7 @@ impl TrackerClients {
             return Ok(TrackerRoute::Proxy(proxy.clone()));
         }
         ensure!(prefer_system_proxy, "未能确认 BT Tracker 的 VPN 路由");
-        Ok(TrackerRoute::Pinned(mobile_answers(answers, routed)?))
+        Ok(TrackerRoute::Pinned(routed_answers(answers, routed)?))
     }
 
     // Reuse connections only while the same checked addresses apply.
@@ -555,23 +529,20 @@ impl TrackerClients {
 }
 
 fn approve_proxy(host: &str, proxy: &Uri, addresses: &[SocketAddr], usage: Use) -> Result<()> {
-    if only_fake_ips(addresses)
-        && bundled_media_host(host, usage)
-        && loopback_connect(proxy, bundled_hls_host(host, usage))
-    {
+    if public_answers(addresses) {
         return Ok(());
     }
-    // A CONNECT proxy resolves the origin independently. Unlike direct DNS
-    // we cannot pin the public subset of a mixed result at the socket.
-    public_answers(addresses)?;
-    ensure!(addresses.iter().all(|a| public_address(a.ip())), "代理目标含非公开地址。");
+    ensure!(only_fake_ips(addresses), "代理目标含非公开地址。");
+    ensure!(
+        bundled_media_host(host, usage) && loopback_connect(proxy, bundled_hls_host(host, usage)),
+        FakeIpError
+    );
     Ok(())
 }
 
 #[derive(Default)]
 struct GuardedDns {
     trusted_proxy_host: Option<String>,
-    mobile: bool,
     tunnel: bool,
 }
 
@@ -582,7 +553,6 @@ impl Resolve for GuardedDns {
                 .trim_end_matches('.')
                 .eq_ignore_ascii_case(name.as_str().trim_end_matches('.'))
         });
-        let mobile = self.mobile;
         let tunnel = self.tunnel;
         Box::pin(async move {
             let host = name.as_str();
@@ -594,13 +564,7 @@ impl Resolve for GuardedDns {
                 return Ok(Box::new(addresses.into_iter()) as Addrs);
             }
             let answers = lookup(host).await?;
-            let addresses = if mobile {
-                mobile_answers(&answers, |ip| tunnel && crate::mobile::vpn_routes(ip))
-            } else if tunnel {
-                desktop_tunnel_answers(&answers, crate::mobile::vpn_routes)
-            } else {
-                public_answers(&answers)
-            }
+            let addresses = routed_answers(&answers, |ip| tunnel && crate::mobile::vpn_routes(ip))
             // Automatic routing recognizes FakeIpError by type in reqwest's
             // source chain. The default anyhow-to-Box conversion hides it.
             .map_err(anyhow::Error::reallocate_into_boxed_dyn_error_without_backtrace)?;
@@ -1123,7 +1087,6 @@ impl Origin {
                         .pool_max_idle_per_host(0)
                         .dns_resolver(Arc::new(GuardedDns {
                             tunnel: true,
-                            mobile: self.mobile,
                             ..GuardedDns::default()
                         }))
                         .build()
@@ -1237,7 +1200,6 @@ impl Origin {
                     .proxy(config)
                     .dns_resolver(Arc::new(GuardedDns {
                         trusted_proxy_host: Some(proxy_host.to_owned()),
-                        mobile: self.mobile,
                         ..GuardedDns::default()
                     }))
                     .build()
@@ -1560,16 +1522,10 @@ mod tests {
         }
     }
 
-    struct FakeDns {
-        mobile: bool,
-    }
+    struct FakeDns;
     impl Resolve for FakeDns {
         fn resolve(&self, _: Name) -> Resolving {
-            GuardedDns {
-                mobile: self.mobile,
-                ..GuardedDns::default()
-            }
-            .resolve("198.18.0.7".parse().unwrap())
+            GuardedDns::default().resolve("198.18.0.7".parse().unwrap())
         }
     }
 
@@ -1688,7 +1644,38 @@ mod tests {
     }
 
     #[test]
-    fn mobile_dns_only_accepts_synthetic_answers_routed_by_the_active_vpn() {
+    fn network_policy_matches_catalog_and_media_for_every_hop() {
+        let samples: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/network_policy.json")).unwrap();
+        let base = resolve("https://video.example/playlist.m3u8", None).unwrap();
+        for (kind, expected) in [("public", true), ("reserved", false)] {
+            for sample in samples[kind].as_array().unwrap() {
+                let ip: IpAddr = sample.as_str().unwrap().parse().unwrap();
+                assert_eq!(public_address(ip), expected, "{ip}");
+                let url = format!(
+                    "https://{}/clip",
+                    match ip {
+                        IpAddr::V4(_) => ip.to_string(),
+                        IpAddr::V6(_) => format!("[{ip}]"),
+                    }
+                );
+                assert_eq!(resolve_mobile(&url, None).is_ok(), expected, "{url}");
+                assert_eq!(public_answers(&[SocketAddr::new(ip, 0)]), expected);
+            }
+        }
+        for (kind, expected) in [("allowed", true), ("blocked", false)] {
+            for sample in samples[kind].as_array().unwrap() {
+                let raw = sample.as_str().unwrap();
+                for parent in [None, Some(&base)] {
+                    assert_eq!(resolve(raw, parent).is_ok(), expected, "{raw}");
+                    assert_eq!(resolve_mobile(raw, parent).is_ok(), expected, "{raw}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_requires_uniform_answers_and_verifies_each_synthetic_route() {
         let source = resolve_mobile("https://cdn.example/film.mp4", None).unwrap();
         assert!(resolve_mobile("//test.onion/part.ts", Some(&source)).is_err());
         let fake: SocketAddr = "198.18.1.3:0".parse().unwrap();
@@ -1696,11 +1683,13 @@ mod tests {
         let public: SocketAddr = "8.8.8.8:0".parse().unwrap();
         let private: SocketAddr = "10.1.2.3:0".parse().unwrap();
         let vpn = |addr| addr == fake.ip();
-        assert!(mobile_answers(&[fake], |_| false).is_err());
-        assert!(mobile_answers(&[private, fake], vpn).is_err());
-        assert!(mobile_answers(&[private, public], vpn).is_err());
-        assert_eq!(mobile_answers(&[fake, fake_other], vpn).unwrap(), [fake]);
-        assert_eq!(mobile_answers(&[fake, public], vpn).unwrap(), [public]);
+        assert!(routed_answers(&[fake], |_| false).is_err());
+        assert_eq!(routed_answers(&[fake, fake_other], vpn).unwrap(), [fake]);
+        for mixed in [[fake, public], [private, public], [fake, private]] {
+            assert!(
+                routed_answers(&mixed, |_| panic!("mixed answers must not query a VPN")).is_err()
+            );
+        }
         assert!(resolve_mobile("https://198.18.1.3/video", None).is_err());
         assert!(resolve_mobile("https://8.8.8.8/video", None).is_ok());
         assert!(resolve("https://8.8.8.8/video", None).is_err());
@@ -1723,21 +1712,6 @@ mod tests {
             assert!(!desktop_tunnel_allowed(mode, &plaintext, Use::Text, false, false));
         }
         assert!(!desktop_tunnel_allowed(Mode::Direct, &playlist, Use::Text, false, false));
-    }
-
-    #[test]
-    fn desktop_hls_tunnel_requires_a_route_for_each_synthetic_address() {
-        let fake: SocketAddr = "198.18.1.3:0".parse().unwrap();
-        let other: SocketAddr = "[2001:2::2]:0".parse().unwrap();
-        let public: SocketAddr = "8.8.8.8:0".parse().unwrap();
-        let private: SocketAddr = "10.1.2.3:0".parse().unwrap();
-        let vpn = |address| address == fake.ip();
-        assert!(desktop_tunnel_answers(&[fake], |_| false).is_err());
-        assert_eq!(desktop_tunnel_answers(&[fake, other], vpn).unwrap(), [fake]);
-        assert!(desktop_tunnel_answers(&[fake, private], vpn).is_err());
-        assert_eq!(desktop_tunnel_answers(&[fake, public], vpn).unwrap(), [public]);
-        // Ordinary non-synthetic DNS keeps the existing desktop behavior.
-        assert_eq!(desktop_tunnel_answers(&[private, public], vpn).unwrap(), [public]);
     }
 
     #[test]
@@ -1883,12 +1857,12 @@ mod tests {
         assert!(approve_proxy("archive.org", &proxy, &[], Use::Probe).is_err());
         // Direct connections never use the exception.
         assert!(
-            public_answers(&fake)
+            routed_answers(&fake, |_| false)
                 .unwrap_err()
                 .downcast_ref::<FakeIpError>()
                 .is_some()
         );
-        assert!(public_answers(&answers(&["8.8.8.8"])).is_ok());
+        assert!(routed_answers(&answers(&["8.8.8.8"]), |_| false).is_ok());
         // Every redirect target goes through resolve and its own proxy check.
         let base = resolve("https://archive.org/start", None).unwrap();
         let other = resolve("https://other.example/video", Some(&base)).unwrap();
@@ -2138,7 +2112,7 @@ mod tests {
     #[tokio::test]
     async fn direct_fake_ip_error_survives_the_http_client_error_chain() {
         let client = Origin::client()
-            .dns_resolver(Arc::new(FakeDns { mobile: false }))
+            .dns_resolver(Arc::new(FakeDns))
             .build()
             .unwrap();
         let error = client
@@ -2157,7 +2131,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut origin = Origin::network_only().unwrap();
         origin.clients.lock().unwrap().direct = Origin::client()
-            .dns_resolver(Arc::new(FakeDns { mobile: true }))
+            .dns_resolver(Arc::new(FakeDns))
             .build()
             .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2456,7 +2430,6 @@ mod tests {
             .proxy(Proxy::all(proxy.to_string()).unwrap())
             .dns_resolver(Arc::new(GuardedDns {
                 trusted_proxy_host: Some("127.0.0.1".to_owned()),
-                mobile: false,
                 ..GuardedDns::default()
             }))
             .build()

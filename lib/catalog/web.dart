@@ -41,9 +41,20 @@ final class _DirectFakeIp extends HttpException {
 }
 
 final _localNames = RegExp(
-  r'(?:^localhost$|\.(?:localhost|local|internal|home|lan|arpa|onion)$)',
+  r'\.(?:localhost|local|localdomain|internal|home|lan|arpa|onion)$',
   caseSensitive: false,
 );
+final _unsafeReference = RegExp(r'[\s\\#\x00-\x1f\x7f-\x9f]|\{\$|%(?:[01][\da-f]|7f)', caseSensitive: false);
+final _authority = RegExp(r'^(?:https?:)?//([^/?]*)', caseSensitive: false);
+final _domain = RegExp(r'^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$', caseSensitive: false);
+final _numericSuffix = RegExp(r'\.(?:[0-9]+|0x[0-9a-f]*)$', caseSensitive: false);
+
+String _blockedSourceHint({required bool mixedDns}) => switch (mixedDns) {
+  true => '域名同时解析出非公网地址，已拦截访问，请换线或检查网络与 DNS 设置。',
+  false => '该来源的目标地址不安全，已拦截访问，请换线或核对片源地址。',
+};
+
+String _dnsName(String host) => host.endsWith('.') ? host.substring(0, host.length - 1) : host;
 
 InternetAddress _unmap(InternetAddress address) {
   if (address.type != InternetAddressType.IPv6) return address;
@@ -61,30 +72,42 @@ bool publicAddress(InternetAddress address) {
         first != 0x2002 &&
         !(first == 0x2001 && (second <= 0x01ff || second == 0x0db8));
   }
-  final a = bytes[0], b = bytes[1];
-  return a > 0 &&
-      a < 224 &&
-      a != 10 &&
-      a != 127 &&
-      !(a == 169 && b == 254 ||
-          a == 172 && b >= 16 && b <= 31 ||
-          a == 192 && (b == 0 || b == 168) ||
-          a == 100 && b >= 64 && b <= 127 ||
-          a == 198 && (b == 18 || b == 19));
+  return switch (bytes) {
+    [0 || 10 || 127 || >= 224, ...] ||
+    [100, >= 64 && <= 127, ...] ||
+    [169, 254, ...] ||
+    [172, >= 16 && <= 31, ...] ||
+    [192, 0, 0 || 2, _] ||
+    [192, 88, 99, _] ||
+    [192, 168, ...] ||
+    [198, 18 || 19, ...] ||
+    [198, 51, 100, _] ||
+    [203, 0, 113, _] => false,
+    _ => true,
+  };
 }
 
-bool publicOrigin(Uri uri) {
-  if (webUri(uri.toString()) == null ||
+bool publicOrigin(Uri uri, {String? raw}) {
+  if ((uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
       uri.hasFragment ||
-      (uri.scheme == 'https' ? uri.port != 443 : uri.port != 80))
+      (uri.scheme == 'https' ? uri.port != 443 : uri.port != 80) ||
+      uri.toString().length > 8192)
     return false;
-  final host = uri.host.replaceFirst(RegExp(r'\.$'), '');
+  // Uri normalizes empty userinfo and an empty port away before we see the host.
+  final reference = raw ?? uri.toString();
+  if (reference.isEmpty || reference.length > 8192 || _unsafeReference.hasMatch(reference)) return false;
+  final authority = _authority.firstMatch(reference)?[1];
+  if (authority != null && (authority.isEmpty || authority.contains('@') || authority.endsWith(':'))) {
+    return false;
+  }
+  final host = _dnsName(uri.host);
+  if (host.contains('%')) return false;
   final address = InternetAddress.tryParse(host);
   return address != null
       ? publicAddress(address)
-      : host.contains('.') &&
-            !_localNames.hasMatch(host) &&
-            !RegExp(r'^(?:[0-9.]+|0x[0-9a-f]+)$', caseSensitive: false).hasMatch(host);
+      : _domain.hasMatch(host) && !_localNames.hasMatch(host) && !_numericSuffix.hasMatch(host);
 }
 
 final class CatalogWeb {
@@ -253,11 +276,15 @@ final class CatalogWeb {
   // Never let a direct trial borrow a socket connected to a synthetic VPN
   // answer. Plain HTTP proxy connections also need per-origin validation.
   _Pool _acquire(String proxy, Uri uri, {required bool allowVpn}) {
-    final key = proxy == 'DIRECT'
+    final route = proxy == 'DIRECT'
         ? (allowVpn && _vpnRoutes != null ? 'SYSTEM' : 'DIRECT')
         : uri.scheme == 'http'
         ? '$proxy ${uri.origin}'
         : proxy;
+    // A non-image path must not borrow a cover's existing Fake-IP tunnel.
+    final key = siteCoverHosts.containsValue(uri.host) && !isSiteCover(uri.toString())
+        ? 'OTHER $route'
+        : route;
     if (_disposed) throw StateError('网络客户端已经关闭。');
     final pool =
         _clients.remove(key) ??
@@ -360,21 +387,26 @@ final class CatalogWeb {
 
   Future<Uint8List> fetch(Uri uri, int maxBytes) async => (await _fetch(uri, maxBytes)).response.bytes;
 
-  Future<({Uri uri, WebResponse response})> _fetch(Uri uri, int limit, {bool cover = false}) async {
+  Future<({Uri uri, WebResponse response})> _fetch(Uri uri, int limit, {String? coverUrl}) async {
     if (_disposed) throw StateError('网络客户端已经关闭。');
     if (limit <= 0) throw RangeError.value(limit, 'maxBytes');
     final deadline = Stopwatch()..start();
-    final maxTime = Duration(seconds: cover ? 8 : 20);
+    final maxTime = Duration(seconds: coverUrl != null ? 8 : 20);
+    var raw = coverUrl;
     for (var hop = 0; hop < 5; hop++) {
-      if (!publicOrigin(uri)) throw HttpException('在线片源不允许访问本机、私网或非标准端口。', uri: uri);
+      if (!publicOrigin(uri, raw: raw)) throw HttpException(_blockedSourceHint(mixedDns: false));
       final left = maxTime - deadline.elapsed;
       if (left <= Duration.zero) throw TimeoutException('请求超时');
       final response = await _request(uri, limit, left);
+      if (_disposed) throw const HttpException('请求已取消。');
       final location = response.headers['location'];
       if (response.status >= 300 && response.status < 400 && location != null && uri.host != 'yts.pw') {
-        final target = uri.resolve(location);
-        if (uri.scheme == 'https' && target.scheme != 'https') throw HttpException('不安全的跳转。', uri: uri);
+        final next = Uri.tryParse(location);
+        if (next == null) throw HttpException(_blockedSourceHint(mixedDns: false));
+        final target = uri.resolveUri(next);
+        if (uri.scheme == 'https' && target.scheme != 'https') throw const HttpException('不安全的跳转。');
         uri = target;
+        raw = location;
         continue;
       }
       if (response.status < 200 || response.status >= 300) {
@@ -387,7 +419,7 @@ final class CatalogWeb {
       if (response.bytes.length > limit) throw const FormatException('文件超出允许的大小。');
       return (uri: uri, response: response);
     }
-    throw HttpException('资源跳转次数过多。', uri: uri);
+    throw const HttpException('资源跳转次数过多。');
   }
 
   Future<WebResponse> _request(Uri uri, int limit, Duration timeout) async {
@@ -546,7 +578,15 @@ final class CatalogWeb {
   }) async {
     final version = _networkVersion;
     final host = uri.host;
-    final routeMode = mode(host);
+    if (proxyHost != null &&
+        (_dnsName(proxyHost.toLowerCase()) == _dnsName(host) ||
+            proxyPort == null ||
+            proxyPort <= 0 ||
+            proxyPort > 65535)) {
+      throw const HttpException('代理目标无效。');
+    }
+    // Explicit direct tests use a bare origin, even for path-restricted image hosts.
+    final routeMode = !allowVpn || _bundledHttps(uri) ? mode(host) : 'system';
     final fast = proxyHost == null && uri.scheme == 'https' && routeMode != 'system';
     final directRoute = fast ? _routes[host] : null;
     List<InternetAddress> addresses;
@@ -572,12 +612,20 @@ final class CatalogWeb {
         addresses = checked.toList();
       }
     }
-    final usable = addresses.where(publicAddress).toSet().toList();
-    if (allowVpn &&
+    final syntheticOnly = addresses.isNotEmpty && addresses.every(_fakeIp);
+    if (!syntheticOnly && !addresses.every(publicAddress)) {
+      if (addresses.any(publicAddress) || addresses.any(_fakeIp)) {
+        throw HttpException(_blockedSourceHint(mixedDns: true));
+      }
+      throw const CatalogConnectionException('没有可连接的公网地址。');
+    }
+    final usable = syntheticOnly ? <InternetAddress>[] : addresses.toSet().toList();
+    if (syntheticOnly &&
+        allowVpn &&
         vpnRoutes != null &&
         proxyHost == null &&
         routeMode != 'direct' &&
-        _bundledFakeIp(uri, addresses)) {
+        _bundledHttps(uri)) {
       for (final address in addresses.toSet()) {
         if (await vpnRoutes(address)) usable.add(address);
       }
@@ -585,21 +633,10 @@ final class CatalogWeb {
     if (_disposed || version != _networkVersion || directRoute != null && directRoute != _routes[host]) {
       throw const HttpException('线路已切换。');
     }
-    if (proxyHost != null &&
-        (proxyHost.toLowerCase() == host.toLowerCase() ||
-            proxyPort == null ||
-            proxyPort <= 0 ||
-            proxyPort > 65535)) {
-      throw const HttpException('代理目标无效。');
-    }
     if (proxyHost != null && usable.isEmpty && canTunnelFakeIp(uri, proxyHost, addresses)) {
       return Socket.startConnect(proxyHost, proxyPort!);
     }
-    if (addresses.any(_fakeIp) &&
-        (usable.isEmpty || addresses.any((a) => !_fakeIp(a) && !publicAddress(a)))) {
-      if (!addresses.every(_fakeIp)) {
-        throw const HttpException('域名同时返回虚拟地址和其他非公开地址，已停止连接。');
-      }
+    if (syntheticOnly && usable.isEmpty) {
       if (fast && !allowVpn) throw const UnsentConnectionException(_DirectFakeIp());
       if (!_bundledHttps(uri)) throw const HttpException('此地址不支持使用 Fake-IP。');
       if (proxyHost != null) throw const HttpException('当前系统代理无法安全解析该虚拟地址。');
@@ -607,14 +644,12 @@ final class CatalogWeb {
     }
     if (usable.isEmpty) throw const CatalogConnectionException('没有可连接的公网地址。');
     if (proxyHost != null) {
-      if (!addresses.every(publicAddress)) throw const HttpException('代理目标含非公开地址。');
       return Socket.startConnect(proxyHost, proxyPort!);
     }
 
     // A VPN mapping is not a reusable direct-route measurement.
-    final synthetic = _fakeIp(usable.first);
-    if (allowVpn) directRoute?.systemVpn = synthetic;
-    final route = synthetic ? null : directRoute;
+    if (allowVpn) directRoute?.systemVpn = syntheticOnly;
+    final route = syntheticOnly ? null : directRoute;
     final now = _clock();
     final prior = route?.previous;
     final warm =
@@ -788,7 +823,9 @@ final class CatalogWeb {
 
   Future<void> _loadCover(_CoverFlight job) async {
     try {
-      final fetched = await _fetch(Uri.parse(job.url), _coverLimit, cover: true);
+      final target = Uri.tryParse(job.url);
+      if (target == null) throw HttpException(_blockedSourceHint(mixedDns: false));
+      final fetched = await _fetch(target, _coverLimit, coverUrl: job.url);
       if (job.generation != _generation) return;
       final data = fetched.response.bytes.asUnmodifiableView();
       if (!_isImage(data)) throw const FormatException('封面不是可识别的图片。');

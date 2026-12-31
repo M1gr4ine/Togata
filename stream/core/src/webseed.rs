@@ -21,7 +21,7 @@ use tokio::{sync::Semaphore, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct WebSeeds {
-    client: reqwest::Client,
+    direct: Mutex<(u64, reqwest::Client)>,
     sources: Vec<Source>,
     layout: Layout,
     state: Mutex<State>,
@@ -103,7 +103,7 @@ pub(crate) fn from_sources(
     let (layout, sources) = sources::parse(raw, input, video, extra)?;
     let scores = (0..sources.len()).map(|_| Score::default()).collect();
     Some(Arc::new(WebSeeds {
-        client: http::client()?,
+        direct: Mutex::new((crate::peer_pool::generation(), http::client()?)),
         layout,
         sources,
         state: Mutex::new(State {
@@ -301,7 +301,7 @@ impl WebSeeds {
         for attempt in 0..2 {
             self.state.lock().unwrap().attempts += 1;
             let response = async {
-                let (client, route) = source.routes.for_url(&self.client, &url).await?;
+                let (client, route) = source.routes.for_url(&self.direct, &url).await?;
                 http::range(&client, &url, span.start, data, span.file.size).await?;
                 Ok::<_, http::Failure>(route)
             }

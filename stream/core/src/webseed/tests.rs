@@ -333,6 +333,37 @@ async fn one_mirror_retries_a_timeout_without_reusing_partial_bytes() {
 }
 
 #[tokio::test]
+async fn direct_mirror_cannot_reuse_an_idle_socket_on_another_network() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let guard = test_source(listener.local_addr().unwrap());
+    let seeds = build(&torrent("le", false), &[format!("{}video", guard.url())]);
+    let server = async {
+        let (mut first, _) = listener.accept().await.unwrap();
+        let response = format!("HTTP/1.1 {}", partial("2-4/12", "abc"));
+        for _ in 0..2 {
+            assert_eq!(request(&mut first).await.1, "2-4");
+            first.write_all(response.as_bytes()).await.unwrap();
+        }
+        let (mut second, _) = listener.accept().await.unwrap();
+        assert_eq!(request(&mut second).await.1, "2-4");
+        second.write_all(response.as_bytes()).await.unwrap();
+        assert_eq!(first.read(&mut [0]).await.unwrap(), 0);
+    };
+    let fetch = async {
+        for _ in 0..2 {
+            assert_eq!(seeds.fetch(2, 3).await.unwrap(), b"abc");
+        }
+        seeds.direct.lock().unwrap().0 = crate::peer_pool::generation().wrapping_sub(1);
+        assert_eq!(seeds.fetch(2, 3).await.unwrap(), b"abc");
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(server, fetch)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn blocked_dns_classification_has_no_host_or_query() {
     struct Refuse;
     impl reqwest::dns::Resolve for Refuse {
@@ -340,11 +371,11 @@ async fn blocked_dns_classification_has_no_host_or_query() {
             Box::pin(async { Err(http::DnsBlocked.into()) })
         }
     }
-    let mut seeds = build(
+    let seeds = build(
         &torrent("le", false),
         &["https://cdn.example.com/file?test=secret".into()],
     );
-    Arc::get_mut(&mut seeds).unwrap().client = reqwest::Client::builder()
+    seeds.direct.lock().unwrap().1 = reqwest::Client::builder()
         .no_proxy()
         .dns_resolver(Arc::new(Refuse))
         .build()

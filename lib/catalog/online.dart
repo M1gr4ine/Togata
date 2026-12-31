@@ -12,7 +12,7 @@ import 'imports.dart';
 import 'models.dart';
 import 'quality.dart';
 import 'site_covers.dart';
-import 'web.dart' show CatalogConnectionException, CatalogHttpException;
+import 'web.dart' show CatalogConnectionException, CatalogHttpException, publicOrigin;
 
 part 'arrivals.dart';
 part 'series.dart';
@@ -306,8 +306,8 @@ class _MovieParser {
       ..sort((a, b) => b.height - a.height);
     if (sources.isEmpty || title.isEmpty) return null;
     final image = field(['vod_pic', 'vod_pic_thumb', 'vod_pic_slide']);
-    final uri = Uri.tryParse(image);
-    final poster = image.isEmpty || uri == null ? '' : endpoint.resolveUri(uri).toString();
+    final reference = image.isEmpty ? null : Uri.tryParse(image);
+    final poster = reference == null ? null : endpoint.resolveUri(reference);
     final id = _str(row, 'vod_id');
     final douban = doubanIdentifier(field(['vod_douban_id']));
     return Film(
@@ -321,7 +321,9 @@ class _MovieParser {
       originalTitle: plainText(field(['vod_sub', 'vod_original_title', 'vod_alias'])),
       director: plainText(field(['vod_director'])),
       region: plainText(field(['vod_area']), limit: 60),
-      poster: publicWeb(poster) == null ? '' : poster,
+      poster: poster != null && poster.scheme == 'https' && publicOrigin(poster, raw: image)
+          ? poster.toString()
+          : '',
       genres: plainText(field(['vod_class', 'type_name']))
           .split(RegExp(r'[,，/、]'))
           .map((g) => g.trim())
@@ -790,7 +792,7 @@ final class OnlineCatalog {
   }
 
   Future<Film?> _measure(Film film, MovieSource route, int target, int minimum) async {
-    if (publicWeb(route.url)?.scheme != 'https' || film.durationSeconds > 0 && film.durationSeconds < minimum)
+    if (!isProviderMedia(route.url) || film.durationSeconds > 0 && film.durationSeconds < minimum)
       return null;
     final probe = _probe;
     if (probe == null) throw const FormatException('没有配置媒体核验');
