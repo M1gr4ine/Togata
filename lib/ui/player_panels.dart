@@ -50,70 +50,65 @@ extension _Menus on PlayerViewState {
     if (mounted && !exiting) action?.call();
   }
 
-  Future<void> _info() => _menu(
-    _infoButton,
-    (ctx) => AnimatedBuilder(
-      animation: session,
-      builder: (ctx, child) {
-        final source = session.source;
-        final s = session.state;
-        final peer = session.stats;
-        final decoded = s.decoder.isEmpty || s.decoder == 'no' ? '软件解码' : s.decoder;
-        final audio = s.selected('audio'), sub = s.selected('sub');
-        return Panel.list('播放信息', [
-          Section(session.film.title),
-          Hint(meta(session.film)),
-          if (source != null) ActionRow(sourceName(source), detail: sourceDetail(source)),
-          if (s.width > 0)
-            ActionRow(
-              '${s.width} × ${s.height}   ·   ${qualityName(session.tier)}',
-              detail: sentence([s.codec, decoded, '${s.fps.toStringAsFixed(2)} fps', s.color]),
-            ),
-          ActionRow(
-            session.bt && session.seeking
-                ? '正在定位到 ${clockText(session.at)}'
-                : '缓冲 ${s.buffer.toStringAsFixed(1)} 秒',
-            detail: sentence([
-              '丢帧 ${s.dropped}',
-              clockText(s.position),
-              '总时长 ${clockText(s.duration)}',
-              rateText(s.speed),
-            ]),
-          ),
-          if (audio != null) ActionRow('音轨 ${audio.label}', detail: s.audio),
-          if (sub != null) ActionRow('字幕 ${sub.label}', detail: sub.codec),
-          if (session.captions?.status.isNotEmpty == true) Hint(session.captions!.status),
-          if (peer.isNotEmpty) ...[
-            const Section('BT 节点'),
-            BtScheduleHintLine(peer),
-            Hint(BtStats.desktopSummary(peer, readableBytes, includePriority: false)),
-            if (session.rates case final rates?) ...[
-              ActionRow(
+  Future<void> _info() =>
+      _menu(_infoButton, (ctx) => Panel.list('播放信息', [PlaybackInfo(changes: session, read: _diagnostics)]));
+
+  PlaybackDiagnostics _diagnostics() {
+    final source = session.source;
+    final policy = session.prefs.networkPolicy;
+    final s = session.ready || session.finished || session.failedDuringPlayback
+        ? session.state
+        : PlaybackSnapshot(speed: session.speed);
+    final peer = session.stats;
+    final sub = s.selected('sub');
+    final film = session.film;
+    return PlaybackDiagnostics(
+      source: source,
+      state: s,
+      ready: session.ready,
+      ended: session.finished,
+      seekTo: session.seeking ? session.at : null,
+      error: session.error,
+      errorCode: session.errorCode,
+      policy: policy,
+      mode: source != null && !source.local && !session.bt ? desk.net.mediaMode(source) : null,
+      bt: session.bt,
+      peers: peer,
+      declaredTier: session.torrent?.tier ?? 0,
+      edition: session.ready || session.failedDuringPlayback ? session.cut.edition?.label : null,
+      film: film.personal ? '' : playbackLabel(film.title),
+      meta: sentence([
+        if (film.year > 0) '${film.year}',
+        if (film.durationSeconds > 0) '${(film.durationSeconds / 60).round()} 分钟',
+        playbackLabel(film.region),
+        film.genres.take(3).map(playbackLabel).where((s) => s.isNotEmpty).join(' / '),
+      ]),
+      sourceDetails: source == null
+          ? ''
+          : sourceDetail(source.copyWith(codec: playbackLabel(source.codec), hdr: playbackLabel(source.hdr))),
+      audio: s.selected('audio')?.label ?? '',
+      subtitle: sub == null ? '' : sentence([playbackLabel(sub.label), playbackLabel(sub.codec)]),
+      captions: session.captions?.status ?? '',
+      btDetails: peer.isEmpty
+          ? ''
+          : [
+              BtStats.desktopSummary(peer, readableBytes),
+              if (session.rates case final rates?) ...[
                 rates.received == null ? '接收速率采样中' : '近 10 秒 ${rates.received!.toStringAsFixed(2)} MB/s',
-                detail: rates.demand(s) == null
-                    ? '等待影片时长'
-                    : '当前倍速估算需求 ${rates.demand(s)!.toStringAsFixed(2)} MB/s',
-              ),
-              ActionRow(
+                if (rates.demand(s) case final demand?) '当前倍速估算需求 ${demand.toStringAsFixed(2)} MB/s',
                 '中途缓冲 ${rates.stalls} 次 · 共 ${rates.seconds(session.elapsed).toStringAsFixed(1)} 秒',
-                detail: rates.reason(s, peer, positioning: session.seeking),
-              ),
-            ],
-            ActionRow(
-              '恢复缓冲 ${s.recovery.toStringAsFixed(1)} 秒',
-              detail: sentence([
-                '分片 ${readableBytes(peer['pieceBytes'])}',
-                '请求等待 ${(peer['waitSeconds'] as num).toStringAsFixed(1)} 秒',
-                '上行 ${readableBytes(peer['uploaded'])}',
+                if (session.ready && peer['waitSeconds'] != null && peer['pieceBytes'] != null)
+                  rates.reason(s, peer, positioning: session.seeking),
+              ],
+              sentence([
+                if (peer['pieceBytes'] case final int bytes) '分片 ${readableBytes(bytes)}',
+                if (peer['waitSeconds'] case final num wait) '请求等待 ${wait.toStringAsFixed(1)} 秒',
+                if (peer['uploaded'] case final int uploaded) '上行 ${readableBytes(uploaded)}',
                 '内存上限 ${window.budget} MiB',
               ]),
-            ),
-          ],
-          if (session.error.isNotEmpty) Hint(session.error, warning: true),
-        ]);
-      },
-    ),
-  );
+            ].join('\n'),
+    );
+  }
 
   Future<void> _audio() => _menu(
     _audioButton,

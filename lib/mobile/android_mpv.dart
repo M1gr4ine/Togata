@@ -268,7 +268,7 @@ class AndroidMpv {
     return rows.cast<Map>();
   });
 
-  Map<String, dynamic> state(int id) {
+  Map<String, dynamic> state(int id, {bool diagnostics = false}) {
     final session = _session(id);
     final current = session.snapshot;
     final buffering = !session.ended && (!session.started || current.buffering);
@@ -293,6 +293,15 @@ class AndroidMpv {
       'frameReady': current.frameReady,
       'width': current.width,
       'height': current.height,
+      if (diagnostics) ...{
+        'codec': current.codec,
+        'decoder': current.decoder,
+        'fps': current.fps,
+        'color': current.color,
+        'audio': current.audio,
+        if (current.bufferKnown) 'buffer': current.buffer,
+        if (current.droppedKnown) 'dropped': current.dropped,
+      },
       if (current.displayAspect > 0) 'aspect': current.displayAspect,
       'subtitle': current.subtitle,
       'subtitleStartMs': current.subtitleStartMs,

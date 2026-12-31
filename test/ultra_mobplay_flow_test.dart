@@ -15,6 +15,7 @@ import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/player.dart';
 import 'package:togata/profile.dart';
 import 'package:togata/transport.dart';
+import 'package:togata/ui/playback_info.dart';
 import 'package:togata/ui/theme.dart';
 import 'package:togata/worker.dart';
 
@@ -116,6 +117,8 @@ class _Native {
   final gestures = <String>[];
   final relayUrls = <String>[];
   bool segmentFailed = false, policyBlocked = false;
+  int diagnostics = 0;
+  bool sampled = false;
 
   Message relay(String op, Message body) {
     switch (op) {
@@ -190,6 +193,8 @@ class _Native {
       case 'subtitleDelay':
         delays.add(args['seconds']);
       case 'state':
+        sampled = args['diagnostics'] == true;
+        if (sampled) diagnostics++;
         final ack = stateAck;
         stateAck = null;
         await ack?.future;
@@ -206,6 +211,12 @@ class _Native {
           'frameReady': frame,
           'width': width,
           'height': height,
+          if (args['diagnostics'] == true) ...{
+            'codec': 'hevc',
+            'decoder': 'videotoolbox',
+            'buffer': 8.5,
+            'dropped': 0,
+          },
           'buffering': buffering,
           'audioTracks': [
             {'id': primaryAudio, 'label': '#$primaryAudio · 原声', 'selected': selectedAudio == null},
@@ -556,6 +567,31 @@ void main() {
   );
   final backup = primary.copyWith(url: 'https://example.com/backup.m3u8', label: '备用线路');
 
+  testWidgets('手机播放信息按需采集解码数据并在 HLS 防护拦截后更新', (tester) async {
+    await start(tester, [primary], positionMs: beforeAdSeek, withRelay: true);
+    await sampleSeek(tester, 3);
+    expect(native.diagnostics, 0);
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.text('播放信息'));
+    await sampleSeek(tester, 5);
+    expect(find.text('硬件解码 · videotoolbox'), findsOneWidget);
+    expect(find.text('约可播 8.5 秒'), findsOneWidget);
+    expect(find.text('0 帧'), findsOneWidget);
+    expect(find.textContaining('example.com'), findsNothing);
+    await tap(tester, find.byTooltip('关闭'));
+    final count = native.diagnostics;
+    await sampleSeek(tester, 4);
+    expect(native.diagnostics, count);
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.text('播放信息'));
+    native.segmentFailed = native.policyBlocked = true;
+    await sampleSeek(tester, 5);
+    expect(find.text('网络防护已拦截'), findsOneWidget);
+    expect(native.relayUrls, [primary.url]);
+    await tester.pumpWidget(const SizedBox());
+    library.net.dispose();
+  });
+
   for (final (rule, target, mode, allowed) in [
     (DomainAction.proxy, null, 0, false),
     (DomainAction.proxy, DomainAction.proxy, 0, true),
@@ -734,6 +770,17 @@ void main() {
       expect(find.textContaining('自动换线失败'), findsOneWidget);
       expect(library.profile.last(film)?.resume, beforeAdSeek / 1000);
       expect(library.profile.last(film)?.source?.matchesRoute(primary), isTrue);
+      if (outcome == '画质变化') {
+        await tap(tester, find.byTooltip('更多操作'));
+        expect(find.text('画面比例'), findsNothing);
+        await tap(tester, find.text('播放信息'));
+        expect(find.text('原线路提前结束'), findsOneWidget);
+        expect(
+          find.descendant(of: find.byType(PlaybackInfo), matching: find.textContaining('备用线路的实测片长或画质不符')),
+          findsOneWidget,
+        );
+        await tap(tester, find.byTooltip('关闭'));
+      }
       native.frame = true;
       await tap(tester, find.text('重试'));
       expect(native.opens.last['url'], primary.url);
@@ -1092,10 +1139,31 @@ void main() {
     });
   }
 
+  testWidgets('BT 在两次解码采样之间播完，播放信息也切到结束状态', (tester) async {
+    await start(tester, [bt], positionMs: 27123);
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.text('播放信息'));
+    await sampleSeek(tester, 5);
+    if (!native.sampled) await sampleSeek(tester, 1);
+    expect(native.sampled, isTrue);
+    expect(find.textContaining('有效握手 9'), findsOneWidget);
+    native.position = native.length;
+    native.ended = true;
+    await sampleSeek(tester, 4);
+    expect(native.sampled, isFalse);
+    expect(library.btCalls.last, 'dispose');
+    expect(find.descendant(of: find.byType(PlaybackInfo), matching: find.text('放映结束')), findsOneWidget);
+    expect(find.textContaining('有效握手 9'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('BT 后台超过两分钟释放，返回点继续播放从原进度重开', (tester) async {
     await start(tester, [bt], positionMs: 27123);
     native.position = 83456;
     await tester.pump(const Duration(milliseconds: 300));
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.text('播放信息'));
+    expect(find.textContaining('有效握手 9'), findsOneWidget);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump(const Duration(seconds: 121));
@@ -1103,7 +1171,10 @@ void main() {
     expect(library.btCalls.last, 'dispose');
     expect(library.btCalls, isNot(contains('btKeep')));
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('BT 连接已释放'), findsOneWidget);
+    expect(find.textContaining('有效握手 9'), findsNothing);
+    await tap(tester, find.byTooltip('关闭'));
     expect(find.byType(Texture), findsNothing);
     expect(native.opens, hasLength(1));
     await tap(tester, find.text('从 01:23 继续播放'));

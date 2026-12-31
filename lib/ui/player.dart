@@ -10,17 +10,18 @@ import '../desk.dart';
 import '../desktop.dart';
 import '../player/bt_stats.dart';
 import '../player/captions.dart';
-import '../player/engine.dart' show Engine;
+import '../player/engine.dart' show Engine, PlaybackSnapshot;
+import '../player/playback_diagnostics.dart';
 import '../player/screening.dart';
 import '../player/ticket.dart';
 import '../player/translation.dart';
 import '../sync/settings.dart' show syncPlayback;
 import '../worker.dart';
 import 'api.dart';
-import 'artwork.dart';
 import 'buffering_label.dart';
 import 'cut_change_notice.dart';
 import 'download.dart';
+import 'playback_info.dart';
 import 'subtitle_controls.dart';
 import 'theme.dart';
 import 'versions.dart';
@@ -286,7 +287,7 @@ class PlayerViewState extends State<PlayerView> {
     final status = sentence([
       if (session.bt) 'BT',
       if (session.tier > 0) qualityName(session.tier),
-      if (session.ready) s.decoder.isNotEmpty && s.decoder != 'no' ? '硬解' : '软解',
+      if (session.ready && s.decoder.isNotEmpty) s.decoder == 'no' ? '软解' : '硬解',
     ]);
     return ColoredBox(
       color: context.ground,
@@ -594,8 +595,6 @@ class PlayerViewState extends State<PlayerView> {
     );
   }
 
-  String _stats(Map<String, dynamic> data) => BtStats.desktopSummary(data, readableBytes);
-
   Widget _miniBar() => ColoredBox(
     color: context.ground,
     child: Column(
@@ -698,15 +697,17 @@ class PlayerViewState extends State<PlayerView> {
                       textAlign: TextAlign.center,
                     ),
                   ),
-                if (session.bt && session.stats.isNotEmpty)
+                if (session.bt && session.stats.isNotEmpty) ...[
+                  BtScheduleHintLine(session.stats),
                   Padding(
                     padding: const EdgeInsets.only(top: 14),
                     child: Text(
-                      _stats(session.stats),
+                      BtStats.desktopSummary(session.stats, readableBytes, includePriority: false),
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: paper, height: 1.7),
                     ),
                   ),
+                ],
                 const SizedBox(height: 23),
                 Wrap(
                   spacing: 9,

@@ -843,6 +843,16 @@ private final class IOSPlaybackSession {
       // positionMs retains its existing end-of-playback display behavior.
       // Expose the real clock separately so Flutter can recognize early EOF.
       state["actualPositionMs"] = actualPosition.map { Self.milliseconds($0) as Any } ?? NSNull()
+      if args["diagnostics"] as? Bool == true {
+        state["codec"] = core.text("current-tracks/video/codec")
+        state["decoder"] = core.text("hwdec-current")
+        state["fps"] = core.number("container-fps")
+        state["audio"] = core.text("current-tracks/audio/codec")
+        state["buffer"] = core.number("demuxer-cache-duration")
+        state["dropped"] = core.integer("frame-drop-count")
+        state["color"] = ["pixelformat", "primaries", "gamma"]
+          .compactMap { core.text("video-params/\($0)") }.joined(separator: " · ")
+      }
       if let interruptTicket, queuedSeek == nil {
         state["interruptTicket"] = interruptTicket
         self.interruptTicket = nil

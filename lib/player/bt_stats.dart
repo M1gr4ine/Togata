@@ -343,7 +343,16 @@ class BtStats {
   }) {
     if (data['failureCode'] == networkChangedCode) return networkChanged;
     final s = BtSnapshot.parse(data);
-    final connection = '连接中 ${s.connecting ?? 0}';
+    final connections = [
+      if (s.discovered != null) '发现 ${s.discovered}',
+      if (s.connecting != null) '连接中 ${s.connecting}',
+      '当前连接 ${BtSnapshot._optionalCount(data['peers']) ?? '未知'}',
+    ];
+    final traffic = [
+      if (BtSnapshot._optionalCount(data['received']) case final bytes?) '已收 ${formatBytes(bytes)}',
+      if (BtSnapshot._optionalCount(data['rate']) case final rate?) '节点 ${formatBytes(rate)}/s' else '节点速率未知',
+      if (BtSnapshot._optionalCount(data['verifiedPieces']) case final count?) '已校验 $count 片',
+    ];
     final note = s.protocolLine;
     final mirrorError = switch (data['webSeedLastError']) {
       'dnsBlocked' => '解析结果含非公网地址，已阻止访问',
@@ -370,7 +379,7 @@ class BtStats {
     };
     final ports = [if (inbound != null) '入站 $inbound', if (mapping != null) '端口映射 $mapping'];
     return [
-      '发现 ${s.discovered ?? 0}   ·   $connection   ·   当前连接 ${s.peers}',
+      connections.join('   ·   '),
       if (includePriority)
         if (scheduleHint(data) case final hint?) hint,
       if (data['startupPeers'] case final int added when added > 0) '起播时补充了 $added 个候选节点',
@@ -378,11 +387,16 @@ class BtStats {
         '分片大小 ${formatBytes(size)}',
       if (s.lookupFailed && s.discoveryIssues != null) 'HTTPS 查找失败 · ${s.discoveryIssues}',
       if (s.recovery case final recovery?) recovery,
-      '已收 ${formatBytes(s.received)}   ·   ${formatBytes(s.rate)}/s   ·   已校验 ${s.verifiedPieces} 片',
+      traffic.join('   ·   '),
       if (s.webSeedCount > 0)
-        '镜像 ${s.webSeedCount} 个   ·   镜像接收 ${formatBytes(s.webSeedBytes)}   ·   ${formatBytes(s.webSeedRate)}/s',
+        [
+          '镜像 ${s.webSeedCount} 个',
+          if (BtSnapshot._optionalCount(data['webSeedBytes']) case final bytes?) '镜像接收 ${formatBytes(bytes)}',
+          if (BtSnapshot._optionalCount(data['webSeedRate']) case final rate?) '${formatBytes(rate)}/s',
+        ].join('   ·   '),
       if (s.webSeedCount > 0 && s.webSeedVerifiedBytes != null)
-        ['镜像已校验 ${formatBytes(s.webSeedVerifiedBytes!)}', if (s.webSeedRoute case final route?) route].join('   ·   '),
+        '镜像已校验 ${formatBytes(s.webSeedVerifiedBytes!)}',
+      if (s.webSeedCount > 0 && s.webSeedRoute != null) '镜像上次成功路径 · ${s.webSeedRoute}',
       if (s.webSeedCount > 0 && mirrorError != null) '镜像上次失败原因 · $mirrorError',
       if (ports.isNotEmpty) ports.join('   ·   '),
       if (note.isNotEmpty) note,

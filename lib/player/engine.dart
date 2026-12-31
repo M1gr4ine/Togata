@@ -61,7 +61,7 @@ class PlaybackSnapshot {
   const PlaybackSnapshot({
     this.position = 0,
     this.duration = 0,
-    this.buffer = 0,
+    double? buffer,
     this.volume = 50,
     this.speed = 1,
     this.delay = 0,
@@ -77,16 +77,20 @@ class PlaybackSnapshot {
     this.width = 0,
     this.height = 0,
     this.fps = 0,
-    this.dropped = 0,
+    int? dropped,
     this.decoder = '',
     this.codec = '',
     this.audio = '',
     this.color = '',
     this.tracks = const [],
     this.recovery = 0,
-  });
+  }) : buffer = buffer ?? 0,
+       dropped = dropped ?? 0,
+       bufferKnown = buffer != null,
+       droppedKnown = dropped != null;
 
   final double position, duration, buffer, volume, speed, delay, fps, recovery;
+  final bool bufferKnown, droppedKnown;
   final bool paused, muted, buffering, eof, frameReady;
   final String subtitle;
   final int subtitleStartMs, subtitleEndMs;
@@ -758,6 +762,8 @@ class _EngineHost {
       return value.isFinite && value > 0 && value <= 1e9 ? (value * 1000).round() : 0;
     }
 
+    final buffer = api.number('demuxer-cache-duration', double.nan);
+    final dropped = api.number('frame-drop-count', double.nan);
     final state = PlaybackSnapshot(
       position: _lastPosition,
       duration: duration,
@@ -769,8 +775,8 @@ class _EngineHost {
       subtitle: subtitle.length <= 4096 ? subtitle : subtitle.substring(0, 4096),
       subtitleStartMs: cueTime('sub-start'),
       subtitleEndMs: cueTime('sub-end'),
-      buffer: api.number('demuxer-cache-duration'),
-      dropped: api.number('frame-drop-count').toInt(),
+      buffer: buffer.isFinite ? buffer : null,
+      dropped: dropped.isFinite ? dropped.toInt() : null,
       speed: api.number('speed', 1),
       volume: api.number('volume'),
       muted: api.flag('mute'),

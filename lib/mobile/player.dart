@@ -13,6 +13,8 @@ import '../catalog/protection.dart';
 import '../player/bt_protection.dart';
 import '../player/bt_stats.dart';
 import '../player/caption_project.dart' show TranslationMode;
+import '../player/engine.dart' show PlaybackSnapshot;
+import '../player/playback_diagnostics.dart';
 import '../profile.dart' show Frame, HistorySource;
 import '../sync/settings.dart' show syncPlayback;
 import '../transport.dart';
@@ -20,6 +22,7 @@ import '../ui/bt_versions_panel.dart' show mobileBtPlaybackNotice;
 import '../ui/buffering_label.dart';
 import '../ui/cut_change_notice.dart';
 import '../ui/episode_bt.dart';
+import '../ui/playback_info.dart';
 import '../ui/subtitle_controls.dart';
 import '../ui/theme.dart';
 import '../worker.dart';
@@ -165,7 +168,10 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
   Timer? _switchTimeout;
   MovieSource get route => choices.routes[index];
   PlaybackCut _cut(int i) => PlaybackCut.of(choices.routes[i], option: choices.versions[i]);
-  final details = ValueNotifier<String>('');
+  final details = ValueNotifier(0);
+  bool _infoOpen = false;
+  PlaybackSnapshot _sample = const PlaybackSnapshot();
+  String? _errorCode, _fallbackError;
   Message btInfo = const {};
   bool btVerified = false, foreground = true, paused = false, capturing = false;
   bool hadFrame = false, retriedBt = false;
@@ -403,6 +409,15 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       _pipAvailable = _pipActive = _pipEntering = _locked = false;
       _btSuspended = controls = true;
       playing = buffering = preparingCaptions = false;
+      btInfo = const {};
+      stats = '';
+      _sample = PlaybackSnapshot(
+        position: position / 1000,
+        duration: duration / 1000,
+        paused: true,
+        speed: speed,
+      );
+      details.value++;
     });
   }
 
@@ -527,7 +542,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
 
   void _showBtStartup(Message state) {
     btInfo = {...state}..removeWhere((key, _) => key == 'url' || key == 'audioUrl' || key == 'stream');
-    details.value = mobileTransferDetails(btInfo, duration, speed);
+    details.value++;
     setState(() => stats = BtStats.mobileStartup(btInfo));
   }
 
@@ -636,7 +651,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       busy = false;
       error = '';
       btInfo = const {};
-      details.value = '';
+      _sample = PlaybackSnapshot(speed: speed);
+      _errorCode = _fallbackError = null;
+      details.value++;
       stats = automaticRetry
           ? '连接中断，正在恢复播放'
           : version?.hasManifest == true
@@ -772,9 +789,14 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
     final issued = locating?.issued == true;
     bool current() => mounted && revision == epoch && seek == seekRevision;
     try {
+      final refreshDetails = refreshStats && (seekSample == null || seekSample.isOdd);
+      final diagnose = _infoOpen && refreshDetails;
       final state = android == null
-          ? await bridge.invokeMapMethod<String, dynamic>('state', {'textureId': id})
-          : android!.state(id);
+          ? await bridge.invokeMapMethod<String, dynamic>('state', {
+              'textureId': id,
+              if (diagnose) 'diagnostics': true,
+            })
+          : android!.state(id, diagnostics: diagnose);
       if (!mounted || revision != epoch || state == null || !foreground) return;
       if (transfer case final bt?) {
         if (state['interruptTicket'] case final int ticket) {
@@ -785,10 +807,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           final info = await bt.call('btStats', {'stream': stream});
           if (!current()) return;
           btInfo = {'bytes': btInfo['bytes'] ?? 0, ...info};
-          if (RustBt.failure(info) case final problem?) {
-            details.value = mobileTransferDetails(btInfo, duration, speed);
-            throw problem;
-          }
+          if (RustBt.failure(info) case final problem?) throw problem;
           stats = mobileTransferSummary(info);
         }
       }
@@ -811,7 +830,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
                 !preparingCaptions,
           )) {
         if (RustRelay.policyBlocked(relay!)) {
-          _failPlayback('分片请求已被网络防护拦截。');
+          _failPlayback('分片请求已被网络防护拦截。', code: 'policy-blocked');
         } else {
           _interruptHls(hlsSegmentFailure);
         }
@@ -883,7 +902,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
         _message('已自动换线，从 ${mobileTime(position)} 继续播放。');
       }
       if (target != null && (state['buffering'] == true || state['frameReady'] == false)) {
-        _updateDetails(state);
+        if (refreshDetails) _updateDetails(state);
         if (transfer != null) setState(() {});
         return;
       }
@@ -1051,7 +1070,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
           );
         }
       }
-      _updateDetails(state);
+      if (refreshDetails || ended != wasEnded) _updateDetails(state);
       captions.update(position, paused: !playing && !buffering);
       if (!initializedCaptions && started && !buffering && !ended && seekingTo == null) {
         initializedCaptions = true;
@@ -1186,14 +1205,17 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       if (_interruption case final failure?) {
         _switchTimeout?.cancel();
         index = fallbackIndex!;
+        _fallbackError = message;
         message = '$failure 自动换线失败。$message';
         _interruption = null;
       }
       _pipAvailable = _pipActive = _pipEntering = _locked = false;
       playing = buffering = false;
       _btNetworkChanged = code == BtStats.networkChangedCode;
+      _errorCode = code;
       error = message;
       controls = true;
+      details.value++;
     });
   }
 
@@ -1563,7 +1585,7 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       ActionRow(
         '播放信息',
         icon: Icons.info_outline_rounded,
-        detail: details.value.split('\n').first,
+        detail: playbackSource(route, route.provider == 'BT'),
         onTap: () => Navigator.pop(context, _info),
       ),
     ]);
@@ -1636,36 +1658,63 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
       true;
 
   void _updateDetails(Message state) {
-    final width = state['width'] ?? 0, height = state['height'] ?? 0;
-    final recovery = state['recovery'] as num? ?? 0;
-    final seconds = ((buffered - position).clamp(0, duration) / 1000).toStringAsFixed(1);
-    details.value = [
-      route.provider == 'BT'
-          ? 'BT'
-          : route.local || route.url.startsWith('imports/')
-          ? '本地文件'
-          : route.hls
-          ? 'HLS'
-          : 'HTTPS',
-      if (width > 0 && height > 0) '实测 $width × $height',
-      if (duration > 0) '片长 ${mobileTime(duration)}   ·   ${_speedText(speed)}',
-      '已缓冲 $seconds 秒${recovery > 0 ? '   ·   恢复目标 ${recovery.toStringAsFixed(1)} 秒' : ''}',
-      if (transfer != null) mobileTransferDetails(btInfo, duration, holding.value ? 2 : speed),
-    ].join('\n');
+    _sample = PlaybackSnapshot(
+      position: position / 1000,
+      duration: (started ? duration : state['durationMs'] as int? ?? 0) / 1000,
+      paused: paused,
+      buffering: buffering,
+      speed: holding.value ? 2 : speed,
+      buffer: (state['buffer'] as num?)?.toDouble(),
+      recovery: (state['recovery'] as num?)?.toDouble() ?? 0,
+      width: state['width'] ?? 0,
+      height: state['height'] ?? 0,
+      dropped: state['dropped'],
+      codec: state['codec'] ?? '',
+      decoder: state['decoder'] ?? '',
+      fps: (state['fps'] as num?)?.toDouble() ?? 0,
+      audio: state['audio'] ?? '',
+      color: state['color'] ?? '',
+    );
+    details.value++;
   }
 
-  Future<void> _info() => _sheet<void>('播放信息', [
-    Padding(
-      padding: const EdgeInsets.all(10),
-      child: ValueListenableBuilder(
-        valueListenable: details,
-        builder: (_, text, _) => Text(
-          text.isEmpty ? '等待读数' : text,
-          style: const TextStyle(color: paper, fontSize: 14, height: 1.8),
-        ),
-      ),
-    ),
-  ]);
+  PlaybackDiagnostics _diagnostics() {
+    final bt = route.provider == 'BT';
+    final sample = _sample;
+    final audio = audioTracks.where((track) => track['selected'] == true).firstOrNull;
+    return PlaybackDiagnostics(
+      source: route,
+      state: sample,
+      ready: ready,
+      ended: ended,
+      suspended: _btSuspended,
+      seekTo: seekingTo == null || _btSuspended ? null : seekingTo! / 1000,
+      error: error,
+      errorCode: _errorCode,
+      fallbackError: _fallbackError,
+      policy: widget.library.profile.networkPolicy,
+      mode: !bt && webUri(route.url) != null ? widget.library.net.mediaMode(route) : null,
+      bt: bt,
+      peers: btInfo,
+      declaredTier: choices.versions[index]?.tier ?? (!route.measured ? route.tier : 0),
+      edition: _cut(index).edition?.label,
+      audio: audio?['label'] ?? '',
+      subtitle: embeddedTrack?.name ?? captions.selectedTrack?.label ?? '',
+      captions: captions.status,
+      btDetails: ended || btInfo.isEmpty
+          ? ''
+          : mobileTransferDetails(btInfo, started ? duration : 0, sample.speed),
+    );
+  }
+
+  Future<void> _info() async {
+    _infoOpen = true;
+    try {
+      await _sheet<void>('播放信息', [PlaybackInfo(changes: details, read: _diagnostics)]);
+    } finally {
+      _infoOpen = false;
+    }
+  }
 
   Future<void> _capture() async {
     final id = texture, revision = epoch;
@@ -2083,7 +2132,9 @@ class _MobilePlayerPageState extends State<MobilePlayerPage> with WidgetsBinding
             _button(
               '更多操作',
               Icons.settings_outlined,
-              ready || route.provider == 'BT' ? () => _more(wide: wide, compact: compact) : null,
+              ready || error.isNotEmpty || route.provider == 'BT'
+                  ? () => _more(wide: wide, compact: compact)
+                  : null,
               color: fill ? flame : paper,
               size: 21,
             ),

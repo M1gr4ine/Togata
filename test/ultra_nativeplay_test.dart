@@ -281,6 +281,12 @@ checkRecovery()
       expect(state['playing'], isFalse);
       expect(state['width'], 160);
       expect(state['height'], 90);
+      expect(state.containsKey('codec'), isFalse);
+      final diagnostics = player.state(first, diagnostics: true);
+      expect(diagnostics['codec'], 'h264');
+      expect(diagnostics['decoder'], anyOf('', 'no'));
+      expect(diagnostics['fps'], closeTo(24, .01));
+      expect(diagnostics['audio'], 'pcm_s16le');
       expect(focus, isEmpty);
       await player.control(first, 'play', {});
       await until(first, (s) => s['playing'] == true && s['positionMs'] > 1650);

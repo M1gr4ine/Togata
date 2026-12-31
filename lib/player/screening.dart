@@ -51,6 +51,8 @@ class Screening extends ChangeNotifier {
   BtOption? torrent;
   PlaybackSnapshot state = const PlaybackSnapshot();
   String progress = '', error = '';
+  String? errorCode;
+  bool failedDuringPlayback = false;
   bool ready = false, finished = false, seeking = false;
   bool hadFrame = false, _retriedBt = false;
   bool btNetworkChanged = false;
@@ -189,6 +191,8 @@ class Screening extends ChangeNotifier {
     _hlsRetry = null;
     btNetworkChanged = false;
     error = '';
+    errorCode = null;
+    failedDuringPlayback = false;
     progress = automaticRetry
         ? '连接中断，正在恢复播放'
         : request.torrent
@@ -984,8 +988,11 @@ class Screening extends ChangeNotifier {
     _savePosition();
     final failed = source;
     if (failed != null && !bt && !failed.local) desk.forget(failed.url);
+    failedDuringPlayback = ready;
+    rates?.observe(elapsed, state, positioning: true);
     ready = seeking = false;
-    btNetworkChanged = reason is WorkerProblem && reason.code == BtStats.networkChangedCode;
+    errorCode = reason is WorkerProblem ? reason.code : null;
+    btNetworkChanged = errorCode == BtStats.networkChangedCode;
     if (btNetworkChanged) prefs.recordProtection(ProtectionEvent.networkChanged);
     error = reason.toString();
     progress = '';

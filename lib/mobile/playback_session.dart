@@ -139,8 +139,13 @@ String mobileTransferDetails(Message info, int durationMs, double speed) {
     ],
     if (info['uploaded'] case final int uploaded) '已上传 ${mib(uploaded)}',
     if (bytes > 0 && durationMs > 0) '当前倍速平均需要 ${mib(bytes * speed * 1000 / durationMs)}/s',
-    if (wait >= 1) '等待分片 ${mib(info['pieceBytes'] ?? 0)}   ·   ${wait.toStringAsFixed(1)} 秒',
-    if (!snapshot.isHeaderReady) BtStats.mobileStartup(info),
+    if (wait >= 1)
+      [
+        '等待分片',
+        if (info['pieceBytes'] case final int size) mib(size),
+        '  ·   ${wait.toStringAsFixed(1)} 秒',
+      ].join(' '),
+    if (!snapshot.isHeaderReady && info['peers'] != null && info['rate'] != null) BtStats.mobileStartup(info),
   ].join('\n');
 }
 

@@ -569,7 +569,7 @@ void main() {
       if (await sandbox.exists()) await sandbox.delete(recursive: true);
     });
 
-    testWidgets('桌面放映小窗在最小尺寸能还原和返回片库，底栏没有溢出', (tester) async {
+    testWidgets('桌面播放信息显示实测解码与出口状态，小窗在最小尺寸能还原和返回片库', (tester) async {
       const normal = Size(1280, 760), compact = Size(480, 270), minimum = Size(320, 180);
       await tester.binding.setSurfaceSize(normal);
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -611,6 +611,15 @@ void main() {
       final player = find.byType(PlayerView);
       final view = tester.state<PlayerViewState>(player);
       expect(view.session.ready, isTrue, reason: view.session.error);
+      await tester.tap(find.byIcon(Icons.center_focus_weak_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('1920 × 1080 · 1080p'), findsOneWidget);
+      expect(find.text('硬件解码 · d3d11va'), findsOneWidget);
+      expect(find.text('实际出口'), findsOneWidget);
+      expect(find.text('未测量'), findsOneWidget);
+      expect(find.textContaining('fixture.invalid'), findsNothing);
+      await tester.tap(find.byTooltip('关闭 · Esc'));
+      await tester.pumpAndSettle();
 
       Future<void> resize(Size size) async {
         await tester.binding.setSurfaceSize(size);
