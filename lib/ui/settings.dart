@@ -557,9 +557,9 @@ class _SettingsState extends State<Settings> {
                 onSelectionChanged: busy ? null : (values) => _changeUpdateChannel(values.single),
               ),
               const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
-              if (download != null) LinearProgressIndicator(value: download),
               SettingsButton(
                 _updateLabel,
+                progress: download,
                 onPressed: savingChannel ? null : (busy ? update.cancel : () => _act(_update)),
               ),
               if (update.notes.isNotEmpty) Hint(update.notes),

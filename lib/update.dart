@@ -12,6 +12,8 @@ import 'package:path/path.dart' as p;
 
 import 'environment.dart';
 
+part 'windows_update_cleanup.dart';
+
 typedef UpdateResponse = ({int status, int? length, String? location, Stream<List<int>> body});
 typedef UpdateRequest = Future<UpdateResponse> Function(Uri uri);
 typedef UpdateLaunch = Future<void> Function(
@@ -345,6 +347,13 @@ final class WindowsUpdate extends PackageUpdate {
       job.guard();
       var destination = p.join(parent, 'Togata-${release.version}');
       if (await FileSystemEntity.type(destination, followLinks: false) != FileSystemEntityType.notFound) {
+        // The settings panel may have been closed after a previous download.
+        // Reuse only an exact copy of the newly verified archive.
+        final prepared = await _findPreparedUpdate(parent, release.version, staging, paths);
+        if (prepared != null) {
+          job.guard();
+          return _prepared = prepared;
+        }
         destination = '$destination-${p.basename(temporary.path).substring('.togata-update-'.length)}';
       }
       if (await FileSystemEntity.type(destination, followLinks: false) != FileSystemEntityType.notFound) {
@@ -423,10 +432,19 @@ final class WindowsUpdate extends PackageUpdate {
         !await _regular(to, FileSystemEntityType.file) ||
         !await _regular(shortcut, FileSystemEntityType.file))
       return false;
+    return await _shortcutTarget(shortcut, from: from, to: to) != null;
+  }
+
+  static Future<String?> _shortcutTarget(String shortcut, {String? from, String? to}) async {
     const script = r'''
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut($env:TOGATA_UPDATE_LINK)
+if (!$env:TOGATA_UPDATE_TO) {
+  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+  [Console]::Write($link.TargetPath)
+  exit 0
+}
 if (-not [String]::Equals($link.TargetPath, $env:TOGATA_UPDATE_FROM, 'OrdinalIgnoreCase')) { exit 2 }
 $link.TargetPath = $env:TOGATA_UPDATE_TO
 $link.WorkingDirectory = [IO.Path]::GetDirectoryName($env:TOGATA_UPDATE_TO)
@@ -446,11 +464,16 @@ if (-not [String]::Equals($saved.TargetPath, $env:TOGATA_UPDATE_TO, 'OrdinalIgno
     final result = await Process.run(
       powershell,
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-      environment: {'TOGATA_UPDATE_LINK': shortcut, 'TOGATA_UPDATE_FROM': from, 'TOGATA_UPDATE_TO': to},
+      environment: {
+        'TOGATA_UPDATE_LINK': shortcut,
+        'TOGATA_UPDATE_FROM': from ?? '',
+        'TOGATA_UPDATE_TO': to ?? '',
+      },
+      stdoutEncoding: utf8,
     );
-    if (result.exitCode == 2) return false;
+    if (result.exitCode == 2) return null;
     if (result.exitCode != 0) throw const FileSystemException('桌面快捷方式未能同步。');
-    return true;
+    return to ?? result.stdout as String;
   }
 }
 
@@ -805,16 +828,17 @@ bool _x64Pe(String path) {
   }
 }
 
+final _kernel = DynamicLibrary.open('kernel32.dll');
+final _attributes = _kernel.lookupFunction<Uint32 Function(Pointer<Utf16>), int Function(Pointer<Utf16>)>(
+  'GetFileAttributesW',
+);
+
 Future<bool> _regular(String path, FileSystemEntityType kind) async {
   if (await FileSystemEntity.type(path, followLinks: false) != kind) return false;
   if (!Platform.isWindows) return true;
-  final library = DynamicLibrary.open('kernel32.dll');
-  final attributes = library.lookupFunction<Uint32 Function(Pointer<Utf16>), int Function(Pointer<Utf16>)>(
-    'GetFileAttributesW',
-  );
   final value = path.toNativeUtf16();
   try {
-    final flags = attributes(value);
+    final flags = _attributes(value);
     return flags != 0xffffffff && flags & 0x400 == 0;
   } finally {
     calloc.free(value);

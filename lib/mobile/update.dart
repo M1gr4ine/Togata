@@ -229,16 +229,13 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
                         onSelectionChanged: busy ? null : (values) => _run(includeBeta: values.single),
                       ),
                       const Hint('Beta 可能不稳定。切回稳定版后，只会提示更高的稳定版本。'),
-                      if (busy) ...[
+                      if (downloading)
+                        Hint(
+                          '${(100 * received / size).floor()}%  ·  ${readableBytes(received)} / ${readableBytes(size)}',
+                        )
+                      else if (busy) ...[
                         const SizedBox(height: 16),
-                        LinearProgressIndicator(
-                          value: downloading ? received / size : null,
-                          semanticsLabel: title,
-                        ),
-                        if (downloading)
-                          Hint(
-                            '${(100 * received / size).floor()}%  ·  ${readableBytes(received)} / ${readableBytes(size)}',
-                          ),
+                        LinearProgressIndicator(semanticsLabel: title),
                       ],
                       if (failure != null) Hint(failure!, warning: true),
                       if (step == _Step.permission)
@@ -251,19 +248,19 @@ class _MobileUpdateDialogState extends State<MobileUpdateDialog> {
                 ),
               ),
               const SizedBox(height: 12),
-              Wrap(
-                alignment: WrapAlignment.end,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                children: [
-                  if (!installing && !savingChannel)
-                    TextButton(
-                      onPressed: downloading ? update!.cancel : () => Navigator.pop(context),
-                      child: Text(downloading ? '取消下载' : '关闭'),
-                    ),
-                  if (!busy && action != null) SettingsButton(action, onPressed: _run),
-                ],
-              ),
+              if (downloading)
+                SettingsButton('取消下载', progress: received / size, onPressed: update!.cancel)
+              else
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  children: [
+                    if (!installing && !savingChannel)
+                      TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+                    if (!busy && action != null) SettingsButton(action, onPressed: _run),
+                  ],
+                ),
             ],
           ),
         ),

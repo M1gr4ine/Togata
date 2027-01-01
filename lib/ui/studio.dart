@@ -134,20 +134,15 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
       });
       if (watching != null) return;
       unawaited(_index());
-      if (widget.previousName case final previous?) {
-        final path = desktop.desktopFolder;
-        if (await File(p.join(path, 'Togata.lnk')).exists() &&
-            mounted &&
-            await confirm(context, '更新桌面快捷方式？', '将桌面上的 Togata.lnk 指向当前版本。', '更新')) {
-          final changed = await WindowsUpdate.redirectShortcut(
-            desk.paths,
-            previous,
-            desktop: path,
-            confirmed: true,
-          );
-          tell(changed ? '已更新桌面快捷方式' : '未找到指向旧版的快捷方式，保留原设置。');
+      if (Platform.isWindows && widget.previousName != null) {
+        try {
+          await _redirectShortcut(widget.previousName!);
+        } catch (error) {
+          if (mounted && !quitting) report(error);
         }
       }
+      if (!mounted || quitting) return;
+      if (Platform.isWindows) unawaited(_cleanupUpdates());
       final files = widget.initial;
       if (files.length > 1) {
         await addFiles(files);
@@ -171,6 +166,33 @@ class StudioState extends State<Studio> with TickerProviderStateMixin {
         );
       }
     });
+  }
+
+  Future<void> _redirectShortcut(String previous) async {
+    final path = desktop.desktopFolder;
+    if (await File(p.join(path, 'Togata.lnk')).exists() &&
+        mounted &&
+        await confirm(context, '更新桌面快捷方式？', '将桌面上的 Togata.lnk 指向当前版本。', '更新')) {
+      final changed = await WindowsUpdate.redirectShortcut(
+        desk.paths,
+        previous,
+        desktop: path,
+        confirmed: true,
+      );
+      if (mounted && !quitting) tell(changed ? '已更新桌面快捷方式' : '未找到指向旧版的快捷方式，保留原设置。');
+    }
+  }
+
+  Future<void> _cleanupUpdates() async {
+    final updater = WindowsUpdate(desk.paths);
+    if (!updater.isManagedInstallation) return;
+    try {
+      await updater.cleanupPrevious(desktop: desktop.desktopFolder);
+    } on Exception {
+      // A missing desktop or an inaccessible installation can wait until next launch.
+    } on StateError {
+      // The Windows shell may not be available.
+    }
   }
 
   Future<void> _index() async {

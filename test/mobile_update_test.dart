@@ -11,6 +11,7 @@ import 'package:togata/mobile/app.dart';
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/update.dart';
 import 'package:togata/profile.dart';
+import 'package:togata/ui/settings_ui.dart';
 import 'package:togata/ui/startup_update.dart';
 import 'package:togata/update.dart';
 
@@ -207,6 +208,36 @@ void main() {
     await update.download((_, _) {});
     expect(await file.readAsBytes(), _x64Bytes);
     expect(await update.verifiedCache(), isTrue);
+  });
+
+  testWidgets('Android 下载按钮保留进度，取消后可以重试并确认安装', (tester) async {
+    final library = (await tester.runAsync(() => MobileLibrary.open(p.absolute('content'), folder.path)))!;
+    addTearDown(library.shutdown);
+    final package = List<int>.filled(2048, 1);
+    final partial = StreamController<List<int>>();
+    final update = AndroidUpdate(
+      apk,
+      currentVersion: '3.0.1',
+      request: _release(() => partial.isClosed ? Stream.value(package) : partial.stream, armBytes: package),
+    );
+    await tester.runAsync(() => update.check());
+    await tester.pumpWidget(MaterialApp(home: MobileUpdateDialog(library, checked: update)));
+    await _waitFor(tester, '取消下载');
+    final button = find.byType(SettingsButton);
+    expect(tester.widget<SettingsButton>(button).progress, 0);
+    partial.add(package.sublist(0, 1024));
+    await _waitFor(tester, '50%  ·  1 KiB / 2 KiB');
+    expect(tester.getSemantics(button).value, '50%');
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await tester.tap(button);
+    await _waitFor(tester, '下载更新');
+    expect(find.text('已取消下载。'), findsOneWidget);
+    expect(tester.widget<SettingsButton>(button).progress, isNull);
+    unawaited(partial.close());
+    await tester.tap(button);
+    await _waitFor(tester, '安装更新');
+    expect(tester.widget<SettingsButton>(button).progress, isNull);
+    expect(apk.readAsBytesSync(), package);
   });
 
   testWidgets('用户确认才下载、安装；拒绝后可再次授权，返回时继续安装而不重下', (tester) async {

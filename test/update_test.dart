@@ -255,6 +255,185 @@ void main() {
     );
   });
 
+  test('重复下载复用同资料的完整校验包，保留被修改或换过资料的目录', () async {
+    final fixture = _fixture(_package());
+    Future<String> download() async {
+      final update = WindowsUpdate(paths, request: fixture, readVersion: (_) => _version);
+      await update.check();
+      return update.download((_, _) {});
+    }
+
+    final first = await download();
+    expect(await download(), first);
+    expect(await installations.list().length, 2);
+    final app = File(p.join(first, 'data', 'app.so'));
+    final bytes = await app.readAsBytes();
+    await app.writeAsBytes([...bytes]..[0] ^= 1);
+    final second = await download();
+    expect(second, isNot(first));
+    expect(await app.readAsBytes(), isNot(bytes));
+    await app.writeAsBytes(bytes);
+    final link = File(p.join(first, Paths.profileLinkName));
+    await link.writeAsString(sandbox.path);
+    expect(await download(), second);
+    expect(await installations.list().length, 3);
+    expect(await link.readAsString(), sandbox.path);
+  });
+
+  group('Windows 更新后清理', () {
+    const current = '3.5.2-beta.10';
+    late File zip;
+    late Map<String, String> versions;
+    late WindowsUpdate updater;
+    late Directory active;
+
+    Directory install(String version, {String suffix = '', String? reference}) {
+      final root = Directory(p.join(installations.path, 'Togata-$version$suffix'));
+      extractWindowsBundle(zip.path, root.path, version, inspectVersion: (_) => version);
+      versions[root.path] = version;
+      File(p.join(root.path, Paths.profileLinkName))
+          .writeAsStringSync(reference ?? p.relative(paths.profile, from: root.path));
+      return root;
+    }
+
+    String readVersion(String exe) => versions[p.dirname(exe)]!;
+
+    setUp(() {
+      versions = {};
+      zip = File(p.join(sandbox.path, _zip))..writeAsBytesSync(_package());
+      active = install(current, suffix: '-53f6d244');
+      // Normal shortcuts can pass --profile, so linkedProfile alone is insufficient.
+      updater = WindowsUpdate(
+        Paths(active.path, paths.profile),
+        currentVersion: current,
+        readVersion: readVersion,
+      );
+    });
+
+    test('清理旧版和完全相同的副本，保留当前、不同内容、更新版和非更新目录', () async {
+      final old = install('3.5.1', reference: paths.profile);
+      final beta = install('3.5.2-beta.2', suffix: '-89abcdef');
+      final duplicate = install(current);
+      final changed = install(current, suffix: '-12345678');
+      File(p.join(changed.path, 'data', 'app.so')).writeAsStringSync('local build');
+      final stable = install(_version);
+      final newer = install('3.5.2-beta.11');
+      final manual = install('3.5.0', suffix: '-backup');
+      expect(await updater.cleanupPrevious(desktop: sandbox.path), 3);
+      for (final root in [old, beta, duplicate]) {
+        expect(root.existsSync(), isFalse, reason: root.path);
+      }
+      for (final root in [active, changed, stable, newer, manual]) {
+        expect(File(p.join(root.path, 'Togata.exe')).existsSync(), isTrue);
+      }
+      expect(await updater.cleanupPrevious(desktop: sandbox.path), 0);
+      expect(await original.readAsString(), 'old executable');
+      expect(await profile.readAsString(), '{"theme":"light","progress":172}');
+    });
+
+    test('跳过其他资料、不完整的包、版本冲突、额外文件、资料目录和链接', () async {
+      final other = install('3.4.0', reference: sandbox.path);
+      final missing = install('3.4.1');
+      File(p.join(missing.path, 'data', 'app.so')).deleteSync();
+      final mismatch = install('3.4.2');
+      versions[mismatch.path] = '3.4.3';
+      final personal = install('3.4.3');
+      final note = File(p.join(personal.path, 'content', 'movie.mp4'))..writeAsStringSync('mine');
+      final portable = install('3.4.4');
+      Directory(p.join(portable.path, 'userdata')).createSync();
+      final linked = install('3.4.5');
+      final junction = Link(p.join(linked.path, 'content', 'images'));
+      if (Platform.isWindows) {
+        final result = await Process.run(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            r'New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_TARGET -ErrorAction Stop',
+          ],
+          environment: {'TEST_LINK': junction.path, 'TEST_TARGET': paths.profile},
+        );
+        expect(result.exitCode, 0, reason: result.stderr.toString());
+      } else {
+        junction.createSync(paths.profile);
+      }
+      final unbound = install('3.4.6');
+      File(p.join(unbound.path, Paths.profileLinkName)).deleteSync();
+      final invalid = install('3.4.8');
+      File(p.join(invalid.path, 'libmpv-2.dll')).writeAsBytesSync(_pe(false));
+      final safe = install('3.4.7');
+      expect(await updater.cleanupPrevious(desktop: sandbox.path), 1);
+      expect(safe.existsSync(), isFalse);
+      for (final root in [other, missing, mismatch, personal, portable, linked, unbound, invalid]) {
+        expect(File(p.join(root.path, 'Togata.exe')).existsSync(), isTrue);
+      }
+      expect(note.readAsStringSync(), 'mine');
+      expect(junction.existsSync(), isTrue);
+      expect(profile.existsSync(), isTrue);
+    });
+
+    test('新版本资料不符、包不完整或版本不符时不作清理', () async {
+      final old = install('3.5.1');
+      versions[active.path] = '3.5.1';
+      expect(await updater.cleanupPrevious(desktop: sandbox.path), 0);
+      versions[active.path] = current;
+      final link = File(p.join(active.path, Paths.profileLinkName));
+      link.writeAsStringSync(sandbox.path);
+      expect(await updater.cleanupPrevious(desktop: sandbox.path), 0);
+      link.writeAsStringSync(paths.profile);
+      File(p.join(active.path, 'media', 'togata_core.dll')).deleteSync();
+      expect(await updater.cleanupPrevious(desktop: sandbox.path), 0);
+      expect(old.existsSync(), isTrue);
+    });
+
+    test('旧快捷方式和正在使用的组件会阻止删除，之后可重试', () async {
+      final old = install('3.5.1');
+      // WScript inspects the target's PE resources when saving a shortcut.
+      final systemExe = File(p.join(Platform.environment['SystemRoot']!, 'System32', 'where.exe'));
+      for (final directory in [old, active]) {
+        await systemExe.copy(p.join(directory.path, 'Togata.exe'));
+      }
+      final desktop = await sandbox.createTemp('desktop-');
+      final shortcut = File(p.join(desktop.path, 'Togata.lnk'));
+      final result = await Process.run(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          r'$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TEST_LINK); '
+              r'$link.TargetPath = $env:TEST_OLD; $link.Save()',
+        ],
+        environment: {'TEST_LINK': shortcut.path, 'TEST_OLD': p.join(old.path, 'Togata.exe')},
+      );
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+      expect(shortcut.existsSync(), isTrue);
+      final older = install('3.5.0');
+      expect(await updater.cleanupPrevious(desktop: desktop.path), 1);
+      expect(older.existsSync(), isFalse);
+      expect(old.existsSync(), isTrue);
+      expect(
+        await WindowsUpdate.redirectShortcut(
+          updater.paths,
+          p.basename(old.path),
+          desktop: desktop.path,
+          confirmed: true,
+        ),
+        isTrue,
+      );
+      final held = File(p.join(old.path, 'data', 'app.so')).openSync();
+      try {
+        expect(await updater.cleanupPrevious(desktop: desktop.path), 0);
+        expect(File(p.join(old.path, 'Togata.exe')).existsSync(), isTrue);
+      } finally {
+        held.closeSync();
+      }
+      expect(await updater.cleanupPrevious(desktop: desktop.path), 1);
+      expect(old.existsSync(), isFalse);
+    }, skip: !Platform.isWindows);
+  });
+
   test('extraction refuses to merge new files into an existing installation', () async {
     final zip = await File(p.join(sandbox.path, _zip)).writeAsBytes(_package());
     expect(

@@ -117,19 +117,49 @@ class SettingsSwitch extends StatelessWidget {
 }
 
 class SettingsButton extends StatelessWidget {
-  const SettingsButton(this.label, {required this.onPressed, super.key});
+  const SettingsButton(this.label, {required this.onPressed, this.progress, super.key});
   final String label;
   final VoidCallback? onPressed;
+  final double? progress;
 
   @override
-  Widget build(BuildContext context) => FilledButton(
-    style: FilledButton.styleFrom(
-      backgroundColor: context.accent,
-      foregroundColor: context.ground,
-      minimumSize: const Size(0, 48),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-    ),
-    onPressed: onPressed,
-    child: Text(label),
-  );
+  Widget build(BuildContext context) {
+    final fraction = progress?.clamp(0.0, 1.0);
+    return FilledButton(
+      clipBehavior: fraction == null ? Clip.none : Clip.antiAlias,
+      style: FilledButton.styleFrom(
+        backgroundColor: context.accent,
+        foregroundColor: context.ground,
+        minimumSize: const Size(0, 48),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        backgroundBuilder: fraction == null
+            ? null
+            : (context, _, child) => TweenAnimationBuilder<double>(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 100),
+                tween: Tween(end: fraction),
+                child: child,
+                builder: (context, value, child) {
+                  // Use the same edge for the fill and the text so the label stays readable as it passes.
+                  LinearGradient split(Color left, Color right) =>
+                      LinearGradient(colors: [left, right], stops: [value, value]);
+                  final dim = Color.lerp(Colors.black, context.accent, context.night ? .42 : .25)!;
+                  return Ink(
+                    decoration: BoxDecoration(gradient: split(context.accent, dim)),
+                    child: ShaderMask(
+                      shaderCallback: split(context.ground, paper).createShader,
+                      blendMode: BlendMode.srcIn,
+                      child: child,
+                    ),
+                  );
+                },
+              ),
+      ),
+      onPressed: onPressed,
+      child: fraction == null
+          ? Text(label)
+          : Semantics(value: '${(fraction * 100).floor()}%', child: Text(label)),
+    );
+  }
 }
