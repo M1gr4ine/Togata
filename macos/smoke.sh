@@ -2,12 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tool/apple-version.sh
-app="$output/Togata.app/Contents/MacOS/Togata"
+app="${1:-$output/Togata.app}/Contents/MacOS/Togata"
 test -x "$app"
 mkdir -p _work/macos-port
 work=$(mktemp -d "$PWD/_work/macos-port/smoke.XXXXXX")
 movie="$work/本机样片.mp4"
-profile="$work/测试资料"
+profile="${2:-$work/测试资料}"
+test ! -e "$profile/timing.log"
 
 # This path exercises Finder-style startup without opening the online catalogue.
 ffmpeg -v error -nostdin -f lavfi -i testsrc2=size=320x240:rate=24 \

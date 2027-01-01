@@ -16,6 +16,10 @@ on:
         description: 仅验证构建和播放，不上传安装包
         type: boolean
         default: false
+      upgrade_from:
+        description: 选填上一正式版标签，验证覆盖升级和资料保留（如 v3.2.5）
+        type: string
+        required: false
       macos_runner:
         description: macOS 版的 Apple 芯片构建机
         type: choice
@@ -105,3 +109,14 @@ jobs:
           path: ${{ env.TOGATA_OUTPUT }}/${{ matrix.platform == 'ios' && 'Togata-iOS.ipa' || 'Togata-macOS.zip' }}
           if-no-files-found: error
           compression-level: 0
+      - uses: actions/checkout@v7
+        if: matrix.platform == 'ios' && inputs.upgrade_from != ''
+        with:
+          ref: ${{ inputs.upgrade_from }}
+          path: _work/previous
+          persist-credentials: false
+      - name: Verify upgrade from previous release with isolated data
+        if: inputs.upgrade_from != ''
+        env:
+          PREVIOUS_TAG: ${{ inputs.upgrade_from }}
+        run: bash tool/check-apple-upgrade.sh "${{ matrix.platform }}"

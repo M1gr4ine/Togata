@@ -1,6 +1,6 @@
 # Togata · 构建与测试
 
-> 本文对应 Togata 3.3.0 Beta 3。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
+> 本文对应 Togata 3.3.0 正式版。Windows 旧版安装目录不能用于验证新包结构，首次升级请按[手动迁移](使用说明.md#首次迁移)操作。
 
 四个平台共用根目录下的 Flutter 项目。先看[使用说明](使用说明.md)，再按目标平台准备工具链。下文平台章节的输出路径以稳定版为例。稳定版 Windows 默认输出 `outputs/Togata/Togata.exe`，Android 输出 `outputs/Togata-Android-arm64-v8a.apk` 和 `outputs/Togata-Android-x86_64.apk`。苹果两端的构建入口见 [iOS 和 macOS](#ios-和-macos)。
 
@@ -131,6 +131,8 @@ pwsh -File tool/prepare-android-mpv.ps1
 | macOS | 先 `brew install mpv ffmpeg`，再 `bash build-macos.sh`，用 `bash macos/smoke.sh` 检查出画 | `outputs/Togata.app`，本机架构、本地签名，运行时也需要匹配的 Homebrew libmpv。FFmpeg 命令只用于复测。 |
 
 [Apple builds](.github/workflows/apple.yml) 只有手动触发入口。选 `ios`、`macos` 或 `both`，通过测试后把未签名 IPA、Mac ZIP 放到本次运行的 Artifacts，不创建 Release。只做开发验证时，选择 `dev` 并勾选「仅验证构建和播放，不上传安装包」。ARM 构建机排队超时时，可以单选 `ios` 并勾选「iOS 改用 Intel Mac 构建机」。这只改变构建机和模拟器架构，真机包仍为 ARM64，macOS 任务不受影响。
+
+转正式时，在 `upgrade_from` 填上一正式版标签。工作流会在独立资料目录下先后运行旧版与候选版，检查想看、播放位置、字幕和片源偏好。macOS 使用校验后的旧版发行包，iOS 从旧标签构建模拟器版本并覆盖安装。交付前确认升级步骤也已通过，不能只看附件是否生成。
 
 若 macOS 任务因没有分配到构建机而取消，可单选 `macos`，把「macOS 版的 Apple 芯片构建机」从 `macos-26` 切到 `macos-15` 后重新运行。两种环境都生成 Apple 芯片版，运行相同的构建和播放检查。
 
