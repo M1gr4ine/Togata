@@ -17,6 +17,10 @@ import 'protection_log.dart';
 
 const qualityModes = [0, 1080, 720, 1440, 2160];
 
+final class ProfileInUse extends StateError {
+  ProfileInUse() : super('这个资料目录已在使用。请先关闭另一个 Togata 窗口。');
+}
+
 bool sameFilm(Film a, Film b) {
   if (a.id == b.id || a.identity == b.identity) return true;
   if (!a.linkedIdentities.contains(b.identity) && !b.linkedIdentities.contains(a.identity)) return false;
@@ -438,8 +442,13 @@ class Profile {
   final blocked = <String>{};
   final _catalog = <String, Film>{};
   RandomAccessFile? _lock;
+  void Function(bool)? _onLockChanged;
 
-  static Future<Profile> open(Paths paths, {bool upgrading = false}) async {
+  static Future<Profile> open(
+    Paths paths, {
+    bool upgrading = false,
+    void Function(bool held)? onLockChanged,
+  }) async {
     final RandomAccessFile lock;
     try {
       if (!paths.linkedProfile) Directory(paths.profile).createSync(recursive: true);
@@ -459,13 +468,20 @@ class Profile {
       }
     } on FileSystemException catch (e) {
       lock.closeSync();
-      if (e.osError?.errorCode == 33) throw StateError('这个资料目录已在使用。请先关闭另一个 Togata 窗口。');
+      if (e.osError?.errorCode == 33) throw ProfileInUse();
       rethrow;
     }
     try {
-      return read(paths).._lock = lock;
+      onLockChanged?.call(true);
+      return read(paths)
+        .._lock = lock
+        .._onLockChanged = onLockChanged;
     } catch (_) {
-      lock.closeSync();
+      try {
+        onLockChanged?.call(false);
+      } finally {
+        lock.closeSync();
+      }
       rethrow;
     }
   }
@@ -1149,7 +1165,12 @@ class Profile {
   Future<void> close() async {
     await settle();
     await protectionLog.settle();
-    await _lock?.close();
-    _lock = null;
+    try {
+      _onLockChanged?.call(false);
+    } finally {
+      _onLockChanged = null;
+      await _lock?.close();
+      _lock = null;
+    }
   }
 }

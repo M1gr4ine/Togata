@@ -15,6 +15,35 @@ import 'ui/startup_update.dart';
 import 'ui/studio.dart';
 import 'ui/theme.dart';
 
+// The runner can handle an explicit --profile before starting Flutter. Only
+// Paths.fromArgs knows which directory a portable or linked install uses.
+Future<Profile?> openDesktopProfile(
+  Paths paths,
+  Desktop desktop,
+  List<String> remaining, {
+  required bool upgrading,
+}) async {
+  if (paths.macOS || remaining.contains('--background-check')) {
+    return Profile.open(paths, upgrading: upgrading);
+  }
+  try {
+    return await Profile.open(
+      paths,
+      upgrading: upgrading,
+      onLockChanged: (held) => desktop.setProfileWindow(held ? paths.profile : null),
+    );
+  } on ProfileInUse {
+    // Don't swallow a file, URL or update launch. Concurrent starts may
+    // contend for the lock just before the owner registers its window.
+    if (upgrading || remaining.isNotEmpty) rethrow;
+    for (var attempt = 0; attempt < 20; attempt++) {
+      if (desktop.activateProfileWindow(paths.profile)) return null;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    rethrow;
+  }
+}
+
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final key = GlobalKey<StudioState>();
@@ -41,7 +70,11 @@ Future<void> main(List<String> args) async {
     final upgrade = paths.macOS ? -1 : values.indexOf('--updated-from');
     final previousName = upgrade < 0 ? null : values[upgrade + 1];
     if (upgrade != -1) values.removeRange(upgrade, upgrade + 2);
-    final profile = await Profile.open(paths, upgrading: previousName != null);
+    final profile = await openDesktopProfile(paths, desktop, values, upgrading: previousName != null);
+    if (profile == null) {
+      desktop.close();
+      return;
+    }
     paths.log('dart main');
     if (paths.diagnostics) {
       FlutterError.onError = (details) {

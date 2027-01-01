@@ -133,6 +133,20 @@ class Desktop {
   }
 
   void restoreFromTray() => _command(13);
+  void setProfileWindow(String? path) => using((a) {
+    final register = _host.lookupFunction<Void Function(Pointer<Utf16>), void Function(Pointer<Utf16>)>(
+      'setProfileWindow',
+    );
+    register(path?.toNativeUtf16(allocator: a) ?? nullptr);
+  });
+
+  bool activateProfileWindow(String path) => using((a) {
+    final activate = _host.lookupFunction<Int32 Function(Pointer<Utf16>), int Function(Pointer<Utf16>)>(
+      'activateProfileWindow',
+    );
+    return activate(path.toNativeUtf16(allocator: a)) != 0;
+  });
+
   void miniPlayer(bool enabled) => _command(enabled ? 14 : 15);
   void maximize() => _command(2);
   void fullscreen() => _command(4);

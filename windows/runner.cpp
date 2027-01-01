@@ -39,6 +39,9 @@ constexpr UINT command = WM_APP + 1;
 constexpr UINT layout = WM_APP + 2;
 constexpr UINT networkChanged = WM_APP + 3;
 constexpr UINT trayMessage = WM_APP + 4;
+constexpr UINT activateWindow = WM_APP + 5;
+constexpr wchar_t windowClass[] = L"TogataNext";
+std::wstring profileProperty;
 UINT taskbarCreated;
 NOTIFYICONDATA trayIcon{sizeof(NOTIFYICONDATA)};
 bool inTray = false;
@@ -110,7 +113,25 @@ void restoreWindow(HWND hwnd) {
   if (std::exchange(restorePlacementFromTray, false)) SetWindowPlacement(hwnd, &beforeCompact);
   else ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
   removeTrayIcon();
-  SetForegroundWindow(hwnd);
+  const HWND popup = GetLastActivePopup(hwnd);
+  SetForegroundWindow(IsWindowVisible(popup) ? popup : hwnd);
+}
+
+// Use the identity of the existing lock file, so a junction, different
+// casing or a relative userdata.path still identifies the same owner.
+std::wstring profileKey(const wchar_t* directory) {
+  const auto path = std::wstring(directory) + L"\\library.lock";
+  HANDLE file = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return {};
+  BY_HANDLE_FILE_INFORMATION info{};
+  const BOOL ok = GetFileInformationByHandle(file, &info);
+  CloseHandle(file);
+  if (!ok || !(info.nFileIndexHigh || info.nFileIndexLow)) return {};
+  wchar_t key[64];
+  swprintf_s(key, L"Togata.Profile.%08lx.%08lx%08lx", info.dwVolumeSerialNumber,
+             info.nFileIndexHigh, info.nFileIndexLow);
+  return key;
 }
 
 void trayMenu(HWND hwnd) {
@@ -372,12 +393,17 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       else if (inTray || IsIconic(hwnd)) restoreWindow(hwnd);
       return 0;
     case WM_DESTROY:
+      if (!profileProperty.empty()) RemovePropW(hwnd, profileProperty.c_str());
       removeTrayIcon();
       stopNetworkMonitor();
       PostQuitMessage(0);
       return 0;
     case networkChanged:
       notify(13);
+      return 0;
+    case activateWindow:
+      // A cold start stays hidden until Flutter has rendered its first frame.
+      if (inTray || IsWindowVisible(hwnd)) restoreWindow(hwnd);
       return 0;
     case trayMessage:
       if (inTray) {
@@ -442,6 +468,27 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }  // namespace
 
 #define API extern "C" __declspec(dllexport)
+API void setProfileWindow(const wchar_t* directory) {
+  if (background) return;
+  if (!profileProperty.empty()) RemovePropW(window, profileProperty.c_str());
+  profileProperty = directory ? profileKey(directory) : std::wstring{};
+  if (!profileProperty.empty()) SetPropW(window, profileProperty.c_str(), window);
+}
+
+API int activateProfileWindow(const wchar_t* directory) {
+  const auto key = profileKey(directory);
+  if (key.empty()) return 0;
+  HWND target = nullptr;
+  while ((target = FindWindowExW(nullptr, target, windowClass, nullptr)) != nullptr) {
+    if (GetPropW(target, key.c_str()) != target) continue;
+    DWORD pid = 0;
+    if (!GetWindowThreadProcessId(target, &pid) || pid == GetCurrentProcessId()) continue;
+    AllowSetForegroundWindow(pid);
+    if (PostMessageW(target, activateWindow, 0, 0)) return 1;
+  }
+  return 0;
+}
+
 API void listenWindow(Listener callback) {
   std::lock_guard guard(listenerMutex);
   listener = callback;
@@ -484,10 +531,20 @@ API int protectSettings(int decrypt, BYTE* data, DWORD length, BYTE** output) {
 }
 
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
-  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-  int argc;
+  int argc = 0;
   auto argv = CommandLineToArgvW(GetCommandLine(), &argc);
+  // A desktop shortcut with an absolute --profile needs no second engine.
+  if (argc == 3 && wcscmp(argv[1], L"--profile") == 0) {
+    const auto path = argv[2];
+    const bool absolute = wcsncmp(path, L"\\\\", 2) == 0 ||
+        (iswalpha(path[0]) && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/'));
+    if (absolute && activateProfileWindow(path)) {
+      LocalFree(argv);
+      return 0;
+    }
+  }
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   std::vector<std::string> args;
   for (int i = 1; i < argc; ++i) {
     args.push_back(utf8(argv[i]));
@@ -503,7 +560,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
   wc.hIcon = LoadIcon(instance, MAKEINTRESOURCE(101));
   wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
   wc.lpfnWndProc = proc;
-  wc.lpszClassName = L"TogataNext";
+  wc.lpszClassName = windowClass;
   if (!RegisterClass(&wc)) return 1;
   POINT cursor{};
   GetCursorPos(&cursor);
