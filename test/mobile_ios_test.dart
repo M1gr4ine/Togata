@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:togata/catalog/catalog.dart';
+import 'package:togata/catalog/source_blocklist.dart';
 import 'package:togata/main_ios.dart' as ios;
 import 'package:togata/mobile/library.dart';
 import 'package:togata/mobile/update.dart';
@@ -80,9 +81,11 @@ Future<void> _launchIOS(
   const channel = MethodChannel('app.togata/mobile');
   final profile = Directory.systemTemp.createTempSync('togata-ios-test-');
   addTearDown(() => profile.delete(recursive: true));
-  if (imports.isNotEmpty) {
-    File(p.join(profile.path, 'library.json')).writeAsStringSync(jsonEncode({'imports': imports}));
-  }
+  // The widget host has no native proxy symbols. Keep background source rule
+  // checks offline while exercising the separate app update flow below.
+  File(p.join(profile.path, 'library.json')).writeAsStringSync(
+    jsonEncode({'imports': imports, 'sourceBlocklist': SourceBlocklist.builtin.withAutoUpdate(false)}),
+  );
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (call) async {
     if (call.method == 'paths') {

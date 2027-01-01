@@ -68,6 +68,17 @@ print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].ite
       done
       test -f "$profile/library.lock"
       sleep 3
+      # The lock file can outlive a failed launch. Require a live library.
+      python3 - "$profile/library.lock" <<'PY'
+import fcntl, sys
+with open(sys.argv[1], 'r+b') as f:
+    try:
+        fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        pass
+    else:
+        raise SystemExit('应用未持有片库锁')
+PY
       xcrun simctl terminate "$device" app.togata
       verify
       mv "$profile/library.lock" "$work/$(basename "$(dirname "$app")")-$RANDOM.lock"
@@ -75,4 +86,4 @@ print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].ite
     ;;
   *) exit 2 ;;
 esac
-echo "$1 升级检查通过，$PREVIOUS_TAG → $version，保留想看、播放位置、字幕偏好和片源设置。"
+echo "$1 升级检查通过，$PREVIOUS_TAG → ${version}，保留想看、播放位置、字幕偏好和片源设置。"
